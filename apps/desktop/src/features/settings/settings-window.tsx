@@ -59,6 +59,7 @@ export function SettingsWindow({
   const showTheme =
     q === "" || THEME_WORDS.some((w) => w.toLowerCase().includes(q));
   const problems = settings?.problems ?? [];
+  const notes = settings?.notes ?? [];
 
   return (
     // biome-ignore lint/a11y/useKeyWithClickEvents: the click is on the backdrop; keyboard users close with Esc or the Close button.
@@ -102,6 +103,15 @@ export function SettingsWindow({
           {invalidKeys.map((k) => (
             <p key={`${k.id}:${k.keys}`}>
               In [keys], "{k.keys}" for {k.id} does nothing: {k.message}
+            </p>
+          ))}
+        </div>
+      )}
+      {notes.length > 0 && (
+        <div className="settings-notes" role="status">
+          {notes.map((n) => (
+            <p key={`${n.line}:${n.column}:${n.message}`}>
+              {describeProblem(n)}.
             </p>
           ))}
         </div>

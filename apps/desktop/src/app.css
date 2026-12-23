@@ -87,10 +87,18 @@ kbd {
   line-height: 2;
 }
 
-.app-problem {
+.app-problem,
+.app-note {
   max-width: 60ch;
   margin: 8px 0 0;
   padding: 8px 12px;
-  background: var(--problem-surface);
   border-radius: 6px;
+}
+
+.app-problem {
+  background: var(--problem-surface);
+}
+
+.app-note {
+  background: var(--surface);
 }

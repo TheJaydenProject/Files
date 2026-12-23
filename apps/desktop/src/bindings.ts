@@ -137,7 +137,9 @@ export type LookConfig_Serialize = {
 export type Material = "mica" | "mica-alt" | "acrylic" | "blur" | "none";
 
 /**  One setting's new value, as the UI sends it. */
-export type SettingValue = { kind: "bool"; value: boolean } | { kind: "int"; value: number } | { kind: "float"; value: number | null } | { kind: "str"; value: string } | { kind: "strList"; value: string[] };
+export type SettingValue = { kind: "bool"; value: boolean } | 
+/**  Every integer setting fits in 32 bits, which a JavaScript number holds exactly. */
+{ kind: "int"; value: number } | { kind: "float"; value: number | null } | { kind: "str"; value: string } | { kind: "strList"; value: string[] };
 
 /**  Sent whenever `config.toml` changes on disk, or gains or loses a problem. */
 export type SettingsChanged = SettingsChanged_Serialize | SettingsChanged_Deserialize;
@@ -152,19 +154,30 @@ export type SettingsChanged_Serialize = {
 	settings: SettingsDto_Serialize,
 };
 
-/**  The live preferences plus anything wrong with `config.toml`. */
+/**
+ *  The live preferences, what stops `config.toml` from loading, and the keys in it
+ *  that Files doesn't know (notes never block anything).
+ */
 export type SettingsDto = SettingsDto_Serialize | SettingsDto_Deserialize;
 
-/**  The live preferences plus anything wrong with `config.toml`. */
+/**
+ *  The live preferences, what stops `config.toml` from loading, and the keys in it
+ *  that Files doesn't know (notes never block anything).
+ */
 export type SettingsDto_Deserialize = {
 	config: Config_Deserialize,
 	problems: SettingsProblem[],
+	notes: SettingsProblem[],
 };
 
-/**  The live preferences plus anything wrong with `config.toml`. */
+/**
+ *  The live preferences, what stops `config.toml` from loading, and the keys in it
+ *  that Files doesn't know (notes never block anything).
+ */
 export type SettingsDto_Serialize = {
 	config: Config_Serialize,
 	problems: SettingsProblem[],
+	notes: SettingsProblem[],
 };
 
 /**

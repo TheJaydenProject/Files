@@ -4,6 +4,8 @@
 mod bindings;
 mod commands;
 mod logging;
+#[cfg(test)]
+mod tests;
 
 use std::sync::{Arc, Mutex};
 

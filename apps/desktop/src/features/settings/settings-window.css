@@ -42,8 +42,16 @@
   border-radius: 6px;
 }
 
-.settings-problems p {
+.settings-problems p,
+.settings-notes p {
   margin: 4px 0;
+}
+
+.settings-notes {
+  margin-top: 16px;
+  padding: 8px 12px;
+  background: var(--surface);
+  border-radius: 6px;
 }
 
 .settings-section h3 {

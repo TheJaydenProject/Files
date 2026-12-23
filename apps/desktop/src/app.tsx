@@ -134,6 +134,15 @@ export function App() {
             fixed.
           </p>
         ))}
+        {(settings?.notes ?? []).map((n) => (
+          <p
+            key={`${n.line}:${n.column}:${n.message}`}
+            className="app-note"
+            role="status"
+          >
+            {describeProblem(n)}.
+          </p>
+        ))}
       </main>
       {overlay === "palette" && (
         <Palette

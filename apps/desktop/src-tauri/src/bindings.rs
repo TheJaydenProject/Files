@@ -14,9 +14,6 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         // Commands resolve to { status: "ok", data } or { status: "error", error: IpcError },
         // so the UI sees typed errors (DESIGN 7.2) instead of a thrown unknown.
         .error_handling(ErrorHandlingMode::Result)
-        // Every 64-bit number Files sends (sizes, millisecond times, versions, counts)
-        // stays far below 2^53, where a JavaScript number is still exact.
-        .dangerously_cast_bigints_to_number()
 }
 
 #[cfg(test)]
