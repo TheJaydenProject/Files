@@ -12,6 +12,8 @@ files-win.workspace = true
 indexmap.workspace = true
 notify.workspace = true
 serde.workspace = true
+# Finds the keys a hand-edited file has that Files doesn't know.
+serde_ignored.workspace = true
 # indexmap2: [keys] stays an ordered map in the generated bindings.
 specta = { workspace = true, features = ["indexmap2"] }
 # preserve_order: [keys] lines keep file order (DESIGN 7.6: the first one wins).

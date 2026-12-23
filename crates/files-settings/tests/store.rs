@@ -100,6 +100,64 @@ fn keys_table_accepts_string_and_array() {
 }
 
 #[test]
+fn interrupted_replace_keeps_the_old_file() {
+    // ReplaceFileW stopped between its two renames (a crash, or antivirus holding the
+    // new file): only the backup (old text) and the temp file (new text) are left.
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("config.toml");
+    std::fs::write(
+        d.path().join("config.toml.bak"),
+        "# mine\n[look]\ntheme = \"dark\"\nscale = 1.5\n",
+    )
+    .unwrap();
+    std::fs::write(
+        d.path().join("config.toml.tmp"),
+        "[look]\ntheme = \"light\"\n",
+    )
+    .unwrap();
+    let c: Config = TomlStore::open(&p).unwrap().typed().unwrap();
+    assert_eq!(c.look.scale, 1.5);
+    for theme in ["light", "dark"] {
+        let mut s = TomlStore::open(&p).unwrap();
+        s.set("look.theme", toml_edit::value(theme)).unwrap();
+        s.save().unwrap();
+    }
+    let t = std::fs::read_to_string(&p).unwrap();
+    assert!(t.starts_with("# mine\n"), "{t}");
+    assert!(t.contains("scale = 1.5"), "{t}");
+}
+
+#[test]
+fn deleting_the_file_resets_to_defaults() {
+    // A deleted config.toml with only an old backup beside it is a reset, not damage.
+    let d = tempfile::tempdir().unwrap();
+    std::fs::write(d.path().join("config.toml.bak"), "[look]\nscale = 1.5\n").unwrap();
+    let c: Config = TomlStore::open(&d.path().join("config.toml"))
+        .unwrap()
+        .typed()
+        .unwrap();
+    assert_eq!(c.look.scale, 1.0);
+}
+
+#[test]
+fn unknown_keys_are_noted_with_their_position() {
+    let d = tempfile::tempdir().unwrap();
+    let store =
+        TomlStore::open(&file(&d, "[look]\nthme = \"light\"\n\n[future]\nx = 1\n")).unwrap();
+    let (c, notes) = store.typed_with_notes::<Config>().unwrap();
+    assert_eq!(c.look.theme, Theme::Dark, "a misspelt key applies nothing");
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert_eq!((notes[0].line, notes[0].column), (2, 1));
+    assert!(
+        notes[0].message.contains("look.thme"),
+        "{}",
+        notes[0].message
+    );
+    assert_eq!(notes[1].line, 4);
+    assert!(notes[1].message.contains("future"), "{}", notes[1].message);
+}
+
+#[test]
 fn keys_keep_file_order() {
     // DESIGN 7.6: when two of your [keys] lines claim one key, the first in the file wins.
     let d = tempfile::tempdir().unwrap();

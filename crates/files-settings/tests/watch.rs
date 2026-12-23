@@ -73,6 +73,38 @@ fn broken_edit_keeps_last_good_and_reports_then_clears() {
 }
 
 #[test]
+fn read_problem_clears_when_the_same_text_comes_back() {
+    let good = "[look]\ntheme = \"light\"\n";
+    let h = Harness::start(Some(good));
+    // PowerShell 5.1's `>` saves UTF-16.
+    let mut utf16 = vec![0xFF, 0xFE];
+    for unit in good.encode_utf16() {
+        utf16.extend(unit.to_le_bytes());
+    }
+    std::fs::write(h.config_path(), utf16).unwrap();
+    match h.next() {
+        SettingsEvent::Problem(p) => assert!(p.message.contains("UTF-8"), "{}", p.message),
+        other => panic!("expected Problem, got {other:?}"),
+    }
+    std::fs::write(h.config_path(), good).unwrap();
+    assert!(matches!(h.next(), SettingsEvent::ProblemCleared));
+    assert!(h.settings.problems().is_empty());
+}
+
+#[test]
+fn misspelt_key_is_a_note_not_a_problem() {
+    let h = Harness::start(Some("[look]\nthme = \"light\"\n"));
+    assert!(h.settings.problems().is_empty());
+    let notes = h.settings.notes();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert_eq!(notes[0].line, 2);
+    // A note never blocks saving.
+    h.settings
+        .set_config("look.theme", toml_edit::value("light"))
+        .unwrap();
+}
+
+#[test]
 fn own_save_does_not_echo() {
     let h = Harness::start(None);
     let c = h

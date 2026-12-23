@@ -83,9 +83,38 @@ impl TomlStore {
     }
 
     pub fn typed<T: serde::de::DeserializeOwned>(&self) -> Result<T, SettingsProblem> {
+        self.typed_with_notes().map(|(value, _)| value)
+    }
+
+    /// Types the document and notes every key the type doesn't know, with its line and
+    /// column. Such keys stay in the file and are applied nowhere; a note never blocks
+    /// anything, because a newer Files may know the key (DESIGN 8.2, B-5).
+    pub fn typed_with_notes<T: serde::de::DeserializeOwned>(
+        &self,
+    ) -> Result<(T, Vec<SettingsProblem>), SettingsProblem> {
         let text = self.text();
-        toml::from_str(&text)
-            .map_err(|e| SettingsProblem::at(&self.path, &text, e.span(), e.message()))
+        let problem =
+            |e: toml::de::Error| SettingsProblem::at(&self.path, &text, e.span(), e.message());
+        let deserializer = toml::de::Deserializer::parse(&text).map_err(&problem)?;
+        let mut unknown: Vec<Vec<String>> = Vec::new();
+        let value = serde_ignored::deserialize(deserializer, |path| {
+            let mut keys = Vec::new();
+            key_path(&path, &mut keys);
+            unknown.push(keys);
+        })
+        .map_err(&problem)?;
+        let notes = unknown
+            .iter()
+            .map(|keys| {
+                let at = key_offset(&text, keys);
+                let message = format!(
+                    "\"{}\" isn't a setting Files knows; it stays in the file but does nothing",
+                    keys.join(".")
+                );
+                SettingsProblem::at(&self.path, &text, at.map(|o| o..o), &message)
+            })
+            .collect();
+        Ok((value, notes))
     }
 
     /// Sets `dotted_key` (TOML key syntax, so `keys."ops.copy"` works), creating
@@ -153,10 +182,11 @@ impl TomlStore {
         let mut lock = fd_lock::RwLock::new(open_lock_file(&self.path)?);
         let _guard = lock.write()?;
         let tmp = sibling(&self.path, ".tmp");
-        let mut file = File::create(&tmp)?;
-        file.write_all(self.text().as_bytes())?;
-        file.sync_all()?;
-        drop(file);
+        if let Err(e) = write_synced(&tmp, self.text().as_bytes()) {
+            // A half-written temp file must not look like an interrupted replace later.
+            let _ = fs::remove_file(&tmp);
+            return Err(e);
+        }
         files_win::replace_file(&tmp, &self.path, &sibling(&self.path, ".bak"))
     }
 
@@ -182,6 +212,7 @@ impl TomlStore {
 /// exist. Holds the shared lock so a concurrent save, which renames the old file away
 /// for a moment, is never seen as a missing file.
 pub(crate) fn read_text(path: &Path) -> Result<Option<String>, SettingsProblem> {
+    recover_interrupted_replace(path).map_err(|e| read_problem(path, &e))?;
     // A missing or read-only folder has no lock file to take; read without it.
     let lock = open_lock_file(path).ok().map(fd_lock::RwLock::new);
     let _guard = match &lock {
@@ -202,6 +233,34 @@ pub(crate) fn read_text(path: &Path) -> Result<Option<String>, SettingsProblem> 
     }))
 }
 
+/// ReplaceFileW is two renames. Stopped between them (a crash, or antivirus holding the
+/// new file: ERROR_UNABLE_TO_MOVE_REPLACEMENT_2), only `<file>.bak` (the old text) and
+/// `<file>.tmp` (the new) are left. Put the old file back, so the state is never
+/// mistaken for a first run and a later save can't drop every other setting.
+/// A missing file with only a `.bak` beside it is a deliberate reset and is left alone.
+fn recover_interrupted_replace(path: &Path) -> io::Result<()> {
+    let tmp = sibling(path, ".tmp");
+    let backup = sibling(path, ".bak");
+    if path.try_exists()? || !tmp.try_exists()? || !backup.try_exists()? {
+        return Ok(());
+    }
+    let mut lock = fd_lock::RwLock::new(open_lock_file(path)?);
+    let _guard = lock.write()?;
+    // A save in progress holds the lock while it is between the renames; look again.
+    if path.try_exists()? || !backup.try_exists()? {
+        return Ok(());
+    }
+    fs::rename(&backup, path)?;
+    let _ = fs::remove_file(&tmp);
+    Ok(())
+}
+
+fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut file = File::create(path)?;
+    file.write_all(bytes)?;
+    file.sync_all()
+}
+
 fn read_problem(path: &Path, e: &io::Error) -> SettingsProblem {
     SettingsProblem::whole_file(path, format!("couldn't read the file: {e}"))
 }
@@ -219,6 +278,42 @@ fn sibling(path: &Path, suffix: &str) -> PathBuf {
     let mut name = OsString::from(path.as_os_str());
     name.push(suffix);
     PathBuf::from(name)
+}
+
+/// The table keys leading to a value serde ignored; array positions become numbers.
+fn key_path(path: &serde_ignored::Path, keys: &mut Vec<String>) {
+    match path {
+        serde_ignored::Path::Root => {}
+        serde_ignored::Path::Map { parent, key } => {
+            key_path(parent, keys);
+            keys.push(key.clone());
+        }
+        serde_ignored::Path::Seq { parent, index } => {
+            key_path(parent, keys);
+            keys.push(index.to_string());
+        }
+        serde_ignored::Path::Some { parent }
+        | serde_ignored::Path::NewtypeStruct { parent }
+        | serde_ignored::Path::NewtypeVariant { parent } => key_path(parent, keys),
+    }
+}
+
+/// Byte offset where the last key of `keys` is written, found through toml's spans.
+fn key_offset(text: &str, keys: &[String]) -> Option<usize> {
+    let root = toml::de::DeTable::parse(text).ok()?;
+    let mut table = root.get_ref();
+    for (i, wanted) in keys.iter().enumerate() {
+        let (key, value) = table.iter().find(|(k, _)| k.get_ref() == wanted)?;
+        if i + 1 == keys.len() {
+            return Some(key.span().start);
+        }
+        match value.get_ref() {
+            toml::de::DeValue::Table(inner) => table = inner,
+            // An array or a value further down: point at the key that holds it.
+            _ => return Some(key.span().start),
+        }
+    }
+    None
 }
 
 /// 1-based line and column (in characters) of a byte offset.

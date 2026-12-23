@@ -25,9 +25,12 @@ pub struct Settings {
 struct Inner {
     config: Arc<Config>,
     problem: Option<SettingsProblem>,
+    /// Keys the file has that Files doesn't know; never blocking.
+    notes: Vec<SettingsProblem>,
     /// Hash of the file text last applied, reported or saved. A reload that reads the
-    /// same text does nothing, which is how Files ignores its own writes.
-    seen: u64,
+    /// same text does nothing, which is how Files ignores its own writes. None after a
+    /// read failed, so putting back identical text still clears the problem.
+    seen: Option<u64>,
 }
 
 impl Inner {
@@ -48,14 +51,18 @@ impl Settings {
         let mut inner = Inner {
             config: Arc::new(Config::default()),
             problem: None,
-            seen: 0,
+            notes: Vec::new(),
+            seen: None,
         };
         match read_text(&path) {
             Ok(text) => {
                 let text = text.unwrap_or_default();
-                inner.seen = hash(&text);
-                match TomlStore::parse(&path, &text).and_then(|s| s.typed::<Config>()) {
-                    Ok(config) => inner.config = Arc::new(config),
+                inner.seen = Some(hash(&text));
+                match TomlStore::parse(&path, &text).and_then(|s| s.typed_with_notes::<Config>()) {
+                    Ok((config, notes)) => {
+                        inner.config = Arc::new(config);
+                        inner.notes = notes;
+                    }
                     Err(problem) => inner.problem = Some(problem),
                 }
             }
@@ -79,6 +86,11 @@ impl Settings {
         self.lock().problem.iter().cloned().collect()
     }
 
+    /// Keys in config.toml that Files doesn't know, each with its line and column.
+    pub fn notes(&self) -> Vec<SettingsProblem> {
+        self.lock().notes.clone()
+    }
+
     /// Edits the file as it is on disk now, so a hand edit made a moment ago is kept,
     /// and refuses while that file is broken: Files never overwrites a file it couldn't
     /// parse (DESIGN 10). The edited document must still type-check before it is saved.
@@ -92,12 +104,14 @@ impl Settings {
         let mut store = TomlStore::open(&path)?;
         store.typed::<Config>()?;
         store.set(dotted_key, value)?;
-        let config = Arc::new(store.typed::<Config>()?);
+        let (config, notes) = store.typed_with_notes::<Config>()?;
+        let config = Arc::new(config);
         store
             .save()
             .map_err(|e| SettingsProblem::whole_file(&path, format!("couldn't save: {e}")))?;
-        inner.seen = hash(&store.text());
+        inner.seen = Some(hash(&store.text()));
         inner.problem = None;
+        inner.notes = notes;
         inner.config = config.clone();
         Ok(config)
     }
@@ -109,16 +123,20 @@ impl Settings {
         let mut inner = self.lock();
         let text = match read_text(&path) {
             Ok(text) => text.unwrap_or_default(),
-            Err(problem) => return inner.report(problem),
+            Err(problem) => {
+                inner.seen = None;
+                return inner.report(problem);
+            }
         };
         let seen = hash(&text);
-        if seen == inner.seen {
+        if inner.seen == Some(seen) {
             return Vec::new();
         }
-        inner.seen = seen;
-        match TomlStore::parse(&path, &text).and_then(|s| s.typed::<Config>()) {
-            Ok(config) => {
+        inner.seen = Some(seen);
+        match TomlStore::parse(&path, &text).and_then(|s| s.typed_with_notes::<Config>()) {
+            Ok((config, notes)) => {
                 let mut events = Vec::new();
+                inner.notes = notes;
                 if inner.problem.take().is_some() {
                     events.push(SettingsEvent::ProblemCleared);
                 }
@@ -127,7 +145,11 @@ impl Settings {
                 events.push(SettingsEvent::Changed(config));
                 events
             }
-            Err(problem) => inner.report(problem),
+            Err(problem) => {
+                // Positions in the broken text would point at the wrong lines.
+                inner.notes.clear();
+                inner.report(problem)
+            }
         }
     }
 
