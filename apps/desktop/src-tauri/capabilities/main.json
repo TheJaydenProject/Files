@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "main",
+  "description": "IPC for the app's own main window. No remote origin gets any.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

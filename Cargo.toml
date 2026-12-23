@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*"]
+members = ["crates/*", "apps/desktop/src-tauri"]
 
 [workspace.package]
 edition = "2024"
@@ -9,6 +9,8 @@ publish = false
 rust-version = "1.100"
 
 [workspace.dependencies]
+files-core = { path = "crates/files-core" }
+files-settings = { path = "crates/files-settings" }
 files-win = { path = "crates/files-win" }
 fd-lock = "4.0"
 notify = "9.0"
