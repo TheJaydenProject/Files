@@ -1,0 +1,237 @@
+use std::ffi::OsString;
+use std::fmt;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use toml_edit::{DocumentMut, Item, Key};
+
+/// Something wrong with a settings file, located for the person who has to fix it.
+/// `line` and `column` are 1-based; both are 0 when the problem has no position.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct SettingsProblem {
+    pub file: String,
+    pub line: u32,
+    pub column: u32,
+    pub message: String,
+}
+
+impl SettingsProblem {
+    fn at(path: &Path, text: &str, span: Option<Range<usize>>, message: &str) -> Self {
+        let (line, column) = span.map_or((0, 0), |s| line_column(text, s.start));
+        Self {
+            file: path.display().to_string(),
+            line,
+            column,
+            message: message.trim().replace('\n', "; "),
+        }
+    }
+
+    fn whole_file(path: &Path, message: impl Into<String>) -> Self {
+        Self {
+            file: path.display().to_string(),
+            line: 0,
+            column: 0,
+            message: message.into(),
+        }
+    }
+}
+
+impl fmt::Display for SettingsProblem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.line == 0 {
+            write!(f, "{}: {}", self.file, self.message)
+        } else {
+            write!(
+                f,
+                "{}:{}:{}: {}",
+                self.file, self.line, self.column, self.message
+            )
+        }
+    }
+}
+
+impl std::error::Error for SettingsProblem {}
+
+/// One TOML file, parsed so that edits keep the person's comments, blank lines
+/// and key order (DESIGN 8.2, B-5).
+#[derive(Debug)]
+pub struct TomlStore {
+    path: PathBuf,
+    doc: DocumentMut,
+}
+
+impl TomlStore {
+    /// A missing file opens as an empty document.
+    pub fn open(path: &Path) -> Result<TomlStore, SettingsProblem> {
+        let text = read_text(path)?.unwrap_or_default();
+        Self::parse(path, &text)
+    }
+
+    /// Parses text that was read from `path`; used by `Settings`, which reads first
+    /// so it can tell whether the file changed.
+    pub(crate) fn parse(path: &Path, text: &str) -> Result<TomlStore, SettingsProblem> {
+        let doc = text
+            .parse::<DocumentMut>()
+            .map_err(|e| SettingsProblem::at(path, text, e.span(), e.message()))?;
+        Ok(TomlStore {
+            path: path.to_owned(),
+            doc,
+        })
+    }
+
+    pub fn typed<T: serde::de::DeserializeOwned>(&self) -> Result<T, SettingsProblem> {
+        let text = self.text();
+        toml::from_str(&text)
+            .map_err(|e| SettingsProblem::at(&self.path, &text, e.span(), e.message()))
+    }
+
+    /// Sets `dotted_key` (TOML key syntax, so `keys."ops.copy"` works), creating
+    /// tables on the way. An existing value keeps its spacing and trailing comment.
+    pub fn set(&mut self, dotted_key: &str, value: Item) -> Result<(), SettingsProblem> {
+        let parts = self.parse_key(dotted_key)?;
+        let Some((last, parents)) = parts.split_last() else {
+            return Err(self.problem(format!("`{dotted_key}` is not a setting name")));
+        };
+        let mut table = self.doc.as_table_mut() as &mut dyn toml_edit::TableLike;
+        for part in parents {
+            let item = table.entry(part.get()).or_insert(toml_edit::table());
+            table = match item.as_table_like_mut() {
+                Some(t) => t,
+                None => {
+                    return Err(SettingsProblem::whole_file(
+                        &self.path,
+                        format!(
+                            "`{}` is a value, not a table, so `{dotted_key}` can't be set",
+                            part.get()
+                        ),
+                    ));
+                }
+            };
+        }
+        match table.get_mut(last.get()) {
+            Some(existing) => {
+                let mut value = value;
+                if let (Some(old), Some(new)) = (existing.as_value(), value.as_value_mut()) {
+                    *new.decor_mut() = old.decor().clone();
+                }
+                *existing = value;
+            }
+            None => {
+                table.insert(last.get(), value);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn remove(&mut self, dotted_key: &str) {
+        let Ok(parts) = Key::parse(dotted_key) else {
+            return;
+        };
+        let Some((last, parents)) = parts.split_last() else {
+            return;
+        };
+        let mut table = self.doc.as_table_mut() as &mut dyn toml_edit::TableLike;
+        for part in parents {
+            match table.get_mut(part.get()).and_then(Item::as_table_like_mut) {
+                Some(t) => table = t,
+                None => return,
+            }
+        }
+        table.remove(last.get());
+    }
+
+    /// Writes the file safely: lock `<file>.lock`, write `<file>.tmp`, flush, then
+    /// replace the file, keeping the previous one as `<file>.bak` (DESIGN 8.1).
+    /// Creates the folder when it doesn't exist yet.
+    pub fn save(&mut self) -> io::Result<()> {
+        if let Some(dir) = self.path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        let mut lock = fd_lock::RwLock::new(open_lock_file(&self.path)?);
+        let _guard = lock.write()?;
+        let tmp = sibling(&self.path, ".tmp");
+        let mut file = File::create(&tmp)?;
+        file.write_all(self.text().as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        files_win::replace_file(&tmp, &self.path, &sibling(&self.path, ".bak"))
+    }
+
+    pub fn text(&self) -> String {
+        self.doc.to_string()
+    }
+
+    fn parse_key(&self, dotted_key: &str) -> Result<Vec<Key>, SettingsProblem> {
+        Key::parse(dotted_key).map_err(|e| {
+            self.problem(format!(
+                "`{dotted_key}` is not a setting name: {}",
+                e.message().trim()
+            ))
+        })
+    }
+
+    fn problem(&self, message: String) -> SettingsProblem {
+        SettingsProblem::whole_file(&self.path, message)
+    }
+}
+
+/// Reads the file as UTF-8 with any byte order mark removed; `None` when it doesn't
+/// exist. Holds the shared lock so a concurrent save, which renames the old file away
+/// for a moment, is never seen as a missing file.
+pub(crate) fn read_text(path: &Path) -> Result<Option<String>, SettingsProblem> {
+    // A missing or read-only folder has no lock file to take; read without it.
+    let lock = open_lock_file(path).ok().map(fd_lock::RwLock::new);
+    let _guard = match &lock {
+        Some(l) => Some(l.read().map_err(|e| read_problem(path, &e))?),
+        None => None,
+    };
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(read_problem(path, &e)),
+    };
+    let text = String::from_utf8(bytes).map_err(|_| {
+        SettingsProblem::whole_file(path, "the file isn't UTF-8 text; save it as UTF-8")
+    })?;
+    Ok(Some(match text.strip_prefix('\u{feff}') {
+        Some(rest) => rest.to_owned(),
+        None => text,
+    }))
+}
+
+fn read_problem(path: &Path, e: &io::Error) -> SettingsProblem {
+    SettingsProblem::whole_file(path, format!("couldn't read the file: {e}"))
+}
+
+fn open_lock_file(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(sibling(path, ".lock"))
+}
+
+fn sibling(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = OsString::from(path.as_os_str());
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+/// 1-based line and column (in characters) of a byte offset.
+fn line_column(text: &str, offset: usize) -> (u32, u32) {
+    let mut end = offset.min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let before = &text[..end];
+    let line = before.matches('\n').count() + 1;
+    let column = before.rsplit('\n').next().map_or(0, |l| l.chars().count()) + 1;
+    (
+        u32::try_from(line).unwrap_or(u32::MAX),
+        u32::try_from(column).unwrap_or(u32::MAX),
+    )
+}

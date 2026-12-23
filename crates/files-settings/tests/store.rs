@@ -1,0 +1,200 @@
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+use files_settings::{Config, DataDir, KeyBinding, State, Theme, TomlStore};
+use tempfile::TempDir;
+
+fn file(d: &TempDir, text: &str) -> PathBuf {
+    let p = d.path().join("config.toml");
+    std::fs::write(&p, text).unwrap();
+    p
+}
+
+#[test]
+fn missing_file_gives_defaults() {
+    let d = tempfile::tempdir().unwrap();
+    let c: Config = TomlStore::open(&d.path().join("config.toml"))
+        .unwrap()
+        .typed()
+        .unwrap();
+    assert_eq!((c.look.theme, c.look.scale), (Theme::Dark, 1.0));
+}
+
+#[test]
+fn strips_utf8_bom() {
+    let d = tempfile::tempdir().unwrap();
+    let c: Config = TomlStore::open(&file(&d, "\u{feff}[look]\ntheme = \"light\"\n"))
+        .unwrap()
+        .typed()
+        .unwrap();
+    assert_eq!(c.look.theme, Theme::Light);
+}
+
+#[test]
+fn syntax_error_reports_line_and_column() {
+    let d = tempfile::tempdir().unwrap();
+    let e = TomlStore::open(&file(&d, "[look]\ntheme = = \"light\"\n")).unwrap_err();
+    assert_eq!((e.line, e.column), (2, 9));
+}
+
+#[test]
+fn type_error_reports_line() {
+    let d = tempfile::tempdir().unwrap();
+    let e = TomlStore::open(&file(&d, "[look]\nscale = \"big\"\n"))
+        .unwrap()
+        .typed::<Config>()
+        .unwrap_err();
+    assert_eq!(e.line, 2);
+}
+
+#[test]
+fn set_keeps_comments_order_and_unknown_keys() {
+    let d = tempfile::tempdir().unwrap();
+    let p = file(
+        &d,
+        "# mine\n[look]\ntheme = \"dark\" # keep\n\n[future]\nx = 1\n",
+    );
+    let mut s = TomlStore::open(&p).unwrap();
+    s.set("look.theme", toml_edit::value("light")).unwrap();
+    s.save().unwrap();
+    let t = std::fs::read_to_string(&p).unwrap();
+    assert!(t.starts_with("# mine\n"), "{t}");
+    assert!(t.contains("theme = \"light\" # keep"), "{t}");
+    assert!(t.contains("[future]\nx = 1"), "{t}");
+}
+
+#[test]
+fn save_keeps_backup_of_previous_file() {
+    let d = tempfile::tempdir().unwrap();
+    let p = file(&d, "[look]\ntheme = \"dark\"\n");
+    let mut s = TomlStore::open(&p).unwrap();
+    s.set("look.theme", toml_edit::value("light")).unwrap();
+    s.save().unwrap();
+    let backup = std::fs::read_to_string(d.path().join("config.toml.bak")).unwrap();
+    assert_eq!(backup, "[look]\ntheme = \"dark\"\n");
+}
+
+#[test]
+fn save_creates_missing_folder() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("new").join("config.toml");
+    let mut s = TomlStore::open(&p).unwrap();
+    s.set("look.theme", toml_edit::value("light")).unwrap();
+    s.save().unwrap();
+    let c: Config = TomlStore::open(&p).unwrap().typed().unwrap();
+    assert_eq!(c.look.theme, Theme::Light);
+}
+
+#[test]
+fn keys_table_accepts_string_and_array() {
+    let d = tempfile::tempdir().unwrap();
+    let c: Config = TomlStore::open(&file(
+        &d,
+        "[keys]\n\"ops.duplicate\" = \"Q\"\n\"ops.copy\" = []\n",
+    ))
+    .unwrap()
+    .typed()
+    .unwrap();
+    assert_eq!(c.keys["ops.duplicate"], KeyBinding::Add("Q".into()));
+    assert_eq!(c.keys["ops.copy"], KeyBinding::Replace(vec![]));
+}
+
+#[test]
+fn concurrent_saves_never_tear_the_file() {
+    let d = tempfile::tempdir().unwrap();
+    let p = file(&d, "[look]\ntheme = \"light\"\n");
+    let workers: Vec<_> = [1.5_f64, 2.5]
+        .into_iter()
+        .map(|scale| {
+            let p = p.clone();
+            std::thread::spawn(move || {
+                for _ in 0..200 {
+                    let mut s = TomlStore::open(&p).unwrap();
+                    s.set("look.scale", toml_edit::value(scale)).unwrap();
+                    s.save().unwrap();
+                }
+            })
+        })
+        .collect();
+    for w in workers {
+        w.join().unwrap();
+    }
+    let c: Config = TomlStore::open(&p).unwrap().typed().unwrap();
+    assert!(c.look.scale == 1.5 || c.look.scale == 2.5);
+    // A reader that caught the file mid-replace would have saved a file without this key.
+    assert_eq!(c.look.theme, Theme::Light);
+}
+
+#[test]
+fn open_waits_for_a_save_in_progress() {
+    let d = tempfile::tempdir().unwrap();
+    let p = file(&d, "[look]\ntheme = \"light\"\n");
+    let lock_file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(d.path().join("config.toml.lock"))
+        .unwrap();
+    let mut lock = fd_lock::RwLock::new(lock_file);
+    let guard = lock.write().unwrap();
+    // Mid-save, ReplaceFileW has moved the old file away for a moment.
+    let aside = d.path().join("config.toml.aside");
+    std::fs::rename(&p, &aside).unwrap();
+    let reader = {
+        let p = p.clone();
+        std::thread::spawn(move || TomlStore::open(&p).unwrap().typed::<Config>().unwrap())
+    };
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(
+        !reader.is_finished(),
+        "open must wait for the writer's lock"
+    );
+    std::fs::rename(&aside, &p).unwrap();
+    drop(guard);
+    assert_eq!(reader.join().unwrap().look.theme, Theme::Light);
+}
+
+#[test]
+fn no_key_lives_in_both_files() {
+    fn key_paths(prefix: &str, v: &toml::Value, out: &mut BTreeSet<String>) {
+        if let toml::Value::Table(t) = v {
+            for (k, v) in t {
+                let p = if prefix.is_empty() {
+                    k.clone()
+                } else {
+                    format!("{prefix}.{k}")
+                };
+                out.insert(p.clone());
+                key_paths(&p, v, out);
+            }
+        }
+    }
+    let mut config = BTreeSet::new();
+    key_paths(
+        "",
+        &toml::Value::try_from(Config::default()).unwrap(),
+        &mut config,
+    );
+    let mut state = BTreeSet::new();
+    key_paths(
+        "",
+        &toml::Value::try_from(State::default()).unwrap(),
+        &mut state,
+    );
+    let shared: Vec<&String> = config.intersection(&state).collect();
+    assert_eq!(shared, vec!["version"]);
+}
+
+#[test]
+fn files_home_overrides_profile() {
+    let d = DataDir::resolve_with(|k| match k {
+        "FILES_HOME" => Some(r"D:\x".into()),
+        "USERPROFILE" => Some(r"C:\Users\u".into()),
+        _ => None,
+    })
+    .unwrap();
+    assert_eq!(d.root(), Path::new(r"D:\x"));
+    let d = DataDir::resolve_with(|k| (k == "USERPROFILE").then(|| r"C:\Users\u".into())).unwrap();
+    assert_eq!(d.config(), Path::new(r"C:\Users\u\.files\config.toml"));
+}
