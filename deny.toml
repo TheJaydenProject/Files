@@ -18,6 +18,8 @@ allow = [
   "ISC",
   "Zlib",
   "Unicode-3.0",
+  # Boost: as permissive as MIT; notify needs xxhash-rust, which uses it.
+  "BSL-1.0",
   "MPL-2.0",
   "CC0-1.0",
   "0BSD",
