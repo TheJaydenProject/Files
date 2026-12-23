@@ -69,7 +69,7 @@ test("keys are per area", () => {
   expect(km.conflicts).toEqual([]);
 });
 
-test("a sequence beats a single chord that starts it", () => {
+test("between built-in keys a sequence beats a single chord that starts it", () => {
   const km = buildKeymap(
     [command("a.single", ["Ctrl+K"]), command("b.sequence", ["Ctrl+K V"])],
     {},
@@ -78,6 +78,45 @@ test("a sequence beats a single chord that starts it", () => {
   expect(km.isPrefix("main", "Ctrl+K")).toBe(true);
   expect(km.lookup("main", "Ctrl+K V")).toBe("b.sequence");
   expect(km.conflicts).toContainEqual({
+    area: "main",
+    keys: "Ctrl+K",
+    winner: "b.sequence",
+    loser: "a.single",
+  });
+});
+
+test("a key you set beats a built-in sequence that starts with it", () => {
+  const km = buildKeymap(
+    [command("a.single", []), command("b.sequence", ["Ctrl+K V"])],
+    { "a.single": "Ctrl+K" },
+  );
+  expect(km.lookup("main", "Ctrl+K")).toBe("a.single");
+  expect(km.isPrefix("main", "Ctrl+K")).toBe(false);
+  expect(km.lookup("main", "Ctrl+K V")).toBeUndefined();
+  expect(km.conflicts).toContainEqual({
+    area: "main",
+    keys: "Ctrl+K V",
+    winner: "a.single",
+    loser: "b.sequence",
+  });
+});
+
+test("between your own overlapping keys the first in the file wins", () => {
+  const both = [command("a.single", []), command("b.sequence", [])];
+  const singleFirst = buildKeymap(both, {
+    "a.single": "Ctrl+K",
+    "b.sequence": "Ctrl+K V",
+  });
+  expect(singleFirst.lookup("main", "Ctrl+K")).toBe("a.single");
+  expect(singleFirst.lookup("main", "Ctrl+K V")).toBeUndefined();
+
+  const sequenceFirst = buildKeymap(both, {
+    "b.sequence": "Ctrl+K V",
+    "a.single": "Ctrl+K",
+  });
+  expect(sequenceFirst.lookup("main", "Ctrl+K V")).toBe("b.sequence");
+  expect(sequenceFirst.lookup("main", "Ctrl+K")).toBeUndefined();
+  expect(sequenceFirst.conflicts).toContainEqual({
     area: "main",
     keys: "Ctrl+K",
     winner: "b.sequence",
