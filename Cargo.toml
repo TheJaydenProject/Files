@@ -7,3 +7,10 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 publish = false
 rust-version = "1.100"
+
+[workspace.dependencies]
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0"
+# specta and tauri-specta are release candidates; exact pins keep them in step.
+specta = { version = "=2.0.0-rc.29", features = ["derive"] }
+thiserror = "2.0.24"
