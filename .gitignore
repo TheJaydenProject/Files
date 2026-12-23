@@ -1,0 +1,15 @@
+# Design and planning docs stay local; they are never published.
+DESIGN.md
+docs/
+
+node_modules/
+.turbo/
+dist/
+coverage/
+*.tsbuildinfo
+target/
+e2e/.output/
+
+.env
+.env.*
+!.env.example
