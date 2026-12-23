@@ -1,0 +1,104 @@
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+input:focus-visible {
+  outline-offset: 0;
+}
+
+dialog {
+  max-width: none;
+  max-height: none;
+  padding: 0;
+  color: var(--fg);
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+dialog::backdrop {
+  background: var(--scrim);
+}
+
+.button {
+  min-height: 32px;
+  padding: 0 12px;
+  font: inherit;
+  color: var(--fg);
+  background: var(--surface);
+  border: 1px solid var(--control-border);
+  border-radius: 6px;
+}
+
+.button:hover {
+  background: var(--surface-hover);
+}
+
+.button:active {
+  background: var(--border);
+}
+
+kbd {
+  display: inline-block;
+  min-width: 20px;
+  padding: 1px 6px;
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 16px;
+  text-align: center;
+  color: var(--muted);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+}
+
+.keys-hint {
+  display: inline-flex;
+  flex-shrink: 0;
+  gap: 8px;
+}
+
+.keys-hint-sequence {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.app {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 8px;
+  height: 100%;
+  padding: 24px;
+  box-sizing: border-box;
+  text-align: center;
+}
+
+.app h1 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+}
+
+.app-hint {
+  margin: 0;
+  color: var(--muted);
+  line-height: 2;
+}
+
+.app-problem,
+.app-note {
+  max-width: 60ch;
+  margin: 8px 0 0;
+  padding: 8px 12px;
+  border-radius: 6px;
+}
+
+.app-problem {
+  background: var(--problem-surface);
+}
+
+.app-note {
+  background: var(--surface);
+}

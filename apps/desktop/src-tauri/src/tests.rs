@@ -1,0 +1,13 @@
+//! Checks on the app's own configuration.
+
+#[test]
+fn main_window_turns_off_browser_shortcuts() {
+    // Left on, F5 and Ctrl+R reload the whole UI, Ctrl+P opens print preview and Ctrl+F a
+    // browser find bar; Files gives those keys its own meanings (DESIGN 8.2).
+    let conf: serde_json::Value =
+        serde_json::from_str(include_str!("../tauri.conf.json")).expect("tauri.conf.json");
+    assert_eq!(
+        conf["app"]["windows"][0]["browserAcceleratorKeys"],
+        serde_json::Value::Bool(false)
+    );
+}
