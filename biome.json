@@ -24,7 +24,7 @@
           "options": {
             "paths": {
               "@tauri-apps/api/core": {
-                "importNames": ["invoke"],
+                "allowImportNames": ["Channel", "InvokeOptions"],
                 "message": "Call Rust through the generated bindings.ts, so a renamed field breaks the typecheck instead of the app (DESIGN 6.3)."
               }
             }
