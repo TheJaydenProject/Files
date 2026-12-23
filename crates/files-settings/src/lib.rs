@@ -3,10 +3,14 @@
 
 mod config;
 mod paths;
+mod settings;
 mod state;
 mod store;
+mod watch;
 
 pub use config::{Config, KeyBinding, LookConfig, Material, Theme};
 pub use paths::DataDir;
+pub use settings::{Settings, SettingsEvent};
 pub use state::{Flags, State};
 pub use store::{SettingsProblem, TomlStore};
+pub use watch::WatchGuard;

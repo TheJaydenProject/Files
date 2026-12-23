@@ -11,6 +11,7 @@ rust-version = "1.100"
 [workspace.dependencies]
 files-win = { path = "crates/files-win" }
 fd-lock = "4.0"
+notify = "9.0"
 toml = "1.2"
 toml_edit = "0.25"
 serde = { version = "1.0.230", features = ["derive"] }

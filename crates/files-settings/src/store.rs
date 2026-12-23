@@ -29,7 +29,7 @@ impl SettingsProblem {
         }
     }
 
-    fn whole_file(path: &Path, message: impl Into<String>) -> Self {
+    pub(crate) fn whole_file(path: &Path, message: impl Into<String>) -> Self {
         Self {
             file: path.display().to_string(),
             line: 0,
