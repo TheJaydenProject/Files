@@ -1,0 +1,98 @@
+import { expect, test } from "bun:test";
+import { buildKeymap } from "./keymap";
+import type { Area, Command } from "./registry";
+
+function command(
+  id: string,
+  keys: string[],
+  areas: Area[] = ["main"],
+): Command {
+  return { id, on: "window", areas, title: id, keys, run: () => {} };
+}
+
+const cmds = [
+  command("app.exit", ["Ctrl+Shift+Q"]),
+  command("palette.open", ["Ctrl+Shift+P", "Ctrl+K"]),
+];
+
+test("a user string adds beside defaults", () => {
+  expect(buildKeymap(cmds, { "app.exit": "Q" }).keysFor("app.exit")).toEqual([
+    "Ctrl+Shift+Q",
+    "Q",
+  ]);
+});
+
+test("a user array replaces defaults", () => {
+  const km = buildKeymap(cmds, { "palette.open": ["Ctrl+P"] });
+  expect(km.keysFor("palette.open")).toEqual(["Ctrl+P"]);
+  expect(km.lookup("main", "Ctrl+K")).toBeUndefined();
+});
+
+test("an empty array unbinds", () => {
+  expect(
+    buildKeymap(cmds, { "app.exit": [] }).lookup("main", "Ctrl+Shift+Q"),
+  ).toBeUndefined();
+});
+
+test("a user key beats a default key", () => {
+  const km = buildKeymap(cmds, { "app.exit": "Ctrl+K" });
+  expect(km.lookup("main", "Ctrl+K")).toBe("app.exit");
+  expect(km.conflicts).toContainEqual({
+    area: "main",
+    keys: "Ctrl+K",
+    winner: "app.exit",
+    loser: "palette.open",
+  });
+});
+
+test("between user keys the first in the file wins", () => {
+  const km = buildKeymap(cmds, { "app.exit": "F2", "palette.open": "F2" });
+  expect(km.lookup("main", "F2")).toBe("app.exit");
+  expect(km.conflicts).toContainEqual({
+    area: "main",
+    keys: "F2",
+    winner: "app.exit",
+    loser: "palette.open",
+  });
+});
+
+test("keys are per area", () => {
+  const km = buildKeymap(
+    [
+      command("editor.save", ["Ctrl+S"], ["editor"]),
+      command("ops.sync", ["Ctrl+S"], ["main"]),
+    ],
+    {},
+  );
+  expect(km.lookup("editor", "Ctrl+S")).toBe("editor.save");
+  expect(km.lookup("main", "Ctrl+S")).toBe("ops.sync");
+  expect(km.conflicts).toEqual([]);
+});
+
+test("a sequence beats a single chord that starts it", () => {
+  const km = buildKeymap(
+    [command("a.single", ["Ctrl+K"]), command("b.sequence", ["Ctrl+K V"])],
+    {},
+  );
+  expect(km.lookup("main", "Ctrl+K")).toBeUndefined();
+  expect(km.isPrefix("main", "Ctrl+K")).toBe(true);
+  expect(km.lookup("main", "Ctrl+K V")).toBe("b.sequence");
+  expect(km.conflicts).toContainEqual({
+    area: "main",
+    keys: "Ctrl+K",
+    winner: "b.sequence",
+    loser: "a.single",
+  });
+});
+
+test("an unreadable user key is reported, not bound", () => {
+  const km = buildKeymap(cmds, { "app.exit": "Ctrl+Banana" });
+  expect(km.keysFor("app.exit")).toEqual(["Ctrl+Shift+Q"]);
+  expect(km.invalid).toEqual([
+    {
+      id: "app.exit",
+      keys: "Ctrl+Banana",
+      message: expect.stringContaining("Banana"),
+    },
+  ]);
+});
