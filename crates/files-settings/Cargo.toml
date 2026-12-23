@@ -9,10 +9,13 @@ rust-version.workspace = true
 [dependencies]
 fd-lock.workspace = true
 files-win.workspace = true
+indexmap.workspace = true
 notify.workspace = true
 serde.workspace = true
-specta.workspace = true
-toml.workspace = true
+# indexmap2: [keys] stays an ordered map in the generated bindings.
+specta = { workspace = true, features = ["indexmap2"] }
+# preserve_order: [keys] lines keep file order (DESIGN 7.6: the first one wins).
+toml = { workspace = true, features = ["preserve_order"] }
 toml_edit.workspace = true
 
 [dev-dependencies]

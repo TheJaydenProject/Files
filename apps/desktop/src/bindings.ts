@@ -69,6 +69,7 @@ export type Config = Config_Serialize | Config_Deserialize;
 export type Config_Deserialize = {
 	version?: number,
 	look?: LookConfig_Deserialize,
+	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
 	keys?: { [key in string]: KeyBinding },
 };
 
@@ -79,6 +80,7 @@ export type Config_Deserialize = {
 export type Config_Serialize = {
 	version: number,
 	look: LookConfig_Serialize,
+	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
 	keys: { [key in string]: KeyBinding },
 };
 

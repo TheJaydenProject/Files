@@ -1,5 +1,4 @@
-use std::collections::BTreeMap;
-
+use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
 /// `config.toml`: your preferences (DESIGN 8.2). Every field has a default, so a
@@ -9,7 +8,8 @@ use serde::{Deserialize, Serialize};
 pub struct Config {
     pub version: u32,
     pub look: LookConfig,
-    pub keys: BTreeMap<String, KeyBinding>,
+    /// In file order: when two lines claim one key, the first wins (DESIGN 7.6).
+    pub keys: IndexMap<String, KeyBinding>,
 }
 
 impl Default for Config {
@@ -17,7 +17,7 @@ impl Default for Config {
         Self {
             version: 1,
             look: LookConfig::default(),
-            keys: BTreeMap::new(),
+            keys: IndexMap::new(),
         }
     }
 }

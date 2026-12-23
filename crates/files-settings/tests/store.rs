@@ -100,6 +100,21 @@ fn keys_table_accepts_string_and_array() {
 }
 
 #[test]
+fn keys_keep_file_order() {
+    // DESIGN 7.6: when two of your [keys] lines claim one key, the first in the file wins.
+    let d = tempfile::tempdir().unwrap();
+    let c: Config = TomlStore::open(&file(
+        &d,
+        "[keys]\n\"zz.second\" = \"F2\"\n\"aa.third\" = \"F2\"\n\"mm.fourth\" = \"F3\"\n",
+    ))
+    .unwrap()
+    .typed()
+    .unwrap();
+    let order: Vec<&str> = c.keys.keys().map(String::as_str).collect();
+    assert_eq!(order, ["zz.second", "aa.third", "mm.fourth"]);
+}
+
+#[test]
 fn concurrent_saves_never_tear_the_file() {
     let d = tempfile::tempdir().unwrap();
     let p = file(&d, "[look]\ntheme = \"light\"\n");

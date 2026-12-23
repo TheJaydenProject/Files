@@ -778,6 +778,7 @@ version = "0.1.0"
 dependencies = [
  "fd-lock",
  "files-win",
+ "indexmap",
  "notify",
  "serde",
  "specta",
@@ -1436,6 +1437,8 @@ checksum = "79f7d9f3c5adb32b20c91a75e49ba642d67cf8a0c3df7432e685f2bfefa14b78"
 dependencies = [
  "equivalent",
  "hashbrown",
+ "serde",
+ "serde_core",
 ]
 
 [[package]]
@@ -2757,6 +2760,7 @@ version = "2.0.0-rc.29"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7a5773a351e1d62c132d5038dc941320d588febbb94c19047d606b2f8c228723"
 dependencies = [
+ "indexmap",
  "rustc_version",
  "specta-macros",
 ]
