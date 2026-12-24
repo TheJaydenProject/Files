@@ -25,9 +25,10 @@ specta-typescript = "=0.0.16"
 tauri = { version = "2.13", features = [] }
 tauri-specta = { version = "=2.0.0-rc.30", features = ["derive", "typescript"] }
 toml_edit.workspace = true
+time = { version = "0.3", features = ["formatting", "local-offset", "parsing"] }
 tracing = "0.1"
 tracing-appender = "0.2.6"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter", "local-time"] }
 
 [dev-dependencies]
 serde_json.workspace = true
