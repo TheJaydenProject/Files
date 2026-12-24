@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use files_settings::{Config, DataDir, KeyBinding, State, Theme, TomlStore};
+use files_settings::{Config, DataDir, KeyBinding, Settings, State, Theme, TomlStore};
 use tempfile::TempDir;
 
 fn file(d: &TempDir, text: &str) -> PathBuf {
@@ -297,6 +297,37 @@ fn files_home_keeps_the_cache_inside_it() {
     })
     .unwrap();
     assert_eq!(d.cache(), Path::new(r"D:\x\cache"));
+}
+
+#[test]
+fn two_writers_at_once_keep_both_changes() {
+    // Two Files processes (here, two Settings on one folder) saving at the same moment
+    // must not drop each other's change.
+    let d = tempfile::tempdir().unwrap();
+    let writer = |prefix: &'static str| {
+        let settings = Settings::load(DataDir::at(d.path()));
+        move || {
+            for i in 0..40 {
+                settings
+                    .set_config(&format!("keys.\"{prefix}-{i}\""), toml_edit::value("Ctrl+F1"))
+                    .unwrap();
+            }
+        }
+    };
+    std::thread::scope(|s| {
+        s.spawn(writer("a"));
+        s.spawn(writer("b"));
+    });
+    let saved: Config = TomlStore::open(&d.path().join("config.toml"))
+        .unwrap()
+        .typed()
+        .unwrap();
+    let missing: Vec<String> = ["a", "b"]
+        .iter()
+        .flat_map(|p| (0..40).map(move |i| format!("{p}-{i}")))
+        .filter(|k| !saved.keys.contains_key(k))
+        .collect();
+    assert!(missing.is_empty(), "lost {} of 80 changes: {missing:?}", missing.len());
 }
 
 #[test]
