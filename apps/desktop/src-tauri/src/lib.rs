@@ -6,6 +6,7 @@ mod commands;
 mod logging;
 #[cfg(test)]
 mod tests;
+mod window;
 
 use std::sync::{Arc, Mutex};
 
@@ -45,6 +46,7 @@ pub fn run() {
         })
         .setup(move |app| {
             specta.mount_events(app)?;
+            window::build_main(app, settings.config().look.theme)?;
             let handle = app.handle().clone();
             let source = settings.clone();
             match settings.watch(move |event| broadcast(&handle, &source, &event)) {

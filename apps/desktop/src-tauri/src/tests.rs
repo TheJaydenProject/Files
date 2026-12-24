@@ -13,6 +13,17 @@ fn main_window_turns_off_browser_shortcuts() {
 }
 
 #[test]
+fn main_window_is_built_with_its_theme() {
+    // Rust builds it (window.rs) so the page knows its theme before the first frame.
+    let conf: serde_json::Value =
+        serde_json::from_str(include_str!("../tauri.conf.json")).expect("tauri.conf.json");
+    assert_eq!(
+        conf["app"]["windows"][0]["create"],
+        serde_json::Value::Bool(false)
+    );
+}
+
+#[test]
 fn cache_folder_matches_the_app_identifier() {
     // The cache sits next to the WebView2 profile, which Tauri names after this identifier,
     // and the uninstaller removes that one folder (DESIGN 8.1). If they drift, uninstalling

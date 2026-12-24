@@ -75,8 +75,10 @@ export function App() {
     };
   }, []);
 
-  const theme = settings?.config.look.theme ?? "dark";
+  // Until the settings arrive, keep the theme the window opened with (window.rs).
+  const theme = settings?.config.look.theme;
   useEffect(() => {
+    if (theme === undefined) return;
     applyTheme(theme);
     if (theme !== "system") return;
     // "Follow Windows" tracks Windows while Files runs.

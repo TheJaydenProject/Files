@@ -759,6 +759,7 @@ version = "0.1.0"
 dependencies = [
  "files-core",
  "files-settings",
+ "files-win",
  "serde",
  "serde_json",
  "specta",
