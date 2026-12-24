@@ -16,7 +16,10 @@ import {
 import { KeysHint } from "./components/keys-hint";
 import { Palette } from "./features/palette/palette";
 import type { PaletteItem } from "./features/palette/palette-model";
-import { describeProblem } from "./features/settings/problems";
+import {
+  describeConflict,
+  describeProblem,
+} from "./features/settings/problems";
 import { SettingsWindow } from "./features/settings/settings-window";
 import { getOverlay, setOverlay, subscribeOverlay } from "./overlay";
 
@@ -44,6 +47,11 @@ function isTextField(target: EventTarget | null): boolean {
   if (target.isContentEditable || target instanceof HTMLTextAreaElement)
     return true;
   return target instanceof HTMLInputElement && TEXT_INPUTS.has(target.type);
+}
+
+function commandTitle(id: string): string {
+  const command = getCommand(id);
+  return command === undefined ? id : titleOf(command, CTX);
 }
 
 function runCommand(id: string): void {
@@ -75,8 +83,10 @@ export function App() {
     };
   }, []);
 
-  const theme = settings?.config.look.theme ?? "dark";
+  // Until the settings arrive, keep the theme the window opened with (window.rs).
+  const theme = settings?.config.look.theme;
   useEffect(() => {
+    if (theme === undefined) return;
     applyTheme(theme);
     if (theme !== "system") return;
     // "Follow Windows" tracks Windows while Files runs.
@@ -106,6 +116,10 @@ export function App() {
       keys: keymap.keysFor(c.id).join(", "),
       lit: c.lit?.(CTX),
     }));
+  // A command in several areas records the same conflict once per area.
+  const conflicts = [
+    ...new Set(keymap.conflicts.map((c) => describeConflict(c, commandTitle))),
+  ];
   const paletteKeys = keymap.keysFor("palette.open");
   const settingsKeys = keymap.keysFor("settings.open");
   const problems = settings?.problems ?? [];
@@ -162,6 +176,7 @@ export function App() {
         <SettingsWindow
           settings={settings}
           invalidKeys={keymap.invalid}
+          conflicts={conflicts}
           onSaved={setSettings}
           onClose={() => setOverlay(null)}
         />

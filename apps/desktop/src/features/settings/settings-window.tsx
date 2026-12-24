@@ -12,6 +12,8 @@ import "./settings-window.css";
 interface SettingsWindowProps {
   settings: SettingsDto_Serialize | null;
   invalidKeys: readonly InvalidKey[];
+  /** Keys that lost to another command, already in words (DESIGN B-7). */
+  conflicts: readonly string[];
   onSaved(next: SettingsDto_Serialize): void;
   onClose(): void;
 }
@@ -34,6 +36,7 @@ const THEME_WORDS = [
 export function SettingsWindow({
   settings,
   invalidKeys,
+  conflicts,
   onSaved,
   onClose,
 }: SettingsWindowProps) {
@@ -47,9 +50,9 @@ export function SettingsWindow({
   const theme = settings?.config.look.theme ?? "dark";
   const chooseTheme = async (value: Theme) => {
     setSaveError(null);
-    const result = await commands.settingsSet("look.theme", {
-      kind: "str",
-      value,
+    const result = await commands.settingsSet({
+      key: "look.theme",
+      value: { kind: "str", value },
     });
     if (result.status === "ok") onSaved(result.data);
     else setSaveError(result.error.message);
@@ -92,7 +95,9 @@ export function SettingsWindow({
           autoComplete="off"
         />
       </label>
-      {(problems.length > 0 || invalidKeys.length > 0) && (
+      {(problems.length > 0 ||
+        invalidKeys.length > 0 ||
+        conflicts.length > 0) && (
         <div className="settings-problems" role="alert">
           {problems.map((p) => (
             <p key={`${p.file}:${p.line}:${p.column}`}>
@@ -104,6 +109,9 @@ export function SettingsWindow({
             <p key={`${k.id}:${k.keys}`}>
               In [keys], "{k.keys}" for {k.id} does nothing: {k.message}
             </p>
+          ))}
+          {conflicts.map((text) => (
+            <p key={text}>{text}</p>
           ))}
         </div>
       )}

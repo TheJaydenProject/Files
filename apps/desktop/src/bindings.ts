@@ -9,7 +9,7 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 /** Commands */
 export const commands = {
 	settingsGet: (options?: InvokeOptions) => typedError<SettingsDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("settings_get", undefined, options)),
-	settingsSet: (key: string, value: SettingValue, options?: InvokeOptions) => typedError<SettingsDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("settings_set", { key, value }, options)),
+	settingsSet: (request: SettingsSetRequest, options?: InvokeOptions) => typedError<SettingsDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("settings_set", { request }, options)),
 	/** Quits Files (`app.exit`). */
 	appExit: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("app_exit", undefined, options)),
 };
@@ -189,6 +189,13 @@ export type SettingsProblem = {
 	line: number,
 	column: number,
 	message: string,
+};
+
+/**  Changes one setting; every command takes one request struct (DESIGN 7.2). */
+export type SettingsSetRequest = {
+	/**  The dotted name, such as `look.theme`. */
+	key: string,
+	value: SettingValue,
 };
 
 export type Theme = "dark" | "light" | "system";

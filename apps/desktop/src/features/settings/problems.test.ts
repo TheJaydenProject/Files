@@ -1,5 +1,27 @@
 import { expect, test } from "bun:test";
-import { describeProblem } from "./problems";
+import { describeConflict, describeProblem } from "./problems";
+
+const TITLES: Record<string, string> = {
+  "app.exit": "Exit Files",
+  "palette.open": "Command palette",
+};
+
+test("a conflict names both commands and both keys", () => {
+  expect(
+    describeConflict(
+      {
+        area: "main",
+        keys: "Ctrl+K V",
+        winner: "app.exit",
+        winnerKeys: "Ctrl+K",
+        loser: "palette.open",
+      },
+      (id) => TITLES[id] ?? id,
+    ),
+  ).toBe(
+    '"Ctrl+K V" for Command palette is kept but not used: "Ctrl+K" runs Exit Files.',
+  );
+});
 
 test("names the file, line and column", () => {
   expect(

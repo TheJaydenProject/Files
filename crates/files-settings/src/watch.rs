@@ -26,9 +26,7 @@ impl Settings {
         let (tx, rx) = mpsc::channel::<()>();
         let mut watcher =
             notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-                if let Ok(event) = res
-                    && event.paths.iter().any(|p| is_config_file(p))
-                {
+                if needs_reload(&res) {
                     let _ = tx.send(());
                 }
             })?;
@@ -39,6 +37,20 @@ impl Settings {
             .spawn(move || reload_on_change(&settings, &rx, &on_event))
             .map_err(notify::Error::io)?;
         Ok(WatchGuard { _watcher: watcher })
+    }
+}
+
+/// Whether a watcher report could mean `config.toml` changed. A failure, or an event
+/// without paths (the change buffer overflowed), may hide such a change, so it reloads
+/// too: re-reading unchanged text costs one read and announces nothing.
+fn needs_reload(report: &notify::Result<notify::Event>) -> bool {
+    match report {
+        Ok(event) => {
+            event.need_rescan()
+                || event.paths.is_empty()
+                || event.paths.iter().any(|p| is_config_file(p))
+        }
+        Err(_) => true,
     }
 }
 
@@ -68,5 +80,33 @@ fn reload_on_change(
         for event in settings.reload() {
             on_event(event);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use notify::event::{EventKind, Flag, ModifyKind};
+
+    use super::*;
+
+    fn change_to(name: &str) -> notify::Event {
+        notify::Event::new(EventKind::Modify(ModifyKind::Any)).add_path(PathBuf::from(name))
+    }
+
+    #[test]
+    fn config_changes_reload() {
+        assert!(needs_reload(&Ok(change_to(r"C:\d\config.toml"))));
+        assert!(!needs_reload(&Ok(change_to(r"C:\d\state.toml"))));
+    }
+
+    #[test]
+    fn missed_events_reload() {
+        // The change buffer overflowed: Windows says something changed, not what.
+        let overflow = notify::Event::new(EventKind::Other).set_flag(Flag::Rescan);
+        assert!(needs_reload(&Ok(overflow)));
+        assert!(needs_reload(&Ok(notify::Event::new(EventKind::Any))));
+        assert!(needs_reload(&Err(notify::Error::generic("watch failed"))));
     }
 }

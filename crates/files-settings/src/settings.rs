@@ -5,7 +5,7 @@ use toml_edit::Item;
 
 use crate::config::Config;
 use crate::paths::DataDir;
-use crate::store::{SettingsProblem, TomlStore, read_text};
+use crate::store::{EditError, SettingsProblem, TomlStore, read_text};
 
 /// What a reload of `config.toml` found.
 #[derive(Debug, Clone)]
@@ -91,25 +91,20 @@ impl Settings {
         self.lock().notes.clone()
     }
 
-    /// Edits the file as it is on disk now, so a hand edit made a moment ago is kept,
-    /// and refuses while that file is broken: Files never overwrites a file it couldn't
+    /// Edits the file as it is on disk now, under the same lock as every save, so a
+    /// hand edit made a moment ago and another Files process's change are both kept.
+    /// Refuses while that file is broken: Files never overwrites a file it couldn't
     /// parse (DESIGN 10). The edited document must still type-check before it is saved.
-    pub fn set_config(
-        &self,
-        dotted_key: &str,
-        value: Item,
-    ) -> Result<Arc<Config>, SettingsProblem> {
+    pub fn set_config(&self, dotted_key: &str, value: Item) -> Result<Arc<Config>, EditError> {
         let path = self.dir.config();
         let mut inner = self.lock();
-        let mut store = TomlStore::open(&path)?;
-        store.typed::<Config>()?;
-        store.set(dotted_key, value)?;
-        let (config, notes) = store.typed_with_notes::<Config>()?;
+        let ((config, notes), text) = TomlStore::edit(&path, |store| {
+            store.typed::<Config>()?;
+            store.set(dotted_key, value)?;
+            store.typed_with_notes::<Config>()
+        })?;
         let config = Arc::new(config);
-        store
-            .save()
-            .map_err(|e| SettingsProblem::whole_file(&path, format!("couldn't save: {e}")))?;
-        inner.seen = Some(hash(&store.text()));
+        inner.seen = Some(hash(&text));
         inner.problem = None;
         inner.notes = notes;
         inner.config = config.clone();

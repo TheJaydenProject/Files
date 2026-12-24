@@ -6,6 +6,7 @@ mod commands;
 mod logging;
 #[cfg(test)]
 mod tests;
+mod window;
 
 use std::sync::{Arc, Mutex};
 
@@ -27,7 +28,7 @@ struct SettingsWatch {
 
 pub fn run() {
     let dir = DataDir::resolve().expect("Files needs a home folder: set USERPROFILE or FILES_HOME");
-    let _log_guard = logging::init_logging(&dir.logs(), std::env::var("FILES_LOG").ok());
+    let log_guard = logging::init_logging(&dir.logs(), std::env::var("FILES_LOG").ok());
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
         data = %dir.root().display(),
@@ -38,13 +39,14 @@ pub fn run() {
         tracing::warn!(%problem, "settings file has a problem; using defaults");
     }
     let specta = bindings::specta_builder();
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .invoke_handler(specta.invoke_handler())
         .manage(AppState {
             settings: settings.clone(),
         })
         .setup(move |app| {
             specta.mount_events(app)?;
+            window::build_main(app, settings.config().look.theme)?;
             let handle = app.handle().clone();
             let source = settings.clone();
             match settings.watch(move |event| broadcast(&handle, &source, &event)) {
@@ -59,8 +61,17 @@ pub fn run() {
             }
             Ok(())
         })
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())
         .expect("Files could not start its window");
+    // App::run never returns: it ends the process with std::process::exit, so nothing on
+    // this stack is dropped. Drop the log guard here, which waits for queued lines.
+    let mut log_guard = Some(log_guard);
+    app.run(move |_handle, event| {
+        if let tauri::RunEvent::Exit = event {
+            tracing::info!("Files is exiting");
+            drop(log_guard.take());
+        }
+    });
 }
 
 fn broadcast(handle: &tauri::AppHandle, settings: &Settings, event: &SettingsEvent) {

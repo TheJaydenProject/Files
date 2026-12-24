@@ -55,6 +55,40 @@ impl fmt::Display for SettingsProblem {
 
 impl std::error::Error for SettingsProblem {}
 
+/// Why `TomlStore::edit` wrote nothing.
+#[derive(Debug)]
+pub enum EditError {
+    /// The file as it is, or the edit, doesn't make valid settings.
+    Problem(SettingsProblem),
+    /// Windows refused to read or write the file. The error keeps its kind and code, so
+    /// the UI can say "in use" or offer "Retry as admin".
+    Io { path: PathBuf, error: io::Error },
+}
+
+impl fmt::Display for EditError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Problem(problem) => problem.fmt(f),
+            Self::Io { path, error } => write!(f, "{}: couldn't save: {error}", path.display()),
+        }
+    }
+}
+
+impl std::error::Error for EditError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Problem(problem) => Some(problem),
+            Self::Io { error, .. } => Some(error),
+        }
+    }
+}
+
+impl From<SettingsProblem> for EditError {
+    fn from(problem: SettingsProblem) -> Self {
+        Self::Problem(problem)
+    }
+}
+
 /// One TOML file, parsed so that edits keep the person's comments, blank lines
 /// and key order (DESIGN 8.2, B-5).
 #[derive(Debug)]
@@ -73,9 +107,11 @@ impl TomlStore {
     /// Parses text that was read from `path`; used by `Settings`, which reads first
     /// so it can tell whether the file changed.
     pub(crate) fn parse(path: &Path, text: &str) -> Result<TomlStore, SettingsProblem> {
-        let doc = text
-            .parse::<DocumentMut>()
-            .map_err(|e| SettingsProblem::at(path, text, e.span(), e.message()))?;
+        let doc = text.parse::<DocumentMut>().map_err(|e| {
+            let found = e.span().and_then(|s| text.get(s)).unwrap_or("");
+            let message = plain_syntax_message(e.message(), found);
+            SettingsProblem::at(path, text, e.span(), &message)
+        })?;
         Ok(TomlStore {
             path: path.to_owned(),
             doc,
@@ -172,6 +208,34 @@ impl TomlStore {
         table.remove(last.get());
     }
 
+    /// Reads the file as it is now, lets `change` edit it, and saves, all under the
+    /// exclusive lock, so a second process editing at the same moment edits this
+    /// result instead of overwriting it. Returns what `change` returned and the saved
+    /// text; nothing is written when reading or `change` fails.
+    pub fn edit<T>(
+        path: &Path,
+        change: impl FnOnce(&mut TomlStore) -> Result<T, SettingsProblem>,
+    ) -> Result<(T, String), EditError> {
+        let io = |error: io::Error| EditError::Io {
+            path: path.to_owned(),
+            error,
+        };
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir).map_err(io)?;
+        }
+        let mut lock = fd_lock::RwLock::new(open_lock_file(path).map_err(io)?);
+        let _guard = lock.write().map_err(io)?;
+        recover_locked(path).map_err(io)?;
+        let text = match read_bytes(path).map_err(io)? {
+            Some(bytes) => decode(path, bytes)?,
+            None => String::new(),
+        };
+        let mut store = Self::parse(path, &text)?;
+        let value = change(&mut store)?;
+        store.write_locked().map_err(io)?;
+        Ok((value, store.text()))
+    }
+
     /// Writes the file safely: lock `<file>.lock`, write `<file>.tmp`, flush, then
     /// replace the file, keeping the previous one as `<file>.bak` (DESIGN 8.1).
     /// Creates the folder when it doesn't exist yet.
@@ -181,6 +245,11 @@ impl TomlStore {
         }
         let mut lock = fd_lock::RwLock::new(open_lock_file(&self.path)?);
         let _guard = lock.write()?;
+        self.write_locked()
+    }
+
+    /// The write itself; the caller holds the exclusive lock.
+    fn write_locked(&self) -> io::Result<()> {
         let tmp = sibling(&self.path, ".tmp");
         if let Err(e) = write_synced(&tmp, self.text().as_bytes()) {
             // A half-written temp file must not look like an interrupted replace later.
@@ -208,6 +277,51 @@ impl TomlStore {
     }
 }
 
+/// toml_edit's messages for the usual hand-editing slips, by how they start, in plain
+/// words (DESIGN 10).
+const PLAIN_SYNTAX: [(&str, &str); 4] = [
+    ("unclosed table", "the [table] name needs a closing ]"),
+    (
+        "key with no value",
+        "the setting needs = and a value, as in theme = \"dark\"",
+    ),
+    (
+        "invalid basic string",
+        "the text needs a closing \" on the same line",
+    ),
+    (
+        "unexpected key or value",
+        "put one setting on each line; text after a value needs # in front to be a comment",
+    ),
+];
+
+/// Plain words for a syntax error; anything unusual keeps toml_edit's wording. `found`
+/// is the text the parser points at, empty when it points between characters.
+fn plain_syntax_message(message: &str, found: &str) -> String {
+    if message.starts_with("string values must be quoted") {
+        if found.trim().is_empty() {
+            return "the setting needs a value after =".to_owned();
+        }
+        return format!("{found} needs quotes: write \"{found}\"");
+    }
+    if message.starts_with("duplicate key") {
+        return format!("{found} appears twice; keep one");
+    }
+    if let Some((_, words)) = PLAIN_SYNTAX
+        .iter()
+        .find(|(start, _)| message.starts_with(start))
+    {
+        return (*words).to_owned();
+    }
+    // Windows paths in "..." are the usual way in: "C:\Users" starts a \U escape.
+    if message.contains("escape") || message.contains("unicode") {
+        return "a backslash inside \"...\" starts an escape such as \\n; write a Windows path \
+                in single quotes, as in 'C:\\Users', or double each backslash"
+            .to_owned();
+    }
+    message.to_owned()
+}
+
 /// Reads the file as UTF-8 with any byte order mark removed; `None` when it doesn't
 /// exist. Holds the shared lock so a concurrent save, which renames the old file away
 /// for a moment, is never seen as a missing file.
@@ -219,18 +333,30 @@ pub(crate) fn read_text(path: &Path) -> Result<Option<String>, SettingsProblem> 
         Some(l) => Some(l.read().map_err(|e| read_problem(path, &e))?),
         None => None,
     };
-    let bytes = match fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(read_problem(path, &e)),
-    };
+    match read_bytes(path).map_err(|e| read_problem(path, &e))? {
+        Some(bytes) => decode(path, bytes).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// The file's bytes, or `None` when it doesn't exist; the caller holds a lock.
+fn read_bytes(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// UTF-8 text with any byte order mark removed.
+fn decode(path: &Path, bytes: Vec<u8>) -> Result<String, SettingsProblem> {
     let text = String::from_utf8(bytes).map_err(|_| {
         SettingsProblem::whole_file(path, "the file isn't UTF-8 text; save it as UTF-8")
     })?;
-    Ok(Some(match text.strip_prefix('\u{feff}') {
+    Ok(match text.strip_prefix('\u{feff}') {
         Some(rest) => rest.to_owned(),
         None => text,
-    }))
+    })
 }
 
 /// ReplaceFileW is two renames. Stopped between them (a crash, or antivirus holding the
@@ -239,20 +365,29 @@ pub(crate) fn read_text(path: &Path) -> Result<Option<String>, SettingsProblem> 
 /// mistaken for a first run and a later save can't drop every other setting.
 /// A missing file with only a `.bak` beside it is a deliberate reset and is left alone.
 fn recover_interrupted_replace(path: &Path) -> io::Result<()> {
-    let tmp = sibling(path, ".tmp");
-    let backup = sibling(path, ".bak");
-    if path.try_exists()? || !tmp.try_exists()? || !backup.try_exists()? {
+    if !is_interrupted(path)? {
         return Ok(());
     }
     let mut lock = fd_lock::RwLock::new(open_lock_file(path)?);
     let _guard = lock.write()?;
-    // A save in progress holds the lock while it is between the renames; look again.
-    if path.try_exists()? || !backup.try_exists()? {
+    recover_locked(path)
+}
+
+/// The recovery itself; the caller holds the exclusive lock. A save in progress holds
+/// that lock while it is between the renames, so look again first.
+fn recover_locked(path: &Path) -> io::Result<()> {
+    if !is_interrupted(path)? {
         return Ok(());
     }
-    fs::rename(&backup, path)?;
-    let _ = fs::remove_file(&tmp);
+    fs::rename(sibling(path, ".bak"), path)?;
+    let _ = fs::remove_file(sibling(path, ".tmp"));
     Ok(())
+}
+
+fn is_interrupted(path: &Path) -> io::Result<bool> {
+    Ok(!path.try_exists()?
+        && sibling(path, ".tmp").try_exists()?
+        && sibling(path, ".bak").try_exists()?)
 }
 
 fn write_synced(path: &Path, bytes: &[u8]) -> io::Result<()> {

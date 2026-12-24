@@ -15,7 +15,8 @@ export class KeyParseError extends Error {}
 export type KeyEventLike = Pick<
   KeyboardEvent,
   "key" | "code" | "ctrlKey" | "altKey" | "shiftKey" | "metaKey" | "isComposing"
->;
+> &
+  Partial<Pick<KeyboardEvent, "getModifierState">>;
 
 /** Grammar names for keys identified by `KeyboardEvent.key`. */
 const BY_EVENT_KEY: ReadonlyMap<string, string> = new Map([
@@ -158,6 +159,11 @@ export function chordFromEvent(e: KeyEventLike): Chord | null {
   if (e.isComposing || e.key === "Process" || LONE_MODIFIER_KEYS.has(e.key)) {
     return null;
   }
+  // AltGr, which Windows reports as Ctrl+Alt, types a character (@ on a German
+  // keyboard): that is text, not a shortcut.
+  if (e.getModifierState?.("AltGraph") === true && [...e.key].length === 1) {
+    return null;
+  }
   const key = keyOfEvent(e);
   if (key === null) return null;
   return {
@@ -173,6 +179,9 @@ function keyOfEvent(e: KeyEventLike): string | null {
   const named = BY_EVENT_KEY.get(e.key);
   if (named !== undefined) return named;
   if (/^F(?:[1-9]|1\d|2[0-4])$/.test(e.key)) return e.key;
+  // Any other named key (Dead, Unidentified, the Japanese half/full-width key) has no
+  // grammar name, and its physical position would make an unrelated chord.
+  if ([...e.key].length > 1) return null;
   // Letters follow the layout (AZERTY's A is "A"), digits and punctuation the physical key.
   if (/^[a-z]$/i.test(e.key)) return e.key.toUpperCase();
   const digit = /^(?:Digit|Numpad)(\d)$/.exec(e.code)?.[1];

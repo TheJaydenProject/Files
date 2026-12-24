@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use files_settings::{Config, DataDir, KeyBinding, State, Theme, TomlStore};
+use files_settings::{Config, DataDir, KeyBinding, Settings, State, Theme, TomlStore};
 use tempfile::TempDir;
 
 fn file(d: &TempDir, text: &str) -> PathBuf {
@@ -297,6 +297,120 @@ fn files_home_keeps_the_cache_inside_it() {
     })
     .unwrap();
     assert_eq!(d.cache(), Path::new(r"D:\x\cache"));
+}
+
+#[test]
+fn two_writers_at_once_keep_both_changes() {
+    // Two Files processes (here, two Settings on one folder) saving at the same moment
+    // must not drop each other's change.
+    let d = tempfile::tempdir().unwrap();
+    let writer = |prefix: &'static str| {
+        let settings = Settings::load(DataDir::at(d.path()));
+        move || {
+            for i in 0..40 {
+                settings
+                    .set_config(
+                        &format!("keys.\"{prefix}-{i}\""),
+                        toml_edit::value("Ctrl+F1"),
+                    )
+                    .unwrap();
+            }
+        }
+    };
+    std::thread::scope(|s| {
+        s.spawn(writer("a"));
+        s.spawn(writer("b"));
+    });
+    let saved: Config = TomlStore::open(&d.path().join("config.toml"))
+        .unwrap()
+        .typed()
+        .unwrap();
+    let missing: Vec<String> = ["a", "b"]
+        .iter()
+        .flat_map(|p| (0..40).map(move |i| format!("{p}-{i}")))
+        .filter(|k| !saved.keys.contains_key(k))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "lost {} of 80 changes: {missing:?}",
+        missing.len()
+    );
+}
+
+#[test]
+fn a_file_another_program_holds_fails_with_its_io_error() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("config.toml");
+    std::fs::write(&path, "[look]\ntheme = \"dark\"\n").unwrap();
+    let settings = Settings::load(DataDir::at(d.path()));
+    // An editor that keeps the file open, letting others read it but not replace it.
+    let _held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1) // FILE_SHARE_READ
+        .open(&path)
+        .unwrap();
+    match settings.set_config("look.theme", toml_edit::value("light")) {
+        Err(files_settings::EditError::Io { error, .. }) => {
+            assert!(
+                // Sharing or lock violation: what IpcError calls "in use".
+                [32, 33].contains(&error.raw_os_error().unwrap_or(0)),
+                "{error:?}"
+            );
+        }
+        other => panic!("expected an I/O error, got {other:?}"),
+    }
+    drop(_held);
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "[look]\ntheme = \"dark\"\n"
+    );
+}
+
+#[test]
+fn syntax_slips_are_described_in_plain_words() {
+    let cases = [
+        (
+            "[look]\ntheme = light\n",
+            "light needs quotes: write \"light\"",
+        ),
+        ("[look]\ntheme = \n", "needs a value after ="),
+        (
+            "[look]\ntheme = \"dark\"\ntheme = \"light\"\n",
+            "theme appears twice",
+        ),
+        ("[look\ntheme = \"dark\"\n", "needs a closing ]"),
+        ("[look]\ntheme \"dark\"\n", "needs = and a value"),
+        ("[look]\ntheme = \"dark\n", "needs a closing \""),
+        ("[folders]\nstart = \"C:\\Users\"\n", "single quotes"),
+        (
+            "[look]\ntheme = \"dark\" extra\n",
+            "one setting on each line",
+        ),
+    ];
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("config.toml");
+    for (text, wanted) in cases {
+        std::fs::write(&path, text).unwrap();
+        let problem = TomlStore::open(&path).unwrap_err();
+        assert!(
+            problem.message.contains(wanted),
+            "{text:?} gave {:?}",
+            problem.message
+        );
+        assert!(problem.line > 0, "{text:?} lost its position");
+    }
+}
+
+#[test]
+fn relative_files_home_is_made_absolute() {
+    // Otherwise the data folder would move with whatever folder Files was started from.
+    let d = DataDir::resolve_with(|k| (k == "FILES_HOME").then(|| "rel-home".into())).unwrap();
+    assert!(d.root().is_absolute());
+    assert_eq!(
+        d.root(),
+        std::env::current_dir().unwrap().join("rel-home").as_path()
+    );
 }
 
 #[test]
