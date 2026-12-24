@@ -146,6 +146,9 @@ mod tests {
             column: 9,
             message: "bad".into(),
         };
-        assert_eq!(to_ipc_error(EditError::Problem(problem)).code, ErrorCode::Invalid);
+        assert_eq!(
+            to_ipc_error(EditError::Problem(problem)).code,
+            ErrorCode::Invalid
+        );
     }
 }
