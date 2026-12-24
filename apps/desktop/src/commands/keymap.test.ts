@@ -41,6 +41,7 @@ test("a user key beats a default key", () => {
     area: "main",
     keys: "Ctrl+K",
     winner: "app.exit",
+    winnerKeys: "Ctrl+K",
     loser: "palette.open",
   });
 });
@@ -52,6 +53,7 @@ test("between user keys the first in the file wins", () => {
     area: "main",
     keys: "F2",
     winner: "app.exit",
+    winnerKeys: "F2",
     loser: "palette.open",
   });
 });
@@ -81,6 +83,7 @@ test("between built-in keys a sequence beats a single chord that starts it", () 
     area: "main",
     keys: "Ctrl+K",
     winner: "b.sequence",
+    winnerKeys: "Ctrl+K V",
     loser: "a.single",
   });
 });
@@ -97,6 +100,7 @@ test("a key you set beats a built-in sequence that starts with it", () => {
     area: "main",
     keys: "Ctrl+K V",
     winner: "a.single",
+    winnerKeys: "Ctrl+K",
     loser: "b.sequence",
   });
 });
@@ -120,6 +124,7 @@ test("between your own overlapping keys the first in the file wins", () => {
     area: "main",
     keys: "Ctrl+K",
     winner: "b.sequence",
+    winnerKeys: "Ctrl+K V",
     loser: "a.single",
   });
 });

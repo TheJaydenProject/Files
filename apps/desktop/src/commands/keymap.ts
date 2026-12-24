@@ -7,8 +7,11 @@ export type UserKeys = Readonly<Record<string, string | readonly string[]>>;
 /** Two commands claimed one key in one area; only the winner gets it. */
 export interface Conflict {
   area: Area;
+  /** The loser's keys, which stay in its list but do nothing. */
   keys: string;
   winner: string;
+  /** What the winner holds: the same keys, or one that starts or extends them. */
+  winnerKeys: string;
   loser: string;
 }
 
@@ -113,6 +116,7 @@ export function buildKeymap(
           area,
           keys: claim.keys,
           winner: holder.id,
+          winnerKeys: holder.keys,
           loser: claim.id,
         });
       }
@@ -141,6 +145,7 @@ export function buildKeymap(
         area,
         keys: binding.keys,
         winner: rival.id,
+        winnerKeys: rival.keys,
         loser: binding.id,
       });
     }
