@@ -39,19 +39,20 @@ impl Default for SortSpec {
     }
 }
 
-/// One row as the UI shows it.
+/// One row as the UI shows it. The 64-bit fields carry `#[specta(type = u32)]` only so
+/// TypeScript sees a plain `number` (specta writes f64 as `number | null`); the values
+/// stay below 2^53, which a JavaScript number holds exactly.
 #[derive(Debug, Clone, PartialEq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct Row {
     pub id: EntryId,
     pub name: String,
     pub is_dir: bool,
-    /// `None` for folders. File sizes stay far below 2^53, so a JavaScript number holds
-    /// them exactly.
-    #[specta(type = Option<f64>)]
+    /// `None` for folders.
+    #[specta(type = Option<u32>)]
     pub size: Option<u64>,
-    /// Milliseconds since 1970, also exact as a JavaScript number.
-    #[specta(type = f64)]
+    /// Milliseconds since 1970.
+    #[specta(type = u32)]
     pub modified_ms: i64,
     pub attributes: u32,
 }

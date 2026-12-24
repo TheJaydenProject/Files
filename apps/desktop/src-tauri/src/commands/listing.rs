@@ -21,17 +21,20 @@ const DELTA_EVERY: Duration = Duration::from_millis(16);
 pub struct TabId(pub u32);
 
 /// What changed in a tab's listing; the UI fetches rows for the new version.
+///
+/// Here and below, 64-bit counts carry `#[specta(type = u32)]` only so TypeScript sees a
+/// plain `number` (specta writes f64 as `number | null`); they stay below 2^53.
 #[derive(Debug, Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ListingDelta {
     /// Rises with every change, also across navigation, so the UI can drop stale answers.
-    #[specta(type = f64)]
+    #[specta(type = u32)]
     pub version: u64,
     pub total: u32,
     pub rows_in_view: u32,
     pub folders: u32,
     pub files: u32,
-    #[specta(type = f64)]
+    #[specta(type = u32)]
     pub bytes: u64,
     pub done: bool,
     pub error: Option<IpcError>,
@@ -40,7 +43,7 @@ pub struct ListingDelta {
 #[derive(Debug, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct WindowDto {
-    #[specta(type = f64)]
+    #[specta(type = u32)]
     pub version: u64,
     pub first_row: u32,
     pub rows: Vec<Row>,
@@ -66,7 +69,7 @@ pub enum OpenOutcome {
 /// The listing's version after a sort or filter change.
 #[derive(Debug, Serialize, specta::Type)]
 pub struct VersionDto {
-    #[specta(type = f64)]
+    #[specta(type = u32)]
     pub version: u64,
 }
 

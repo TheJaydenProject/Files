@@ -137,31 +137,46 @@ export type IpcError_Serialize = {
  */
 export type KeyBinding = string | string[];
 
-/**  What changed in a tab's listing; the UI fetches rows for the new version. */
+/**
+ *  What changed in a tab's listing; the UI fetches rows for the new version.
+ * 
+ *  Here and below, 64-bit counts carry `#[specta(type = u32)]` only so TypeScript sees a
+ *  plain `number` (specta writes f64 as `number | null`); they stay below 2^53.
+ */
 export type ListingDelta = ListingDelta_Serialize | ListingDelta_Deserialize;
 
-/**  What changed in a tab's listing; the UI fetches rows for the new version. */
+/**
+ *  What changed in a tab's listing; the UI fetches rows for the new version.
+ * 
+ *  Here and below, 64-bit counts carry `#[specta(type = u32)]` only so TypeScript sees a
+ *  plain `number` (specta writes f64 as `number | null`); they stay below 2^53.
+ */
 export type ListingDelta_Deserialize = {
 	/**  Rises with every change, also across navigation, so the UI can drop stale answers. */
-	version: number | null,
+	version: number,
 	total: number,
 	rowsInView: number,
 	folders: number,
 	files: number,
-	bytes: number | null,
+	bytes: number,
 	done: boolean,
 	error?: IpcError_Deserialize | null,
 };
 
-/**  What changed in a tab's listing; the UI fetches rows for the new version. */
+/**
+ *  What changed in a tab's listing; the UI fetches rows for the new version.
+ * 
+ *  Here and below, 64-bit counts carry `#[specta(type = u32)]` only so TypeScript sees a
+ *  plain `number` (specta writes f64 as `number | null`); they stay below 2^53.
+ */
 export type ListingDelta_Serialize = {
 	/**  Rises with every change, also across navigation, so the UI can drop stale answers. */
-	version: number | null,
+	version: number,
 	total: number,
 	rowsInView: number,
 	folders: number,
 	files: number,
-	bytes: number | null,
+	bytes: number,
 	done: boolean,
 	error: IpcError_Serialize | null,
 };
@@ -228,36 +243,42 @@ export type PaneView_Serialize = {
 	selectName: string | null,
 };
 
-/**  One row as the UI shows it. */
+/**
+ *  One row as the UI shows it. The 64-bit fields carry `#[specta(type = u32)]` only so
+ *  TypeScript sees a plain `number` (specta writes f64 as `number | null`); the values
+ *  stay below 2^53, which a JavaScript number holds exactly.
+ */
 export type Row = Row_Serialize | Row_Deserialize;
 
-/**  One row as the UI shows it. */
+/**
+ *  One row as the UI shows it. The 64-bit fields carry `#[specta(type = u32)]` only so
+ *  TypeScript sees a plain `number` (specta writes f64 as `number | null`); the values
+ *  stay below 2^53, which a JavaScript number holds exactly.
+ */
 export type Row_Deserialize = {
 	id: EntryId,
 	name: string,
 	isDir: boolean,
-	/**
-	 *  `None` for folders. File sizes stay far below 2^53, so a JavaScript number holds
-	 *  them exactly.
-	 */
+	/**  `None` for folders. */
 	size?: number | null,
-	/**  Milliseconds since 1970, also exact as a JavaScript number. */
-	modifiedMs: number | null,
+	/**  Milliseconds since 1970. */
+	modifiedMs: number,
 	attributes: number,
 };
 
-/**  One row as the UI shows it. */
+/**
+ *  One row as the UI shows it. The 64-bit fields carry `#[specta(type = u32)]` only so
+ *  TypeScript sees a plain `number` (specta writes f64 as `number | null`); the values
+ *  stay below 2^53, which a JavaScript number holds exactly.
+ */
 export type Row_Serialize = {
 	id: EntryId,
 	name: string,
 	isDir: boolean,
-	/**
-	 *  `None` for folders. File sizes stay far below 2^53, so a JavaScript number holds
-	 *  them exactly.
-	 */
+	/**  `None` for folders. */
 	size: number | null,
-	/**  Milliseconds since 1970, also exact as a JavaScript number. */
-	modifiedMs: number | null,
+	/**  Milliseconds since 1970. */
+	modifiedMs: number,
 	attributes: number,
 };
 
@@ -341,19 +362,19 @@ export type Theme = "dark" | "light" | "system";
 
 /**  The listing's version after a sort or filter change. */
 export type VersionDto = {
-	version: number | null,
+	version: number,
 };
 
 export type WindowDto = WindowDto_Serialize | WindowDto_Deserialize;
 
 export type WindowDto_Deserialize = {
-	version: number | null,
+	version: number,
 	firstRow: number,
 	rows: Row_Deserialize[],
 };
 
 export type WindowDto_Serialize = {
-	version: number | null,
+	version: number,
 	firstRow: number,
 	rows: Row_Serialize[],
 };
