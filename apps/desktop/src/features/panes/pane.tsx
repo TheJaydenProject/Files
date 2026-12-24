@@ -16,10 +16,6 @@ type ViewResult =
   | { status: "ok"; data: PaneView_Serialize }
   | { status: "error"; error: IpcError_Serialize };
 
-function markOnce(name: string): void {
-  if (performance.getEntriesByName(name).length === 0) performance.mark(name);
-}
-
 /** One folder pane: address, details view and status line (DESIGN Part II). */
 export function Pane({
   tab,
@@ -43,17 +39,6 @@ export function Pane({
       if (message !== null) setNotice(message);
     });
   }, [startAddress, open]);
-
-  // Marks for the design-proving test (DESIGN 16); usePane clears them on each open.
-  useEffect(() => {
-    if (rows > 0 && pane.rowAt(0) !== undefined) markOnce("listing:first-rows");
-    if (
-      state.delta?.done &&
-      (rows === 0 || pane.rowAt(state.cursor) !== undefined)
-    ) {
-      markOnce("listing:sorted");
-    }
-  });
 
   const openRow = async (index: number) => {
     const row = pane.rowAt(index);

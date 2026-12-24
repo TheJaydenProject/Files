@@ -1,5 +1,5 @@
 import { Channel } from "@tauri-apps/api/core";
-import { useCallback, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import {
   commands,
   type ListingDelta_Serialize,
@@ -36,6 +36,10 @@ export function initialPane(address: string): PaneState {
     error: null,
     editingPath: false,
   };
+}
+
+function markOnce(name: string): void {
+  if (performance.getEntriesByName(name).length === 0) performance.mark(name);
 }
 
 function clampCursor(cursor: number, rowsInView: number): number {
@@ -97,6 +101,24 @@ export function usePane(tab: number, startAddress: string | null) {
   // A new object whenever the cached rows change, so the list re-renders with them.
   const [rows, setRows] = useState(() => cache.view());
   const inFlight = useRef(new Set<string>());
+  // True from an open until its listing's first delta: until then the state still
+  // holds the previous folder, which must not set the new folder's marks.
+  const isAwaitingListing = useRef(false);
+
+  // Marks for the design-proving test (DESIGN 16): listing:open is set by `open`.
+  useEffect(() => {
+    if (isAwaitingListing.current) return;
+    const rowsInView = state.delta?.rowsInView ?? 0;
+    if (rowsInView > 0 && rows.row(0) !== undefined) {
+      markOnce("listing:first-rows");
+    }
+    if (
+      state.delta?.done &&
+      (rowsInView === 0 || rows.row(state.cursor) !== undefined)
+    ) {
+      markOnce("listing:sorted");
+    }
+  });
 
   const show = useCallback((view: PaneView_Serialize) => {
     dispatch({ type: "opened", view });
@@ -106,10 +128,13 @@ export function usePane(tab: number, startAddress: string | null) {
   const open = useCallback(
     async (address: string): Promise<string | null> => {
       const channel = new Channel<ListingDelta_Serialize>();
+      // Each open has its own channel, so its first message is the new listing's.
       channel.onmessage = (delta) => {
+        isAwaitingListing.current = false;
         if (cache.reset(delta.version)) setRows(cache.view());
         dispatch({ type: "delta", delta });
       };
+      isAwaitingListing.current = true;
       performance.clearMarks();
       performance.mark("listing:open");
       const result = await commands.listingOpen({ tab, address }, channel);
