@@ -84,6 +84,34 @@ test("ignores commands without inFields while typing", () => {
   expect(ran).toEqual([]);
 });
 
+test("a modifier press keeps a pending chord", () => {
+  // Reaching for Shift between Ctrl+K and V must not cancel the sequence.
+  const { dispatcher, ran } = setup();
+  dispatcher.handle(ctrlK, "editor", false);
+  expect(
+    dispatcher.handle(ev({ key: "Shift", code: "ShiftLeft" }), "editor", false),
+  ).toBe(false);
+  dispatcher.handle(v, "editor", false);
+  expect(ran).toEqual(["editor.join"]);
+});
+
+test("no sequence starts while typing in a field", () => {
+  // Ctrl+K belongs to the text box; the next V is just a letter.
+  const { dispatcher, ran } = setup();
+  expect(dispatcher.handle(ctrlK, "editor", true)).toBe(false);
+  expect(dispatcher.handle(v, "editor", false)).toBe(false);
+  expect(ran).toEqual([]);
+});
+
+test("a second chord that completes nothing is swallowed", () => {
+  // Ctrl+K then F7 ends the sequence; F7 doesn't also act alone.
+  const { dispatcher, ran } = setup();
+  dispatcher.handle(ctrlK, "editor", false);
+  expect(dispatcher.handle(f7, "editor", false)).toBe(true);
+  expect(dispatcher.handle(v, "editor", false)).toBe(false);
+  expect(ran).toEqual([]);
+});
+
 test("unbound keys are not consumed", () => {
   const { dispatcher } = setup();
   expect(dispatcher.handle(f7, "main", false)).toBe(false);
