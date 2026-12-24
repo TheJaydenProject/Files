@@ -1,8 +1,10 @@
 //! Safe wrappers over Win32. This is the only Files crate allowed to contain
 //! `unsafe`; every `unsafe` block carries a `// SAFETY:` comment.
 
+mod dir;
 mod fs;
 mod theme;
 
+pub use dir::{FILE_ATTRIBUTE_DIRECTORY, RawEntry, read_dir_batches};
 pub use fs::replace_file;
 pub use theme::apps_use_light_theme;
