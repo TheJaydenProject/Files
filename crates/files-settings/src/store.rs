@@ -107,9 +107,11 @@ impl TomlStore {
     /// Parses text that was read from `path`; used by `Settings`, which reads first
     /// so it can tell whether the file changed.
     pub(crate) fn parse(path: &Path, text: &str) -> Result<TomlStore, SettingsProblem> {
-        let doc = text
-            .parse::<DocumentMut>()
-            .map_err(|e| SettingsProblem::at(path, text, e.span(), e.message()))?;
+        let doc = text.parse::<DocumentMut>().map_err(|e| {
+            let found = e.span().and_then(|s| text.get(s)).unwrap_or("");
+            let message = plain_syntax_message(e.message(), found);
+            SettingsProblem::at(path, text, e.span(), &message)
+        })?;
         Ok(TomlStore {
             path: path.to_owned(),
             doc,
@@ -273,6 +275,51 @@ impl TomlStore {
     fn problem(&self, message: String) -> SettingsProblem {
         SettingsProblem::whole_file(&self.path, message)
     }
+}
+
+/// toml_edit's messages for the usual hand-editing slips, by how they start, in plain
+/// words (DESIGN 10).
+const PLAIN_SYNTAX: [(&str, &str); 4] = [
+    ("unclosed table", "the [table] name needs a closing ]"),
+    (
+        "key with no value",
+        "the setting needs = and a value, as in theme = \"dark\"",
+    ),
+    (
+        "invalid basic string",
+        "the text needs a closing \" on the same line",
+    ),
+    (
+        "unexpected key or value",
+        "put one setting on each line; text after a value needs # in front to be a comment",
+    ),
+];
+
+/// Plain words for a syntax error; anything unusual keeps toml_edit's wording. `found`
+/// is the text the parser points at, empty when it points between characters.
+fn plain_syntax_message(message: &str, found: &str) -> String {
+    if message.starts_with("string values must be quoted") {
+        if found.trim().is_empty() {
+            return "the setting needs a value after =".to_owned();
+        }
+        return format!("{found} needs quotes: write \"{found}\"");
+    }
+    if message.starts_with("duplicate key") {
+        return format!("{found} appears twice; keep one");
+    }
+    if let Some((_, words)) = PLAIN_SYNTAX
+        .iter()
+        .find(|(start, _)| message.starts_with(start))
+    {
+        return (*words).to_owned();
+    }
+    // Windows paths in "..." are the usual way in: "C:\Users" starts a \U escape.
+    if message.contains("escape") || message.contains("unicode") {
+        return "a backslash inside \"...\" starts an escape such as \\n; write a Windows path \
+                in single quotes, as in 'C:\\Users', or double each backslash"
+            .to_owned();
+    }
+    message.to_owned()
 }
 
 /// Reads the file as UTF-8 with any byte order mark removed; `None` when it doesn't

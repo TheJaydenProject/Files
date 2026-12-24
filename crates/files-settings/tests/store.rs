@@ -368,6 +368,41 @@ fn a_file_another_program_holds_fails_with_its_io_error() {
 }
 
 #[test]
+fn syntax_slips_are_described_in_plain_words() {
+    let cases = [
+        (
+            "[look]\ntheme = light\n",
+            "light needs quotes: write \"light\"",
+        ),
+        ("[look]\ntheme = \n", "needs a value after ="),
+        (
+            "[look]\ntheme = \"dark\"\ntheme = \"light\"\n",
+            "theme appears twice",
+        ),
+        ("[look\ntheme = \"dark\"\n", "needs a closing ]"),
+        ("[look]\ntheme \"dark\"\n", "needs = and a value"),
+        ("[look]\ntheme = \"dark\n", "needs a closing \""),
+        ("[folders]\nstart = \"C:\\Users\"\n", "single quotes"),
+        (
+            "[look]\ntheme = \"dark\" extra\n",
+            "one setting on each line",
+        ),
+    ];
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("config.toml");
+    for (text, wanted) in cases {
+        std::fs::write(&path, text).unwrap();
+        let problem = TomlStore::open(&path).unwrap_err();
+        assert!(
+            problem.message.contains(wanted),
+            "{text:?} gave {:?}",
+            problem.message
+        );
+        assert!(problem.line > 0, "{text:?} lost its position");
+    }
+}
+
+#[test]
 fn relative_files_home_is_made_absolute() {
     // Otherwise the data folder would move with whatever folder Files was started from.
     let d = DataDir::resolve_with(|k| (k == "FILES_HOME").then(|| "rel-home".into())).unwrap();
