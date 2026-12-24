@@ -59,6 +59,10 @@ pub struct PaneView {
     pub can_forward: bool,
     /// After going up: the folder to put the cursor on once it is listed.
     pub select_name: Option<String>,
+    /// The new listing's first version. Its deltas can arrive before this view does;
+    /// one at least this new already belongs to the new folder.
+    #[specta(type = u32)]
+    pub version: u64,
 }
 
 #[derive(Debug, Serialize, specta::Type)]
@@ -359,6 +363,7 @@ fn view_of(session: &mut PaneSession) -> PaneView {
         can_back: session.can_back(),
         can_forward: session.can_forward(),
         select_name: session.take_select_name(),
+        version: session.listing.version(),
     }
 }
 
@@ -517,11 +522,15 @@ mod tests {
         let rx = open(&panes, TabId(1), &d.path().display().to_string());
         last(&rx);
         let inner = panes.window(TabId(1), 0, 10).unwrap().rows[0].id;
-        match panes.entry_open(TabId(1), inner).unwrap() {
-            OpenOutcome::Navigated { view } => assert!(view.address.ends_with("inner")),
+        let view = match panes.entry_open(TabId(1), inner).unwrap() {
+            OpenOutcome::Navigated { view } => view,
             OpenOutcome::Launched => panic!("a folder must navigate"),
-        }
-        assert_eq!(last(&rx).files, 1);
+        };
+        assert!(view.address.ends_with("inner"));
+        let done = last(&rx);
+        assert_eq!(done.files, 1);
+        // Deltas of the new listing are never older than the view that announced it.
+        assert!(done.version >= view.version);
         let up = panes.up(TabId(1)).unwrap();
         assert_eq!(up.select_name.as_deref(), Some("inner"));
         assert!(up.can_back);

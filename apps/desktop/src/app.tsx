@@ -13,9 +13,9 @@ import {
   listCommands,
   titleOf,
 } from "./commands/registry";
-import { KeysHint } from "./components/keys-hint";
 import { Palette } from "./features/palette/palette";
 import type { PaletteItem } from "./features/palette/palette-model";
+import { Pane } from "./features/panes/pane";
 import {
   describeConflict,
   describeProblem,
@@ -65,7 +65,15 @@ function runCommand(id: string): void {
 export function App() {
   const [settings, setSettings] = useState<SettingsDto_Serialize | null>(null);
   const [recent, setRecent] = useState<string[]>([]);
+  const [home, setHome] = useState<string | null>(null);
   const overlay = useSyncExternalStore(subscribeOverlay, getOverlay);
+
+  useEffect(() => {
+    void commands.appHome().then((result) => {
+      // Without a profile folder, start at the system drive's root.
+      setHome(result.status === "ok" ? result.data : "C:\\");
+    });
+  }, []);
 
   useEffect(() => {
     let isDisposed = false;
@@ -120,24 +128,11 @@ export function App() {
   const conflicts = [
     ...new Set(keymap.conflicts.map((c) => describeConflict(c, commandTitle))),
   ];
-  const paletteKeys = keymap.keysFor("palette.open");
-  const settingsKeys = keymap.keysFor("settings.open");
   const problems = settings?.problems ?? [];
 
   return (
     <>
       <main className="app">
-        <h1>Files</h1>
-        {paletteKeys.length > 0 && (
-          <p className="app-hint">
-            <KeysHint keys={paletteKeys} /> opens the command palette
-          </p>
-        )}
-        {settingsKeys.length > 0 && (
-          <p className="app-hint">
-            <KeysHint keys={settingsKeys} /> opens settings
-          </p>
-        )}
         {problems.map((p) => (
           <p
             key={`${p.file}:${p.line}:${p.column}`}
@@ -157,6 +152,7 @@ export function App() {
             {describeProblem(n)}.
           </p>
         ))}
+        <Pane tab={1} startAddress={home} />
       </main>
       {overlay === "palette" && (
         <Palette

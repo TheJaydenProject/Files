@@ -65,32 +65,17 @@ kbd {
 }
 
 .app {
-  display: grid;
-  place-content: center;
-  justify-items: center;
+  display: flex;
+  flex-direction: column;
   gap: 8px;
   height: 100%;
-  padding: 24px;
+  padding: 8px;
   box-sizing: border-box;
-  text-align: center;
-}
-
-.app h1 {
-  margin: 0;
-  font-size: 20px;
-  font-weight: 600;
-}
-
-.app-hint {
-  margin: 0;
-  color: var(--muted);
-  line-height: 2;
 }
 
 .app-problem,
 .app-note {
-  max-width: 60ch;
-  margin: 8px 0 0;
+  margin: 0;
   padding: 8px 12px;
   border-radius: 6px;
 }

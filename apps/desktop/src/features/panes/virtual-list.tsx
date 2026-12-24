@@ -1,0 +1,130 @@
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import type { Row_Serialize } from "../../bindings";
+import { DetailsRow, ROW_HEIGHT } from "./details-row";
+import { computeWindow } from "./virtual-window";
+
+const OVERSCAN = 10;
+
+function ColumnHeader({
+  className,
+  children,
+}: {
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    // biome-ignore lint/a11y/useFocusableInteractive: focus stays on the grid; headers don't sort yet.
+    // biome-ignore lint/a11y/useSemanticElements: a virtualised div grid; see DetailsRow.
+    <span role="columnheader" className={className}>
+      {children}
+    </span>
+  );
+}
+
+interface VirtualListProps {
+  rows: number;
+  cursor: number;
+  rowAt(index: number): Row_Serialize | undefined;
+  fetchRows(firstRow: number, count: number): void;
+  onPick(index: number): void;
+  onOpen(index: number): void;
+}
+
+/**
+ * The details view: renders only the rows on screen (DESIGN D-13), asks Rust for the
+ * rows it lacks plus one window ahead each way, and keeps the cursor row in view.
+ */
+export function VirtualList({
+  rows,
+  cursor,
+  rowAt,
+  fetchRows,
+  onPick,
+  onOpen,
+}: VirtualListProps) {
+  const listRef = useRef<HTMLDivElement>(null);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [height, setHeight] = useState(0);
+
+  useEffect(() => {
+    const list = listRef.current;
+    if (list === null) return;
+    const observer = new ResizeObserver(() => setHeight(list.clientHeight));
+    observer.observe(list);
+    return () => observer.disconnect();
+  }, []);
+
+  const { first, count } = computeWindow(
+    scrollTop,
+    height,
+    ROW_HEIGHT,
+    rows,
+    OVERSCAN,
+  );
+
+  // After every render: one request covers the window and one window either side.
+  useEffect(() => {
+    if (count === 0) return;
+    const start = Math.max(0, first - count);
+    const end = Math.min(rows, first + 2 * count);
+    for (let i = start; i < end; i++) {
+      if (rowAt(i) === undefined) {
+        fetchRows(start, end - start);
+        return;
+      }
+    }
+  });
+
+  useEffect(() => {
+    const list = listRef.current;
+    if (list === null) return;
+    const top = cursor * ROW_HEIGHT;
+    if (top < list.scrollTop) list.scrollTop = top;
+    else if (top + ROW_HEIGHT > list.scrollTop + list.clientHeight) {
+      list.scrollTop = top + ROW_HEIGHT - list.clientHeight;
+    }
+  }, [cursor]);
+
+  const nowMs = Date.now();
+  // ARIA grid pattern over divs (see DetailsRow for why not a <table>).
+  return (
+    // biome-ignore lint/a11y/useSemanticElements: a virtualised div grid; see DetailsRow.
+    <div
+      className="pane-grid"
+      role="grid"
+      aria-label="Files and folders"
+      aria-rowcount={rows + 1}
+      aria-activedescendant={rows > 0 ? `pane-row-${cursor}` : undefined}
+      tabIndex={0}
+    >
+      {/* biome-ignore lint/a11y/useFocusableInteractive: focus stays on the grid. */}
+      {/* biome-ignore lint/a11y/useSemanticElements: a virtualised div grid; see DetailsRow. */}
+      <div className="pane-columns" role="row" aria-rowindex={1}>
+        <ColumnHeader>Name</ColumnHeader>
+        <ColumnHeader className="pane-size">Size</ColumnHeader>
+        <ColumnHeader>Modified</ColumnHeader>
+      </div>
+      {/* biome-ignore lint/a11y/useSemanticElements: the scrolling body of a virtualised div grid. */}
+      <div
+        ref={listRef}
+        className="pane-list"
+        role="rowgroup"
+        onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+      >
+        <div className="pane-list-space" style={{ height: rows * ROW_HEIGHT }}>
+          {Array.from({ length: count }, (_, k) => first + k).map((i) => (
+            <DetailsRow
+              key={i}
+              index={i}
+              row={rowAt(i)}
+              isCursor={i === cursor}
+              nowMs={nowMs}
+              onPick={onPick}
+              onOpen={onOpen}
+            />
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}

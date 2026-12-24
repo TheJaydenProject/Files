@@ -239,6 +239,11 @@ export type PaneView_Deserialize = {
 	canForward: boolean,
 	/**  After going up: the folder to put the cursor on once it is listed. */
 	selectName?: string | null,
+	/**
+	 *  The new listing's first version. Its deltas can arrive before this view does;
+	 *  one at least this new already belongs to the new folder.
+	 */
+	version: number,
 };
 
 export type PaneView_Serialize = {
@@ -247,6 +252,11 @@ export type PaneView_Serialize = {
 	canForward: boolean,
 	/**  After going up: the folder to put the cursor on once it is listed. */
 	selectName: string | null,
+	/**
+	 *  The new listing's first version. Its deltas can arrive before this view does;
+	 *  one at least this new already belongs to the new folder.
+	 */
+	version: number,
 };
 
 /**
