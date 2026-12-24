@@ -1,0 +1,120 @@
+//! One pane tab: where it points, its listing, and its back/forward history.
+
+use files_core::Address;
+
+use crate::listing::{Listing, SortSpec};
+
+pub struct PaneSession {
+    pub address: Address,
+    pub listing: Listing,
+    /// Every place visited; `at` is the current one.
+    history: Vec<Address>,
+    at: usize,
+    /// The folder to put the cursor on once the new listing arrives.
+    select_name: Option<String>,
+}
+
+impl PaneSession {
+    pub fn new(address: Address, sort: SortSpec) -> PaneSession {
+        PaneSession {
+            history: vec![address.clone()],
+            address,
+            listing: Listing::new(sort),
+            at: 0,
+            select_name: None,
+        }
+    }
+
+    /// Drops forward history and starts a fresh listing with the same sort, no filter.
+    pub fn navigate(&mut self, to: Address) {
+        self.history.truncate(self.at + 1);
+        self.history.push(to.clone());
+        self.at = self.history.len() - 1;
+        self.go(to);
+    }
+
+    pub fn back(&mut self) -> Option<Address> {
+        self.at = self.at.checked_sub(1)?;
+        Some(self.go(self.history[self.at].clone()))
+    }
+
+    pub fn forward(&mut self) -> Option<Address> {
+        let next = self.history.get(self.at + 1)?.clone();
+        self.at += 1;
+        Some(self.go(next))
+    }
+
+    /// Goes to the parent and remembers the child's name, so the cursor lands on the
+    /// folder you came from, as in Explorer.
+    pub fn up(&mut self) -> Option<Address> {
+        let parent = self.address.parent()?;
+        let child = self.address.file_name();
+        self.navigate(parent.clone());
+        self.select_name = child;
+        Some(parent)
+    }
+
+    pub fn take_select_name(&mut self) -> Option<String> {
+        self.select_name.take()
+    }
+
+    pub fn can_back(&self) -> bool {
+        self.at > 0
+    }
+
+    pub fn can_forward(&self) -> bool {
+        self.at + 1 < self.history.len()
+    }
+
+    fn go(&mut self, to: Address) -> Address {
+        self.address = to.clone();
+        self.listing = Listing::new(self.listing.sort());
+        self.select_name = None;
+        to
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn a(s: &str) -> Address {
+        Address::parse(s).unwrap()
+    }
+
+    #[test]
+    fn back_and_forward_walk_history() {
+        let mut p = PaneSession::new(a(r"C:\a"), SortSpec::default());
+        p.navigate(a(r"C:\b"));
+        p.navigate(a(r"C:\c"));
+        assert_eq!(p.back(), Some(a(r"C:\b")));
+        assert_eq!(p.back(), Some(a(r"C:\a")));
+        assert_eq!(p.forward(), Some(a(r"C:\b")));
+        p.navigate(a(r"C:\d"));
+        assert!(!p.can_forward());
+    }
+
+    #[test]
+    fn up_remembers_the_child_to_select() {
+        let mut p = PaneSession::new(a(r"C:\a\b"), SortSpec::default());
+        assert_eq!(p.up().unwrap().display(), r"C:\a");
+        assert_eq!(p.take_select_name().as_deref(), Some("b"));
+        let mut root = PaneSession::new(a(r"C:\"), SortSpec::default());
+        assert_eq!(root.up(), None);
+    }
+
+    #[test]
+    fn navigating_keeps_the_sort_and_drops_the_filter() {
+        let sort = SortSpec {
+            field: crate::SortField::Size,
+            descending: true,
+            folders_first: false,
+        };
+        let mut p = PaneSession::new(a(r"C:\a"), SortSpec::default());
+        p.listing.set_sort(sort);
+        p.listing.set_filter("x");
+        p.navigate(a(r"C:\b"));
+        assert_eq!(p.listing.sort(), sort);
+        assert_eq!(p.listing.filter(), "");
+    }
+}

@@ -151,6 +151,15 @@ impl Listing {
         self.version
     }
 
+    pub fn sort(&self) -> SortSpec {
+        self.sort
+    }
+
+    /// The filter as matched: lower-cased, "" for none.
+    pub fn filter(&self) -> &str {
+        &self.filter
+    }
+
     pub fn rows_in_view(&self) -> usize {
         self.view.len()
     }
