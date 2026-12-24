@@ -24,6 +24,17 @@ fn main_window_is_built_with_its_theme() {
 }
 
 #[test]
+fn the_window_gets_only_the_permissions_it_uses() {
+    // The UI listens for events; everything else goes through Files' own commands.
+    let caps: serde_json::Value =
+        serde_json::from_str(include_str!("../capabilities/main.json")).expect("main.json");
+    assert_eq!(
+        caps["permissions"],
+        serde_json::json!(["core:event:default"])
+    );
+}
+
+#[test]
 fn cache_folder_matches_the_app_identifier() {
     // The cache sits next to the WebView2 profile, which Tauri names after this identifier,
     // and the uninstaller removes that one folder (DESIGN 8.1). If they drift, uninstalling
