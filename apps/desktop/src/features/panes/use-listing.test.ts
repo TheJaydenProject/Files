@@ -82,6 +82,21 @@ test("a view arriving after its own listing's delta keeps that delta", () => {
   expect([s.cursor, s.delta?.version]).toEqual([4, 6]);
 });
 
+test("moving is relative and stays within the rows", () => {
+  const ten = { ...initial, delta: delta({ rowsInView: 10 }), cursor: 3 };
+  expect(paneReducer(ten, { type: "move", by: 2 }).cursor).toBe(5);
+  expect(paneReducer(ten, { type: "move", by: -20 }).cursor).toBe(0);
+  expect(paneReducer(ten, { type: "move", by: 20 }).cursor).toBe(9);
+});
+
+test("a new filter puts the cursor on the first match", () => {
+  const s = paneReducer(
+    { ...initial, delta: delta({ rowsInView: 10 }), cursor: 6 },
+    { type: "filter", text: "doc" },
+  );
+  expect([s.filter, s.cursor]).toEqual(["doc", 0]);
+});
+
 test("the last delta after going up puts the cursor on the folder", () => {
   const s = paneReducer(initial, {
     type: "delta",

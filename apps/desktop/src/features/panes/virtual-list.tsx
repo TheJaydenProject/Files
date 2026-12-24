@@ -28,6 +28,8 @@ interface VirtualListProps {
   fetchRows(firstRow: number, count: number): void;
   onPick(index: number): void;
   onOpen(index: number): void;
+  /** How many rows PageUp and PageDown move: one screen less a row of overlap. */
+  onPageRows(rows: number): void;
 }
 
 /**
@@ -41,6 +43,7 @@ export function VirtualList({
   fetchRows,
   onPick,
   onOpen,
+  onPageRows,
 }: VirtualListProps) {
   const listRef = useRef<HTMLDivElement>(null);
   const [scrollTop, setScrollTop] = useState(0);
@@ -53,6 +56,10 @@ export function VirtualList({
     observer.observe(list);
     return () => observer.disconnect();
   }, []);
+
+  useEffect(() => {
+    onPageRows(Math.max(1, Math.floor(height / ROW_HEIGHT) - 1));
+  }, [height, onPageRows]);
 
   const { first, count } = computeWindow(
     scrollTop,

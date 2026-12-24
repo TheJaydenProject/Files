@@ -18,12 +18,19 @@ export function statusText(
 
 export function StatusLine({
   delta,
+  filter,
 }: {
   delta: ListingDelta_Serialize | null;
+  filter: string;
 }) {
   return (
     <footer className="pane-status">
       {delta === null ? "" : statusText(delta)}
+      {delta !== null && filter !== "" && (
+        <span className="pane-status-filter">
+          {`  Filter: ${filter} (${grouped.format(delta.rowsInView)} shown)`}
+        </span>
+      )}
       {delta !== null && !delta.done && (
         <span className="pane-status-busy">{"  "}Reading…</span>
       )}

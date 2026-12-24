@@ -21,6 +21,7 @@ export type PaneAction =
   | { type: "opened"; view: PaneView_Serialize }
   | { type: "delta"; delta: ListingDelta_Serialize }
   | { type: "cursor"; to: number }
+  | { type: "move"; by: number }
   | { type: "filter"; text: string }
   | { type: "editPath"; on: boolean }
   | { type: "failed"; message: string };
@@ -62,8 +63,14 @@ export function paneReducer(s: PaneState, a: PaneAction): PaneState {
       };
     case "cursor":
       return { ...s, cursor: clampCursor(a.to, s.delta?.rowsInView ?? 0) };
+    // Relative to the cursor as it is now, so fast repeated keys never miss a step.
+    case "move":
+      return {
+        ...s,
+        cursor: clampCursor(s.cursor + a.by, s.delta?.rowsInView ?? 0),
+      };
     case "filter":
-      return { ...s, filter: a.text };
+      return { ...s, filter: a.text, cursor: 0 };
     case "editPath":
       return { ...s, editingPath: a.on };
     case "failed":

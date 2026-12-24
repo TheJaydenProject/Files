@@ -15,6 +15,7 @@ import {
 } from "./commands/registry";
 import { Palette } from "./features/palette/palette";
 import type { PaletteItem } from "./features/palette/palette-model";
+import { activePane } from "./features/panes/active-pane";
 import { Pane } from "./features/panes/pane";
 import {
   describeConflict,
@@ -110,7 +111,17 @@ export function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       // Behind an open overlay only the commands that work while typing apply.
       const inField = getOverlay() !== null || isTextField(e.target);
-      if (dispatcher.handle(e, "main", inField)) e.preventDefault();
+      if (dispatcher.handle(e, "main", inField)) {
+        e.preventDefault();
+        return;
+      }
+      // Plain typing goes to the pane's quick filter; AltGr characters count as typing.
+      const isPlain =
+        !e.metaKey &&
+        (!(e.ctrlKey || e.altKey) || e.getModifierState("AltGraph"));
+      if (!inField && isPlain && activePane()?.filterKey(e.key)) {
+        e.preventDefault();
+      }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
