@@ -309,7 +309,10 @@ fn two_writers_at_once_keep_both_changes() {
         move || {
             for i in 0..40 {
                 settings
-                    .set_config(&format!("keys.\"{prefix}-{i}\""), toml_edit::value("Ctrl+F1"))
+                    .set_config(
+                        &format!("keys.\"{prefix}-{i}\""),
+                        toml_edit::value("Ctrl+F1"),
+                    )
                     .unwrap();
             }
         }
@@ -327,7 +330,11 @@ fn two_writers_at_once_keep_both_changes() {
         .flat_map(|p| (0..40).map(move |i| format!("{p}-{i}")))
         .filter(|k| !saved.keys.contains_key(k))
         .collect();
-    assert!(missing.is_empty(), "lost {} of 80 changes: {missing:?}", missing.len());
+    assert!(
+        missing.is_empty(),
+        "lost {} of 80 changes: {missing:?}",
+        missing.len()
+    );
 }
 
 #[test]

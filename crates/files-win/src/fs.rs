@@ -130,7 +130,11 @@ mod tests {
     fn replaces_past_max_path() {
         let d = tempfile::tempdir().unwrap();
         let dir = deep_dir(&d);
-        let (t, tmp, bak) = (dir.join("a.toml"), dir.join("a.toml.tmp"), dir.join("a.toml.bak"));
+        let (t, tmp, bak) = (
+            dir.join("a.toml"),
+            dir.join("a.toml.tmp"),
+            dir.join("a.toml.bak"),
+        );
         std::fs::write(&t, "old").unwrap();
         std::fs::write(&tmp, "new").unwrap();
         replace_file(&tmp, &t, &bak).unwrap();
@@ -142,7 +146,11 @@ mod tests {
     fn moves_past_max_path() {
         let d = tempfile::tempdir().unwrap();
         let dir = deep_dir(&d);
-        let (t, tmp, bak) = (dir.join("a.toml"), dir.join("a.toml.tmp"), dir.join("a.toml.bak"));
+        let (t, tmp, bak) = (
+            dir.join("a.toml"),
+            dir.join("a.toml.tmp"),
+            dir.join("a.toml.bak"),
+        );
         std::fs::write(&tmp, "new").unwrap();
         replace_file(&tmp, &t, &bak).unwrap();
         assert_eq!(std::fs::read_to_string(&t).unwrap(), "new");
