@@ -31,7 +31,8 @@ impl DataDir {
                 .filter(|v| !v.is_empty())
         };
         if let Some(home) = non_blank("FILES_HOME") {
-            return Ok(Self::at(home));
+            // A relative value would follow whatever folder Files was started from.
+            return Ok(Self::at(std::path::absolute(home)?));
         }
         let Some(profile) = non_blank("USERPROFILE") else {
             return Err(io::Error::new(

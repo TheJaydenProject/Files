@@ -300,6 +300,17 @@ fn files_home_keeps_the_cache_inside_it() {
 }
 
 #[test]
+fn relative_files_home_is_made_absolute() {
+    // Otherwise the data folder would move with whatever folder Files was started from.
+    let d = DataDir::resolve_with(|k| (k == "FILES_HOME").then(|| "rel-home".into())).unwrap();
+    assert!(d.root().is_absolute());
+    assert_eq!(
+        d.root(),
+        std::env::current_dir().unwrap().join("rel-home").as_path()
+    );
+}
+
+#[test]
 fn missing_local_app_data_keeps_the_cache_in_the_data_folder() {
     let d = DataDir::resolve_with(|k| (k == "USERPROFILE").then(|| r"C:\Users\u".into())).unwrap();
     assert_eq!(d.cache(), Path::new(r"C:\Users\u\.files\cache"));
