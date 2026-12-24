@@ -7,7 +7,8 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "e2e": "bun e2e/run.ts"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.13.0",

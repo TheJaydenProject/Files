@@ -13,5 +13,10 @@ serde.workspace = true
 specta.workspace = true
 
 [dev-dependencies]
+criterion = "0.8.2"
 proptest = "1"
 tempfile.workspace = true
+
+[[bench]]
+name = "enumerate"
+harness = false
