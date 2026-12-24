@@ -3,8 +3,12 @@
 
 mod dir;
 mod fs;
+mod shell;
+mod sort;
 mod theme;
 
 pub use dir::{FILE_ATTRIBUTE_DIRECTORY, RawEntry, read_dir_batches};
 pub use fs::replace_file;
+pub use shell::shell_open;
+pub use sort::sort_key;
 pub use theme::apps_use_light_theme;
