@@ -34,6 +34,15 @@ export function Pane({
   const [notice, setNotice] = useState<string | null>(null);
   const pageRows = useRef(20);
   const pendingFilter = useRef<string | null>(null);
+  const { open } = pane;
+
+  // The start folder opens here rather than in usePane, so a failure can show below.
+  useEffect(() => {
+    if (startAddress === null) return;
+    void open(startAddress).then((message) => {
+      if (message !== null) setNotice(message);
+    });
+  }, [startAddress, open]);
 
   // Marks for the design-proving test (DESIGN 16); usePane clears them on each open.
   useEffect(() => {
@@ -48,9 +57,14 @@ export function Pane({
 
   const openRow = async (index: number) => {
     const row = pane.rowAt(index);
-    if (row === undefined) return;
+    if (row === undefined || state.generation === null) return;
     setNotice(null);
-    const result = await commands.entryOpen({ tab, entry: row.id });
+    // The row's listing goes along: Rust refuses an id from a listing it has replaced.
+    const result = await commands.entryOpen({
+      tab,
+      entry: row.id,
+      generation: state.generation,
+    });
     if (result.status === "error") setNotice(result.error.message);
     else if (result.data.kind === "navigated") pane.show(result.data.view);
   };
@@ -93,7 +107,14 @@ export function Pane({
     back: () => void go(() => commands.paneBack({ tab })),
     forward: () => void go(() => commands.paneForward({ tab })),
     up: () => void go(() => commands.paneUp({ tab })),
-    refresh: () => void go(() => commands.listingRefresh({ tab })),
+    // F5 keeps the cursor on its row once the folder is read again.
+    refresh: () =>
+      void go(() =>
+        commands.listingRefresh({
+          tab,
+          selectName: pane.rowAt(state.cursor)?.name ?? null,
+        }),
+      ),
     editPath: () => dispatch({ type: "editPath", on: true }),
     filterKey: (key) => {
       const next = applyFilterKey(state.filter, key);
@@ -120,8 +141,17 @@ export function Pane({
         address={state.address}
         isEditing={state.editingPath}
         onEdit={() => dispatch({ type: "editPath", on: true })}
-        onSubmit={(text) => void pane.open(text)}
-        onCancel={() => dispatch({ type: "editPath", on: false })}
+        onSubmit={(text) => {
+          setNotice(null);
+          // A path Rust rejects stays in the box, with the reason below it.
+          void open(text).then((message) => {
+            if (message !== null) setNotice(message);
+          });
+        }}
+        onCancel={() => {
+          dispatch({ type: "editPath", on: false });
+          setNotice(null);
+        }}
       />
       {notice !== null && (
         <p className="pane-notice" role="status">
@@ -136,6 +166,7 @@ export function Pane({
         <VirtualList
           rows={rows}
           cursor={state.cursor}
+          generation={state.generation}
           rowAt={pane.rowAt}
           fetchRows={(first, count) => void pane.fetchRows(first, count)}
           onPick={(index) => dispatch({ type: "cursor", to: index })}

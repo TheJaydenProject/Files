@@ -1,15 +1,16 @@
 import { Channel } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { useCallback, useReducer, useRef, useState } from "react";
 import {
   commands,
   type ListingDelta_Serialize,
   type PaneView_Serialize,
-  type Row_Serialize,
 } from "../../bindings";
 import { ListingCache } from "./listing-cache";
 
 export interface PaneState {
   address: string;
+  /** The listing shown, as Rust names it in every delta; null before the first. */
+  generation: number | null;
   delta: ListingDelta_Serialize | null;
   cursor: number;
   filter: string;
@@ -23,12 +24,12 @@ export type PaneAction =
   | { type: "cursor"; to: number }
   | { type: "move"; by: number }
   | { type: "filter"; text: string }
-  | { type: "editPath"; on: boolean }
-  | { type: "failed"; message: string };
+  | { type: "editPath"; on: boolean };
 
 export function initialPane(address: string): PaneState {
   return {
     address,
+    generation: null,
     delta: null,
     cursor: 0,
     filter: "",
@@ -43,24 +44,31 @@ function clampCursor(cursor: number, rowsInView: number): number {
 
 export function paneReducer(s: PaneState, a: PaneAction): PaneState {
   switch (a.type) {
-    case "opened": {
-      const next = {
-        ...s,
-        address: a.view.address,
-        filter: "",
-        editingPath: false,
-      };
-      // The new listing's deltas can beat this answer; one that belongs to it stays.
-      if (s.delta !== null && s.delta.version >= a.view.version) return next;
-      return { ...next, delta: null, cursor: 0, error: null };
-    }
-    case "delta":
+    // The listing itself arrives in deltas, which name their generation; a view only
+    // says where the pane is and which filter Rust applies (final review I-1, I-2).
+    case "opened":
       return {
         ...s,
-        delta: a.delta,
-        cursor: clampCursor(a.delta.selectRow ?? s.cursor, a.delta.rowsInView),
-        error: a.delta.error?.message ?? null,
+        address: a.view.address,
+        filter: a.view.filter,
+        editingPath: false,
       };
+    case "delta": {
+      const d = a.delta;
+      // A folder left behind may still have updates on the way; they are dropped.
+      if (s.generation !== null && d.generation < s.generation) return s;
+      // A new listing starts at the top, or at the row Rust picked: the folder you came
+      // from after Up, or the row F5 kept.
+      const isNewListing = d.generation !== s.generation;
+      const wanted = d.selectRow ?? (isNewListing ? 0 : s.cursor);
+      return {
+        ...s,
+        generation: d.generation,
+        delta: d,
+        cursor: clampCursor(wanted, d.rowsInView),
+        error: d.error?.message ?? null,
+      };
+    }
     case "cursor":
       return { ...s, cursor: clampCursor(a.to, s.delta?.rowsInView ?? 0) };
     // Relative to the cursor as it is now, so fast repeated keys never miss a step.
@@ -73,8 +81,6 @@ export function paneReducer(s: PaneState, a: PaneAction): PaneState {
       return { ...s, filter: a.text, cursor: 0 };
     case "editPath":
       return { ...s, editingPath: a.on };
-    case "failed":
-      return { ...s, error: a.message, editingPath: false };
   }
 }
 
@@ -87,57 +93,47 @@ export function usePane(tab: number, startAddress: string | null) {
     paneReducer,
     initialPane(startAddress ?? ""),
   );
-  const cache = useRef(new ListingCache());
-  // Windows land in the mutable cache; bumping this re-renders the rows.
-  const [, setWindowsSeen] = useState(0);
+  const [cache] = useState(() => new ListingCache());
+  // A new object whenever the cached rows change, so the list re-renders with them.
+  const [rows, setRows] = useState(() => cache.view());
   const inFlight = useRef(new Set<string>());
 
   const show = useCallback((view: PaneView_Serialize) => {
     dispatch({ type: "opened", view });
   }, []);
 
-  const fail = useCallback((message: string) => {
-    dispatch({ type: "failed", message });
-  }, []);
-
-  /** Lists `address` in this tab; also how a typed path is opened. */
+  /** Lists `address` in this tab. Resolves to Rust's message when it can't. */
   const open = useCallback(
-    async (address: string) => {
+    async (address: string): Promise<string | null> => {
       const channel = new Channel<ListingDelta_Serialize>();
       channel.onmessage = (delta) => {
-        cache.current.reset(delta.version);
+        if (cache.reset(delta.version)) setRows(cache.view());
         dispatch({ type: "delta", delta });
       };
       performance.clearMarks();
       performance.mark("listing:open");
       const result = await commands.listingOpen({ tab, address }, channel);
-      if (result.status === "ok") show(result.data);
-      else fail(result.error.message);
+      if (result.status === "error") return result.error.message;
+      show(result.data);
+      return null;
     },
-    [tab, show, fail],
+    [tab, cache, show],
   );
-
-  useEffect(() => {
-    if (startAddress !== null) void open(startAddress);
-  }, [startAddress, open]);
 
   /** Asks Rust for rows of the current version; a stale answer is dropped. */
   const fetchRows = useCallback(
     async (firstRow: number, count: number) => {
-      const key = `${cache.current.version}:${firstRow}:${count}`;
+      const key = `${cache.version}:${firstRow}:${count}`;
       if (inFlight.current.has(key)) return;
       inFlight.current.add(key);
       const result = await commands.listingWindow({ tab, firstRow, count });
       inFlight.current.delete(key);
-      if (result.status === "ok" && cache.current.accept(result.data)) {
-        setWindowsSeen((n) => n + 1);
+      if (result.status === "ok" && cache.accept(result.data)) {
+        setRows(cache.view());
       }
     },
-    [tab],
+    [tab, cache],
   );
 
-  const rowAt = (index: number): Row_Serialize | undefined =>
-    cache.current.row(index);
-
-  return { state, dispatch, rowAt, open, fetchRows, show, fail };
+  return { state, dispatch, rowAt: rows.row, open, fetchRows, show };
 }

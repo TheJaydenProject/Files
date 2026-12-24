@@ -30,6 +30,10 @@ pub struct ListingDelta {
     /// Rises with every change, also across navigation, so the UI can drop stale answers.
     #[specta(type = u32)]
     pub version: u64,
+    /// The listing this belongs to (its first version). A new one means a new folder or
+    /// a refresh: the UI starts again from the top or from select_row.
+    #[specta(type = u32)]
+    pub generation: u64,
     pub total: u32,
     pub rows_in_view: u32,
     pub folders: u32,
@@ -59,10 +63,11 @@ pub struct PaneView {
     pub can_forward: bool,
     /// After going up: the folder to put the cursor on once it is listed.
     pub select_name: Option<String>,
-    /// The new listing's first version. Its deltas can arrive before this view does;
-    /// one at least this new already belongs to the new folder.
+    /// The listing now shown (its first version), as in every ListingDelta.
     #[specta(type = u32)]
-    pub version: u64,
+    pub generation: u64,
+    /// The quick filter as typed; F5 keeps it, and so does a step that went nowhere.
+    pub filter: String,
 }
 
 #[derive(Debug, Serialize, specta::Type)]
@@ -114,6 +119,17 @@ pub struct ListingFilterRequest {
 pub struct EntryOpenRequest {
     pub tab: TabId,
     pub entry: EntryId,
+    /// The listing the row came from; ids mean nothing in another one.
+    #[specta(type = u32)]
+    pub generation: u64,
+}
+
+#[derive(Debug, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ListingRefreshRequest {
+    pub tab: TabId,
+    /// The row the cursor is on, to keep it there once the folder is read again.
+    pub select_name: Option<String>,
 }
 
 #[derive(Debug, Deserialize, specta::Type)]
@@ -202,8 +218,9 @@ impl Panes {
         self.change(tab, |listing| listing.set_filter(text))
     }
 
-    /// Reads the folder again with the same sort and filter.
-    pub fn refresh(&self, tab: TabId) -> Result<PaneView, IpcError> {
+    /// Reads the folder again with the same sort and filter; select_name, when given,
+    /// is where the cursor goes once the read is done.
+    pub fn refresh(&self, tab: TabId, select_name: Option<String>) -> Result<PaneView, IpcError> {
         let shared = self.tab(tab)?;
         let next = {
             let mut entry = lock(&shared);
@@ -214,16 +231,30 @@ impl Panes {
                 fresh.set_filter(&filter);
             }
             entry.session.listing = fresh;
-            begin_read(&mut entry)?
+            let next = begin_read(&mut entry)?;
+            entry.select_name = select_name;
+            next
         };
         spawn_read(&shared, next)
     }
 
     /// A folder opens in the pane; a file opens in its program.
-    pub fn entry_open(&self, tab: TabId, id: EntryId) -> Result<OpenOutcome, IpcError> {
+    pub fn entry_open(
+        &self,
+        tab: TabId,
+        id: EntryId,
+        generation: u64,
+    ) -> Result<OpenOutcome, IpcError> {
         let shared = self.tab(tab)?;
         let file = {
             let mut entry = lock(&shared);
+            if entry.session.listing.first_version() != generation {
+                return Err(IpcError::new(
+                    ErrorCode::Busy,
+                    "The list changed before that could open. Try again.",
+                )
+                .retryable());
+            }
             let row = entry.session.listing.entry(id).ok_or_else(|| {
                 IpcError::new(ErrorCode::NotFound, "That item is no longer in the list.")
             })?;
@@ -354,6 +385,10 @@ fn read_into(shared: &Mutex<PaneEntry>, dir: &Path, cancel: &AtomicBool) {
         last_sent = Some(Instant::now());
         // Sent under the tab's lock, so a tab's deltas always arrive in version order.
         (entry.sink)(delta_of(&entry));
+        // The final delta carried select_row; later ones must not move the cursor back.
+        if entry.is_done {
+            entry.select_name = None;
+        }
     });
 }
 
@@ -362,6 +397,7 @@ fn delta_of(entry: &PaneEntry) -> ListingDelta {
     let (folders, files, bytes) = listing.counts();
     ListingDelta {
         version: listing.version(),
+        generation: listing.first_version(),
         total: count(listing.total()),
         rows_in_view: count(listing.rows_in_view()),
         folders,
@@ -385,7 +421,8 @@ fn view_of(session: &mut PaneSession) -> PaneView {
         can_back: session.can_back(),
         can_forward: session.can_forward(),
         select_name: session.take_select_name(),
-        version: session.listing.version(),
+        generation: session.listing.first_version(),
+        filter: session.listing.filter().to_owned(),
     }
 }
 
@@ -445,9 +482,9 @@ pub fn listing_set_filter(
 #[tauri::command(async)]
 pub fn listing_refresh(
     state: tauri::State<'_, AppState>,
-    request: TabRequest,
+    request: ListingRefreshRequest,
 ) -> Result<PaneView, IpcError> {
-    state.panes.refresh(request.tab)
+    state.panes.refresh(request.tab, request.select_name)
 }
 
 #[tauri::command(async)]
@@ -455,7 +492,9 @@ pub fn entry_open(
     state: tauri::State<'_, AppState>,
     request: EntryOpenRequest,
 ) -> Result<OpenOutcome, IpcError> {
-    state.panes.entry_open(request.tab, request.entry)
+    state
+        .panes
+        .entry_open(request.tab, request.entry, request.generation)
 }
 
 #[tauri::command(async)]
@@ -572,21 +611,76 @@ mod tests {
         std::fs::write(d.path().join("inner").join("x.txt"), "x").unwrap();
         let panes = Panes::default();
         let rx = open(&panes, TabId(1), &d.path().display().to_string());
-        last(&rx);
+        let parent = last(&rx).generation;
         let inner = panes.window(TabId(1), 0, 10).unwrap().rows[0].id;
-        let view = match panes.entry_open(TabId(1), inner).unwrap() {
+        let view = match panes.entry_open(TabId(1), inner, parent).unwrap() {
             OpenOutcome::Navigated { view } => view,
             OpenOutcome::Launched => panic!("a folder must navigate"),
         };
         assert!(view.address.ends_with("inner"));
         let done = last(&rx);
         assert_eq!(done.files, 1);
-        // Deltas of the new listing are never older than the view that announced it.
-        assert!(done.version >= view.version);
+        // Every delta names the listing it belongs to, the one the view announced.
+        assert_eq!(done.generation, view.generation);
         let up = panes.up(TabId(1)).unwrap();
         assert_eq!(up.select_name.as_deref(), Some("inner"));
         assert!(up.can_back);
         // The UI only holds windows of rows, so the read tells it where that folder is.
         assert_eq!(last(&rx).select_row, Some(0));
+    }
+
+    /// Final review I-6: between a navigation and the new listing's first delta the UI
+    /// still shows the old rows; an id from them must not open something else.
+    #[test]
+    fn an_id_from_an_old_listing_is_refused() {
+        let a = tempfile::tempdir().unwrap();
+        let b = tempfile::tempdir().unwrap();
+        std::fs::write(a.path().join("one.txt"), "x").unwrap();
+        std::fs::create_dir(b.path().join("other")).unwrap();
+        let panes = Panes::default();
+        let rx = open(&panes, TabId(1), &a.path().display().to_string());
+        let old = last(&rx).generation;
+        let id = panes.window(TabId(1), 0, 1).unwrap().rows[0].id;
+        last(&open(&panes, TabId(1), &b.path().display().to_string()));
+        let e = panes.entry_open(TabId(1), id, old).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Busy);
+        assert!(e.retryable);
+    }
+
+    /// Final review M-1: the row to select after Up goes out once, not with every later
+    /// filter or sort change.
+    #[test]
+    fn select_row_is_sent_once() {
+        let d = tempfile::tempdir().unwrap();
+        for name in ["a", "b"] {
+            std::fs::create_dir(d.path().join(name)).unwrap();
+        }
+        let panes = Panes::default();
+        let rx = open(&panes, TabId(1), &d.path().join("b").display().to_string());
+        last(&rx);
+        panes.up(TabId(1)).unwrap();
+        assert_eq!(last(&rx).select_row, Some(1));
+        panes.set_filter(TabId(1), "").unwrap();
+        assert_eq!(rx.recv().unwrap().select_row, None);
+    }
+
+    /// Final review I-1: F5 keeps the filter (the view says so, for the UI) and the row
+    /// the cursor was on, as Explorer does.
+    #[test]
+    fn refresh_keeps_the_filter_and_the_focused_row() {
+        let d = tempfile::tempdir().unwrap();
+        for name in ["a.txt", "b.txt", "c.txt"] {
+            std::fs::write(d.path().join(name), "x").unwrap();
+        }
+        let panes = Panes::default();
+        let rx = open(&panes, TabId(1), &d.path().display().to_string());
+        last(&rx);
+        let view = panes.refresh(TabId(1), Some("c.txt".into())).unwrap();
+        assert_eq!(view.filter, "");
+        assert_eq!(last(&rx).select_row, Some(2));
+        panes.set_filter(TabId(1), "B").unwrap();
+        let view = panes.refresh(TabId(1), None).unwrap();
+        assert_eq!(view.filter, "B");
+        assert_eq!(last(&rx).rows_in_view, 1);
     }
 }

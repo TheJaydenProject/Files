@@ -1,5 +1,10 @@
 import type { Row_Serialize, WindowDto_Serialize } from "../../bindings";
 
+/** Read access to the cached rows; a new object after every change, for React. */
+export interface RowsView {
+  row(index: number): Row_Serialize | undefined;
+}
+
 /**
  * The rows fetched for one tab's current listing version. Answers can arrive out of
  * order (fast typing in the quick filter); a window older than the newest version
@@ -8,9 +13,18 @@ import type { Row_Serialize, WindowDto_Serialize } from "../../bindings";
 export class ListingCache {
   #version = -1;
   #rows = new Map<number, Row_Serialize>();
+  #view: RowsView = this.#makeView();
 
   get version(): number {
     return this.#version;
+  }
+
+  /**
+   * The rows as they are now. Its identity changes whenever the rows do, so a
+   * component that reads rows through it renders again (final review I-4).
+   */
+  view(): RowsView {
+    return this.#view;
   }
 
   /** False, and ignored, when the window is older than the newest version seen. */
@@ -20,6 +34,7 @@ export class ListingCache {
     w.rows.forEach((row, i) => {
       this.#rows.set(w.firstRow + i, row);
     });
+    this.#view = this.#makeView();
     return true;
   }
 
@@ -27,10 +42,20 @@ export class ListingCache {
     return this.#rows.get(index);
   }
 
-  /** A newer version clears the cached rows; an older or equal one changes nothing. */
-  reset(version: number): void {
-    if (version <= this.#version) return;
+  /**
+   * A newer version clears the cached rows; an older or equal one changes nothing.
+   * True when it cleared them.
+   */
+  reset(version: number): boolean {
+    if (version <= this.#version) return false;
     this.#version = version;
-    this.#rows.clear();
+    this.#rows = new Map();
+    this.#view = this.#makeView();
+    return true;
+  }
+
+  #makeView(): RowsView {
+    const rows = this.#rows;
+    return { row: (index) => rows.get(index) };
   }
 }

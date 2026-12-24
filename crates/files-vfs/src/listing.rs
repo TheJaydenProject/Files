@@ -83,9 +83,13 @@ pub struct Listing {
     records: Vec<Record>,
     /// Record indexes in display order, filter applied.
     view: Vec<u32>,
-    /// Lower-cased; empty means no filter.
+    /// Lower-cased, for matching; empty means no filter.
+    filter_lower: String,
+    /// As typed, for showing.
     filter: String,
     version: u64,
+    /// The version it started at: names this listing among a pane's listings.
+    first_version: u64,
     folders: u32,
     files: u32,
     bytes: u64,
@@ -105,8 +109,10 @@ impl Listing {
             keys: Vec::new(),
             records: Vec::new(),
             view: Vec::new(),
+            filter_lower: String::new(),
             filter: String::new(),
             version,
+            first_version: version,
             folders: 0,
             files: 0,
             bytes: 0,
@@ -150,7 +156,8 @@ impl Listing {
 
     /// Case-insensitive part of the name; "" clears it.
     pub fn set_filter(&mut self, text: &str) {
-        self.filter = text.to_lowercase();
+        self.filter_lower = text.to_lowercase();
+        self.filter = text.to_owned();
         self.rebuild_view();
     }
 
@@ -162,9 +169,13 @@ impl Listing {
         self.sort
     }
 
-    /// The filter as matched: lower-cased, "" for none.
+    /// The filter as typed, "" for none; matching ignores case.
     pub fn filter(&self) -> &str {
         &self.filter
+    }
+
+    pub fn first_version(&self) -> u64 {
+        self.first_version
     }
 
     pub fn rows_in_view(&self) -> usize {
@@ -234,7 +245,7 @@ impl Listing {
     }
 
     fn passes(&self, i: u32) -> bool {
-        self.filter.is_empty() || self.name_of(i).to_lowercase().contains(&self.filter)
+        self.filter_lower.is_empty() || self.name_of(i).to_lowercase().contains(&self.filter_lower)
     }
 
     /// Folders first when asked (in both directions), then the sort field, then the
@@ -430,6 +441,27 @@ mod tests {
         let rows = l.window(0, usize::MAX);
         assert_eq!(names(&l), ["dir", "small"]);
         assert_eq!(rows[0].size, None);
+    }
+
+    #[test]
+    fn the_filter_keeps_its_typed_case() {
+        let mut l = Listing::new(SortSpec::default());
+        l.push_batch(&[
+            raw("Report.pdf", false, 1, 0),
+            raw("notes.txt", false, 1, 0),
+        ]);
+        l.set_filter("REP");
+        assert_eq!(l.filter(), "REP");
+        assert_eq!(names(&l), ["Report.pdf"]);
+    }
+
+    #[test]
+    fn the_first_version_names_the_listing() {
+        let mut l = Listing::starting_at(SortSpec::default(), 7);
+        l.push_batch(&[raw("a", false, 1, 0)]);
+        l.set_filter("a");
+        assert_eq!(l.first_version(), 7);
+        assert!(l.version() > 7);
     }
 
     #[test]

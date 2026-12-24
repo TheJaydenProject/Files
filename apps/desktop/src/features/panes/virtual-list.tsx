@@ -1,5 +1,6 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { Row_Serialize } from "../../bindings";
+import { useNow } from "../../lib/use-now";
 import { DetailsRow, ROW_HEIGHT } from "./details-row";
 import { computeWindow } from "./virtual-window";
 
@@ -24,6 +25,8 @@ function ColumnHeader({
 interface VirtualListProps {
   rows: number;
   cursor: number;
+  /** The listing shown; a new one scrolls to the cursor and may take focus. */
+  generation: number | null;
   rowAt(index: number): Row_Serialize | undefined;
   fetchRows(firstRow: number, count: number): void;
   onPick(index: number): void;
@@ -39,13 +42,16 @@ interface VirtualListProps {
 export function VirtualList({
   rows,
   cursor,
+  generation,
   rowAt,
   fetchRows,
   onPick,
   onOpen,
   onPageRows,
 }: VirtualListProps) {
+  const gridRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const nowMs = useNow();
   const [scrollTop, setScrollTop] = useState(0);
   const [height, setHeight] = useState(0);
 
@@ -82,21 +88,35 @@ export function VirtualList({
     }
   });
 
+  // Also on a new listing: the cursor may keep its number while the folder changes, and
+  // a mouse-scrolled position must not carry over (final review M-5).
   useEffect(() => {
     const list = listRef.current;
-    if (list === null) return;
+    if (list === null || generation === null) return;
     const top = cursor * ROW_HEIGHT;
     if (top < list.scrollTop) list.scrollTop = top;
     else if (top + ROW_HEIGHT > list.scrollTop + list.clientHeight) {
       list.scrollTop = top + ROW_HEIGHT - list.clientHeight;
     }
-  }, [cursor]);
+  }, [cursor, generation]);
 
-  const nowMs = Date.now();
+  // Screen readers announce the cursor row through aria-activedescendant only while the
+  // grid has focus; give it focus when a listing opens and nothing else holds it
+  // (final review M-12).
+  useEffect(() => {
+    const isFocusFree =
+      document.activeElement === null ||
+      document.activeElement === document.body;
+    if (generation !== null && isFocusFree) {
+      gridRef.current?.focus({ preventScroll: true });
+    }
+  }, [generation]);
+
   // ARIA grid pattern over divs (see DetailsRow for why not a <table>).
   return (
     // biome-ignore lint/a11y/useSemanticElements: a virtualised div grid; see DetailsRow.
     <div
+      ref={gridRef}
       className="pane-grid"
       role="grid"
       aria-label="Files and folders"

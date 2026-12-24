@@ -13,6 +13,19 @@ test("ignores windows from older versions", () => {
   expect(c.row(0)?.name).toBe("new");
 });
 
+test("every change gives a new view, so React renders the rows again", () => {
+  const c = new ListingCache();
+  const before = c.view();
+  c.accept({ version: 1, firstRow: 0, rows: [row("a")] });
+  const after = c.view();
+  expect(after).not.toBe(before);
+  expect(after.row(0)?.name).toBe("a");
+  expect(c.reset(1)).toBe(false);
+  expect(c.view()).toBe(after);
+  expect(c.reset(2)).toBe(true);
+  expect(c.view()).not.toBe(after);
+});
+
 test("a newer version clears the rows of the old one", () => {
   const c = new ListingCache();
   c.accept({ version: 1, firstRow: 0, rows: [row("a"), row("b")] });

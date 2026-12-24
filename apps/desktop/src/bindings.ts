@@ -18,7 +18,7 @@ export const commands = {
 	listingWindow: (request: ListingWindowRequest, options?: InvokeOptions) => typedError<WindowDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("listing_window", { request }, options)),
 	listingSetSort: (request: ListingSortRequest, options?: InvokeOptions) => typedError<VersionDto, IpcError_Serialize>(__TAURI_INVOKE("listing_set_sort", { request }, options)),
 	listingSetFilter: (request: ListingFilterRequest, options?: InvokeOptions) => typedError<VersionDto, IpcError_Serialize>(__TAURI_INVOKE("listing_set_filter", { request }, options)),
-	listingRefresh: (request: TabRequest, options?: InvokeOptions) => typedError<PaneView_Serialize, IpcError_Serialize>(__TAURI_INVOKE("listing_refresh", { request }, options)),
+	listingRefresh: (request: ListingRefreshRequest_Deserialize, options?: InvokeOptions) => typedError<PaneView_Serialize, IpcError_Serialize>(__TAURI_INVOKE("listing_refresh", { request }, options)),
 	entryOpen: (request: EntryOpenRequest, options?: InvokeOptions) => typedError<OpenOutcome_Serialize, IpcError_Serialize>(__TAURI_INVOKE("entry_open", { request }, options)),
 	paneBack: (request: TabRequest, options?: InvokeOptions) => typedError<PaneView_Serialize, IpcError_Serialize>(__TAURI_INVOKE("pane_back", { request }, options)),
 	paneForward: (request: TabRequest, options?: InvokeOptions) => typedError<PaneView_Serialize, IpcError_Serialize>(__TAURI_INVOKE("pane_forward", { request }, options)),
@@ -101,6 +101,8 @@ export type EntryId = number;
 export type EntryOpenRequest = {
 	tab: TabId,
 	entry: EntryId,
+	/**  The listing the row came from; ids mean nothing in another one. */
+	generation: number,
 };
 
 /**  What kind of failure crossed the IPC boundary (DESIGN 7.2). */
@@ -156,6 +158,11 @@ export type ListingDelta = ListingDelta_Serialize | ListingDelta_Deserialize;
 export type ListingDelta_Deserialize = {
 	/**  Rises with every change, also across navigation, so the UI can drop stale answers. */
 	version: number,
+	/**
+	 *  The listing this belongs to (its first version). A new one means a new folder or
+	 *  a refresh: the UI starts again from the top or from select_row.
+	 */
+	generation: number,
 	total: number,
 	rowsInView: number,
 	folders: number,
@@ -176,6 +183,11 @@ export type ListingDelta_Deserialize = {
 export type ListingDelta_Serialize = {
 	/**  Rises with every change, also across navigation, so the UI can drop stale answers. */
 	version: number,
+	/**
+	 *  The listing this belongs to (its first version). A new one means a new folder or
+	 *  a refresh: the UI starts again from the top or from select_row.
+	 */
+	generation: number,
 	total: number,
 	rowsInView: number,
 	folders: number,
@@ -196,6 +208,20 @@ export type ListingOpenRequest = {
 	tab: TabId,
 	/**  As typed or pasted; parsed with `Address::parse`. */
 	address: string,
+};
+
+export type ListingRefreshRequest = ListingRefreshRequest_Serialize | ListingRefreshRequest_Deserialize;
+
+export type ListingRefreshRequest_Deserialize = {
+	tab: TabId,
+	/**  The row the cursor is on, to keep it there once the folder is read again. */
+	selectName?: string | null,
+};
+
+export type ListingRefreshRequest_Serialize = {
+	tab: TabId,
+	/**  The row the cursor is on, to keep it there once the folder is read again. */
+	selectName: string | null,
 };
 
 export type ListingSortRequest = {
@@ -239,11 +265,10 @@ export type PaneView_Deserialize = {
 	canForward: boolean,
 	/**  After going up: the folder to put the cursor on once it is listed. */
 	selectName?: string | null,
-	/**
-	 *  The new listing's first version. Its deltas can arrive before this view does;
-	 *  one at least this new already belongs to the new folder.
-	 */
-	version: number,
+	/**  The listing now shown (its first version), as in every ListingDelta. */
+	generation: number,
+	/**  The quick filter as typed; F5 keeps it, and so does a step that went nowhere. */
+	filter: string,
 };
 
 export type PaneView_Serialize = {
@@ -252,11 +277,10 @@ export type PaneView_Serialize = {
 	canForward: boolean,
 	/**  After going up: the folder to put the cursor on once it is listed. */
 	selectName: string | null,
-	/**
-	 *  The new listing's first version. Its deltas can arrive before this view does;
-	 *  one at least this new already belongs to the new folder.
-	 */
-	version: number,
+	/**  The listing now shown (its first version), as in every ListingDelta. */
+	generation: number,
+	/**  The quick filter as typed; F5 keeps it, and so does a step that went nowhere. */
+	filter: string,
 };
 
 /**
