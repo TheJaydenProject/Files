@@ -2,7 +2,7 @@
 //! gets counts through a channel and asks for only the rows it shows.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -154,28 +154,32 @@ impl Panes {
         let address = Address::parse(address)
             .map_err(|e| IpcError::new(ErrorCode::Invalid, e.to_string()))?;
         let sink: Sink = Arc::new(sink);
-        let shared = {
+        let (shared, next) = {
             let mut tabs = lock(&self.tabs);
             if let Some(existing) = tabs.get(&tab) {
-                let mut entry = lock(existing);
+                let existing = existing.clone();
+                let mut entry = lock(&existing);
                 entry.sink = sink;
                 entry.session.navigate(address);
+                let next = begin_read(&mut entry)?;
                 drop(entry);
-                existing.clone()
+                (existing, next)
             } else {
-                let entry = Arc::new(Mutex::new(PaneEntry {
+                let mut entry = PaneEntry {
                     session: PaneSession::new(address, SortSpec::default()),
                     sink,
                     cancel: Arc::new(AtomicBool::new(false)),
                     is_done: false,
                     error: None,
                     select_name: None,
-                }));
-                tabs.insert(tab, entry.clone());
-                entry
+                };
+                let next = begin_read(&mut entry)?;
+                let shared = Arc::new(Mutex::new(entry));
+                tabs.insert(tab, shared.clone());
+                (shared, next)
             }
         };
-        start_read(&shared)
+        spawn_read(&shared, next)
     }
 
     /// Rows of the current version; the UI drops windows older than its newest delta.
@@ -201,7 +205,7 @@ impl Panes {
     /// Reads the folder again with the same sort and filter.
     pub fn refresh(&self, tab: TabId) -> Result<PaneView, IpcError> {
         let shared = self.tab(tab)?;
-        {
+        let next = {
             let mut entry = lock(&shared);
             let old = &entry.session.listing;
             let (sort, filter, version) = (old.sort(), old.filter().to_owned(), old.version());
@@ -210,8 +214,9 @@ impl Panes {
                 fresh.set_filter(&filter);
             }
             entry.session.listing = fresh;
-        }
-        start_read(&shared)
+            begin_read(&mut entry)?
+        };
+        spawn_read(&shared, next)
     }
 
     /// A folder opens in the pane; a file opens in its program.
@@ -227,9 +232,10 @@ impl Panes {
                 target
             } else {
                 entry.session.navigate(target);
+                let next = begin_read(&mut entry)?;
                 drop(entry);
                 return Ok(OpenOutcome::Navigated {
-                    view: start_read(&shared)?,
+                    view: spawn_read(&shared, next)?,
                 });
             }
         };
@@ -272,18 +278,29 @@ impl Panes {
         go: fn(&mut PaneSession) -> Option<Address>,
     ) -> Result<PaneView, IpcError> {
         let shared = self.tab(tab)?;
-        let moved = go(&mut lock(&shared).session).is_some();
-        if moved {
-            start_read(&shared)
-        } else {
-            Ok(view_of(&mut lock(&shared).session))
-        }
+        let next = {
+            let mut entry = lock(&shared);
+            if go(&mut entry.session).is_none() {
+                return Ok(view_of(&mut entry.session));
+            }
+            begin_read(&mut entry)?
+        };
+        spawn_read(&shared, next)
     }
 }
 
-/// Stops the tab's running read and starts one for its current address.
-fn start_read(shared: &Arc<Mutex<PaneEntry>>) -> Result<PaneView, IpcError> {
-    let mut entry = lock(shared);
+/// What `spawn_read` needs to start the read `begin_read` prepared.
+struct NextRead {
+    dir: PathBuf,
+    cancel: Arc<AtomicBool>,
+    view: PaneView,
+}
+
+/// Stops the running read and prepares the next. The caller holds the tab's lock from
+/// the moment it changes the session until this returns: if the old read's flag were
+/// set later, under a second lock, the old read could slip a batch into the new
+/// listing in between (final review C-1: 13 of 3,000 navigations).
+fn begin_read(entry: &mut PaneEntry) -> Result<NextRead, IpcError> {
     entry.cancel.store(true, Ordering::Relaxed);
     let cancel = Arc::new(AtomicBool::new(false));
     entry.cancel = cancel.clone();
@@ -297,7 +314,12 @@ fn start_read(shared: &Arc<Mutex<PaneEntry>>) -> Result<PaneView, IpcError> {
             "That kind of place can't be listed yet.",
         )
     })?;
-    drop(entry);
+    Ok(NextRead { dir, cancel, view })
+}
+
+/// Starts the prepared read; called after the tab's lock is released.
+fn spawn_read(shared: &Arc<Mutex<PaneEntry>>, next: NextRead) -> Result<PaneView, IpcError> {
+    let NextRead { dir, cancel, view } = next;
     let shared = shared.clone();
     std::thread::Builder::new()
         .name("listing-read".into())
@@ -494,6 +516,36 @@ mod tests {
         assert_eq!(
             w.rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
             ["a.txt", "b.txt"]
+        );
+    }
+
+    /// Final review C-1: navigating while a read streams must never put the old folder's
+    /// entries into the new listing. A timing stress test, so it needs a big folder:
+    /// `$env:FILES_BIG_FOLDER = "$env:TEMP\files-100k"; cargo test -p files-desktop --lib
+    /// navigating_during_a_read -- --ignored`
+    #[test]
+    #[ignore = "needs FILES_BIG_FOLDER (the make-big-folder output)"]
+    fn navigating_during_a_read_never_mixes_folders() {
+        let big = std::env::var("FILES_BIG_FOLDER").expect("set FILES_BIG_FOLDER");
+        let empty = tempfile::tempdir().unwrap();
+        let empty = empty.path().display().to_string();
+        let panes = Panes::default();
+        let mut mixed = Vec::new();
+        for i in 0..3000u64 {
+            let rx = open(&panes, TabId(1), &big);
+            rx.recv().unwrap(); // the big read is streaming
+            let wait = Instant::now();
+            while wait.elapsed() < Duration::from_micros((i % 9) * 120) {}
+            let done = last(&open(&panes, TabId(1), &empty));
+            if done.total != 0 {
+                mixed.push((i, done.total));
+            }
+        }
+        assert!(
+            mixed.is_empty(),
+            "{} of 3000 navigations mixed folders, e.g. {:?}",
+            mixed.len(),
+            &mixed[..mixed.len().min(5)]
         );
     }
 
