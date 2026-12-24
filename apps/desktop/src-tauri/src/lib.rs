@@ -19,6 +19,7 @@ use crate::commands::settings::{SettingsChanged, SettingsDto};
 /// What every command can reach.
 pub struct AppState {
     pub settings: Arc<Settings>,
+    pub panes: commands::listing::Panes,
 }
 
 /// Keeps the `config.toml` watch running for as long as the app does.
@@ -43,6 +44,7 @@ pub fn run() {
         .invoke_handler(specta.invoke_handler())
         .manage(AppState {
             settings: settings.clone(),
+            panes: commands::listing::Panes::default(),
         })
         .setup(move |app| {
             specta.mount_events(app)?;

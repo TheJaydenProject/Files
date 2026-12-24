@@ -68,7 +68,7 @@ impl PaneSession {
 
     fn go(&mut self, to: Address) -> Address {
         self.address = to.clone();
-        self.listing = Listing::new(self.listing.sort());
+        self.listing = Listing::starting_at(self.listing.sort(), self.listing.version() + 1);
         self.select_name = None;
         to
     }
@@ -101,6 +101,19 @@ mod tests {
         assert_eq!(p.take_select_name().as_deref(), Some("b"));
         let mut root = PaneSession::new(a(r"C:\"), SortSpec::default());
         assert_eq!(root.up(), None);
+    }
+
+    #[test]
+    fn versions_keep_rising_across_navigation() {
+        // The UI drops answers older than the newest version it has seen; a fresh listing
+        // starting again at 0 would make a late answer for the old folder look newer.
+        let mut p = PaneSession::new(a(r"C:\a"), SortSpec::default());
+        p.listing.set_filter("x");
+        let before = p.listing.version();
+        p.navigate(a(r"C:\b"));
+        let after_navigate = p.listing.version();
+        p.back();
+        assert!(before < after_navigate && after_navigate < p.listing.version());
     }
 
     #[test]

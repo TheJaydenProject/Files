@@ -92,6 +92,12 @@ pub struct Listing {
 
 impl Listing {
     pub fn new(sort: SortSpec) -> Listing {
+        Self::starting_at(sort, 0)
+    }
+
+    /// A fresh listing whose versions carry on from `version`, so they keep rising
+    /// across navigation in one pane.
+    pub fn starting_at(sort: SortSpec, version: u64) -> Listing {
         Listing {
             sort,
             names: Vec::new(),
@@ -99,7 +105,7 @@ impl Listing {
             records: Vec::new(),
             view: Vec::new(),
             filter: String::new(),
-            version: 0,
+            version,
             folders: 0,
             files: 0,
             bytes: 0,

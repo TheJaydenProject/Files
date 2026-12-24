@@ -810,6 +810,7 @@ version = "0.1.0"
 dependencies = [
  "files-core",
  "files-settings",
+ "files-vfs",
  "files-win",
  "serde",
  "serde_json",
