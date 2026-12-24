@@ -101,6 +101,49 @@ test("ignores the key that starts an IME composition", () => {
   expect(chordFromEvent(ev({ key: "Process", code: "KeyA" }))).toBeNull();
 });
 
+test("AltGr text is typing, not a chord", () => {
+  // German AltGr+Q types @; Windows reports AltGr as Ctrl+Alt.
+  const altGr = (k: string) => k === "AltGraph";
+  expect(
+    chordFromEvent(
+      ev({
+        key: "@",
+        code: "KeyQ",
+        ctrlKey: true,
+        altKey: true,
+        getModifierState: altGr,
+      }),
+    ),
+  ).toBeNull();
+});
+
+test("Ctrl+Alt without AltGr is still a chord", () => {
+  const chord = chordOf({
+    key: "q",
+    code: "KeyQ",
+    ctrlKey: true,
+    altKey: true,
+    getModifierState: () => false,
+  });
+  expect(formatSequence([chord])).toBe("Ctrl+Alt+Q");
+});
+
+test("named keys the grammar lacks are not chords", () => {
+  // Their physical position would otherwise make an unrelated chord: a French dead ^
+  // sits where [ is, the Japanese half/full-width key where ` is.
+  for (const [key, code] of [
+    ["Dead", "BracketLeft"],
+    ["HankakuZenkaku", "Backquote"],
+    ["Unidentified", "KeyA"],
+  ]) {
+    expect(chordFromEvent(ev({ key, code, ctrlKey: true }))).toBeNull();
+  }
+});
+
+test("non-Latin layouts fall back to the physical letter", () => {
+  expect(chordOf({ key: "й", code: "KeyQ", ctrlKey: true }).key).toBe("Q");
+});
+
 test("rejects unknown keys", () => {
   expect(() => parseSequence("Ctrl+Banana")).toThrow(KeyParseError);
 });
