@@ -47,9 +47,9 @@ export function SettingsWindow({
   const theme = settings?.config.look.theme ?? "dark";
   const chooseTheme = async (value: Theme) => {
     setSaveError(null);
-    const result = await commands.settingsSet("look.theme", {
-      kind: "str",
-      value,
+    const result = await commands.settingsSet({
+      key: "look.theme",
+      value: { kind: "str", value },
     });
     if (result.status === "ok") onSaved(result.data);
     else setSaveError(result.error.message);

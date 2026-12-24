@@ -1,5 +1,5 @@
 use files_core::{ErrorCode, IpcError};
-use files_settings::{Config, Settings, SettingsProblem};
+use files_settings::{Config, EditError, Settings, SettingsProblem};
 use serde::{Deserialize, Serialize};
 
 use crate::AppState;
@@ -59,15 +59,93 @@ pub fn settings_get(state: tauri::State<'_, AppState>) -> Result<SettingsDto, Ip
     Ok(SettingsDto::of(&state.settings))
 }
 
+/// Changes one setting; every command takes one request struct (DESIGN 7.2).
+#[derive(Debug, Clone, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsSetRequest {
+    /// The dotted name, such as `look.theme`.
+    pub key: String,
+    pub value: SettingValue,
+}
+
 #[tauri::command(async)]
 pub fn settings_set(
     state: tauri::State<'_, AppState>,
-    key: String,
-    value: SettingValue,
+    request: SettingsSetRequest,
 ) -> Result<SettingsDto, IpcError> {
     state
         .settings
-        .set_config(&key, value.into_item())
-        .map_err(|problem| IpcError::new(ErrorCode::Invalid, problem.to_string()))?;
+        .set_config(&request.key, request.value.into_item())
+        .map_err(to_ipc_error)?;
     Ok(SettingsDto::of(&state.settings))
+}
+
+/// Keeps what kind of failure a save was, so the UI can offer Retry or "Retry as admin".
+fn to_ipc_error(error: EditError) -> IpcError {
+    match error {
+        EditError::Problem(problem) => IpcError::new(ErrorCode::Invalid, problem.to_string()),
+        EditError::Io { path, error } => {
+            let name = path.file_name().map_or_else(
+                || path.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            );
+            let detail = format!("{}: {error}", path.display());
+            let ipc = IpcError::from(error);
+            IpcError {
+                message: format!("{name} wasn't saved. {}", ipc.message),
+                detail: Some(detail),
+                ..ipc
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+
+    use super::*;
+
+    #[test]
+    fn the_request_is_one_struct() {
+        let request: SettingsSetRequest = serde_json::from_value(serde_json::json!({
+            "key": "look.theme",
+            "value": { "kind": "str", "value": "light" }
+        }))
+        .unwrap();
+        assert_eq!(request.key, "look.theme");
+    }
+
+    fn io_failure(error: io::Error) -> IpcError {
+        to_ipc_error(EditError::Io {
+            path: r"C:\Users\u\.files\config.toml".into(),
+            error,
+        })
+    }
+
+    #[test]
+    fn a_file_in_use_can_be_retried() {
+        let e = io_failure(io::Error::from_raw_os_error(32)); // ERROR_SHARING_VIOLATION
+        assert_eq!(e.code, ErrorCode::InUse);
+        assert!(e.retryable);
+        assert!(e.message.contains("config.toml"), "{}", e.message);
+    }
+
+    #[test]
+    fn a_refused_save_offers_admin() {
+        let e = io_failure(io::Error::from(io::ErrorKind::PermissionDenied));
+        assert_eq!(e.code, ErrorCode::AccessDenied);
+        assert!(e.admin_would_help);
+    }
+
+    #[test]
+    fn a_bad_value_is_invalid() {
+        let problem = files_settings::SettingsProblem {
+            file: "config.toml".into(),
+            line: 2,
+            column: 9,
+            message: "bad".into(),
+        };
+        assert_eq!(to_ipc_error(EditError::Problem(problem)).code, ErrorCode::Invalid);
+    }
 }

@@ -338,6 +338,36 @@ fn two_writers_at_once_keep_both_changes() {
 }
 
 #[test]
+fn a_file_another_program_holds_fails_with_its_io_error() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("config.toml");
+    std::fs::write(&path, "[look]\ntheme = \"dark\"\n").unwrap();
+    let settings = Settings::load(DataDir::at(d.path()));
+    // An editor that keeps the file open, letting others read it but not replace it.
+    let _held = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1) // FILE_SHARE_READ
+        .open(&path)
+        .unwrap();
+    match settings.set_config("look.theme", toml_edit::value("light")) {
+        Err(files_settings::EditError::Io { error, .. }) => {
+            assert!(
+                // Sharing or lock violation: what IpcError calls "in use".
+                [32, 33].contains(&error.raw_os_error().unwrap_or(0)),
+                "{error:?}"
+            );
+        }
+        other => panic!("expected an I/O error, got {other:?}"),
+    }
+    drop(_held);
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "[look]\ntheme = \"dark\"\n"
+    );
+}
+
+#[test]
 fn relative_files_home_is_made_absolute() {
     // Otherwise the data folder would move with whatever folder Files was started from.
     let d = DataDir::resolve_with(|k| (k == "FILES_HOME").then(|| "rel-home".into())).unwrap();
