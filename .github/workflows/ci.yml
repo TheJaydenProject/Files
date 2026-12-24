@@ -19,6 +19,10 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@v2
       - uses: astral-sh/setup-uv@v10
       - run: bun install --frozen-lockfile
+      # Known vulnerabilities in JavaScript packages (DESIGN 11).
+      - run: bun audit
+      # Licences of the JavaScript packages that ship, against deny.toml (DESIGN C-7).
+      - run: uv run scripts/check-js-licenses.py
       - run: bun run lint
       - run: bun run typecheck
       - run: bun run test
