@@ -12,6 +12,8 @@ export const commands = {
 	settingsSet: (request: SettingsSetRequest, options?: InvokeOptions) => typedError<SettingsDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("settings_set", { request }, options)),
 	/** Quits Files (`app.exit`). */
 	appExit: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("app_exit", undefined, options)),
+	/** The folder a new pane starts in: your profile folder, as in Explorer. */
+	appHome: (options?: InvokeOptions) => typedError<string, IpcError_Serialize>(__TAURI_INVOKE("app_home", undefined, options)),
 	listingOpen: (request: ListingOpenRequest, channel: Channel<ListingDelta_Serialize>, options?: InvokeOptions) => typedError<PaneView_Serialize, IpcError_Serialize>(__TAURI_INVOKE("listing_open", { request, channel }, options)),
 	listingWindow: (request: ListingWindowRequest, options?: InvokeOptions) => typedError<WindowDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("listing_window", { request }, options)),
 	listingSetSort: (request: ListingSortRequest, options?: InvokeOptions) => typedError<VersionDto, IpcError_Serialize>(__TAURI_INVOKE("listing_set_sort", { request }, options)),
@@ -161,6 +163,8 @@ export type ListingDelta_Deserialize = {
 	bytes: number,
 	done: boolean,
 	error?: IpcError_Deserialize | null,
+	/**  On the last delta after going up: the row of the folder you came from. */
+	selectRow?: number | null,
 };
 
 /**
@@ -179,6 +183,8 @@ export type ListingDelta_Serialize = {
 	bytes: number,
 	done: boolean,
 	error: IpcError_Serialize | null,
+	/**  On the last delta after going up: the row of the folder you came from. */
+	selectRow: number | null,
 };
 
 export type ListingFilterRequest = {

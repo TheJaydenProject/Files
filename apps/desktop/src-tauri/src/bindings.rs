@@ -9,6 +9,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             settings::settings_get,
             settings::settings_set,
             app::app_exit,
+            app::app_home,
             listing::listing_open,
             listing::listing_window,
             listing::listing_set_sort,

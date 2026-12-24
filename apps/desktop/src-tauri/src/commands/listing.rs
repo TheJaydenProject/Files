@@ -38,6 +38,8 @@ pub struct ListingDelta {
     pub bytes: u64,
     pub done: bool,
     pub error: Option<IpcError>,
+    /// On the last delta after going up: the row of the folder you came from.
+    pub select_row: Option<u32>,
 }
 
 #[derive(Debug, Serialize, specta::Type)]
@@ -126,6 +128,8 @@ struct PaneEntry {
     cancel: Arc<AtomicBool>,
     is_done: bool,
     error: Option<IpcError>,
+    /// The folder to report as `select_row` once the read is done.
+    select_name: Option<String>,
 }
 
 /// Every open pane tab.
@@ -161,6 +165,7 @@ impl Panes {
                     cancel: Arc::new(AtomicBool::new(false)),
                     is_done: false,
                     error: None,
+                    select_name: None,
                 }));
                 tabs.insert(tab, entry.clone());
                 entry
@@ -281,6 +286,7 @@ fn start_read(shared: &Arc<Mutex<PaneEntry>>) -> Result<PaneView, IpcError> {
     entry.is_done = false;
     entry.error = None;
     let view = view_of(&mut entry.session);
+    entry.select_name = view.select_name.clone();
     let dir = entry.session.address.verbatim().ok_or_else(|| {
         IpcError::new(
             ErrorCode::Unsupported,
@@ -337,6 +343,13 @@ fn delta_of(entry: &PaneEntry) -> ListingDelta {
         bytes,
         done: entry.is_done,
         error: entry.error.clone(),
+        // Only once every row is in: until then the folder's place can still move.
+        select_row: entry
+            .select_name
+            .as_deref()
+            .filter(|_| entry.is_done)
+            .and_then(|name| listing.find_row_by_name(name))
+            .map(count),
     }
 }
 
@@ -512,5 +525,7 @@ mod tests {
         let up = panes.up(TabId(1)).unwrap();
         assert_eq!(up.select_name.as_deref(), Some("inner"));
         assert!(up.can_back);
+        // The UI only holds windows of rows, so the read tells it where that folder is.
+        assert_eq!(last(&rx).select_row, Some(0));
     }
 }
