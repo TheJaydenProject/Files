@@ -271,3 +271,36 @@ fn files_home_overrides_profile() {
     let d = DataDir::resolve_with(|k| (k == "USERPROFILE").then(|| r"C:\Users\u".into())).unwrap();
     assert_eq!(d.config(), Path::new(r"C:\Users\u\.files\config.toml"));
 }
+
+#[test]
+fn cache_lives_in_local_app_data() {
+    let d = DataDir::resolve_with(|k| match k {
+        "USERPROFILE" => Some(r"C:\Users\u".into()),
+        "LOCALAPPDATA" => Some(r"C:\Users\u\AppData\Local".into()),
+        _ => None,
+    })
+    .unwrap();
+    assert_eq!(d.root(), Path::new(r"C:\Users\u\.files"));
+    assert_eq!(
+        d.cache(),
+        Path::new(r"C:\Users\u\AppData\Local\io.github.thejaydenproject.files\cache")
+    );
+}
+
+#[test]
+fn files_home_keeps_the_cache_inside_it() {
+    // Test runs and portable setups point FILES_HOME at one folder and expect nothing outside it.
+    let d = DataDir::resolve_with(|k| match k {
+        "FILES_HOME" => Some(r"D:\x".into()),
+        "LOCALAPPDATA" => Some(r"C:\Users\u\AppData\Local".into()),
+        _ => None,
+    })
+    .unwrap();
+    assert_eq!(d.cache(), Path::new(r"D:\x\cache"));
+}
+
+#[test]
+fn missing_local_app_data_keeps_the_cache_in_the_data_folder() {
+    let d = DataDir::resolve_with(|k| (k == "USERPROFILE").then(|| r"C:\Users\u".into())).unwrap();
+    assert_eq!(d.cache(), Path::new(r"C:\Users\u\.files\cache"));
+}
