@@ -10,6 +10,17 @@ function tabTarget(args: unknown): TabTarget | undefined {
     : undefined;
 }
 
+/** A crumb menu passes the pane tab it came from and the crumb's folder. */
+function crumbTarget(
+  args: unknown,
+): { tab: number; place: string } | undefined {
+  if (typeof args !== "object" || args === null) return undefined;
+  const { tab, place } = args as Record<string, unknown>;
+  return typeof tab === "number" && typeof place === "string"
+    ? { tab, place }
+    : undefined;
+}
+
 /**
  * Tabs and panes (DESIGN Part II, "Main window: tabs, panes, views, zoom" and
  * "Menus, area by area": the tab menu, in its order).
@@ -147,4 +158,28 @@ export function registerTabCommands(frame: FrameControls): void {
     keys: ["Ctrl+Shift+Right"],
     run: () => frame.showFolderIn("right"),
   });
+
+  // The crumb menu (Part II): only a crumb says which folder, so not in the palette.
+  const crumb = (
+    id: string,
+    title: string,
+    where: "newTab" | "otherPane",
+    order: number,
+  ) =>
+    registerCommand({
+      id,
+      on: "tab",
+      areas: ["main"],
+      title,
+      menus: [{ area: "crumb", group: "open", order }],
+      palette: false,
+      run: (_ctx, args) => {
+        const target = crumbTarget(args);
+        if (target !== undefined) {
+          frame.openPlace(target.place, target.tab, where);
+        }
+      },
+    });
+  crumb("frame.crumb.open-new-tab", "Open in new tab", "newTab", 10);
+  crumb("frame.crumb.open-other-pane", "Open in other pane", "otherPane", 20);
 }

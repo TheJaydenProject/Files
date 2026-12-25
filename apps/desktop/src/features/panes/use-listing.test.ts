@@ -35,6 +35,19 @@ function view(p: Partial<PaneView_Serialize>): PaneView_Serialize {
   };
 }
 
+test("a view says whether Back and Forward can go", () => {
+  const opened = paneReducer(initial, {
+    type: "opened",
+    view: view({ canBack: true, canForward: false }),
+  });
+  expect([opened.canBack, opened.canForward]).toEqual([true, false]);
+  const forward = paneReducer(opened, {
+    type: "opened",
+    view: view({ canBack: false, canForward: true }),
+  });
+  expect([forward.canBack, forward.canForward]).toEqual([false, true]);
+});
+
 /** A pane showing listing `generation` with `rows` rows. */
 function showing(generation: number, rows: number, p: Partial<PaneState> = {}) {
   return {

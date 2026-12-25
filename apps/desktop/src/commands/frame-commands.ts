@@ -40,6 +40,13 @@ export interface FrameControls {
   /** Moves the keyboard focus to the next (1) or previous (-1) area: the tree, the
    * left pane, the right pane, left to right and round again. */
   moveArea(by: 1 | -1): void;
+  /** Opens `place`, a breadcrumb of tab `fromTab`, in a new tab beside that tab or in
+   * the other pane. */
+  openPlace(
+    place: string,
+    fromTab: number,
+    where: "newTab" | "otherPane",
+  ): void;
 }
 
 /** How far "Widen the left/right pane" moves the split. */

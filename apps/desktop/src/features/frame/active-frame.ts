@@ -19,4 +19,6 @@ export const frameControls: FrameControls = {
   showFolderIn: (pane) => active?.showFolderIn(pane),
   toggleTree: () => active?.toggleTree(),
   moveArea: (by) => active?.moveArea(by),
+  openPlace: (place, fromTab, where) =>
+    active?.openPlace(place, fromTab, where),
 };

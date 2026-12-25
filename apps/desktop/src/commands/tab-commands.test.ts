@@ -19,6 +19,8 @@ const frame: FrameControls = {
   showFolderIn: (pane) => calls.push(`show ${pane}`),
   toggleTree: () => calls.push("toggleTree"),
   moveArea: (by) => calls.push(`area ${by}`),
+  openPlace: (place, fromTab, where) =>
+    calls.push(`open ${place} from ${fromTab} in ${where}`),
 };
 const pane = {
   moveCursor() {},
@@ -85,6 +87,24 @@ test("a tab menu's tab reaches the command; a key acts on the shown tab", async 
   await close?.run({ area: "main" });
   await close?.run({ area: "main" }, { pane: "x" });
   expect(calls).toEqual(["close 1:2", "close", "close"]);
+});
+
+test("the crumb menu opens the crumb's folder in a new tab or the other pane", async () => {
+  const crumbMenu = listCommands().filter((c) =>
+    c.menus?.some((m) => m.area === "crumb"),
+  );
+  expect(crumbMenu.map((c) => c.title)).toEqual([
+    "Open in new tab",
+    "Open in other pane",
+  ]);
+  expect(crumbMenu.every((c) => c.palette === false)).toBe(true);
+  const crumb = { tab: 4, place: "C:\\Users" };
+  for (const c of crumbMenu) await c.run({ area: "main" }, crumb);
+  await crumbMenu[0]?.run({ area: "main" }, { tab: "x" });
+  expect(calls).toEqual([
+    "open C:\\Users from 4 in newTab",
+    "open C:\\Users from 4 in otherPane",
+  ]);
 });
 
 test("the tab menu lists Part II's items in order, then the drag twins", () => {

@@ -5,12 +5,102 @@
   flex: 1;
   flex-direction: column;
   gap: 6px;
+  /* A long breadcrumb trail scrolls inside its bar instead of widening the pane. */
+  min-width: 0;
   min-height: 0;
 }
 
-.pane-address {
-  width: 100%;
+/* Back, forward, up and refresh, then the path, then the row's own buttons. */
+.pane-bar {
+  display: flex;
+  gap: 2px;
+  align-items: center;
+}
+
+.pane-bar-button {
+  flex: none;
+  width: 30px;
   height: 30px;
+  font-family: "Segoe Fluent Icons", "Segoe MDL2 Assets", sans-serif;
+  font-size: 12px;
+  color: var(--fg);
+  background: none;
+  border: none;
+  border-radius: 6px;
+}
+
+.pane-bar-button:disabled {
+  color: var(--muted);
+  opacity: 0.5;
+}
+
+.pane-bar-button:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+
+.pane-crumbs {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-width: 0;
+  height: 30px;
+  margin-left: 4px;
+  /* The strip on the right stays free, so a click there edits even a long path. */
+  padding: 0 24px 0 3px;
+  border: 1px solid var(--control-border);
+  border-radius: 6px;
+  background: var(--surface);
+  cursor: text;
+}
+
+/* A long trail scrolls sideways, without a scrollbar, and shows its end. */
+.pane-crumb-list {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  list-style: none;
+}
+
+.pane-crumb-item {
+  display: flex;
+  flex: none;
+  align-items: center;
+}
+
+.pane-crumb {
+  max-width: 16em;
+  height: 24px;
+  padding: 0 6px;
+  overflow: hidden;
+  font: inherit;
+  color: var(--fg);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: none;
+  border: none;
+  border-radius: 4px;
+  cursor: default;
+}
+
+.pane-crumb:hover {
+  background: var(--surface-hover);
+}
+
+.pane-crumb-separator {
+  padding: 0 1px;
+  color: var(--muted);
+}
+
+/* The path box that stands in for the crumbs while you type. */
+.pane-address {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  margin-left: 4px;
   padding: 0 10px;
   border: 1px solid var(--control-border);
   border-radius: 6px;

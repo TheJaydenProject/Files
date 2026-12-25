@@ -30,7 +30,7 @@ import {
 } from "./layout-model";
 import type { Point } from "./tab-drag";
 import { TabStrip } from "./tab-strip";
-import { nextTabKey, type TabAction } from "./tabs-model";
+import { newTab, nextTabKey, type TabAction } from "./tabs-model";
 import "./frame.css";
 
 type Update = (change: (l: Layout) => Layout) => void;
@@ -302,6 +302,37 @@ export function Frame({
         update((x) => layoutReducer(x, { type: "focusPane", pane }));
         const shown = l.panes[pane]?.tabs[l.panes[pane]?.active ?? 0];
         if (shown !== undefined) paneOfTab(shown.key)?.focusList();
+      },
+      openPlace: (place, fromTab, where) => {
+        const holds = (p: Layout["panes"][number]) =>
+          p.tabs.some((t) => t.key === fromTab);
+        if (where === "otherPane") {
+          const l = layoutRef.current;
+          const pane = l?.panes.findIndex(holds) ?? -1;
+          const other = l?.panes[1 - pane];
+          const shown = other?.tabs[other.active];
+          if (pane >= 0 && shown !== undefined) {
+            paneOfTab(shown.key)?.openPlace(place);
+          }
+          return;
+        }
+        // Beside the crumb's tab, and shown, as Ctrl+T opens a tab.
+        const key = nextTabKey();
+        update((l) => {
+          const pane = l.panes.findIndex(holds);
+          const index =
+            l.panes[pane]?.tabs.findIndex((t) => t.key === fromTab) ?? -1;
+          if (index < 0) return l;
+          return layoutReducer(l, {
+            type: "tabs",
+            pane,
+            action: {
+              type: "insert",
+              tab: { ...newTab(place), key },
+              at: index + 1,
+            },
+          });
+        });
       },
     });
     return () => setFrameControls(null);

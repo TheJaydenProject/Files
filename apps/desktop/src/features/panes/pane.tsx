@@ -4,8 +4,12 @@ import {
   type IpcError_Serialize,
   type PaneView_Serialize,
 } from "../../bindings";
+import { getCommand } from "../../commands/registry";
+import { openMenu } from "../../menu";
 import { type ActivePane, registerPane, setActivePane } from "./active-pane";
 import { AddressBar } from "./address-bar";
+import { BAR_GLYPHS, BarButton } from "./breadcrumbs";
+import { crumbs } from "./crumbs";
 import { applyFilterKey } from "./quick-filter";
 import { StatusLine } from "./status-line";
 import { usePane } from "./use-listing";
@@ -27,6 +31,9 @@ interface PaneProps {
   /** The folder shown changed; the layout keeps it for the next start. */
   onPlaceChange(place: string): void;
 }
+
+/** Task 2.11 registers it; until then the bar has no clock button. */
+const RECENT_COMMAND = "places.recent";
 
 /** One folder pane: address, details view and status line (DESIGN Part II). */
 export function Pane({
@@ -165,6 +172,8 @@ export function Pane({
       ?.focus({ preventScroll: true });
   }, [isActive]);
 
+  const recent = getCommand(RECENT_COMMAND);
+
   return (
     <section
       ref={sectionRef}
@@ -174,22 +183,75 @@ export function Pane({
       onPointerDownCapture={onActivate}
       onFocusCapture={onActivate}
     >
-      <AddressBar
-        address={state.address}
-        isEditing={state.editingPath}
-        onEdit={() => dispatch({ type: "editPath", on: true })}
-        onSubmit={(text) => {
-          setNotice(null);
-          // A path Rust rejects stays in the box, with the reason below it.
-          void open(text).then((message) => {
-            if (message !== null) setNotice(message);
-          });
-        }}
-        onCancel={() => {
-          dispatch({ type: "editPath", on: false });
-          setNotice(null);
-        }}
-      />
+      <div className="pane-bar">
+        <BarButton
+          glyph={BAR_GLYPHS.back}
+          label="Back"
+          keys="Alt+Left"
+          isDisabled={!state.canBack}
+          onClick={controls.back}
+        />
+        <BarButton
+          glyph={BAR_GLYPHS.forward}
+          label="Forward"
+          keys="Alt+Right"
+          isDisabled={!state.canForward}
+          onClick={controls.forward}
+        />
+        <BarButton
+          glyph={BAR_GLYPHS.up}
+          label="Up one folder"
+          keys="Alt+Up"
+          isDisabled={crumbs(state.address).length < 2}
+          onClick={controls.up}
+        />
+        <BarButton
+          glyph={BAR_GLYPHS.refresh}
+          label="Refresh"
+          keys="F5"
+          onClick={controls.refresh}
+        />
+        <AddressBar
+          address={state.address}
+          isEditing={state.editingPath}
+          onEdit={() => dispatch({ type: "editPath", on: true })}
+          onSubmit={(text) => {
+            setNotice(null);
+            // A path Rust rejects stays in the box, with the reason below it.
+            void open(text).then((message) => {
+              if (message !== null) setNotice(message);
+            });
+          }}
+          onCancel={() => {
+            dispatch({ type: "editPath", on: false });
+            setNotice(null);
+          }}
+          onGo={(address) => {
+            // The folder you're in reads again, keeping the cursor, as F5 does.
+            if (address === state.address) controls.refresh();
+            else controls.openPlace(address);
+          }}
+          onCrumbMenu={(place, x, y) =>
+            openMenu({
+              area: "crumb",
+              x,
+              y,
+              args: { tab, place },
+              returnFocus:
+                sectionRef.current?.querySelector<HTMLElement>(".pane-grid") ??
+                null,
+            })
+          }
+        />
+        {recent !== undefined && (
+          <BarButton
+            glyph={BAR_GLYPHS.history}
+            label="Recent folders"
+            keys="Ctrl+P"
+            onClick={() => void recent.run({ area: "main" })}
+          />
+        )}
+      </div>
       {notice !== null && (
         <p className="pane-notice" role="status">
           {notice}
