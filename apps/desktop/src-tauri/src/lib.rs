@@ -9,6 +9,8 @@ mod logging;
 mod tests;
 mod window;
 
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use files_settings::{
@@ -33,6 +35,43 @@ pub struct AppState {
     /// `[window] tabbed` as loaded; saving the geometry keeps it.
     pub tabbed: bool,
     pub max_buttons: commands::window::MaxButtons,
+    /// Windows opened after the main one, each by the folder its first tab shows,
+    /// until that window asks for its layout.
+    window_starts: Mutex<HashMap<String, String>>,
+    windows_made: AtomicU32,
+}
+
+impl AppState {
+    /// Names a new window and remembers the folder it opens on.
+    pub fn new_window(&self, place: String) -> String {
+        let label = format!(
+            "files-{}",
+            self.windows_made.fetch_add(1, Ordering::Relaxed) + 2
+        );
+        self.window_starts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(label.clone(), place);
+        label
+    }
+
+    /// The folder a window opened by `new_window` starts on. Kept until the window
+    /// closes: a page that asks twice (React's development double effects, a reload)
+    /// gets the same answer.
+    pub fn window_start(&self, label: &str) -> Option<String> {
+        self.window_starts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(label)
+            .cloned()
+    }
+
+    fn forget_window_start(&self, label: &str) {
+        self.window_starts
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(label);
+    }
 }
 
 /// Keeps the `config.toml` watch running for as long as the app does.
@@ -80,6 +119,8 @@ pub fn run() {
             normal_edges: Mutex::new(saved_geometry.clone().filter(|g| !g.maximized)),
             tabbed: saved.window.tabbed,
             max_buttons: commands::window::MaxButtons::default(),
+            window_starts: Mutex::new(HashMap::new()),
+            windows_made: AtomicU32::new(0),
         })
         .on_window_event(|window, event| match event {
             // A closed window's tabs stop reading and free their listings.
@@ -87,6 +128,7 @@ pub fn run() {
                 let state = window.state::<AppState>();
                 state.panes.close_window(window.label());
                 state.max_buttons.forget(window.label());
+                state.forget_window_start(window.label());
             }
             tauri::WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 window

@@ -71,7 +71,7 @@ test("a tab menu's tab reaches the command; a key acts on the shown tab", async 
   expect(calls).toEqual(["close 1:2", "close", "close"]);
 });
 
-test("the tab menu lists Part II's items in order", () => {
+test("the tab menu lists Part II's items in order, then the drag twins", () => {
   const titles = listCommands()
     .flatMap((c) =>
       (c.menus ?? [])
@@ -88,5 +88,8 @@ test("the tab menu lists Part II's items in order", () => {
     "Duplicate the tab",
     "Reopen the closed tab",
     "Move the tab to the other pane",
+    "Move the tab left",
+    "Move the tab right",
+    "Open the tab in a new window",
   ]);
 });

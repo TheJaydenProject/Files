@@ -120,6 +120,23 @@ test("a place change reaches its own tab, shown or not", () => {
   ).toBe(next);
 });
 
+test("a tab dragged to the other pane lands where it was dropped", () => {
+  const withTwo = layoutReducer(two, {
+    type: "tabs",
+    pane: 0,
+    action: { type: "new", key: 701 },
+  });
+  const moved = layoutReducer(withTwo, {
+    type: "moveTab",
+    pane: 0,
+    index: 1,
+    key: 702,
+    to: 0,
+  });
+  expect(moved.panes[1]?.tabs.map((t) => t.key)[0]).toBe(701);
+  expect(moved.panes[1]?.active).toBe(0);
+});
+
 test("a tab moved to the other pane keeps its key and is shown there", () => {
   const withTwo = layoutReducer(two, {
     type: "tabs",

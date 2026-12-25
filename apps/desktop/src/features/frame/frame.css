@@ -136,3 +136,40 @@
   color: var(--fg);
   background: var(--surface-hover);
 }
+
+/* A tab being dragged stays in its place, faded, until it lands. */
+.tab[data-dragging="true"] {
+  opacity: 0.4;
+}
+
+/* z-index 1 lifts these over the panes' positioned rows, which come later in the
+   page; menus and dialogs sit in the top layer above both. */
+.tab-ghost {
+  position: fixed;
+  z-index: 1;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 4px 10px;
+  font-size: 13px;
+  color: var(--fg);
+  white-space: nowrap;
+  pointer-events: none;
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.tab-ghost-note {
+  color: var(--muted);
+}
+
+/* Where a dropped tab will go. */
+.tab-drop-marker {
+  position: fixed;
+  z-index: 1;
+  width: 2px;
+  pointer-events: none;
+  background: var(--accent);
+  border-radius: 1px;
+}

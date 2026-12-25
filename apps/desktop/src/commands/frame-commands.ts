@@ -18,7 +18,8 @@ export type TabCommand =
   | "duplicate"
   | "moveLeft"
   | "moveRight"
-  | "moveToOtherPane";
+  | "moveToOtherPane"
+  | "moveToNewWindow";
 
 /** What the window-level keys ask of the frame that holds the panes. */
 export interface FrameControls {

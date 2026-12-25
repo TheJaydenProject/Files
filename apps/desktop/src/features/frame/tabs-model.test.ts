@@ -166,6 +166,27 @@ test("navigating changes only the shown tab", () => {
   expect(places(s)).toEqual(["A", "D:\\"]);
 });
 
+test("a dragged tab lands where it is dropped", () => {
+  const four = { ...p("A", "B", "C", "D"), active: 1 };
+  // `to` counts places in the row as it was, before the tab left it.
+  const forward = run(four, { type: "moveTo", index: 1, to: 4 });
+  expect([places(forward), forward.active]).toEqual([["A", "C", "D", "B"], 3]);
+  const back = run(four, { type: "moveTo", index: 3, to: 0 });
+  expect([places(back), back.active]).toEqual([["D", "A", "B", "C"], 2]);
+  // Dropped on either side of itself: nothing moves.
+  expect(run(four, { type: "moveTo", index: 1, to: 1 })).toBe(four);
+  expect(run(four, { type: "moveTo", index: 1, to: 2 })).toBe(four);
+});
+
+test("an arriving tab can land at a chosen place", () => {
+  const arrived = run(p("X", "Y"), {
+    type: "insert",
+    tab: { ...newTab("A"), key: 1 },
+    at: 0,
+  });
+  expect([places(arrived), arrived.active]).toEqual([["A", "X", "Y"], 0]);
+});
+
 test("a tab is titled by the last part of its folder", () => {
   expect(tabTitle("C:\\Users\\u\\Downloads")).toBe("Downloads");
   expect(tabTitle("C:\\Users\\u\\Downloads\\")).toBe("Downloads");

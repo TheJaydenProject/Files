@@ -14,7 +14,17 @@ pub fn build_main(
     look: &LookConfig,
     saved: Option<&WindowGeometry>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let config = app
+    build_window(app.handle(), "main", look, saved)
+}
+
+/// A window like the main one, named `label`, opened at `place` when given.
+pub fn build_window(
+    handle: &tauri::AppHandle,
+    label: &str,
+    look: &LookConfig,
+    place: Option<&WindowGeometry>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut config = handle
         .config()
         .app
         .windows
@@ -22,13 +32,14 @@ pub fn build_main(
         .find(|w| w.label == "main")
         .cloned()
         .ok_or("tauri.conf.json has no window labelled main")?;
+    label.clone_into(&mut config.label);
     let is_dark = starts_dark(look.theme, files_win::apps_use_light_theme);
-    let window = tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?
+    let window = tauri::WebviewWindowBuilder::from_config(handle, &config)?
         .initialization_script(look_script(is_dark, look.material))
         .background_color(webview_background(is_dark, look.material))
         .build()?;
-    if let Some(saved) = saved {
-        restore(&window, saved);
+    if let Some(place) = place {
+        restore(&window, place);
     }
     apply_look(&window, look);
     // Shown last, so it never appears in the wrong place or without its material.

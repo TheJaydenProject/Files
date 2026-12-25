@@ -78,12 +78,28 @@ export function registerTabCommands(frame: FrameControls): void {
   );
   tab("tabs.next", "Next tab", ["Ctrl+Tab"], "next");
   tab("tabs.previous", "Previous tab", ["Ctrl+Shift+Tab"], "previous");
-  tab("tabs.move-left", "Move the tab left", ["Ctrl+Shift+PageUp"], "moveLeft");
+  // In the tab menu too, beyond Part II's list: each tab drag (B-13) then has a way
+  // that needs no dragging (WCAG 2.5.7).
+  tab(
+    "tabs.move-left",
+    "Move the tab left",
+    ["Ctrl+Shift+PageUp"],
+    "moveLeft",
+    { group: "move", order: 100 },
+  );
   tab(
     "tabs.move-right",
     "Move the tab right",
     ["Ctrl+Shift+PageDown"],
     "moveRight",
+    { group: "move", order: 110 },
+  );
+  tab(
+    "tabs.move-to-new-window",
+    "Open the tab in a new window",
+    [],
+    "moveToNewWindow",
+    { group: "move", order: 120 },
   );
   // Nine near-identical rows would crowd the palette; the keys are the point.
   for (let n = 1; n <= 9; n++) {

@@ -26,9 +26,52 @@ import {
   SPLIT_MAX,
   SPLIT_MIN,
 } from "./layout-model";
+import type { Point } from "./tab-drag";
 import { TabStrip } from "./tab-strip";
 import { nextTabKey, type TabAction } from "./tabs-model";
 import "./frame.css";
+
+type Update = (change: (l: Layout) => Layout) => void;
+
+/**
+ * Opens a tab in a new window (DESIGN B-13), under `screen` when it was dragged there,
+ * and takes it out of this window only once the new one is open.
+ */
+async function openTabInNewWindow(
+  layout: Layout | null,
+  target: TabTarget,
+  screen: Point | undefined,
+  update: Update,
+): Promise<void> {
+  const tab = layout?.panes[target.pane]?.tabs[target.index];
+  if (tab === undefined) return;
+  const physical = (v: number) => Math.round(v * window.devicePixelRatio);
+  const result = await commands.windowNewWithTab({
+    place: tab.place,
+    x: screen === undefined ? null : physical(screen.x),
+    y: screen === undefined ? null : physical(screen.y),
+  });
+  if (result.status === "error") {
+    console.error(
+      `The tab didn't open in a new window: ${result.error.message}`,
+    );
+    return;
+  }
+  const key = nextTabKey();
+  // Found again by its key: the row may have changed while the window opened.
+  update((l) => {
+    const pane = l.panes.findIndex((p) =>
+      p.tabs.some((t) => t.key === tab.key),
+    );
+    const index = l.panes[pane]?.tabs.findIndex((t) => t.key === tab.key) ?? -1;
+    if (index < 0) return l;
+    return layoutReducer(l, {
+      type: "tabs",
+      pane,
+      action: { type: "take", index, key },
+    });
+  });
+}
 
 /** The grid columns of the left and right pane; the splitter sits in column 2. */
 const COLUMNS = [1, 3];
@@ -76,6 +119,9 @@ function tabChange(
       return tabs({ type: "move", index, by: 1 });
     case "moveToOtherPane":
       return { type: "moveTab", pane, index, key };
+    case "moveToNewWindow":
+      // Asynchronous: openTabInNewWindow makes the change once the window is open.
+      return { type: "tabs", pane, action: { type: "activate", index } };
   }
 }
 
@@ -162,6 +208,18 @@ export function Frame({ home }: { home: string }) {
       resetSplit: () =>
         update((l) => layoutReducer(l, { type: "split", value: 0.5 })),
       tabs: (command, target) => {
+        if (command === "moveToNewWindow") {
+          const l = layoutRef.current;
+          if (l !== null) {
+            void openTabInNewWindow(
+              l,
+              target ?? sourceTab(l),
+              undefined,
+              update,
+            );
+          }
+          return;
+        }
         const key = nextTabKey();
         update((l) =>
           layoutReducer(l, tabChange(command, target ?? sourceTab(l), key)),
@@ -299,6 +357,41 @@ export function Frame({ home }: { home: string }) {
                 returnFocus: invoker,
               })
             }
+            onDrop={(index, target, screen) => {
+              if (target === "tear-off") {
+                void openTabInNewWindow(
+                  layout,
+                  { pane: paneIndex, index },
+                  screen,
+                  (change) => setLayout((l) => (l === null ? l : change(l))),
+                );
+                return;
+              }
+              if (target.pane === paneIndex) {
+                // The dragged tab is shown where it lands, as in a browser.
+                const to =
+                  target.index > index ? target.index - 1 : target.index;
+                dispatch({
+                  type: "tabs",
+                  pane: paneIndex,
+                  action: { type: "moveTo", index, to: target.index },
+                });
+                dispatch({
+                  type: "tabs",
+                  pane: paneIndex,
+                  action: { type: "activate", index: to },
+                });
+              } else {
+                dispatch({
+                  type: "moveTab",
+                  pane: paneIndex,
+                  index,
+                  key: nextTabKey(),
+                  to: target.index,
+                });
+              }
+              dispatch({ type: "focusPane", pane: target.pane });
+            }}
           />
         </div>
       ))}

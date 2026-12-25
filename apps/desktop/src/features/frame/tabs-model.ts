@@ -44,9 +44,11 @@ export type TabAction =
   /** `Ctrl+1` to `Ctrl+9`; 9 is the last tab. */
   | { type: "jump"; n: number }
   | { type: "move"; index: number; by: number }
+  /** A drag: `to` counts places in the row as it was, before the tab left it. */
+  | { type: "moveTo"; index: number; to: number }
   | { type: "place"; place: string }
-  /** A tab arriving from the other pane. */
-  | { type: "insert"; tab: Tab }
+  /** A tab arriving from the other pane; after the shown tab unless `at` says where. */
+  | { type: "insert"; tab: Tab; at?: number }
   /** A tab leaving for the other pane: not remembered as closed. */
   | { type: "take"; index: number; key: number };
 
@@ -120,6 +122,27 @@ function removeTabs(
   return { tabs: kept.map((k) => k.tab), active, closed };
 }
 
+/** Moves one tab `by` places, stopping at neither end; the shown tab stays shown. */
+function moveBy(p: PaneTabs, index: number, by: number): PaneTabs {
+  const to = index + by;
+  const moving = p.tabs[index];
+  if (moving === undefined || to < 0 || to >= p.tabs.length || to === index) {
+    return p;
+  }
+  const tabs = [...p.tabs];
+  tabs.splice(index, 1);
+  tabs.splice(to, 0, moving);
+  const active =
+    p.active === index
+      ? to
+      : p.active > index && p.active <= to
+        ? p.active - 1
+        : p.active < index && p.active >= to
+          ? p.active + 1
+          : p.active;
+  return { ...p, tabs, active };
+}
+
 const indexesWhere = (p: PaneTabs, keep: (index: number) => boolean) =>
   new Set(p.tabs.flatMap((_, i) => (keep(i) ? [i] : [])));
 
@@ -182,24 +205,11 @@ export function tabsReducer(p: PaneTabs, a: TabAction, home: string): PaneTabs {
       if (index < 0 || index >= count || index === p.active) return p;
       return { ...p, active: index };
     }
-    case "move": {
-      const to = a.index + a.by;
-      const moving = p.tabs[a.index];
-      if (moving === undefined || to < 0 || to >= count || to === a.index) {
-        return p;
-      }
-      const tabs = [...p.tabs];
-      tabs.splice(a.index, 1);
-      tabs.splice(to, 0, moving);
-      const active =
-        p.active === a.index
-          ? to
-          : p.active > a.index && p.active <= to
-            ? p.active - 1
-            : p.active < a.index && p.active >= to
-              ? p.active + 1
-              : p.active;
-      return { ...p, tabs, active };
+    case "move":
+      return moveBy(p, a.index, a.by);
+    case "moveTo": {
+      const to = a.to > a.index ? a.to - 1 : a.to;
+      return moveBy(p, a.index, to - a.index);
     }
     case "place": {
       const tab = p.tabs[p.active];
@@ -209,8 +219,10 @@ export function tabsReducer(p: PaneTabs, a: TabAction, home: string): PaneTabs {
       );
       return { ...p, tabs };
     }
-    case "insert":
-      return insertAt(p, p.active + 1, a.tab);
+    case "insert": {
+      const at = Math.min(Math.max(a.at ?? p.active + 1, 0), count);
+      return insertAt(p, at, a.tab);
+    }
     case "take":
       return removeTabs(p, new Set([a.index]), home, a.key, false);
   }

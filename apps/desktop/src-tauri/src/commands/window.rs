@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use files_core::{ErrorCode, IpcError};
+use files_settings::WindowGeometry;
 use files_win::{ButtonState, MaxButtonSink, Rect};
 use serde::{Deserialize, Serialize};
 use tauri_specta::Event;
@@ -66,6 +67,46 @@ pub fn window_close(window: tauri::Window) -> Result<(), IpcError> {
 #[tauri::command]
 pub fn window_start_drag(window: tauri::Window) -> Result<(), IpcError> {
     window.start_dragging().map_err(failed)
+}
+
+#[derive(Debug, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowNewRequest {
+    /// The folder the new window's first tab shows.
+    pub place: String,
+    /// Where the tab was dropped, in physical screen pixels; the window opens under it.
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+}
+
+/// Where the pointer sits in a torn-off window: over its titlebar, near the left.
+const GRAB: (i32, i32) = (120, 16);
+
+/// Opens a new window whose first pane shows `place`: a tab torn off its strip, or
+/// "Open the tab in a new window" (DESIGN B-13). Async: building a window from the
+/// main thread's own command could deadlock.
+#[tauri::command(async)]
+pub fn window_new_with_tab(
+    app: tauri::AppHandle,
+    window: tauri::Window,
+    state: tauri::State<'_, AppState>,
+    request: WindowNewRequest,
+) -> Result<(), IpcError> {
+    let size = window.inner_size().map_err(failed)?;
+    let place = request.x.zip(request.y).map(|(x, y)| WindowGeometry {
+        x: x - GRAB.0,
+        y: y - GRAB.1,
+        w: size.width,
+        h: size.height,
+        monitor: String::new(),
+        maximized: false,
+    });
+    let label = state.new_window(request.place);
+    crate::window::build_window(&app, &label, &state.settings.config().look, place.as_ref())
+        .map_err(|e| {
+            IpcError::new(ErrorCode::Internal, "The new window didn't open.")
+                .with_detail(e.to_string())
+        })
 }
 
 /// Where the page's maximize button is, in CSS pixels from the top left of the page.

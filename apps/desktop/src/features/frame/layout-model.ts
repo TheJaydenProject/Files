@@ -31,8 +31,11 @@ export type LayoutAction =
   | { type: "tabPlace"; key: number; place: string }
   | { type: "tabs"; pane: number; action: TabAction }
   | { type: "swapPanes" }
-  /** To the other pane; `key` is for the Home tab if the pane would be left empty. */
-  | { type: "moveTab"; pane: number; index: number; key: number };
+  /**
+   * To the other pane, after its shown tab or at `to`; `key` is for the Home tab if
+   * the pane would be left empty.
+   */
+  | { type: "moveTab"; pane: number; index: number; key: number; to?: number };
 
 /** Neither pane ever gets narrower than this share of the window. */
 export const SPLIT_MIN = 0.15;
@@ -167,7 +170,11 @@ export function layoutReducer(s: Layout, a: LayoutAction): Layout {
         { type: "take", index: a.index, key: a.key },
         s.home,
       );
-      const arrived = tabsReducer(to, { type: "insert", tab }, s.home);
+      const arrived = tabsReducer(
+        to,
+        { type: "insert", tab, at: a.to },
+        s.home,
+      );
       return withPane(withPane(s, a.pane, taken), 1 - a.pane, arrived);
     }
   }

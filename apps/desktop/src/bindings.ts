@@ -14,7 +14,15 @@ export const commands = {
 	appExit: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("app_exit", undefined, options)),
 	/** The folder a new pane starts in: your profile folder, as in Explorer. */
 	appHome: (options?: InvokeOptions) => typedError<string, IpcError_Serialize>(__TAURI_INVOKE("app_home", undefined, options)),
+	/**
+	 * The main window gets the layout state.toml keeps; a window torn off later opens on
+	 * its tab's folder (the other pane at home, which an empty place means).
+	 */
 	layoutGet: (options?: InvokeOptions) => typedError<LayoutDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("layout_get", undefined, options)),
+	/**
+	 * Only the main window's layout is kept: state.toml has one [frame] and [[pane]] set,
+	 * and how more windows are kept waits on the window-tabs decision.
+	 */
 	layoutSave: (request: LayoutSaveRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("layout_save", { request }, options)),
 	listingOpen: (request: ListingOpenRequest, channel: Channel<ListingDelta_Serialize>, options?: InvokeOptions) => typedError<PaneView_Serialize, IpcError_Serialize>(__TAURI_INVOKE("listing_open", { request, channel }, options)),
 	/** The tab closed: its read stops and its listing is dropped. */
@@ -42,6 +50,12 @@ export const commands = {
 	 * must run on the window's own thread.
 	 */
 	windowPlaceMaxButton: (request: MaxButtonPlaceRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("window_place_max_button", { request }, options)),
+	/**
+	 * Opens a new window whose first pane shows `place`: a tab torn off its strip, or
+	 * "Open the tab in a new window" (DESIGN B-13). Async: building a window from the
+	 * main thread's own command could deadlock.
+	 */
+	windowNewWithTab: (request: WindowNewRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("window_new_with_tab", { request }, options)),
 };
 
 /** Events */
@@ -537,6 +551,24 @@ export type WindowDto_Serialize = {
 	version: number,
 	firstRow: number,
 	rows: Row_Serialize[],
+};
+
+export type WindowNewRequest = WindowNewRequest_Serialize | WindowNewRequest_Deserialize;
+
+export type WindowNewRequest_Deserialize = {
+	/**  The folder the new window's first tab shows. */
+	place: string,
+	/**  Where the tab was dropped, in physical screen pixels; the window opens under it. */
+	x?: number | null,
+	y?: number | null,
+};
+
+export type WindowNewRequest_Serialize = {
+	/**  The folder the new window's first tab shows. */
+	place: string,
+	/**  Where the tab was dropped, in physical screen pixels; the window opens under it. */
+	x: number | null,
+	y: number | null,
 };
 
 /**
