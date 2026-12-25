@@ -26,10 +26,13 @@ impl PaneSession {
     }
 
     /// Drops forward history and starts a fresh listing with the same sort, no filter.
+    /// The folder you are in reads again without a step of its own, as in Explorer.
     pub fn navigate(&mut self, to: Address) {
-        self.history.truncate(self.at + 1);
-        self.history.push(to.clone());
-        self.at = self.history.len() - 1;
+        if to != self.address {
+            self.history.truncate(self.at + 1);
+            self.history.push(to.clone());
+            self.at = self.history.len() - 1;
+        }
         self.go(to);
     }
 
@@ -92,6 +95,17 @@ mod tests {
         assert_eq!(p.forward(), Some(a(r"C:\b")));
         p.navigate(a(r"C:\d"));
         assert!(!p.can_forward());
+    }
+
+    #[test]
+    fn opening_the_folder_you_are_in_adds_no_step() {
+        let mut p = PaneSession::new(a(r"C:\a"), SortSpec::default());
+        p.navigate(a(r"C:\a"));
+        assert!(!p.can_back());
+        p.navigate(a(r"C:\b"));
+        p.navigate(a(r"C:\b"));
+        assert_eq!(p.back(), Some(a(r"C:\a")));
+        assert!(!p.can_back());
     }
 
     #[test]
