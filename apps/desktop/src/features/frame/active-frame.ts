@@ -17,4 +17,6 @@ export const frameControls: FrameControls = {
   canReopenTab: () => active?.canReopenTab() ?? false,
   swapPanes: () => active?.swapPanes(),
   showFolderIn: (pane) => active?.showFolderIn(pane),
+  toggleTree: () => active?.toggleTree(),
+  moveArea: (by) => active?.moveArea(by),
 };

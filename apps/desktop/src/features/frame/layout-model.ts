@@ -18,12 +18,14 @@ export type PaneLayout = PaneTabs;
 export interface Layout {
   /** Where a pane that loses its last tab opens. */
   home: string;
-  frame: { source: number; split: number };
+  /** `tree`: whether the folder tree is shown (F9). */
+  frame: { source: number; split: number; tree: boolean };
   panes: PaneLayout[];
 }
 
 export type LayoutAction =
   | { type: "switchPane" }
+  | { type: "toggleTree" }
   | { type: "focusPane"; pane: number }
   | { type: "split"; value: number }
   | { type: "place"; pane: number; place: string }
@@ -60,7 +62,7 @@ export function clampSplit(value: number): number {
 export function defaultLayout(home: string): Layout {
   return {
     home,
-    frame: { source: 0, split: 0.5 },
+    frame: { source: 0, split: 0.5, tree: true },
     panes: [paneAt(home), paneAt(home)],
   };
 }
@@ -87,12 +89,13 @@ export function layoutFromDto(
       pane.active < tabs.length;
     return { tabs, active: isActiveValid ? pane.active : 0, closed: [] };
   });
-  const { source, split } = saved.frame;
+  const { source, split, tree } = saved.frame;
   return {
     home,
     frame: {
       source: source === 1 ? 1 : 0,
       split: split === null ? 0.5 : clampSplit(split),
+      tree,
     },
     panes,
   };
@@ -118,6 +121,8 @@ export function layoutReducer(s: Layout, a: LayoutAction): Layout {
   switch (a.type) {
     case "switchPane":
       return { ...s, frame: { ...s.frame, source: 1 - s.frame.source } };
+    case "toggleTree":
+      return { ...s, frame: { ...s.frame, tree: !s.frame.tree } };
     case "focusPane":
       if (a.pane === s.frame.source || s.panes[a.pane] === undefined) return s;
       return { ...s, frame: { ...s.frame, source: a.pane } };

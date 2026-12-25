@@ -8,7 +8,7 @@ mod state;
 mod store;
 mod watch;
 
-pub use config::{Config, KeyBinding, LookConfig, Material, Theme};
+pub use config::{Config, KeyBinding, LookConfig, Material, Theme, TreeConfig};
 pub use paths::{APP_ID, DataDir};
 pub use settings::{Settings, SettingsEvent};
 pub use state::{

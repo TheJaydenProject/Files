@@ -93,6 +93,8 @@ pub struct FrameState {
     pub source: u8,
     /// The left pane's share of the width.
     pub split: f64,
+    /// Whether the folder tree is shown (F9).
+    pub tree: bool,
 }
 
 impl Default for FrameState {
@@ -100,6 +102,7 @@ impl Default for FrameState {
         Self {
             source: 0,
             split: 0.5,
+            tree: true,
         }
     }
 }

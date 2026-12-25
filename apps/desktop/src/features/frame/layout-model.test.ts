@@ -29,27 +29,33 @@ test("split clamps to 0.15–0.85", () => {
 
 test("a new layout opens two panes at home, split in the middle", () => {
   expect(two.panes.map(shown)).toEqual([HOME, HOME]);
-  expect(two.frame).toEqual({ source: 0, split: 0.5 });
+  expect(two.frame).toEqual({ source: 0, split: 0.5, tree: true });
+});
+
+test("F9 hides and shows the folder tree", () => {
+  const hidden = layoutReducer(two, { type: "toggleTree" });
+  expect(hidden.frame.tree).toBe(false);
+  expect(layoutReducer(hidden, { type: "toggleTree" }).frame.tree).toBe(true);
 });
 
 test("a saved layout with no split opens in the middle", () => {
-  const saved = { frame: { source: 1, split: null }, panes: [] };
+  const saved = { frame: { source: 1, split: null, tree: true }, panes: [] };
   expect(layoutFromDto(saved, HOME).frame.split).toBe(0.5);
 });
 
 test("a saved layout gets its missing pane and loses bad numbers", () => {
   const saved = {
-    frame: { source: 7, split: 3 },
+    frame: { source: 7, split: 3, tree: false },
     panes: [{ tab: [newTab("D:\\")], active: 9 }],
   };
   const layout = layoutFromDto(saved, HOME);
   expect(layout.panes.map(shown)).toEqual(["D:\\", HOME]);
-  expect(layout.frame).toEqual({ source: 0, split: 0.85 });
+  expect(layout.frame).toEqual({ source: 0, split: 0.85, tree: false });
 });
 
 test("a pane saved with no tabs opens home", () => {
   const saved = {
-    frame: { source: 0, split: 0.5 },
+    frame: { source: 0, split: 0.5, tree: true },
     panes: [
       { tab: [], active: 0 },
       { tab: [newTab("D:\\")], active: 0 },
@@ -76,7 +82,7 @@ test("a change that changes nothing keeps the same layout", () => {
 
 test("every tab gets its own key, saved or new", () => {
   const saved = {
-    frame: { source: 0, split: 0.5 },
+    frame: { source: 0, split: 0.5, tree: true },
     panes: [{ tab: [newTab("A"), newTab("B")], active: 0 }],
   };
   const keys = layoutFromDto(saved, HOME).panes.flatMap((p) =>

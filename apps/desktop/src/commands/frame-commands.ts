@@ -35,6 +35,11 @@ export interface FrameControls {
   swapPanes(): void;
   /** Opens the source pane's folder in the other, left or right pane. */
   showFolderIn(pane: "other" | "left" | "right"): void;
+  /** Shows or hides the folder tree. */
+  toggleTree(): void;
+  /** Moves the keyboard focus to the next (1) or previous (-1) area: the tree, the
+   * left pane, the right pane, left to right and round again. */
+  moveArea(by: 1 | -1): void;
 }
 
 /** How far "Widen the left/right pane" moves the split. */
@@ -72,5 +77,30 @@ export function registerFrameCommands(frame: FrameControls): void {
     areas: ["main"],
     title: "Split the panes equally",
     run: () => frame.resetSplit(),
+  });
+  registerCommand({
+    id: "frame.toggle-tree",
+    on: "window",
+    areas: ["main"],
+    title: "Show or hide the folder tree",
+    keys: ["F9"],
+    run: () => frame.toggleTree(),
+  });
+  // Tab belongs to the panes, so F6 is the keyboard's way into the tree and back.
+  registerCommand({
+    id: "frame.next-area",
+    on: "window",
+    areas: ["main"],
+    title: "Go to the next area",
+    keys: ["F6"],
+    run: () => frame.moveArea(1),
+  });
+  registerCommand({
+    id: "frame.previous-area",
+    on: "window",
+    areas: ["main"],
+    title: "Go to the previous area",
+    keys: ["Shift+F6"],
+    run: () => frame.moveArea(-1),
   });
 }

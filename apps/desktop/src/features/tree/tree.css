@@ -1,0 +1,126 @@
+/* The folder tree, left of the panes. */
+.tree {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 4px;
+  width: 240px;
+  min-height: 0;
+}
+
+.tree-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 32px;
+  padding: 0 2px 0 10px;
+}
+
+.tree-title {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.tree-close {
+  width: 28px;
+  height: 28px;
+  font: inherit;
+  font-size: 15px;
+  color: var(--muted);
+  background: none;
+  border: none;
+  border-radius: 6px;
+}
+
+.tree-close:hover {
+  color: var(--fg);
+  background: var(--surface-hover);
+}
+
+.tree-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.tree-space {
+  position: relative;
+}
+
+.tree-row {
+  position: absolute;
+  right: 0;
+  left: 0;
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  height: 24px;
+  padding-right: 8px;
+  white-space: nowrap;
+  cursor: default;
+  contain: layout paint;
+}
+
+.tree-row:hover {
+  background: var(--surface-hover);
+}
+
+/* The active pane's folder. */
+.tree-row[aria-selected="true"] {
+  font-weight: 600;
+  background: var(--surface-hover);
+}
+
+/* The keyboard cursor, green like the panes' cursor row, while the tree has focus. */
+.tree-list:focus .tree-row[data-cursor="true"] {
+  color: var(--cursor-row-fg);
+  background: var(--cursor-row);
+}
+
+.tree-twisty {
+  flex: none;
+  width: 14px;
+  color: var(--muted);
+  text-align: center;
+  transition: transform 120ms ease-out;
+}
+
+.tree-twisty[data-open="true"] {
+  transform: rotate(90deg);
+}
+
+.tree-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tree-free {
+  flex: none;
+  margin-left: auto;
+  padding-left: 8px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.tree-list:focus .tree-row[data-cursor="true"] .tree-free,
+.tree-list:focus .tree-row[data-cursor="true"] .tree-twisty {
+  color: inherit;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tree-twisty {
+    transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .tree-list:focus .tree-row[data-cursor="true"] {
+    forced-color-adjust: none;
+    color: HighlightText;
+    background: Highlight;
+  }
+}

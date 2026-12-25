@@ -7,6 +7,7 @@ mod fs;
 mod shell;
 mod sort;
 mod theme;
+mod volume;
 mod window;
 
 pub use caption::{ButtonState, MaxButtonSink, SinkKind};
@@ -15,4 +16,5 @@ pub use fs::replace_file;
 pub use shell::shell_open;
 pub use sort::sort_key;
 pub use theme::apps_use_light_theme;
+pub use volume::{DriveInfo, DriveKind, drives};
 pub use window::{Rect, visible_rect};

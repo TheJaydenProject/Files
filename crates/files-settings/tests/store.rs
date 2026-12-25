@@ -21,6 +21,17 @@ fn missing_file_gives_defaults() {
 }
 
 #[test]
+fn tree_follow_defaults_on_and_loads_off() {
+    let d = tempfile::tempdir().unwrap();
+    assert!(Config::default().tree.follow);
+    let c: Config = TomlStore::open(&file(&d, "[tree]\nfollow = false\n"))
+        .unwrap()
+        .typed()
+        .unwrap();
+    assert!(!c.tree.follow);
+}
+
+#[test]
 fn strips_utf8_bom() {
     let d = tempfile::tempdir().unwrap();
     let c: Config = TomlStore::open(&file(&d, "\u{feff}[look]\ntheme = \"light\"\n"))

@@ -14,6 +14,8 @@ import {
 import { openMenu } from "../../menu";
 import { paneOfTab } from "../panes/active-pane";
 import { Pane } from "../panes/pane";
+import { Tree } from "../tree/tree";
+import type { Favourite } from "../tree/tree-model";
 import { setFrameControls } from "./active-frame";
 import {
   clampSplit,
@@ -76,6 +78,21 @@ async function openTabInNewWindow(
 /** The grid columns of the left and right pane; the splitter sits in column 2. */
 const COLUMNS = [1, 3];
 
+/** Favourites join the tree with Task 2.11's [[favourite]] entries. */
+const NO_FAVOURITES: readonly Favourite[] = [];
+
+/** The source pane's shown tab, if it has one. */
+function sourceTabKey(l: Layout): number | undefined {
+  const pane = l.panes[l.frame.source];
+  return pane?.tabs[pane.active]?.key;
+}
+
+/** The area holding the keyboard focus: "tree", "pane-0" or "pane-1". */
+function focusedArea(): string | undefined {
+  return document.activeElement?.closest<HTMLElement>("[data-area]")?.dataset
+    .area;
+}
+
 function shownKeys(layout: Layout): number[] {
   return layout.panes.flatMap((p) => {
     const tab = p.tabs[p.active];
@@ -126,11 +143,18 @@ function tabChange(
 }
 
 /**
- * The two panes, their tabs and the split (DESIGN Part II, "Panes, tabs, views").
- * Every mounted tab's pane is one child of the grid, placed in its pane's column, so
- * swapping the panes or moving a tab across keeps its listing and history.
+ * The folder tree, the two panes, their tabs and the split (DESIGN Part II, "Panes,
+ * tabs, views"). Every mounted tab's pane is one child of the grid, placed in its
+ * pane's column, so swapping the panes or moving a tab across keeps its listing and
+ * history. `treeFollows` is `[tree] follow`.
  */
-export function Frame({ home }: { home: string }) {
+export function Frame({
+  home,
+  treeFollows,
+}: {
+  home: string;
+  treeFollows: boolean;
+}) {
   const [layout, setLayout] = useState<Layout | null>(null);
   /** Tabs shown at least once: only these have a pane, so only these read a folder. */
   const [mountedKeys, setMountedKeys] = useState<ReadonlySet<number>>(
@@ -141,6 +165,7 @@ export function Frame({ home }: { home: string }) {
   /** The same, set at once: the release can arrive before the last move has rendered. */
   const dragRef = useRef<number | null>(null);
   const frameRef = useRef<HTMLDivElement>(null);
+  const rowRef = useRef<HTMLDivElement>(null);
   /** The layout last loaded or sent to Rust, so the same one isn't saved twice. */
   const savedRef = useRef<Layout | null>(null);
   /** The latest layout, for commands that only read it. */
@@ -253,6 +278,31 @@ export function Frame({ home }: { home: string }) {
         if (place === undefined || shown === undefined) return;
         paneOfTab(shown.key)?.openPlace(place);
       },
+      toggleTree: () => {
+        const l = layoutRef.current;
+        if (l === null) return;
+        // Hiding the tree that holds the focus hands it to the source pane.
+        if (l.frame.tree && focusedArea() === "tree") {
+          const key = sourceTabKey(l);
+          if (key !== undefined) paneOfTab(key)?.focusList();
+        }
+        update((x) => layoutReducer(x, { type: "toggleTree" }));
+      },
+      moveArea: (by) => {
+        const l = layoutRef.current;
+        if (l === null) return;
+        const areas = [...(l.frame.tree ? ["tree"] : []), "pane-0", "pane-1"];
+        const here = areas.indexOf(focusedArea() ?? `pane-${l.frame.source}`);
+        const next = areas[(here + by + areas.length) % areas.length];
+        if (next === "tree") {
+          rowRef.current?.querySelector<HTMLElement>("[role=tree]")?.focus();
+          return;
+        }
+        const pane = next === "pane-0" ? 0 : 1;
+        update((x) => layoutReducer(x, { type: "focusPane", pane }));
+        const shown = l.panes[pane]?.tabs[l.panes[pane]?.active ?? 0];
+        if (shown !== undefined) paneOfTab(shown.key)?.focusList();
+      },
     });
     return () => setFrameControls(null);
   }, []);
@@ -306,136 +356,162 @@ export function Frame({ home }: { home: string }) {
     }),
   );
 
+  const source = layout.panes[layout.frame.source];
+  const sourceTab = source?.tabs[source.active];
+
   return (
-    <div
-      ref={frameRef}
-      className="frame"
-      style={{
-        gridTemplateColumns: `minmax(0, ${split}fr) auto minmax(0, ${1 - split}fr)`,
-      }}
-    >
-      {layout.panes.map((pane, paneIndex) => (
-        <div
-          key={paneIndex === 0 ? "left" : "right"}
-          className="frame-strip"
-          style={{ gridColumn: COLUMNS[paneIndex] }}
-        >
-          <TabStrip
-            pane={paneIndex}
-            tabs={pane.tabs}
-            active={pane.active}
-            isSource={paneIndex === layout.frame.source}
-            onActivate={(index) => {
-              dispatch({ type: "focusPane", pane: paneIndex });
-              dispatch({
-                type: "tabs",
-                pane: paneIndex,
-                action: { type: "activate", index },
-              });
-            }}
-            onClose={(index) =>
-              dispatch({
-                type: "tabs",
-                pane: paneIndex,
-                action: { type: "close", index, key: nextTabKey() },
-              })
+    <div ref={rowRef} className="frame-row">
+      {layout.frame.tree && (
+        <Tree
+          home={home}
+          activePath={sourceTab?.place ?? null}
+          follow={treeFollows}
+          favourites={NO_FAVOURITES}
+          onOpen={(place) => {
+            if (sourceTab !== undefined) {
+              paneOfTab(sourceTab.key)?.openPlace(place);
             }
-            onNew={() => {
-              dispatch({ type: "focusPane", pane: paneIndex });
-              dispatch({
-                type: "tabs",
-                pane: paneIndex,
-                action: { type: "new", key: nextTabKey() },
-              });
-            }}
-            onMenu={(index, x, y, invoker) =>
-              openMenu({
-                area: "tab",
-                x,
-                y,
-                args: { pane: paneIndex, index },
-                returnFocus: invoker,
-              })
-            }
-            onDrop={(index, target, screen) => {
-              if (target === "tear-off") {
-                void openTabInNewWindow(
-                  layout,
-                  { pane: paneIndex, index },
-                  screen,
-                  (change) => setLayout((l) => (l === null ? l : change(l))),
-                );
-                return;
-              }
-              if (target.pane === paneIndex) {
-                // The dragged tab is shown where it lands, as in a browser.
-                const to =
-                  target.index > index ? target.index - 1 : target.index;
-                dispatch({
-                  type: "tabs",
-                  pane: paneIndex,
-                  action: { type: "moveTo", index, to: target.index },
-                });
-                dispatch({
-                  type: "tabs",
-                  pane: paneIndex,
-                  action: { type: "activate", index: to },
-                });
-              } else {
-                dispatch({
-                  type: "moveTab",
-                  pane: paneIndex,
-                  index,
-                  key: nextTabKey(),
-                  to: target.index,
-                });
-              }
-              dispatch({ type: "focusPane", pane: target.pane });
-            }}
-          />
-        </div>
-      ))}
-      {/* biome-ignore lint/a11y/useSemanticElements: a focusable window splitter (an ARIA separator with a value); <hr> takes neither focus nor a value. */}
+          }}
+          onClose={() => {
+            if (sourceTab !== undefined) paneOfTab(sourceTab.key)?.focusList();
+            dispatch({ type: "toggleTree" });
+          }}
+        />
+      )}
       <div
-        className="frame-splitter"
-        role="separator"
-        aria-orientation="vertical"
-        aria-label="Pane split"
-        aria-valuenow={Math.round(split * 100)}
-        aria-valuemin={SPLIT_MIN * 100}
-        aria-valuemax={SPLIT_MAX * 100}
-        tabIndex={0}
-        onPointerDown={onSplitterPointerDown}
-        onPointerMove={(e) => {
-          if (dragRef.current !== null) drag(splitAt(e.clientX));
+        ref={frameRef}
+        className="frame"
+        style={{
+          gridTemplateColumns: `minmax(0, ${split}fr) auto minmax(0, ${1 - split}fr)`,
         }}
-        onLostPointerCapture={() => {
-          const value = dragRef.current;
-          if (value === null) return;
-          dispatch({ type: "split", value });
-          drag(null);
-        }}
-        onDoubleClick={() => dispatch({ type: "split", value: 0.5 })}
-        onKeyDown={onSplitterKeyDown}
-      />
-      {mounted.map(({ tab, paneIndex, isShown }) => (
+      >
+        {layout.panes.map((pane, paneIndex) => (
+          <div
+            key={paneIndex === 0 ? "left" : "right"}
+            className="frame-strip"
+            data-area={`pane-${paneIndex}`}
+            style={{ gridColumn: COLUMNS[paneIndex] }}
+          >
+            <TabStrip
+              pane={paneIndex}
+              tabs={pane.tabs}
+              active={pane.active}
+              isSource={paneIndex === layout.frame.source}
+              onActivate={(index) => {
+                dispatch({ type: "focusPane", pane: paneIndex });
+                dispatch({
+                  type: "tabs",
+                  pane: paneIndex,
+                  action: { type: "activate", index },
+                });
+              }}
+              onClose={(index) =>
+                dispatch({
+                  type: "tabs",
+                  pane: paneIndex,
+                  action: { type: "close", index, key: nextTabKey() },
+                })
+              }
+              onNew={() => {
+                dispatch({ type: "focusPane", pane: paneIndex });
+                dispatch({
+                  type: "tabs",
+                  pane: paneIndex,
+                  action: { type: "new", key: nextTabKey() },
+                });
+              }}
+              onMenu={(index, x, y, invoker) =>
+                openMenu({
+                  area: "tab",
+                  x,
+                  y,
+                  args: { pane: paneIndex, index },
+                  returnFocus: invoker,
+                })
+              }
+              onDrop={(index, target, screen) => {
+                if (target === "tear-off") {
+                  void openTabInNewWindow(
+                    layout,
+                    { pane: paneIndex, index },
+                    screen,
+                    (change) => setLayout((l) => (l === null ? l : change(l))),
+                  );
+                  return;
+                }
+                if (target.pane === paneIndex) {
+                  // The dragged tab is shown where it lands, as in a browser.
+                  const to =
+                    target.index > index ? target.index - 1 : target.index;
+                  dispatch({
+                    type: "tabs",
+                    pane: paneIndex,
+                    action: { type: "moveTo", index, to: target.index },
+                  });
+                  dispatch({
+                    type: "tabs",
+                    pane: paneIndex,
+                    action: { type: "activate", index: to },
+                  });
+                } else {
+                  dispatch({
+                    type: "moveTab",
+                    pane: paneIndex,
+                    index,
+                    key: nextTabKey(),
+                    to: target.index,
+                  });
+                }
+                dispatch({ type: "focusPane", pane: target.pane });
+              }}
+            />
+          </div>
+        ))}
+        {/* biome-ignore lint/a11y/useSemanticElements: a focusable window splitter (an ARIA separator with a value); <hr> takes neither focus nor a value. */}
         <div
-          key={tab.key}
-          className="frame-pane"
-          style={{ gridColumn: COLUMNS[paneIndex] }}
-          hidden={!isShown}
-        >
-          <Pane
-            tab={tab.key}
-            startAddress={tab.place}
-            isActive={isShown && paneIndex === layout.frame.source}
-            onActivate={() => dispatch({ type: "focusPane", pane: paneIndex })}
-            onPlaceChange={(place) =>
-              dispatch({ type: "tabPlace", key: tab.key, place })
-            }
-          />
-        </div>
-      ))}
+          className="frame-splitter"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Pane split"
+          aria-valuenow={Math.round(split * 100)}
+          aria-valuemin={SPLIT_MIN * 100}
+          aria-valuemax={SPLIT_MAX * 100}
+          tabIndex={0}
+          onPointerDown={onSplitterPointerDown}
+          onPointerMove={(e) => {
+            if (dragRef.current !== null) drag(splitAt(e.clientX));
+          }}
+          onLostPointerCapture={() => {
+            const value = dragRef.current;
+            if (value === null) return;
+            dispatch({ type: "split", value });
+            drag(null);
+          }}
+          onDoubleClick={() => dispatch({ type: "split", value: 0.5 })}
+          onKeyDown={onSplitterKeyDown}
+        />
+        {mounted.map(({ tab, paneIndex, isShown }) => (
+          <div
+            key={tab.key}
+            className="frame-pane"
+            data-area={`pane-${paneIndex}`}
+            style={{ gridColumn: COLUMNS[paneIndex] }}
+            hidden={!isShown}
+          >
+            <Pane
+              tab={tab.key}
+              startAddress={tab.place}
+              isActive={isShown && paneIndex === layout.frame.source}
+              onActivate={() =>
+                dispatch({ type: "focusPane", pane: paneIndex })
+              }
+              onPlaceChange={(place) =>
+                dispatch({ type: "tabPlace", key: tab.key, place })
+              }
+            />
+          </div>
+        ))}
+      </div>
     </div>
   );
 }

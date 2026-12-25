@@ -188,7 +188,12 @@ export function App() {
             {describeProblem(n)}.
           </p>
         ))}
-        {home !== null && <Frame home={home} />}
+        {home !== null && (
+          <Frame
+            home={home}
+            treeFollows={settings?.config.tree.follow ?? true}
+          />
+        )}
       </main>
       {overlay === "palette" && (
         <Palette

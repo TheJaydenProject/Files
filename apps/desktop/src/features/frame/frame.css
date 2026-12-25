@@ -1,3 +1,11 @@
+/* The folder tree, then the panes. */
+.frame-row {
+  display: flex;
+  gap: 8px;
+  flex: 1;
+  min-height: 0;
+}
+
 /* The two panes side by side: tab strips on the first row, panes on the second.
    frame.tsx sets the column widths from the split and puts each pane in its column. */
 .frame {
@@ -5,6 +13,7 @@
   grid-template-rows: auto minmax(0, 1fr);
   row-gap: 4px;
   flex: 1;
+  min-width: 0;
   min-height: 0;
 }
 

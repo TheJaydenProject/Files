@@ -3,7 +3,11 @@ use files_settings::{
 };
 
 fn layout(split: f64, place: &str) -> (FrameState, Vec<PaneState>) {
-    let frame = FrameState { source: 1, split };
+    let frame = FrameState {
+        source: 1,
+        split,
+        tree: false,
+    };
     (frame, vec![PaneState::at(place), PaneState::at(r"D:\")])
 }
 
@@ -30,6 +34,16 @@ fn state_saved_layout_loads_back() {
     assert_eq!((state.frame, state.panes), (frame, panes));
     let text = std::fs::read_to_string(dir.state()).unwrap();
     assert!(text.starts_with("version = 1\n"), "{text}");
+}
+
+#[test]
+fn state_from_before_the_tree_shows_the_tree() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = DataDir::at(d.path());
+    std::fs::write(dir.state(), "version = 1\n[frame]\nsource = 1\nsplit = 0.3\n").unwrap();
+    let (state, problem) = State::load(&dir);
+    assert!(problem.is_none(), "{problem:?}");
+    assert!(state.frame.tree);
 }
 
 #[test]

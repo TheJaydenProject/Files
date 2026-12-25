@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 pub struct Config {
     pub version: u32,
     pub look: LookConfig,
+    pub tree: TreeConfig,
     /// In file order: when two lines claim one key, the first wins (DESIGN 7.6).
     pub keys: IndexMap<String, KeyBinding>,
 }
@@ -17,8 +18,22 @@ impl Default for Config {
         Self {
             version: 1,
             look: LookConfig::default(),
+            tree: TreeConfig::default(),
             keys: IndexMap::new(),
         }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct TreeConfig {
+    /// The folder tree opens to the active pane's folder as it changes.
+    pub follow: bool,
+}
+
+impl Default for TreeConfig {
+    fn default() -> Self {
+        Self { follow: true }
     }
 }
 

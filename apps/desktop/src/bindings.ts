@@ -56,6 +56,8 @@ export const commands = {
 	 * main thread's own command could deadlock.
 	 */
 	windowNewWithTab: (request: WindowNewRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("window_new_with_tab", { request }, options)),
+	drivesList: (options?: InvokeOptions) => typedError<DriveDto[], IpcError_Serialize>(__TAURI_INVOKE("drives_list", undefined, options)),
+	treeChildren: (request: TreeChildrenRequest, options?: InvokeOptions) => typedError<string[], IpcError_Serialize>(__TAURI_INVOKE("tree_children", { request }, options)),
 };
 
 /** Events */
@@ -115,6 +117,7 @@ export type Config = Config_Serialize | Config_Deserialize;
 export type Config_Deserialize = {
 	version?: number,
 	look?: LookConfig_Deserialize,
+	tree?: TreeConfig_Deserialize,
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
 	keys?: { [key in string]: KeyBinding },
 };
@@ -126,9 +129,27 @@ export type Config_Deserialize = {
 export type Config_Serialize = {
 	version: number,
 	look: LookConfig_Serialize,
+	tree: TreeConfig_Serialize,
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
 	keys: { [key in string]: KeyBinding },
 };
+
+/**
+ *  One drive. The byte counts carry `#[specta(type = u32)]` only so TypeScript sees a
+ *  plain `number` (specta writes f64 as `number | null`); they stay below 2^53.
+ */
+export type DriveDto = {
+	/**  "C". */
+	letter: string,
+	/**  Empty when the drive has none or didn't answer in time. */
+	label: string,
+	filesystem: string,
+	kind: DriveKindDto,
+	total: number,
+	free: number,
+};
+
+export type DriveKindDto = "fixed" | "removable" | "network" | "optical" | "ram" | "unknown";
 
 /**  An entry's place in its listing; stable while the listing lives. */
 export type EntryId = number;
@@ -150,6 +171,8 @@ export type FrameState_Deserialize = {
 	source?: number,
 	/**  The left pane's share of the width. */
 	split?: number | null,
+	/**  Whether the folder tree is shown (F9). */
+	tree?: boolean,
 };
 
 export type FrameState_Serialize = {
@@ -157,6 +180,8 @@ export type FrameState_Serialize = {
 	source: number,
 	/**  The left pane's share of the width. */
 	split: number | null,
+	/**  Whether the folder tree is shown (F9). */
+	tree: boolean,
 };
 
 /**  The one shape every failure takes when it reaches the UI (DESIGN 7.2). */
@@ -529,6 +554,23 @@ export type TabState_Serialize = {
 };
 
 export type Theme = "dark" | "light" | "system";
+
+export type TreeChildrenRequest = {
+	/**  A folder, as an address the panes accept. */
+	path: string,
+};
+
+export type TreeConfig = TreeConfig_Serialize | TreeConfig_Deserialize;
+
+export type TreeConfig_Deserialize = {
+	/**  The folder tree opens to the active pane's folder as it changes. */
+	follow?: boolean,
+};
+
+export type TreeConfig_Serialize = {
+	/**  The folder tree opens to the active pane's folder as it changes. */
+	follow: boolean,
+};
 
 /**  The listing's version after a sort or filter change. */
 export type VersionDto = {

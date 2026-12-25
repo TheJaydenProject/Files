@@ -17,6 +17,8 @@ const frame: FrameControls = {
   canReopenTab: () => false,
   swapPanes: () => calls.push("swap"),
   showFolderIn: (pane) => calls.push(`show ${pane}`),
+  toggleTree: () => calls.push("toggleTree"),
+  moveArea: (by) => calls.push(`area ${by}`),
 };
 const pane = {
   moveCursor() {},
@@ -57,10 +59,24 @@ test("every tab and pane key parses and claims its key alone", () => {
     "Ctrl+U": "frame.swap-panes",
     "Ctrl+Shift+Left": "frame.show-in-left",
     "Ctrl+Shift+Right": "frame.show-in-right",
+    F9: "frame.toggle-tree",
+    F6: "frame.next-area",
+    "Shift+F6": "frame.previous-area",
   };
   for (const [keys, id] of Object.entries(expected)) {
     expect([keys, km.lookup("main", keys)]).toEqual([keys, id]);
   }
+});
+
+test("F6 and Shift+F6 move to the next and previous area", async () => {
+  const run = (id: string) =>
+    listCommands()
+      .find((c) => c.id === id)
+      ?.run({ area: "main" });
+  await run("frame.next-area");
+  await run("frame.previous-area");
+  await run("frame.toggle-tree");
+  expect(calls).toEqual(["area 1", "area -1", "toggleTree"]);
 });
 
 test("a tab menu's tab reaches the command; a key acts on the shown tab", async () => {
