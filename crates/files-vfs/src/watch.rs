@@ -34,8 +34,24 @@ const POLL_READ_SHARE: u32 = 10;
 /// Reads `dir` (a verbatim path) as `read_local` does, then keeps reporting what changes
 /// until `cancel` is set. Nothing more comes after a `Failed`.
 pub fn read_and_watch(dir: &Path, cancel: &AtomicBool, on_event: &mut dyn FnMut(ListingEvent)) {
+    // A watch holds its folder open, and Windows won't eject a drive something holds
+    // open: on such a drive the folder is looked at now and then instead (I-5).
+    read_and_watch_on(dir, cancel, on_event, !files_win::can_be_ejected(dir));
+}
+
+/// As `read_and_watch`; `may_hold_open` false keeps nothing open between looks.
+fn read_and_watch_on(
+    dir: &Path,
+    cancel: &AtomicBool,
+    on_event: &mut dyn FnMut(ListingEvent),
+    may_hold_open: bool,
+) {
     // The watch starts first, so a change made while the folder is read is never missed.
-    let watch = start_watch(dir);
+    let watch = if may_hold_open {
+        start_watch(dir)
+    } else {
+        None
+    };
     let started = Instant::now();
     let mut is_failed = false;
     read_local(dir, cancel, &mut |event| {
@@ -524,6 +540,50 @@ mod tests {
         stop(&cancel, thread);
         assert!(shown, "{:?}", names(&tab));
         assert!(notes.is_empty(), "{notes:?}");
+    }
+
+    /// Whether `dir` opens with nothing shared: it can't while any other handle to it is
+    /// open, which is what stops Windows ejecting a drive.
+    fn opens_alone(dir: &Path) -> bool {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_FLAG_BACKUP_SEMANTICS, which opening a folder needs.
+        const BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .custom_flags(BACKUP_SEMANTICS)
+            .open(dir)
+            .is_ok()
+    }
+
+    /// Final review I-5: a watch keeps its folder open, and Windows won't eject a drive
+    /// that something holds open. A folder on a drive that can be ejected is looked at
+    /// now and then instead, with nothing open in between, and its changes still come.
+    #[test]
+    fn a_folder_on_a_drive_that_can_be_ejected_holds_nothing_open() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("a.txt"), "x").unwrap();
+        let (tab, cancel, thread) = open_live(d.path());
+        assert!(eventually(Duration::from_secs(2), || done(&tab)));
+        assert!(!opens_alone(d.path()), "a watch holds its folder open");
+        stop(&cancel, thread);
+
+        let tab = Shared::default();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (t, c, dir) = (tab.clone(), cancel.clone(), verbatim(d.path()));
+        let thread =
+            std::thread::spawn(move || read_and_watch_on(&dir, &c, &mut |e| apply(&t, e), false));
+        assert!(eventually(Duration::from_secs(2), || done(&tab)));
+        std::thread::sleep(Duration::from_millis(200));
+        let alone = opens_alone(d.path());
+        std::fs::write(d.path().join("b.txt"), "x").unwrap();
+        let looked_again = eventually(Duration::from_secs(4), || names(&tab) == ["a.txt", "b.txt"]);
+        stop(&cancel, thread);
+        assert!(
+            alone,
+            "something holds the folder open, so the drive can't be ejected"
+        );
+        assert!(looked_again, "{:?}", names(&tab));
     }
 
     /// Final review I-1: the watch follows the folder, not its path. A folder renamed or

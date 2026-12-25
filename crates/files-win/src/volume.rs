@@ -1,14 +1,23 @@
 //! The drives under This PC: letter, label, file system, kind and space (DESIGN Part
 //! II: the tree's per-drive free space; This PC's columns).
 
+use std::path::Path;
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::Storage::FileSystem::{
-    GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
+    BusType1394, BusTypeMmc, BusTypeSd, BusTypeUsb, CreateFileW, FILE_FLAGS_AND_ATTRIBUTES,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives,
+    GetVolumeInformationW, GetVolumeNameForVolumeMountPointW, GetVolumePathNameW, OPEN_EXISTING,
 };
 use windows::Win32::System::Diagnostics::Debug::{SEM_FAILCRITICALERRORS, SetThreadErrorMode};
+use windows::Win32::System::IO::DeviceIoControl;
+use windows::Win32::System::Ioctl::{
+    IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery, STORAGE_DEVICE_DESCRIPTOR,
+    STORAGE_PROPERTY_QUERY, StorageDeviceProperty,
+};
 use windows::core::PCWSTR;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,6 +160,89 @@ fn from_wide(buffer: &[u16]) -> String {
     String::from_utf16_lossy(&buffer[..len])
 }
 
+/// Whether `dir` (a verbatim path) is on a drive Windows can eject: removable or optical,
+/// or a fixed disk on a USB, SD, MMC or 1394 bus (a USB hard disk says "fixed"). An open
+/// handle stops "Eject" (final review I-5). Network places are never asked, so a server
+/// that doesn't answer can't stall this.
+pub fn can_be_ejected(dir: &Path) -> bool {
+    let text = dir.as_os_str().to_string_lossy();
+    if text.starts_with(r"\\?\UNC\") || (text.starts_with(r"\\") && !text.starts_with(r"\\?\")) {
+        return false;
+    }
+    let Ok(dir_w) = crate::fs::wide(dir) else {
+        return false;
+    };
+    // SAFETY: changes only this thread's error mode, so an empty card reader fails quietly
+    // instead of asking for a disk.
+    let _ = unsafe { SetThreadErrorMode(SEM_FAILCRITICALERRORS, None) };
+    let mut mount = [0u16; 1024];
+    // SAFETY: `dir_w` is NUL-terminated; `mount` is passed with its length.
+    if unsafe { GetVolumePathNameW(PCWSTR(dir_w.as_ptr()), &mut mount) }.is_err() {
+        return false;
+    }
+    // SAFETY: `mount` now holds the NUL-terminated root of the folder's volume.
+    match unsafe { GetDriveTypeW(PCWSTR(mount.as_ptr())) } {
+        // Removable, optical.
+        2 | 5 => true,
+        3 => is_on_hotplug_bus(&mount),
+        _ => false,
+    }
+}
+
+/// Whether the volume mounted at `mount` (NUL-terminated, ending in a backslash) sits on
+/// a bus whose disks can be unplugged.
+fn is_on_hotplug_bus(mount: &[u16]) -> bool {
+    let mut volume = [0u16; 64];
+    // SAFETY: `mount` is NUL-terminated and ends in a backslash; `volume` has its length.
+    if unsafe { GetVolumeNameForVolumeMountPointW(PCWSTR(mount.as_ptr()), &mut volume) }.is_err() {
+        return false;
+    }
+    // "\\?\Volume{...}\" names the volume's root; without the last backslash, the device.
+    let len = volume.iter().position(|&c| c == 0).unwrap_or(volume.len());
+    if len == 0 {
+        return false;
+    }
+    volume[len - 1] = 0;
+    // SAFETY: opens the volume device asking for no access, only to ask about it.
+    let Ok(handle) = (unsafe {
+        CreateFileW(
+            PCWSTR(volume.as_ptr()),
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAGS_AND_ATTRIBUTES(0),
+            None,
+        )
+    }) else {
+        return false;
+    };
+    let query = STORAGE_PROPERTY_QUERY {
+        PropertyId: StorageDeviceProperty,
+        QueryType: PropertyStandardQuery,
+        AdditionalParameters: [0],
+    };
+    let mut device = STORAGE_DEVICE_DESCRIPTOR::default();
+    let mut returned = 0u32;
+    // SAFETY: both buffers are locals of the types the request names, passed with their
+    // sizes; no OVERLAPPED, so the call completes before it returns.
+    let asked = unsafe {
+        DeviceIoControl(
+            handle,
+            IOCTL_STORAGE_QUERY_PROPERTY,
+            Some((&raw const query).cast()),
+            size_of::<STORAGE_PROPERTY_QUERY>() as u32,
+            Some((&raw mut device).cast()),
+            size_of::<STORAGE_DEVICE_DESCRIPTOR>() as u32,
+            Some(&raw mut returned),
+            None,
+        )
+    };
+    // SAFETY: the handle came from CreateFileW above and is used no more.
+    let _ = unsafe { CloseHandle(handle) };
+    asked.is_ok() && [BusTypeUsb, BusTypeSd, BusTypeMmc, BusType1394].contains(&device.BusType)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -159,6 +251,14 @@ mod tests {
     fn lists_the_system_drive() {
         let c = drives().into_iter().find(|d| d.letter == 'C').unwrap();
         assert!(c.total > c.free && c.free > 0, "{c:?}");
+    }
+
+    #[test]
+    fn the_system_drive_cannot_be_ejected_and_network_places_are_not_asked() {
+        assert!(!can_be_ejected(Path::new(r"\\?\C:\Windows")));
+        let started = Instant::now();
+        assert!(!can_be_ejected(Path::new(r"\\?\UNC\192.0.2.1\share\x")));
+        assert!(started.elapsed() < Duration::from_millis(100));
     }
 
     #[test]
