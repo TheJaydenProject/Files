@@ -84,7 +84,9 @@ pub fn settings_set(
     state
         .panes
         .set_visibility(config.folders.hidden, config.folders.system);
-    Ok(SettingsDto::of(&state.settings))
+    // Every window hears of it, as of an edit on disk: another window's copy of the
+    // settings would otherwise stay as it was.
+    Ok(announce(&app, &state))
 }
 
 /// The favourites with `place` added at the end, unless it is one already (places match

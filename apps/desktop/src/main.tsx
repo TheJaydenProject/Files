@@ -9,8 +9,10 @@ import { registerPaneCommands } from "./commands/pane-commands";
 import { registerPlacesCommands } from "./commands/places-commands";
 import { registerTabCommands } from "./commands/tab-commands";
 import { frameControls } from "./features/frame/active-frame";
-import { paneControls, sortControls } from "./features/panes/active-pane";
+import { paneControls, paneViewControls } from "./features/panes/active-pane";
+import { scaleStep } from "./features/panes/zoom";
 import { placesControls } from "./features/places/favourites";
+import { windowScale } from "./look";
 import { setOverlay } from "./overlay";
 import "./styles/tokens.css";
 import "./app.css";
@@ -23,13 +25,25 @@ registerNavCommands(paneControls);
 registerFrameCommands(frameControls);
 registerTabCommands(frameControls);
 // Rust saves both [folders] keys and tells every window, as after an edit on disk.
-registerPaneCommands(sortControls, {
+registerPaneCommands(paneViewControls, {
   toggleHidden: () =>
     void commands.foldersToggleHidden().then((result) => {
       if (result.status === "error") {
         console.error(`Hidden files didn't toggle: ${result.error.message}`);
       }
     }),
+  // Rust saves look.scale, zooms every window and tells them all.
+  zoomWindow: (by) =>
+    void commands
+      .settingsSet({
+        key: "look.scale",
+        value: { kind: "float", value: scaleStep(windowScale(), by) },
+      })
+      .then((result) => {
+        if (result.status === "error") {
+          console.error(`The window didn't zoom: ${result.error.message}`);
+        }
+      }),
 });
 registerPlacesCommands(placesControls);
 

@@ -1,25 +1,65 @@
 import { beforeEach, expect, test } from "bun:test";
 import type { SortSpec } from "../bindings";
 import { buildKeymap } from "./keymap";
-import { registerPaneCommands, type SortControls } from "./pane-commands";
+import { type PaneViewControls, registerPaneCommands } from "./pane-commands";
 import { getCommand, listCommands, resetRegistryForTests } from "./registry";
 
 const CTX = { area: "main" as const };
 let sort: SortSpec | null = null;
+let zoom: number | null = 100;
 const calls: string[] = [];
-const pane: SortControls = {
+const pane: PaneViewControls = {
   sort: () => sort,
   setSort: (next) => {
     sort = next;
     calls.push(`${next.field} ${next.descending ? "desc" : "asc"}`);
+  },
+  zoom: () => zoom,
+  setZoom: (next) => {
+    zoom = next;
+    calls.push(`zoom ${next}`);
   },
 };
 
 beforeEach(() => {
   resetRegistryForTests();
   sort = { field: "name", descending: false, foldersFirst: true };
+  zoom = 100;
   calls.length = 0;
-  registerPaneCommands(pane, { toggleHidden: () => calls.push("hidden") });
+  registerPaneCommands(pane, {
+    toggleHidden: () => calls.push("hidden"),
+    zoomWindow: (by) => calls.push(`window ${by}`),
+  });
+});
+
+test("the zoom keys claim their keys and step the pane and the window", async () => {
+  const km = buildKeymap(listCommands(), {});
+  expect([km.invalid, km.conflicts]).toEqual([[], []]);
+  const ids = [
+    "Ctrl+=",
+    "Ctrl+-",
+    "Ctrl+0",
+    "Ctrl+Shift+=",
+    "Ctrl+Shift+-",
+    "Ctrl+Shift+0",
+  ].map((keys) => km.lookup("main", keys));
+  expect(ids).toEqual([
+    "view.zoom-in",
+    "view.zoom-out",
+    "view.zoom-reset",
+    "window.zoom-in",
+    "window.zoom-out",
+    "window.zoom-reset",
+  ]);
+  for (const id of ids) await run(id ?? "");
+  expect(calls).toEqual([
+    "zoom 110",
+    "zoom 100",
+    "zoom 100",
+    "window 1",
+    "window -1",
+    "window 0",
+  ]);
 });
 
 const run = (id: string) => getCommand(id)?.run(CTX);

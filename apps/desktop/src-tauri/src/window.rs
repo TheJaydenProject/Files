@@ -136,10 +136,20 @@ fn apply_look(window: &tauri::WebviewWindow, look: &LookConfig) {
         .and_then(|()| window.set_effects(effects(look.material, look.theme)))
         .and_then(|()| {
             window.set_background_color(Some(webview_background(is_dark, look.material)))
-        });
+        })
+        .and_then(|()| window.set_zoom(window_zoom(look.scale)));
     if let Err(e) = applied {
-        tracing::warn!(error = %e, "the window's theme or material didn't change");
+        tracing::warn!(error = %e, "the window's theme, material or zoom didn't change");
     }
+}
+
+/// `look.scale` as the webview's zoom: 0.5 to 3.0, and the normal size for a value that
+/// isn't a number (a hand edit gone wrong).
+fn window_zoom(scale: f64) -> f64 {
+    if scale.is_nan() {
+        return 1.0;
+    }
+    scale.clamp(0.5, 3.0)
 }
 
 /// Mica and Mica Alt follow the theme Files uses; "Follow Windows" lets Windows decide.
@@ -265,6 +275,18 @@ mod tests {
         );
         assert_eq!(effect(Material::Blur, Theme::Dark), Some(Effect::Blur));
         assert!(effects(Material::None, Theme::Dark).is_none());
+    }
+
+    #[test]
+    fn the_window_zoom_stays_between_half_and_three_times() {
+        assert_eq!(window_zoom(1.2), 1.2);
+        assert_eq!(window_zoom(0.1), 0.5);
+        assert_eq!(window_zoom(9.0), 3.0);
+        assert_eq!(
+            window_zoom(f64::NAN),
+            1.0,
+            "a broken value is the normal size"
+        );
     }
 
     #[test]

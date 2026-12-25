@@ -1,6 +1,6 @@
 import type { SortSpec } from "../../bindings";
 import type { PaneControls } from "../../commands/nav-commands";
-import type { SortControls } from "../../commands/pane-commands";
+import type { PaneViewControls } from "../../commands/pane-commands";
 
 /** What a mounted pane offers to keys and to the frame. */
 export interface ActivePane extends PaneControls {
@@ -15,6 +15,9 @@ export interface ActivePane extends PaneControls {
   sort(): SortSpec;
   /** Sorts the listing and keeps the sort with the tab. */
   setSort(sort: SortSpec): void;
+  /** The pane's zoom in percent, kept with the tab. */
+  zoom(): number;
+  setZoom(zoom: number): void;
 }
 
 let active: ActivePane | null = null;
@@ -57,8 +60,10 @@ export const paneControls: PaneControls = {
   editPath: () => active?.editPath(),
 };
 
-/** The same, for the sort commands; no pane means no sort. */
-export const sortControls: SortControls = {
+/** The same, for the sort and zoom commands; no pane means no sort and no zoom. */
+export const paneViewControls: PaneViewControls = {
   sort: () => active?.sort() ?? null,
   setSort: (sort) => active?.setSort(sort),
+  zoom: () => active?.zoom() ?? null,
+  setZoom: (zoom) => active?.setZoom(zoom),
 };

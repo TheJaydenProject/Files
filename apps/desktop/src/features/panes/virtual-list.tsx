@@ -1,4 +1,10 @@
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import {
+  type CSSProperties,
+  type ReactNode,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import type { Row_Serialize, SortField, SortSpec } from "../../bindings";
 import { useNow } from "../../lib/use-now";
 import { DetailsRow, ROW_HEIGHT } from "./details-row";
@@ -87,6 +93,8 @@ interface VirtualListProps {
   onSortMenu(x: number, y: number): void;
   /** The list was right-clicked, or the menu key pressed: the pane menu opens. */
   onPaneMenu(x: number, y: number): void;
+  /** The pane's zoom in percent: rows, text and icons grow with it. */
+  zoom: number;
 }
 
 /**
@@ -108,8 +116,11 @@ export function VirtualList({
   onSort,
   onSortMenu,
   onPaneMenu,
+  zoom,
 }: VirtualListProps) {
-  const iconSize = Math.round(16 * window.devicePixelRatio);
+  const rowHeight = Math.round((ROW_HEIGHT * zoom) / 100);
+  const iconCss = Math.round((16 * zoom) / 100);
+  const iconSize = Math.round(iconCss * window.devicePixelRatio);
   const gridRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const nowMs = useNow();
@@ -125,13 +136,13 @@ export function VirtualList({
   }, []);
 
   useEffect(() => {
-    onPageRows(Math.max(1, Math.floor(height / ROW_HEIGHT) - 1));
-  }, [height, onPageRows]);
+    onPageRows(Math.max(1, Math.floor(height / rowHeight) - 1));
+  }, [height, rowHeight, onPageRows]);
 
   const { first, count } = computeWindow(
     scrollTop,
     height,
-    ROW_HEIGHT,
+    rowHeight,
     rows,
     OVERSCAN,
   );
@@ -154,12 +165,12 @@ export function VirtualList({
   useEffect(() => {
     const list = listRef.current;
     if (list === null || generation === null) return;
-    const top = cursor * ROW_HEIGHT;
+    const top = cursor * rowHeight;
     if (top < list.scrollTop) list.scrollTop = top;
-    else if (top + ROW_HEIGHT > list.scrollTop + list.clientHeight) {
-      list.scrollTop = top + ROW_HEIGHT - list.clientHeight;
+    else if (top + rowHeight > list.scrollTop + list.clientHeight) {
+      list.scrollTop = top + rowHeight - list.clientHeight;
     }
-  }, [cursor, generation]);
+  }, [cursor, generation, rowHeight]);
 
   // Screen readers announce the cursor row through aria-activedescendant only while the
   // grid has focus; give it focus when a listing opens and nothing else holds it
@@ -247,7 +258,16 @@ export function VirtualList({
           onPaneMenu(e.clientX, e.clientY);
         }}
       >
-        <div className="pane-list-space" style={{ height: rows * ROW_HEIGHT }}>
+        <div
+          className="pane-list-space"
+          style={
+            {
+              height: rows * rowHeight,
+              "--pane-zoom": zoom / 100,
+              "--pane-icon": `${iconCss}px`,
+            } as CSSProperties
+          }
+        >
           {Array.from({ length: count }, (_, k) => first + k).map((i) => (
             <DetailsRow
               key={i}
@@ -257,6 +277,7 @@ export function VirtualList({
               nowMs={nowMs}
               folder={folder}
               iconSize={iconSize}
+              rowHeight={rowHeight}
               onPick={onPick}
               onOpen={onOpen}
             />

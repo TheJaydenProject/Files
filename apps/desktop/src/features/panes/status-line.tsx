@@ -1,5 +1,6 @@
 import type { DriveDto, ListingDelta_Serialize } from "../../bindings";
 import { formatSize } from "../../lib/format-size";
+import { ZOOM_MAX, ZOOM_MIN, ZOOM_STEP } from "./zoom";
 
 const grouped = new Intl.NumberFormat("en-US");
 
@@ -31,12 +32,17 @@ export function StatusLine({
   filter,
   isPc,
   drive,
+  zoom,
+  onZoom,
 }: {
   delta: ListingDelta_Serialize | null;
   filter: string;
   isPc: boolean;
   /** The drive of a local folder, for the drive bar; null elsewhere. */
   drive: DriveDto | null;
+  /** The pane's zoom in percent, for its widget (DESIGN Part II). */
+  zoom: number;
+  onZoom(zoom: number): void;
 }) {
   const full =
     drive === null || drive.total === 0
@@ -58,6 +64,24 @@ export function StatusLine({
         {delta !== null && !delta.done && (
           <span className="pane-status-busy">{"  "}Reading…</span>
         )}
+      </span>
+      {/* The same steps as Ctrl+= and Ctrl+-. */}
+      <span className="pane-zoom">
+        <span className="pane-zoom-icon" aria-hidden="true">
+          {"\uE71E"}
+        </span>
+        <span className="pane-zoom-value">{zoom}%</span>
+        <input
+          type="range"
+          className="pane-zoom-slider"
+          aria-label="Pane zoom"
+          aria-valuetext={`${zoom}%`}
+          min={ZOOM_MIN}
+          max={ZOOM_MAX}
+          step={ZOOM_STEP}
+          value={zoom}
+          onChange={(e) => onZoom(Number(e.target.value))}
+        />
       </span>
       {drive !== null && drive.total > 0 && (
         <span className="pane-drive" title={`${full}% full`}>

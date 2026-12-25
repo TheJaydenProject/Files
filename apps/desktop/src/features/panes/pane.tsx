@@ -35,6 +35,9 @@ interface PaneProps {
   /** The tab's sort, as the layout keeps it. */
   sort: SortSpec;
   onSortChange(sort: SortSpec): void;
+  /** The tab's zoom in percent, as the layout keeps it. */
+  zoom: number;
+  onZoomChange(zoom: number): void;
 }
 
 /** Task 2.11 registers it; until then the bar has no clock button. */
@@ -49,6 +52,8 @@ export function Pane({
   onPlaceChange,
   sort,
   onSortChange,
+  zoom,
+  onZoomChange,
 }: PaneProps) {
   const sortRef = useRef(sort);
   useEffect(() => {
@@ -176,6 +181,8 @@ export function Pane({
         ?.querySelector<HTMLElement>(".pane-grid")
         ?.focus({ preventScroll: true }),
     address: () => state.address,
+    zoom: () => zoom,
+    setZoom: onZoomChange,
     sort: () => sort,
     setSort: (next) => {
       void commands.listingSetSort({ tab, sort: next });
@@ -359,6 +366,7 @@ export function Pane({
             })
           }
           onPaneMenu={openPaneMenu}
+          zoom={zoom}
         />
       )}
       <StatusLine
@@ -366,6 +374,8 @@ export function Pane({
         filter={state.filter}
         isPc={state.address === PC_ADDRESS}
         drive={drive}
+        zoom={zoom}
+        onZoom={onZoomChange}
       />
     </section>
   );

@@ -1,16 +1,22 @@
 import type { SortField, SortSpec } from "../bindings";
+import { zoomStep } from "../features/panes/zoom";
 import { registerCommand } from "./registry";
 
-/** The active pane's sort, which the sort commands read and change. */
-export interface SortControls {
+/** The active pane's sort and zoom, which these commands read and change. */
+export interface PaneViewControls {
   /** Null while no pane is active. */
   sort(): SortSpec | null;
   setSort(sort: SortSpec): void;
+  /** The pane's zoom in percent; null while no pane is active. */
+  zoom(): number | null;
+  setZoom(zoom: number): void;
 }
 
 export interface ViewControls {
   /** Shows or hides hidden and system files together (`[folders]` in config.toml). */
   toggleHidden(): void;
+  /** Steps the whole window's zoom (`look.scale`) in, out, or back (0). */
+  zoomWindow(by: 1 | -1 | 0): void;
 }
 
 const COLUMNS: readonly [SortField, string][] = [
@@ -24,7 +30,7 @@ const COLUMNS: readonly [SortField, string][] = [
  * zoom", and the sort menu). Every sort item shows whether it is the current one.
  */
 export function registerPaneCommands(
-  pane: SortControls,
+  pane: PaneViewControls,
   view: ViewControls,
 ): void {
   registerCommand({
@@ -35,6 +41,33 @@ export function registerPaneCommands(
     keys: ["Ctrl+H"],
     run: () => view.toggleHidden(),
   });
+
+  const steps: readonly [string, string, string, 1 | -1 | 0][] = [
+    ["zoom-in", "in", "=", 1],
+    ["zoom-out", "out", "-", -1],
+    ["zoom-reset", "back to 100%", "0", 0],
+  ];
+  for (const [id, words, key, by] of steps) {
+    registerCommand({
+      id: `view.${id}`,
+      on: "tab",
+      areas: ["main"],
+      title: `Zoom this pane ${words}`,
+      keys: [`Ctrl+${key}`],
+      run: () => {
+        const zoom = pane.zoom();
+        if (zoom !== null) pane.setZoom(zoomStep(zoom, by));
+      },
+    });
+    registerCommand({
+      id: `window.${id}`,
+      on: "window",
+      areas: ["main"],
+      title: `Zoom the whole window ${by === 0 ? "back to normal" : words}`,
+      keys: [`Ctrl+Shift+${key}`],
+      run: () => view.zoomWindow(by),
+    });
+  }
 
   const sortItem = (
     id: string,

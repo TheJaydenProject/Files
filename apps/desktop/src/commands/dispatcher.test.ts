@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { createDispatcher } from "./dispatcher";
+import { createDispatcher, fieldKeepsKey } from "./dispatcher";
 import { buildKeymap } from "./keymap";
 import type { KeyEventLike } from "./keys";
 import type { Area, Command } from "./registry";
@@ -115,4 +115,15 @@ test("a second chord that completes nothing is swallowed", () => {
 test("unbound keys are not consumed", () => {
   const { dispatcher } = setup();
   expect(dispatcher.handle(f7, "main", false)).toBe(false);
+});
+
+test("a slider keeps only the keys it moves with; a text box keeps them all", () => {
+  expect(fieldKeepsKey("slider", ev({ key: "ArrowLeft" }))).toBe(true);
+  expect(fieldKeepsKey("slider", ev({ key: "End" }))).toBe(true);
+  expect(fieldKeepsKey("slider", ev({ key: "F9", code: "F9" }))).toBe(false);
+  expect(
+    fieldKeepsKey("slider", ev({ key: "=", code: "Equal", ctrlKey: true })),
+  ).toBe(false);
+  expect(fieldKeepsKey("text", ev({ key: "F9", code: "F9" }))).toBe(true);
+  expect(fieldKeepsKey(null, ev({ key: "ArrowLeft" }))).toBe(false);
 });

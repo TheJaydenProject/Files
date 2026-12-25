@@ -48,6 +48,13 @@ test("a tab keeps the sort it was given, for the next start", () => {
   expect(sorted.panes[1]?.tabs[0]?.sort).toBe("name");
 });
 
+test("a tab keeps its zoom, for the next start", () => {
+  const key = two.panes[1]?.tabs[0]?.key ?? -1;
+  const zoomed = layoutReducer(two, { type: "tabZoom", key, zoom: 150 });
+  expect(zoomed.panes[1]?.tabs[0]?.zoom).toBe(150);
+  expect(zoomed.panes[0]?.tabs[0]?.zoom).toBe(100);
+});
+
 test("F9 hides and shows the folder tree", () => {
   const hidden = layoutReducer(two, { type: "toggleTree" });
   expect(hidden.frame.tree).toBe(false);

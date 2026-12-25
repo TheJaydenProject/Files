@@ -551,6 +551,10 @@ export function Frame({
               onSortChange={(sort) =>
                 dispatch({ type: "tabSort", key: tab.key, sort })
               }
+              zoom={tab.zoom}
+              onZoomChange={(zoom) =>
+                dispatch({ type: "tabZoom", key: tab.key, zoom })
+              }
             />
           </div>
         ))}

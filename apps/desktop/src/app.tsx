@@ -6,7 +6,7 @@ import {
   type SettingsDto_Serialize,
   type Theme,
 } from "./bindings";
-import { createDispatcher } from "./commands/dispatcher";
+import { createDispatcher, fieldKeepsKey } from "./commands/dispatcher";
 import { buildKeymap } from "./commands/keymap";
 import { menuEntries } from "./commands/menus";
 import {
@@ -32,6 +32,7 @@ import {
   describeProblem,
 } from "./features/settings/problems";
 import { SettingsWindow } from "./features/settings/settings-window";
+import { setWindowScale } from "./look";
 import { closeMenu, getMenu, subscribeMenu } from "./menu";
 import { getOverlay, setOverlay, subscribeOverlay } from "./overlay";
 
@@ -56,11 +57,14 @@ function applyTheme(theme: Theme): void {
   document.documentElement.dataset.theme = isDark ? "dark" : "light";
 }
 
-function isTextField(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
+/** What kind of field has the keys, for `fieldKeepsKey`. */
+function fieldOf(target: EventTarget | null): "text" | "slider" | null {
+  if (!(target instanceof HTMLElement)) return null;
   if (target.isContentEditable || target instanceof HTMLTextAreaElement)
-    return true;
-  return target instanceof HTMLInputElement && TEXT_INPUTS.has(target.type);
+    return "text";
+  if (!(target instanceof HTMLInputElement)) return null;
+  if (target.type === "range") return "slider";
+  return TEXT_INPUTS.has(target.type) ? "text" : null;
 }
 
 /** Opens `place` in the source pane, from a dialog or the palette, and puts the keys there. */
@@ -154,6 +158,8 @@ export function App() {
   // `favourite`, as config.toml names the entries.
   const favourites = settings?.config.favourite ?? NO_FAVOURITES;
   useEffect(() => setFavourites(favourites), [favourites]);
+  const scale = settings?.config.look.scale ?? 1;
+  useEffect(() => setWindowScale(scale), [scale]);
 
   const keymap = buildKeymap(listCommands(), settings?.config.keys ?? {});
 
@@ -162,7 +168,9 @@ export function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       // Behind an open overlay or menu only the commands that work while typing apply.
       const inField =
-        getOverlay() !== null || getMenu() !== null || isTextField(e.target);
+        getOverlay() !== null ||
+        getMenu() !== null ||
+        fieldKeepsKey(fieldOf(e.target), e);
       if (dispatcher.handle(e, "main", inField)) {
         e.preventDefault();
         return;

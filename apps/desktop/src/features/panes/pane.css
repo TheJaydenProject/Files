@@ -201,8 +201,11 @@
   overflow-y: auto;
 }
 
+/* The pane's zoom: virtual-list.tsx sets --pane-zoom and --pane-icon here, and each
+   row's height. */
 .pane-list-space {
   position: relative;
+  font-size: calc(1em * var(--pane-zoom, 1));
 }
 
 .pane-row {
@@ -210,7 +213,6 @@
   top: 0;
   right: 0;
   left: 0;
-  height: 24px;
   contain: layout paint;
 }
 
@@ -241,8 +243,8 @@
 
 .pane-icon {
   flex: none;
-  width: 16px;
-  height: 16px;
+  width: var(--pane-icon, 16px);
+  height: var(--pane-icon, 16px);
 }
 
 .pane-size {
@@ -288,13 +290,39 @@
   white-space: pre;
 }
 
-/* The drive bar, at the far end: "C: 146 GB" and how full the drive is. */
-.pane-drive {
+/* At the right: the zoom widget (icon, percent, slider), then the drive bar. */
+.pane-zoom {
   display: flex;
   flex: none;
   gap: 6px;
   align-items: center;
   margin-left: auto;
+}
+
+.pane-zoom-icon {
+  font-family: "Segoe Fluent Icons", "Segoe MDL2 Assets", sans-serif;
+  font-size: 11px;
+}
+
+.pane-zoom-value {
+  min-width: 3.5em;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.pane-zoom-slider {
+  width: 72px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+/* The drive bar: "C: 146 GB" and how full the drive is. */
+.pane-drive {
+  display: flex;
+  flex: none;
+  gap: 6px;
+  align-items: center;
   white-space: nowrap;
 }
 

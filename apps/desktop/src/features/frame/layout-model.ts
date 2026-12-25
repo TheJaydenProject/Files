@@ -34,6 +34,8 @@ export type LayoutAction =
   | { type: "tabPlace"; key: number; place: string }
   /** The sort a tab's pane changed to, kept for the next start. */
   | { type: "tabSort"; key: number; sort: SortSpec }
+  /** The zoom a tab's pane changed to, in percent. */
+  | { type: "tabZoom"; key: number; zoom: number }
   | { type: "tabs"; pane: number; action: TabAction }
   | { type: "swapPanes" }
   /**
@@ -148,6 +150,16 @@ export function layoutReducer(s: Layout, a: LayoutAction): Layout {
         if (tab.place === a.place) return s;
         const tabs = pane.tabs.map((t) =>
           t.key === a.key ? { ...t, place: a.place } : t,
+        );
+        return withPane(s, paneIndex, { ...pane, tabs });
+      }
+      return s;
+    }
+    case "tabZoom": {
+      for (const [paneIndex, pane] of s.panes.entries()) {
+        if (!pane.tabs.some((t) => t.key === a.key)) continue;
+        const tabs = pane.tabs.map((t) =>
+          t.key === a.key ? { ...t, zoom: a.zoom } : t,
         );
         return withPane(s, paneIndex, { ...pane, tabs });
       }

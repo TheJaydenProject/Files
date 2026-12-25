@@ -14,8 +14,10 @@ interface DetailsRowProps {
   nowMs: number;
   /** The folder the rows are in, for a program's own icon. */
   folder: string;
-  /** The icon's size in screen pixels; it shows at 16 CSS pixels. */
+  /** The icon's size in screen pixels; CSS sizes it with the pane's zoom. */
   iconSize: number;
+  /** The row's height with the pane's zoom. */
+  rowHeight: number;
   onPick(index: number): void;
   onOpen(index: number): void;
 }
@@ -27,6 +29,7 @@ export function DetailsRow({
   nowMs,
   folder,
   iconSize,
+  rowHeight,
   onPick,
   onOpen,
 }: DetailsRowProps) {
@@ -42,7 +45,10 @@ export function DetailsRow({
       aria-rowindex={index + 2}
       aria-selected={isCursor}
       className="pane-row"
-      style={{ transform: `translateY(${index * ROW_HEIGHT}px)` }}
+      style={{
+        height: rowHeight,
+        transform: `translateY(${index * rowHeight}px)`,
+      }}
       onMouseDown={() => onPick(index)}
       onDoubleClick={() => onOpen(index)}
     >
