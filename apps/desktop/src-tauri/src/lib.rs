@@ -155,10 +155,10 @@ pub fn run() {
                 state.forget_window_start(window.label());
             }
             tauri::WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
-                window
-                    .state::<AppState>()
-                    .max_buttons
-                    .rescale(window, *scale_factor);
+                let state = window.state::<AppState>();
+                let scale =
+                    commands::window::sink_scale(*scale_factor, state.settings.config().look.scale);
+                state.max_buttons.rescale(window, scale);
             }
             tauri::WindowEvent::Resized(_) => {
                 commands::window::announce_state(window);

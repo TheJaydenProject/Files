@@ -145,7 +145,7 @@ fn apply_look(window: &tauri::WebviewWindow, look: &LookConfig) {
 
 /// `look.scale` as the webview's zoom: 0.5 to 3.0, and the normal size for a value that
 /// isn't a number (a hand edit gone wrong).
-fn window_zoom(scale: f64) -> f64 {
+pub(crate) fn window_zoom(scale: f64) -> f64 {
     if scale.is_nan() {
         return 1.0;
     }

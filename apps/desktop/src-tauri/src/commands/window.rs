@@ -144,7 +144,8 @@ impl MaxButtons {
         self.placed.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Puts a window's sink back over its button after the window's scale changed.
+    /// Puts a window's sink back over its button after the window's scale changed;
+    /// `scale` is physical pixels per CSS pixel (`sink_scale`).
     pub fn rescale(&self, window: &tauri::Window, scale: f64) {
         if let Some((sink, css)) = self.lock().get(window.label()) {
             sink.place(physical(*css, scale));
@@ -155,6 +156,12 @@ impl MaxButtons {
     pub fn forget(&self, window: &str) {
         self.lock().remove(window);
     }
+}
+
+/// Physical pixels per CSS pixel: the monitor's scale times the window zoom (look.scale),
+/// which the webview applies to the page as well.
+pub fn sink_scale(scale_factor: f64, look_scale: f64) -> f64 {
+    scale_factor * crate::window::window_zoom(look_scale)
 }
 
 fn physical(css: MaxButtonPlaceRequest, scale: f64) -> Rect {
@@ -176,7 +183,10 @@ pub fn window_place_max_button(
     state: tauri::State<'_, AppState>,
     request: MaxButtonPlaceRequest,
 ) -> Result<(), IpcError> {
-    let scale = window.scale_factor().map_err(failed)?;
+    let scale = sink_scale(
+        window.scale_factor().map_err(failed)?,
+        state.settings.config().look.scale,
+    );
     let mut placed = state.max_buttons.lock();
     let sink = match placed.get(window.label()) {
         Some((sink, _)) => *sink,
@@ -218,5 +228,20 @@ mod tests {
         };
         let r = physical(css, 1.5);
         assert_eq!((r.left, r.top, r.right, r.bottom), (1962, 0, 2031, 60));
+    }
+
+    /// Final review I-2: window zoom (look.scale) scales CSS pixels too, so a page's
+    /// button at 125% sits a quarter further out than the monitor's scale alone says.
+    #[test]
+    fn the_button_scales_with_the_window_zoom_too() {
+        let css = MaxButtonPlaceRequest {
+            x: 1000.0,
+            y: 0.0,
+            width: 46.0,
+            height: 40.0,
+        };
+        let r = physical(css, sink_scale(1.5, 1.25));
+        assert_eq!((r.left, r.top, r.right, r.bottom), (1875, 0, 1961, 75));
+        assert_eq!(sink_scale(1.0, f64::NAN), 1.0, "a broken scale is no zoom");
     }
 }
