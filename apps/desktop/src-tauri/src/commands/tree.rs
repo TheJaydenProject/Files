@@ -105,7 +105,11 @@ pub fn tree_children(
     children_of(&request.path, folders.hidden, folders.system)
 }
 
-fn children_of(path: &str, show_hidden: bool, show_system: bool) -> Result<Vec<String>, IpcError> {
+pub(crate) fn children_of(
+    path: &str,
+    show_hidden: bool,
+    show_system: bool,
+) -> Result<Vec<String>, IpcError> {
     let address =
         Address::parse(path).map_err(|e| IpcError::new(ErrorCode::Invalid, e.to_string()))?;
     let dir = address.verbatim().ok_or_else(|| {

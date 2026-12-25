@@ -236,6 +236,45 @@ mod tests {
             place: place.into(),
         }
     }
+    /// Review Focus 3 (Task 2.11): a favourite whose folder is gone opens with the pane's
+    /// usual message, gives the tree an error it shows as no subfolders (never a panic),
+    /// and still removes, since removing never looks at the disk.
+    #[test]
+    fn missing_favourite_opens_with_error_not_crash() {
+        use crate::commands::listing::{Panes, TabId, TabKey};
+        let d = tempfile::tempdir().unwrap();
+        let gone = d.path().join("gone");
+        std::fs::create_dir(&gone).unwrap();
+        let place = gone.display().to_string();
+        std::fs::remove_dir(&gone).unwrap();
+
+        let panes = Panes::default();
+        let key = TabKey {
+            window: "main".into(),
+            tab: TabId(1),
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        panes
+            .open(&key, &place, None, move |delta| {
+                let _ = tx.send(delta);
+            })
+            .unwrap();
+        let done = rx.iter().find(|delta| delta.done).unwrap();
+        assert_eq!(
+            done.error.map(|e| e.message).as_deref(),
+            Some("That file or folder doesn't exist.")
+        );
+        panes.close(&key);
+
+        let tree = crate::commands::tree::children_of(&place, false, false);
+        assert_eq!(tree.unwrap_err().code, ErrorCode::NotFound);
+
+        let list = vec![fav("gone", &place), fav("src", r"C:\src")];
+        assert_eq!(
+            without_favourite(&list, &place),
+            vec![fav("src", r"C:\src")]
+        );
+    }
 
     #[test]
     fn a_folder_is_a_favourite_once_and_removes_by_its_place() {

@@ -114,3 +114,21 @@ test("drives are named as Explorer names them", () => {
     "USB Drive (E:)",
   );
 });
+
+test("a favourite whose folder is gone still shows, with nothing under it", () => {
+  // Review Focus 3: the tree reads the folder, gets an error, and shows no subfolders.
+  const gone = { name: "gone", place: "C:\\gone" };
+  const rows = treeModel({
+    ...base,
+    favourites: [gone],
+    expanded: new Set(["pc", "fav:c:\\gone"]),
+    children: new Map([["C:\\gone", []]]),
+  });
+  const fav = row(rows, "gone");
+  expect([fav?.kind, fav?.place, fav?.canExpand, fav?.isExpanded]).toEqual([
+    "favourite",
+    "C:\\gone",
+    false,
+    false,
+  ]);
+});
