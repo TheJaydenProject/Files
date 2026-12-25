@@ -1,6 +1,6 @@
 use tauri_specta::{ErrorHandlingMode, collect_commands, collect_events};
 
-use crate::commands::{app, settings};
+use crate::commands::{app, listing, settings};
 
 /// Every command and event the UI may use; `bindings.ts` is generated from this list.
 pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
@@ -9,6 +9,16 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             settings::settings_get,
             settings::settings_set,
             app::app_exit,
+            app::app_home,
+            listing::listing_open,
+            listing::listing_window,
+            listing::listing_set_sort,
+            listing::listing_set_filter,
+            listing::listing_refresh,
+            listing::entry_open,
+            listing::pane_back,
+            listing::pane_forward,
+            listing::pane_up,
         ])
         .events(collect_events![settings::SettingsChanged])
         // Commands resolve to { status: "ok", data } or { status: "error", error: IpcError },

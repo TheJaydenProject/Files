@@ -1,0 +1,145 @@
+/* The folder pane. Columns are shared by the header and every row. */
+.pane {
+  --pane-columns: minmax(0, 1fr) 96px 168px;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+}
+
+.pane-address {
+  width: 100%;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--control-border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--fg);
+  font: inherit;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: text;
+}
+
+.pane-grid {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.pane-columns,
+.pane-row {
+  display: grid;
+  grid-template-columns: var(--pane-columns);
+  align-items: center;
+  padding: 0 12px;
+  white-space: nowrap;
+}
+
+.pane-columns {
+  height: 28px;
+  border-bottom: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.pane-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.pane-list-space {
+  position: relative;
+}
+
+.pane-row {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: 24px;
+  contain: layout paint;
+}
+
+.pane-row:hover {
+  background: var(--surface-hover);
+}
+
+.pane-row[aria-selected="true"] {
+  background: var(--cursor-row);
+  color: var(--cursor-row-fg);
+}
+
+.pane-cell {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pane-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pane-name-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pane-glyph {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linejoin: round;
+  opacity: 0.8;
+}
+
+.pane-size {
+  padding-right: 16px;
+  text-align: right;
+}
+
+.pane-size,
+.pane-date {
+  font-variant-numeric: tabular-nums;
+}
+
+.pane-date {
+  color: var(--muted);
+}
+
+.pane-row[aria-selected="true"] .pane-date {
+  color: inherit;
+}
+
+.pane-status {
+  height: 22px;
+  padding: 0 4px;
+  color: var(--muted);
+  font-size: 12px;
+  /* The status line separates its parts with two spaces. */
+  white-space: pre;
+}
+
+.pane-error,
+.pane-notice {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 6px;
+  background: var(--problem-surface);
+}
+
+.pane-error {
+  flex: 1;
+}

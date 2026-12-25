@@ -49,7 +49,7 @@ pub fn replace_file(tmp: &Path, target: &Path, backup: &Path) -> io::Result<()> 
 /// NUL-terminated UTF-16 in `\\?\` form, which lifts the 260-character MAX_PATH limit
 /// as std::fs does. That form also turns off Windows' clean-up of `.`, `..` and `/`,
 /// so the path is made absolute and normalised first.
-fn wide(path: &Path) -> io::Result<Vec<u16>> {
+pub(crate) fn wide(path: &Path) -> io::Result<Vec<u16>> {
     let absolute = std::path::absolute(path)?;
     let units: Vec<u16> = absolute.as_os_str().encode_wide().collect();
     let mut out: Vec<u16> = match absolute.components().next() {
