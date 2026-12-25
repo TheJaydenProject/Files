@@ -40,7 +40,11 @@ fn state_saved_layout_loads_back() {
 fn state_from_before_the_tree_shows_the_tree() {
     let d = tempfile::tempdir().unwrap();
     let dir = DataDir::at(d.path());
-    std::fs::write(dir.state(), "version = 1\n[frame]\nsource = 1\nsplit = 0.3\n").unwrap();
+    std::fs::write(
+        dir.state(),
+        "version = 1\n[frame]\nsource = 1\nsplit = 0.3\n",
+    )
+    .unwrap();
     let (state, problem) = State::load(&dir);
     assert!(problem.is_none(), "{problem:?}");
     assert!(state.frame.tree);
