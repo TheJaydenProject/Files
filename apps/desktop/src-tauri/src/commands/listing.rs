@@ -330,23 +330,8 @@ impl Panes {
         let shared = self.tab(key)?;
         let file = {
             let mut entry = lock(&shared);
-            if entry.session.listing.first_version() != generation {
-                return Err(IpcError::new(
-                    ErrorCode::Busy,
-                    "The list changed before that could open. Try again.",
-                )
-                .retryable());
-            }
-            let row = entry.session.listing.entry(id).ok_or_else(|| {
-                IpcError::new(ErrorCode::NotFound, "That item is no longer in the list.")
-            })?;
-            // A drive's row in This PC is named by its label; it opens the drive's root.
-            let target = match entry.drives.get(&row.name) {
-                Some(drive) => Address::parse(&format!(r"{}:\", drive.letter))
-                    .map_err(|e| IpcError::new(ErrorCode::Invalid, e.to_string()))?,
-                None => entry.session.address.join(&row.name),
-            };
-            if !row.is_dir {
+            let (target, is_dir) = entry_target(&entry, id, generation)?;
+            if !is_dir {
                 target
             } else {
                 entry.session.navigate(target);
@@ -359,6 +344,20 @@ impl Panes {
         };
         files_win::shell_open(Path::new(&file.display()))?;
         Ok(OpenOutcome::Launched)
+    }
+
+    /// Where a folder's row leads, without going there; None for a file. Ctrl+Enter and
+    /// Shift+Enter open it in the other pane or a new tab.
+    pub fn entry_place(
+        &self,
+        key: &TabKey,
+        id: EntryId,
+        generation: u64,
+    ) -> Result<Option<String>, IpcError> {
+        let shared = self.tab(key)?;
+        let entry = lock(&shared);
+        let (target, is_dir) = entry_target(&entry, id, generation)?;
+        Ok(is_dir.then(|| target.display()))
     }
 
     pub fn back(&self, key: &TabKey) -> Result<PaneView, IpcError> {
@@ -687,6 +686,45 @@ pub fn entry_open(
 }
 
 #[tauri::command(async)]
+pub fn entry_place(
+    window: tauri::Window,
+    state: tauri::State<'_, AppState>,
+    request: EntryOpenRequest,
+) -> Result<Option<String>, IpcError> {
+    let key = TabKey::of(&window, request.tab);
+    state
+        .panes
+        .entry_place(&key, request.entry, request.generation)
+}
+
+/// Where a row of the tab's listing leads, and whether it is a folder. The id must come
+/// from the listing shown now: an older one could name something else (final review I-6).
+fn entry_target(
+    entry: &PaneEntry,
+    id: EntryId,
+    generation: u64,
+) -> Result<(Address, bool), IpcError> {
+    if entry.session.listing.first_version() != generation {
+        return Err(IpcError::new(
+            ErrorCode::Busy,
+            "The list changed before that could open. Try again.",
+        )
+        .retryable());
+    }
+    let row =
+        entry.session.listing.entry(id).ok_or_else(|| {
+            IpcError::new(ErrorCode::NotFound, "That item is no longer in the list.")
+        })?;
+    // A drive's row in This PC is named by its label; it opens the drive's root.
+    let target = match entry.drives.get(&row.name) {
+        Some(drive) => Address::parse(&format!(r"{}:\", drive.letter))
+            .map_err(|e| IpcError::new(ErrorCode::Invalid, e.to_string()))?,
+        None => entry.session.address.join(&row.name),
+    };
+    Ok((target, row.is_dir))
+}
+
+#[tauri::command(async)]
 pub fn pane_back(
     window: tauri::Window,
     state: tauri::State<'_, AppState>,
@@ -988,6 +1026,32 @@ mod tests {
         assert_eq!(last(&rx).select_row, Some(0));
     }
 
+    /// Ctrl+Enter and Shift+Enter (Part II): a folder's row says where it leads, so the
+    /// other pane or a new tab can open it; the tab itself goes nowhere.
+    #[test]
+    fn a_folder_row_names_its_place_without_navigating() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir(d.path().join("inner")).unwrap();
+        std::fs::write(d.path().join("note.txt"), "x").unwrap();
+        let panes = Panes::default();
+        let rx = open(&panes, &tab(1), &d.path().display().to_string());
+        let generation = last(&rx).generation;
+        let rows = panes.window(&tab(1), 0, 10).unwrap().rows;
+        let id_of = |name: &str| rows.iter().find(|r| r.name == name).unwrap().id;
+        let place = panes
+            .entry_place(&tab(1), id_of("inner"), generation)
+            .unwrap()
+            .expect("a folder leads somewhere");
+        assert!(place.ends_with(r"\inner"), "{place}");
+        assert_eq!(
+            panes
+                .entry_place(&tab(1), id_of("note.txt"), generation)
+                .unwrap(),
+            None,
+            "a file has no place to show in a pane"
+        );
+        assert_eq!(panes.window(&tab(1), 0, 10).unwrap().rows.len(), 2);
+    }
     /// Final review I-6: between a navigation and the new listing's first delta the UI
     /// still shows the old rows; an id from them must not open something else.
     #[test]

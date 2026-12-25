@@ -32,6 +32,7 @@ export function registerTabCommands(frame: FrameControls): void {
     keys: string[],
     command: TabCommand,
     menuOrder?: { group: string; order: number },
+    paneOrder?: number,
   ) =>
     registerCommand({
       id,
@@ -39,7 +40,13 @@ export function registerTabCommands(frame: FrameControls): void {
       areas: ["main"],
       title,
       keys,
-      menus: menuOrder && [{ area: "tab", ...menuOrder }],
+      menus: menuOrder && [
+        { area: "tab", ...menuOrder },
+        // From the pane menu it acts on the pane's shown tab (Part II's pane menu).
+        ...(paneOrder === undefined
+          ? []
+          : [{ area: "pane" as const, group: "panes", order: paneOrder }]),
+      ],
       run: (_ctx, args) => frame.tabs(command, tabTarget(args)),
     });
 
@@ -54,6 +61,7 @@ export function registerTabCommands(frame: FrameControls): void {
     ["Ctrl+Shift+D"],
     "closeOthers",
     { group: "close", order: 40 },
+    30,
   );
   tab(
     "tabs.close-right",
@@ -86,6 +94,7 @@ export function registerTabCommands(frame: FrameControls): void {
     [],
     "moveToOtherPane",
     { group: "tab", order: 90 },
+    40,
   );
   tab("tabs.next", "Next tab", ["Ctrl+Tab"], "next");
   tab("tabs.previous", "Previous tab", ["Ctrl+Shift+Tab"], "previous");

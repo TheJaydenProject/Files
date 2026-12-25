@@ -19,6 +19,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             listing::listing_set_filter,
             listing::listing_refresh,
             listing::entry_open,
+            listing::entry_place,
             listing::pane_back,
             listing::pane_forward,
             listing::pane_up,

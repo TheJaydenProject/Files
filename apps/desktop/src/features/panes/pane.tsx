@@ -8,6 +8,7 @@ import {
 } from "../../bindings";
 import { getCommand } from "../../commands/registry";
 import { openMenu } from "../../menu";
+import { frameControls } from "../frame/active-frame";
 import { type ActivePane, registerPane, setActivePane } from "./active-pane";
 import { AddressBar } from "./address-bar";
 import { BAR_GLYPHS, BarButton } from "./breadcrumbs";
@@ -123,6 +124,26 @@ export function Pane({
     else if (result.data.kind === "navigated") pane.show(result.data.view);
   };
 
+  // Ctrl+Enter and Shift+Enter (Part II): a folder opens in the other pane or a new
+  // tab beside this one; a file has nowhere else to go, so it opens as Enter opens it.
+  const openRowElsewhere = async (
+    index: number,
+    where: "otherPane" | "newTab",
+  ) => {
+    const row = pane.rowAt(index);
+    if (row === undefined || state.generation === null) return;
+    if (!row.isDir) return openRow(index);
+    setNotice(null);
+    const result = await commands.entryPlace({
+      tab,
+      entry: row.id,
+      generation: state.generation,
+    });
+    if (result.status === "error") setNotice(result.error.message);
+    else if (result.data !== null)
+      frameControls.openPlace(result.data, tab, where);
+  };
+
   const go = async (step: () => Promise<ViewResult>) => {
     setNotice(null);
     const result = await step();
@@ -158,6 +179,7 @@ export function Pane({
       }
     },
     open: () => void openRow(state.cursor),
+    openElsewhere: (where) => void openRowElsewhere(state.cursor, where),
     back: () => void go(() => commands.paneBack({ tab })),
     forward: () => void go(() => commands.paneForward({ tab })),
     up: () => void go(() => commands.paneUp({ tab })),

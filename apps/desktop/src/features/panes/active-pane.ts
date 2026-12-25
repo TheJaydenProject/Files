@@ -58,6 +58,7 @@ export const paneControls: PaneControls = {
   up: () => active?.up(),
   refresh: () => active?.refresh(),
   editPath: () => active?.editPath(),
+  openElsewhere: (where) => active?.openElsewhere(where),
 };
 
 /** The same, for the sort and zoom commands; no pane means no sort and no zoom. */

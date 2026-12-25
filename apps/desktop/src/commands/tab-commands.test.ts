@@ -2,6 +2,7 @@ import { beforeEach, expect, test } from "bun:test";
 import { registerAppCommands } from "./app-commands";
 import { type FrameControls, registerFrameCommands } from "./frame-commands";
 import { buildKeymap } from "./keymap";
+import { menuEntries } from "./menus";
 import { registerNavCommands } from "./nav-commands";
 import { listCommands, resetRegistryForTests } from "./registry";
 import { registerTabCommands } from "./tab-commands";
@@ -30,6 +31,7 @@ const pane = {
   up() {},
   refresh() {},
   editPath() {},
+  openElsewhere() {},
 };
 
 beforeEach(() => {
@@ -135,4 +137,11 @@ test("the tab menu lists Part II's items in order, then the drag twins", () => {
     "Move the tab right",
     "Open the tab in a new window",
   ]);
+});
+
+test("the pane menu also closes the other tabs and moves the tab to the other pane", () => {
+  const items = menuEntries(listCommands(), "pane", { area: "main" }, () => []);
+  const titles = items.flatMap((e) => (e.kind === "item" ? [e.title] : []));
+  expect(titles).toContain("Close the other tabs");
+  expect(titles).toContain("Move the tab to the other pane");
 });

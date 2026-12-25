@@ -32,6 +32,7 @@ export const commands = {
 	listingSetFilter: (request: ListingFilterRequest, options?: InvokeOptions) => typedError<VersionDto, IpcError_Serialize>(__TAURI_INVOKE("listing_set_filter", { request }, options)),
 	listingRefresh: (request: ListingRefreshRequest_Deserialize, options?: InvokeOptions) => typedError<PaneView_Serialize, IpcError_Serialize>(__TAURI_INVOKE("listing_refresh", { request }, options)),
 	entryOpen: (request: EntryOpenRequest, options?: InvokeOptions) => typedError<OpenOutcome_Serialize, IpcError_Serialize>(__TAURI_INVOKE("entry_open", { request }, options)),
+	entryPlace: (request: EntryOpenRequest, options?: InvokeOptions) => typedError<string | null, IpcError_Serialize>(__TAURI_INVOKE("entry_place", { request }, options)),
 	paneBack: (request: TabRequest, options?: InvokeOptions) => typedError<PaneView_Serialize, IpcError_Serialize>(__TAURI_INVOKE("pane_back", { request }, options)),
 	paneForward: (request: TabRequest, options?: InvokeOptions) => typedError<PaneView_Serialize, IpcError_Serialize>(__TAURI_INVOKE("pane_forward", { request }, options)),
 	paneUp: (request: TabRequest, options?: InvokeOptions) => typedError<PaneView_Serialize, IpcError_Serialize>(__TAURI_INVOKE("pane_up", { request }, options)),

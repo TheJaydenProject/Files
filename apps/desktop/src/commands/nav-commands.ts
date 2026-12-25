@@ -9,6 +9,8 @@ export interface PaneControls {
   up(): void;
   refresh(): void;
   editPath(): void;
+  /** Opens the folder under the cursor in the other pane or a new tab; a file opens. */
+  openElsewhere(where: "otherPane" | "newTab"): void;
 }
 
 /**
@@ -57,6 +59,12 @@ export function registerNavCommands(pane: PaneControls): void {
   nav("nav.home", "First item", ["Home"], () => pane.moveCursor("home"), true);
   nav("nav.end", "Last item", ["End"], () => pane.moveCursor("end"), true);
   nav("nav.open", "Open", ["Enter"], () => pane.open());
+  nav("nav.open-other-pane", "Open in the other pane", ["Ctrl+Enter"], () =>
+    pane.openElsewhere("otherPane"),
+  );
+  nav("nav.open-new-tab", "Open in a new tab", ["Shift+Enter"], () =>
+    pane.openElsewhere("newTab"),
+  );
   nav("nav.back", "Back", ["Alt+Left"], () => pane.back());
   nav("nav.forward", "Forward", ["Alt+Right"], () => pane.forward());
   nav("nav.up", "Up one folder", ["Alt+Up"], () => pane.up());
