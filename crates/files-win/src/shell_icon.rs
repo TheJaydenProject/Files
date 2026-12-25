@@ -5,7 +5,7 @@ use std::io;
 use std::marker::PhantomData;
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, MutexGuard, Once, PoisonError};
 
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_ContainerFormatPng, GUID_WICPixelFormat32bppBGRA,
@@ -93,10 +93,42 @@ fn from_wide(buffer: &[u16]) -> String {
     String::from_utf16_lossy(&buffer[..len])
 }
 
-/// One thread at a time in SHGetFileInfoW: two at once sometimes get no answer at all
-/// (seen in tests, 1 in 3 runs), as the shell sets up its icon cache. The calls are
-/// quick; the PNG encoding outside the lock stays parallel.
-static SHELL_LOCK: Mutex<()> = Mutex::new(());
+/// Lookups by name alone (an extension, "folder") are quick and go one at a time: two at
+/// once sometimes got no answer at all (seen in tests, 1 in 3 runs) as the shell set up
+/// its icon cache. The PNG encoding outside the lock stays parallel.
+static NAME_LOCK: Mutex<()> = Mutex::new(());
+/// Lookups of a real file can take seconds (a shortcut to a server that doesn't answer, a
+/// mapped drive that's gone), so they wait only for each other, never holding up type
+/// names or the icons of plain extensions (final review I-3).
+static FILE_LOCK: Mutex<()> = Mutex::new(());
+/// The shell's icon cache is set up once, by a quick lookup, before the kinds can meet.
+static CACHE_READY: Once = Once::new();
+
+/// The lock a lookup of `of` holds while the shell answers.
+fn lock_for(of: &ShellIcon<'_>) -> MutexGuard<'static, ()> {
+    CACHE_READY.call_once(|| {
+        let _com = ComApartment::enter();
+        let _one_at_a_time = NAME_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let folder = wide_str("folder");
+        let mut info = SHFILEINFOW::default();
+        // SAFETY: as in `file_info`; a made-up name with SHGFI_USEFILEATTRIBUTES never
+        // touches the disk.
+        let _ = unsafe {
+            SHGetFileInfoW(
+                PCWSTR(folder.as_ptr()),
+                FILE_ATTRIBUTE_DIRECTORY,
+                Some(&raw mut info),
+                size_of::<SHFILEINFOW>() as u32,
+                SHGFI_SYSICONINDEX | SHGFI_USEFILEATTRIBUTES,
+            )
+        };
+    });
+    let lock = match of {
+        ShellIcon::Path(_) => &FILE_LOCK,
+        ShellIcon::Extension(_) | ShellIcon::Folder => &NAME_LOCK,
+    };
+    lock.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// SHGetFileInfoW for `of`, with `flags` added to the ones that say what `of` is.
 fn file_info(of: ShellIcon<'_>, flags: SHGFI_FLAGS) -> Option<SHFILEINFOW> {
@@ -120,7 +152,7 @@ fn file_info(of: ShellIcon<'_>, flags: SHGFI_FLAGS) -> Option<SHFILEINFOW> {
         ),
     };
     let mut info = SHFILEINFOW::default();
-    let _one_at_a_time = SHELL_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+    let _one_at_a_time = lock_for(&of);
     // SAFETY: `path` is NUL-terminated and outlives the call; `info` is passed with its
     // own size.
     let answer = unsafe {
@@ -261,11 +293,59 @@ mod tests {
         }
     }
 
+    /// Final review I-3: a shortcut whose target is on a server that doesn't answer, or a
+    /// mapped drive that's gone, keeps the shell busy for seconds. Type names (and so the
+    /// pane's rows) must not wait for it, nor must the icons of plain extensions.
+    #[test]
+    fn a_slow_file_lookup_doesnt_hold_up_type_names() {
+        let slow = Path::new(r"\\192.0.2.1\share\gone.lnk");
+        // Stand in for that lookup: hold what it holds while the shell answers.
+        let _busy = lock_for(&ShellIcon::Path(slow));
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(shell_type_name(".txt", false));
+            let _com = ComApartment::enter();
+            let _ = tx.send(
+                shell_icon_png(ShellIcon::Extension(".txt"), 16)
+                    .map_or(String::new(), |png| format!("{} bytes", png.len())),
+            );
+        });
+        let name = rx.recv_timeout(std::time::Duration::from_secs(2));
+        let icon = rx.recv_timeout(std::time::Duration::from_secs(2));
+        assert!(name.is_ok_and(|n| !n.is_empty()), "type name held up");
+        assert!(icon.is_ok_and(|i| !i.is_empty()), "extension icon held up");
+    }
+
     #[test]
     fn type_names_come_from_the_shell() {
         assert!(!shell_type_name(".txt", false).is_empty());
         assert!(!shell_type_name("", false).is_empty());
         assert!(!shell_type_name("", true).is_empty());
         assert_ne!(shell_type_name(".txt", false), shell_type_name("", true));
+    }
+
+    /// The split locks let a file lookup and a name lookup run at once: every one of them
+    /// must still get its answer (run in a fresh process, so the cache is set up here).
+    #[test]
+    fn file_and_name_lookups_at_once_all_answer() {
+        let notepad = Path::new(r"C:\Windows\System32\notepad.exe");
+        let threads: Vec<_> = (0..4)
+            .map(|n| {
+                std::thread::spawn(move || {
+                    let _com = ComApartment::enter();
+                    (0..25).all(|_| {
+                        if n % 2 == 0 {
+                            shell_icon_png(ShellIcon::Path(notepad), 16).is_ok()
+                        } else {
+                            shell_icon_png(ShellIcon::Extension(".txt"), 16).is_ok()
+                                && !shell_type_name(".md", false).is_empty()
+                        }
+                    })
+                })
+            })
+            .collect();
+        for thread in threads {
+            assert!(thread.join().unwrap(), "a lookup got no answer");
+        }
     }
 }

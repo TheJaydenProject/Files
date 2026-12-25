@@ -132,8 +132,9 @@ pub fn run() {
         .manage(AppState {
             settings: settings.clone(),
             panes,
-            // Two, so one slow icon (a program's own, from a slow drive) doesn't hold up
-            // the rest.
+            // Two, so one slow icon (a program's own, a shortcut to a server that doesn't
+            // answer) doesn't hold up the icons of plain extensions; files-win lets file
+            // lookups wait only for each other.
             shell: files_shell::StaPool::new(2),
             layout,
             geometry,
