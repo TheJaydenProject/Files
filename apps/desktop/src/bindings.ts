@@ -81,7 +81,7 @@ export const commands = {
 	 * Writes or removes the command's `[keys]` line. The new keys work at once: every window
 	 * hears of the change and rebuilds its keymap from it.
 	 */
-	settingsSetKey: (request: SetKeyRequest, options?: InvokeOptions) => typedError<SettingsDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("settings_set_key", { request }, options)),
+	settingsSetKey: (request: SettingsSetKeyRequest, options?: InvokeOptions) => typedError<SettingsDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("settings_set_key", { request }, options)),
 };
 
 /** Events */
@@ -616,11 +616,6 @@ export type Row_Serialize = {
 	drive: DriveColumns | null,
 };
 
-export type SetKeyRequest = {
-	commandId: string,
-	binding: KeyBindingDto,
-};
-
 /**  One setting's new value, as the UI sends it. */
 export type SettingValue = { kind: "bool"; value: boolean } | 
 /**  Every integer setting fits in 32 bits, which a JavaScript number holds exactly. */
@@ -680,6 +675,11 @@ export type SettingsProblem = {
 	line: number,
 	column: number,
 	message: string,
+};
+
+export type SettingsSetKeyRequest = {
+	commandId: string,
+	binding: KeyBindingDto,
 };
 
 /**  Changes one setting; every command takes one request struct (DESIGN 7.2). */

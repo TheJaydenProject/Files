@@ -24,14 +24,14 @@ pub enum KeyBindingDto {
 
 #[derive(Debug, Clone, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
-pub struct SetKeyRequest {
+pub struct SettingsSetKeyRequest {
     pub command_id: String,
     pub binding: KeyBindingDto,
 }
 
 /// The line to write for a request, or why it can't be written. The key grammar itself is
 /// the keymap's to judge: a key it can't read is reported on the page, never fatal.
-fn checked(request: SetKeyRequest) -> Result<(String, Option<KeyBinding>), IpcError> {
+fn checked(request: SettingsSetKeyRequest) -> Result<(String, Option<KeyBinding>), IpcError> {
     let id = request.command_id;
     let is_id = !id.is_empty()
         && id.len() <= MAX_ID_LEN
@@ -77,7 +77,7 @@ fn checked(request: SetKeyRequest) -> Result<(String, Option<KeyBinding>), IpcEr
 pub fn settings_set_key(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
-    request: SetKeyRequest,
+    request: SettingsSetKeyRequest,
 ) -> Result<SettingsDto, IpcError> {
     let (id, binding) = checked(request)?;
     state
@@ -91,8 +91,8 @@ pub fn settings_set_key(
 mod tests {
     use super::*;
 
-    fn request(id: &str, binding: KeyBindingDto) -> SetKeyRequest {
-        SetKeyRequest {
+    fn request(id: &str, binding: KeyBindingDto) -> SettingsSetKeyRequest {
+        SettingsSetKeyRequest {
             command_id: id.into(),
             binding,
         }

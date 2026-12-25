@@ -121,7 +121,7 @@ export function ShortcutsPage({
               <div className="shortcut-keys">
                 {waiting?.row.id === row.id ? (
                   <span className="shortcut-waiting" role="status">
-                    Press a key (Esc cancels)
+                    Press a key (Escape cancels)
                   </span>
                 ) : row.keys.length === 0 ? (
                   <span className="shortcut-none">No key</span>
