@@ -1,4 +1,5 @@
 import type { TabState_Serialize } from "../../bindings";
+import { PC_ADDRESS } from "../panes/crumbs";
 
 /** One tab as state.toml keeps it (DESIGN 8.3); hence the snake_case keys. */
 export type TabLayout = TabState_Serialize;
@@ -75,6 +76,7 @@ export function newTab(place: string): TabLayout {
 
 /** What a tab shows: the last part of its folder ("Downloads"; a drive root is "C:"). */
 export function tabTitle(place: string): string {
+  if (place === PC_ADDRESS) return "This PC";
   const trimmed = place.replace(/\\+$/, "");
   return trimmed.slice(trimmed.lastIndexOf("\\") + 1);
 }

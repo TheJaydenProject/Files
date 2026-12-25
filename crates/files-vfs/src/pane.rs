@@ -126,7 +126,8 @@ mod tests {
         assert_eq!(p.up().unwrap().display(), r"C:\a");
         assert_eq!(p.take_select_name().as_deref(), Some("b"));
         let mut root = PaneSession::new(a(r"C:\"), SortSpec::default());
-        assert_eq!(root.up(), None);
+        assert_eq!(root.up(), Some(Address::Pc), "a drive goes up to This PC");
+        assert_eq!(root.up(), None, "This PC is the top");
     }
 
     #[test]

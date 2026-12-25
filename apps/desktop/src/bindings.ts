@@ -59,6 +59,8 @@ export const commands = {
 	drivesList: (options?: InvokeOptions) => typedError<DriveDto[], IpcError_Serialize>(__TAURI_INVOKE("drives_list", undefined, options)),
 	/** The folder's subfolders, hidden and system ones as `[folders]` says, like the panes. */
 	treeChildren: (request: TreeChildrenRequest, options?: InvokeOptions) => typedError<string[], IpcError_Serialize>(__TAURI_INVOKE("tree_children", { request }, options)),
+	/** One drive's space, for the drive bar at the end of a pane's status line. */
+	driveGet: (request: DriveGetRequest, options?: InvokeOptions) => typedError<DriveDto, IpcError_Serialize>(__TAURI_INVOKE("drive_get", { request }, options)),
 	/**
 	 * Ctrl+H: shows or hides hidden and system files together, in one save; every window
 	 * hears of it as of an edit on disk.
@@ -147,6 +149,19 @@ export type DateStyle =
 "relative" | "date";
 
 /**
+ *  A drive's columns in This PC (DESIGN Part II): Free Space, Percent Full, Filesystem;
+ *  its Size column is the total. The 64-bit sizes are typed as numbers, as Row's are.
+ */
+export type DriveColumns = {
+	/**  "C". */
+	letter: string,
+	total: number,
+	free: number,
+	percentFull: number,
+	filesystem: string,
+};
+
+/**
  *  One drive. The byte counts carry `#[specta(type = u32)]` only so TypeScript sees a
  *  plain `number` (specta writes f64 as `number | null`); they stay below 2^53.
  */
@@ -159,6 +174,11 @@ export type DriveDto = {
 	kind: DriveKindDto,
 	total: number,
 	free: number,
+};
+
+export type DriveGetRequest = {
+	/**  "C". */
+	letter: string,
 };
 
 export type DriveKindDto = "fixed" | "removable" | "network" | "optical" | "ram" | "unknown";
@@ -457,6 +477,8 @@ export type PaneView_Deserialize = {
 	address: string,
 	canBack: boolean,
 	canForward: boolean,
+	/**  Up has somewhere to go: a parent folder, or This PC above a drive. */
+	canUp: boolean,
 	/**  After going up: the folder to put the cursor on once it is listed. */
 	selectName?: string | null,
 	/**  The listing now shown (its first version), as in every ListingDelta. */
@@ -469,6 +491,8 @@ export type PaneView_Serialize = {
 	address: string,
 	canBack: boolean,
 	canForward: boolean,
+	/**  Up has somewhere to go: a parent folder, or This PC above a drive. */
+	canUp: boolean,
 	/**  After going up: the folder to put the cursor on once it is listed. */
 	selectName: string | null,
 	/**  The listing now shown (its first version), as in every ListingDelta. */
@@ -503,6 +527,8 @@ export type Row_Deserialize = {
 	 *  (the shell's names come from files-shell, which this crate doesn't use).
 	 */
 	typeName: string,
+	/**  This PC's columns, on a drive's row only; the app fills them in. */
+	drive?: DriveColumns | null,
 };
 
 /**
@@ -524,6 +550,8 @@ export type Row_Serialize = {
 	 *  (the shell's names come from files-shell, which this crate doesn't use).
 	 */
 	typeName: string,
+	/**  This PC's columns, on a drive's row only; the app fills them in. */
+	drive: DriveColumns | null,
 };
 
 /**  One setting's new value, as the UI sends it. */

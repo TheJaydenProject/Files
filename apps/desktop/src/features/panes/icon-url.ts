@@ -17,10 +17,11 @@ function extensionOf(name: string): string {
  * at 150 %): its type's icon, or its own for programs, icon files and shortcuts.
  */
 export function iconUrl(
-  row: { name: string; isDir: boolean },
+  row: { name: string; isDir: boolean; drive?: { letter: string } | null },
   folder: string,
   size: number,
 ): string {
+  if (row.drive) return `${ICONS}/drive/${row.drive.letter}?size=${size}`;
   if (row.isDir) return `${ICONS}/folder?size=${size}`;
   const ext = extensionOf(row.name);
   if (OWN_ICON.has(ext)) {

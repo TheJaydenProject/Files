@@ -24,9 +24,10 @@ export interface PaneState {
   filter: string;
   error: string | null;
   editingPath: boolean;
-  /** Whether Back and Forward have somewhere to go, as Rust's last view said. */
+  /** Whether Back, Forward and Up have somewhere to go, as Rust's last view said. */
   canBack: boolean;
   canForward: boolean;
+  canUp: boolean;
 }
 
 export type PaneAction =
@@ -48,6 +49,7 @@ export function initialPane(address: string): PaneState {
     editingPath: false,
     canBack: false,
     canForward: false,
+    canUp: false,
   };
 }
 
@@ -71,6 +73,7 @@ export function paneReducer(s: PaneState, a: PaneAction): PaneState {
         editingPath: false,
         canBack: a.view.canBack,
         canForward: a.view.canForward,
+        canUp: a.view.canUp,
       };
     case "delta": {
       const d = a.delta;

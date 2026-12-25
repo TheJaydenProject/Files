@@ -66,6 +66,30 @@ pub fn drives_list() -> Result<Vec<DriveDto>, IpcError> {
 
 #[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
+pub struct DriveGetRequest {
+    /// "C".
+    pub letter: String,
+}
+
+/// One drive's space, for the drive bar at the end of a pane's status line.
+#[tauri::command(async)]
+pub fn drive_get(request: DriveGetRequest) -> Result<DriveDto, IpcError> {
+    drive_of(&request.letter)
+}
+
+fn drive_of(letter: &str) -> Result<DriveDto, IpcError> {
+    let mut chars = letter.chars();
+    match (chars.next(), chars.next()) {
+        (Some(c), None) if c.is_ascii_alphabetic() => Ok(DriveDto::from(files_win::drive_info(c))),
+        _ => Err(IpcError::new(
+            ErrorCode::Invalid,
+            "A drive is one letter, such as C.",
+        )),
+    }
+}
+
+#[derive(Debug, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
 pub struct TreeChildrenRequest {
     /// A folder, as an address the panes accept.
     pub path: String,
@@ -105,6 +129,16 @@ mod tests {
         let path = d.path().display().to_string();
         assert_eq!(children_of(&path, false, false).unwrap(), ["inner"]);
         assert_eq!(children_of(&path, true, true).unwrap(), [".git", "inner"]);
+    }
+
+    #[test]
+    fn one_drive_answers_alone() {
+        let c = drive_of("c").unwrap();
+        assert_eq!(c.letter, "C");
+        assert!(c.total > c.free && c.free > 0);
+        for bad in ["", "CD", "1"] {
+            assert_eq!(drive_of(bad).unwrap_err().code, ErrorCode::Invalid, "{bad}");
+        }
     }
 
     #[test]

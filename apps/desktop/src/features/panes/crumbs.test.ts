@@ -23,6 +23,12 @@ test("a root is a single crumb", () => {
   ]);
 });
 
+test("This PC is one crumb, named as Explorer names it", () => {
+  expect(crumbs("pc://This PC")).toEqual([
+    { label: "This PC", address: "pc://This PC" },
+  ]);
+});
+
 test("an address of another kind stays whole", () => {
   expect(crumbs("")).toEqual([]);
   expect(crumbs("somewhere")).toEqual([

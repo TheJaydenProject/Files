@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   commands,
+  type DriveDto,
   type IpcError_Serialize,
   type PaneView_Serialize,
   type SortSpec,
@@ -10,7 +11,7 @@ import { openMenu } from "../../menu";
 import { type ActivePane, registerPane, setActivePane } from "./active-pane";
 import { AddressBar } from "./address-bar";
 import { BAR_GLYPHS, BarButton } from "./breadcrumbs";
-import { crumbs } from "./crumbs";
+import { PC_ADDRESS } from "./crumbs";
 import { applyFilterKey } from "./quick-filter";
 import { StatusLine } from "./status-line";
 import { usePane } from "./use-listing";
@@ -57,6 +58,25 @@ export function Pane({
   const { state, dispatch } = pane;
   const rows = state.delta?.rowsInView ?? 0;
   const [notice, setNotice] = useState<string | null>(null);
+  const [drive, setDrive] = useState<DriveDto | null>(null);
+  const driveLetter =
+    /^([A-Za-z]):/.exec(state.address)?.[1]?.toUpperCase() ?? null;
+
+  // The drive bar asks again with each new listing (a navigation or F5), not with every
+  // change in the folder.
+  useEffect(() => {
+    if (driveLetter === null || state.generation === null) {
+      setDrive(null);
+      return;
+    }
+    let isCurrent = true;
+    void commands.driveGet({ letter: driveLetter }).then((result) => {
+      if (isCurrent) setDrive(result.status === "ok" ? result.data : null);
+    });
+    return () => {
+      isCurrent = false;
+    };
+  }, [driveLetter, state.generation]);
   const sectionRef = useRef<HTMLElement>(null);
   const startRef = useRef(startAddress);
   const pageRows = useRef(20);
@@ -217,7 +237,7 @@ export function Pane({
           glyph={BAR_GLYPHS.up}
           label="Up one folder"
           keys="Alt+Up"
-          isDisabled={crumbs(state.address).length < 2}
+          isDisabled={!state.canUp}
           onClick={controls.up}
         />
         <BarButton
@@ -290,6 +310,7 @@ export function Pane({
           }}
           sort={sort}
           folder={state.address}
+          isPc={state.address === PC_ADDRESS}
           onSort={(field) =>
             controls.setSort(
               // The sorted column again turns it round, as in Explorer.
@@ -310,7 +331,12 @@ export function Pane({
           }
         />
       )}
-      <StatusLine delta={state.delta} filter={state.filter} />
+      <StatusLine
+        delta={state.delta}
+        filter={state.filter}
+        isPc={state.address === PC_ADDRESS}
+        drive={drive}
+      />
     </section>
   );
 }

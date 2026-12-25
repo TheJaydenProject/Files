@@ -87,6 +87,12 @@ fn root_of(letter: char) -> Vec<u16> {
         .collect()
 }
 
+/// One drive, asked on this thread with no time limit (a network drive that has gone
+/// away can take seconds); `drives` asks every drive at once, within a limit.
+pub fn drive_info(letter: char) -> DriveInfo {
+    drive(letter.to_ascii_uppercase())
+}
+
 fn drive(letter: char) -> DriveInfo {
     let root = root_of(letter);
     // SAFETY: changes only this thread's error mode, so Windows fails quietly instead

@@ -21,6 +21,11 @@ test("a folder and files by their extension", () => {
   );
 });
 
+test("a drive's row in This PC shows the drive's icon", () => {
+  const row = { name: "Local Disk (C:)", isDir: true, drive: { letter: "C" } };
+  expect(iconUrl(row, "pc://This PC", 16)).toBe(`${at}/drive/C?size=16`);
+});
+
 test("programs, icon files and shortcuts show their own icons", () => {
   const own = (name: string, folder: string) =>
     `${at}/path/${encodeURIComponent(`${folder}${folder.endsWith("\\") ? "" : "\\"}${name}`)}?size=32`;

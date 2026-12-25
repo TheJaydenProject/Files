@@ -1,6 +1,10 @@
 /* The folder pane. Columns are shared by the header and every row. */
 .pane {
-  --pane-columns: minmax(0, 1fr) 96px 160px 168px;
+  /* Name, then Size, Type and Modified at Part II's widths (72, 150, 156). A narrow
+     pane shrinks the others first (Modified to its narrow 90) and keeps the name
+     at least 120 pixels wide. */
+  --pane-columns: minmax(120px, 1fr) minmax(56px, 72px) minmax(80px, 150px)
+    minmax(90px, 156px);
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -125,6 +129,27 @@
   overflow: hidden;
 }
 
+/* This PC: Name, Size (the total), Type, Free Space, Percent Full, Filesystem. */
+.pane-grid[data-view="pc"] {
+  --pane-columns: minmax(120px, 1fr) minmax(56px, 72px) minmax(80px, 170px)
+    minmax(64px, 80px) minmax(60px, 100px) minmax(48px, 72px);
+}
+
+.pane-full-bar {
+  display: block;
+  height: 8px;
+  margin-right: 12px;
+  overflow: hidden;
+  background: var(--border);
+  border-radius: 4px;
+}
+
+.pane-full-fill {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+
 /* The pane keys don't act on tints warm (DESIGN Part II). */
 .pane[data-active="false"] .pane-grid {
   background: var(--surface-inactive);
@@ -247,12 +272,44 @@
 }
 
 .pane-status {
+  display: flex;
+  gap: 12px;
+  align-items: center;
   height: 22px;
   padding: 0 4px;
   color: var(--muted);
   font-size: 12px;
-  /* The status line separates its parts with two spaces. */
+}
+
+/* The status line separates its parts with two spaces. */
+.pane-status-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: pre;
+}
+
+/* The drive bar, at the far end: "C: 146 GB" and how full the drive is. */
+.pane-drive {
+  display: flex;
+  flex: none;
+  gap: 6px;
+  align-items: center;
+  margin-left: auto;
+  white-space: nowrap;
+}
+
+.pane-drive-bar {
+  width: 56px;
+  height: 6px;
+  overflow: hidden;
+  background: var(--border);
+  border-radius: 3px;
+}
+
+.pane-drive-fill {
+  display: block;
+  height: 100%;
+  background: var(--accent);
 }
 
 .pane-error,

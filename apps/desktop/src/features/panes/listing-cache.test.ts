@@ -11,6 +11,7 @@ function row(name: string): Row_Serialize {
     modifiedMs: 0,
     attributes: 0,
     typeName: "",
+    drive: null,
   };
 }
 

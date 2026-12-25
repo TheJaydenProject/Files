@@ -52,6 +52,23 @@ pub struct Row {
     /// "Text Document", as Explorer's Type column says; empty until the app fills it in
     /// (the shell's names come from files-shell, which this crate doesn't use).
     pub type_name: String,
+    /// This PC's columns, on a drive's row only; the app fills them in.
+    pub drive: Option<DriveColumns>,
+}
+
+/// A drive's columns in This PC (DESIGN Part II): Free Space, Percent Full, Filesystem;
+/// its Size column is the total. The 64-bit sizes are typed as numbers, as Row's are.
+#[derive(Debug, Clone, PartialEq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DriveColumns {
+    /// "C".
+    pub letter: String,
+    #[specta(type = u32)]
+    pub total: u64,
+    #[specta(type = u32)]
+    pub free: u64,
+    pub percent_full: u32,
+    pub filesystem: String,
 }
 
 /// A change to an open folder, as watching reports it.
@@ -562,6 +579,7 @@ impl Listing {
             modified_ms: r.modified_ms,
             attributes: r.attributes,
             type_name: String::new(),
+            drive: None,
         }
     }
 }

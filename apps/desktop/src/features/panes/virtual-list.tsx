@@ -48,6 +48,23 @@ function ColumnHeader({
   );
 }
 
+/** A column title that doesn't sort (yet): Type, and This PC's drive columns. */
+function PlainHeader({
+  className,
+  children,
+}: {
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    // biome-ignore lint/a11y/useFocusableInteractive: focus stays on the grid; these columns don't sort yet.
+    // biome-ignore lint/a11y/useSemanticElements: a virtualised div grid; see DetailsRow.
+    <span role="columnheader" className={className}>
+      {children}
+    </span>
+  );
+}
+
 interface VirtualListProps {
   rows: number;
   cursor: number;
@@ -62,6 +79,8 @@ interface VirtualListProps {
   sort: SortSpec;
   /** The folder listed, for the rows' icons. */
   folder: string;
+  /** This PC: the drive columns instead of a folder's. */
+  isPc: boolean;
   /** A column title was clicked. */
   onSort(field: SortField): void;
   /** The column titles were right-clicked: the sort menu opens at (x, y). */
@@ -83,6 +102,7 @@ export function VirtualList({
   onPageRows,
   sort,
   folder,
+  isPc,
   onSort,
   onSortMenu,
 }: VirtualListProps) {
@@ -161,6 +181,7 @@ export function VirtualList({
       aria-rowcount={rows + 1}
       aria-activedescendant={rows > 0 ? `pane-row-${cursor}` : undefined}
       tabIndex={0}
+      data-view={isPc ? "pc" : "details"}
     >
       {/* biome-ignore lint/a11y/useFocusableInteractive: focus stays on the grid. */}
       {/* biome-ignore lint/a11y/useSemanticElements: a virtualised div grid; see DetailsRow. */}
@@ -184,14 +205,18 @@ export function VirtualList({
         >
           Size
         </ColumnHeader>
-        {/* biome-ignore lint/a11y/useFocusableInteractive: focus stays on the grid; Type doesn't sort yet. */}
-        {/* biome-ignore lint/a11y/useSemanticElements: a virtualised div grid; see DetailsRow. */}
-        <span role="columnheader" className="pane-type">
-          Type
-        </span>
-        <ColumnHeader field="modified" sort={sort} onSort={onSort}>
-          Modified
-        </ColumnHeader>
+        <PlainHeader className="pane-type">Type</PlainHeader>
+        {isPc ? (
+          <>
+            <PlainHeader className="pane-size">Free Space</PlainHeader>
+            <PlainHeader>Percent Full</PlainHeader>
+            <PlainHeader className="pane-type">Filesystem</PlainHeader>
+          </>
+        ) : (
+          <ColumnHeader field="modified" sort={sort} onSort={onSort}>
+            Modified
+          </ColumnHeader>
+        )}
       </div>
       {/* biome-ignore lint/a11y/useSemanticElements: the scrolling body of a virtualised div grid. */}
       <div

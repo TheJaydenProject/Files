@@ -1,3 +1,6 @@
+/** This PC's address, as Rust writes it (files-core `Address::Pc`). */
+export const PC_ADDRESS = "pc://This PC";
+
 /** One segment of a pane's breadcrumb trail. */
 export interface Crumb {
   label: string;
@@ -12,6 +15,7 @@ export interface Crumb {
  */
 export function crumbs(address: string): Crumb[] {
   if (address === "") return [];
+  if (address === PC_ADDRESS) return [{ label: "This PC", address }];
   const drive = /^([A-Za-z]:)\\?(.*)$/.exec(address);
   const share = /^(\\\\[^\\]+\\[^\\]+)\\?(.*)$/.exec(address);
   const match = drive ?? share;

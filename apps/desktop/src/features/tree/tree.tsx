@@ -111,7 +111,9 @@ export function Tree({
   useEffect(() => {
     for (const row of rows) {
       const place = row.place;
-      if (!row.isExpanded || place === null || children.has(place)) continue;
+      // This PC's children are the drives, which come from drivesList.
+      if (row.kind === "pc" || !row.isExpanded || place === null) continue;
+      if (children.has(place)) continue;
       if (loadingRef.current.has(place)) continue;
       loadingRef.current.add(place);
       const filter = filterRef.current;

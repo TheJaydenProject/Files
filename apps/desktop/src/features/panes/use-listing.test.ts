@@ -28,6 +28,7 @@ function view(p: Partial<PaneView_Serialize>): PaneView_Serialize {
     address: String.raw`C:\x`,
     canBack: true,
     canForward: false,
+    canUp: true,
     selectName: null,
     generation: 1,
     filter: "",
@@ -46,6 +47,15 @@ test("a view says whether Back and Forward can go", () => {
     view: view({ canBack: false, canForward: true }),
   });
   expect([forward.canBack, forward.canForward]).toEqual([false, true]);
+});
+
+test("a view says whether Up has somewhere to go", () => {
+  const top = paneReducer(initial, {
+    type: "opened",
+    view: view({ address: "pc://This PC", canUp: false }),
+  });
+  expect(top.canUp).toBe(false);
+  expect(paneReducer(top, { type: "opened", view: view({}) }).canUp).toBe(true);
 });
 
 /** A pane showing listing `generation` with `rows` rows. */

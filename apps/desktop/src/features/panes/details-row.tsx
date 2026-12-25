@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import type { Row_Serialize } from "../../bindings";
+import type { DriveColumns, Row_Serialize } from "../../bindings";
 import { formatDate } from "../../lib/format-date";
 import { formatSize } from "../../lib/format-size";
 import { iconUrl } from "./icon-url";
@@ -62,16 +62,57 @@ export function DetailsRow({
             />
             <span className="pane-name-text">{row.name}</span>
           </Cell>
-          <Cell className="pane-cell pane-size">
-            {row.size === null ? "" : formatSize(row.size, 1024)}
-          </Cell>
-          <Cell className="pane-cell pane-type">{row.typeName}</Cell>
-          <Cell className="pane-cell pane-date">
-            {formatDate(row.modifiedMs, nowMs, "relative")}
-          </Cell>
+          {row.drive ? (
+            <DriveCells drive={row.drive} typeName={row.typeName} />
+          ) : (
+            <>
+              <Cell className="pane-cell pane-size">
+                {row.size === null ? "" : formatSize(row.size, 1024)}
+              </Cell>
+              <Cell className="pane-cell pane-type">{row.typeName}</Cell>
+              <Cell className="pane-cell pane-date">
+                {formatDate(row.modifiedMs, nowMs, "relative")}
+              </Cell>
+            </>
+          )}
         </>
       )}
     </div>
+  );
+}
+
+/** This PC's columns: Size (the total), Type, Free Space, Percent Full, Filesystem. */
+function DriveCells({
+  drive,
+  typeName,
+}: {
+  drive: DriveColumns;
+  typeName: string;
+}) {
+  return (
+    <>
+      <Cell className="pane-cell pane-size">
+        {formatSize(drive.total, 1024)}
+      </Cell>
+      <Cell className="pane-cell pane-type">{typeName}</Cell>
+      <Cell className="pane-cell pane-size">
+        {formatSize(drive.free, 1024)}
+      </Cell>
+      <Cell className="pane-cell pane-full">
+        <span
+          className="pane-full-bar"
+          role="img"
+          aria-label={`${drive.percentFull}% full`}
+          title={`${drive.percentFull}% full`}
+        >
+          <span
+            className="pane-full-fill"
+            style={{ width: `${drive.percentFull}%` }}
+          />
+        </span>
+      </Cell>
+      <Cell className="pane-cell pane-type">{drive.filesystem}</Cell>
+    </>
   );
 }
 

@@ -22,6 +22,6 @@ pub use shell::shell_open;
 pub use shell_icon::{ComApartment, ShellIcon, pump_messages, shell_icon_png, shell_type_name};
 pub use sort::sort_key;
 pub use theme::apps_use_light_theme;
-pub use volume::{DriveInfo, DriveKind, drives};
+pub use volume::{DriveInfo, DriveKind, drive_info, drives};
 pub use watch::{WatchEvent, WatchHandle, watch_dir};
 pub use window::{Rect, visible_rect};

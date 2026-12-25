@@ -1,4 +1,5 @@
 import type { DriveDto, DriveKindDto } from "../../bindings";
+import { PC_ADDRESS } from "../panes/crumbs";
 
 export type TreeNodeKind = "home" | "favourite" | "pc" | "drive" | "folder";
 
@@ -8,7 +9,7 @@ export interface TreeNode {
   id: string;
   kind: TreeNodeKind;
   label: string;
-  /** The folder it opens; null for This PC, which only holds drives. */
+  /** The place it opens in the pane (This PC's is the drives overview). */
   place: string | null;
   depth: number;
   isExpanded: boolean;
@@ -99,6 +100,7 @@ export function treeModel(input: TreeInput): TreeNode[] {
     selected =
       chain.length === 1 ? driveId : `${driveId}>${lower(chain.at(-1) ?? "")}`;
   }
+  if (input.follow && input.activePath === PC_ADDRESS) selected = "pc";
   const isOpen = (id: string) =>
     (expanded.has(id) || forced.has(id)) && !input.collapsed?.has(id);
   const canExpand = (place: string) => children.get(place)?.length !== 0;
@@ -157,15 +159,16 @@ export function treeModel(input: TreeInput): TreeNode[] {
   for (const fav of input.favourites) {
     root(`fav:${lower(fav.place)}`, "favourite", fav.name, fav.place);
   }
+  // This PC opens the drives overview; its children are the drives, not a folder's.
   const isPcOpen = isOpen("pc");
   rows.push({
     id: "pc",
     kind: "pc",
     label: "This PC",
-    place: null,
+    place: PC_ADDRESS,
     depth: 0,
     isExpanded: isPcOpen,
-    isSelected: false,
+    isSelected: selected === "pc",
     canExpand: true,
   });
   if (isPcOpen) {

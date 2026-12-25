@@ -100,6 +100,13 @@ test("a followed folder the person collapsed stays shut", () => {
   expect(row(rows, "Users")).toBeUndefined();
 });
 
+test("This PC opens in the pane, and is selected while it shows there", () => {
+  const rows = treeModel({ ...base, activePath: "pc://This PC" });
+  const pc = row(rows, "This PC");
+  expect([pc?.place, pc?.isSelected]).toEqual(["pc://This PC", true]);
+  expect(rows.filter((r) => r.isSelected).length).toBe(1);
+});
+
 test("drives are named as Explorer names them", () => {
   expect(driveLabel(drive("C"))).toBe("Local Disk (C:)");
   expect(driveLabel(drive("D", "Data"))).toBe("Data (D:)");

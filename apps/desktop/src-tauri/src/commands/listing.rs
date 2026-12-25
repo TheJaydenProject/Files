@@ -8,7 +8,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use files_core::{Address, ErrorCode, IpcError};
-use files_vfs::{EntryId, Listing, ListingEvent, PaneSession, Row, SortSpec, read_and_watch};
+use files_vfs::{
+    DriveColumns, EntryId, Listing, ListingEvent, PaneSession, Row, SortSpec, read_and_watch,
+};
+use files_win::DriveInfo;
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
 
@@ -78,6 +81,8 @@ pub struct PaneView {
     pub address: String,
     pub can_back: bool,
     pub can_forward: bool,
+    /// Up has somewhere to go: a parent folder, or This PC above a drive.
+    pub can_up: bool,
     /// After going up: the folder to put the cursor on once it is listed.
     pub select_name: Option<String>,
     /// The listing now shown (its first version), as in every ListingDelta.
@@ -170,6 +175,8 @@ struct PaneEntry {
     error: Option<IpcError>,
     /// The folder to report as `select_row` once the read is done.
     select_name: Option<String>,
+    /// In This PC: each drive by its row's name; empty elsewhere.
+    drives: HashMap<String, DriveInfo>,
 }
 
 /// Every open pane tab, in every window.
@@ -218,6 +225,7 @@ impl Panes {
                     is_done: false,
                     error: None,
                     select_name: None,
+                    drives: HashMap::new(),
                 };
                 let next = begin_read(&mut entry)?;
                 let shared = Arc::new(Mutex::new(entry));
@@ -250,17 +258,30 @@ impl Panes {
     /// Rows of the current version; the UI drops windows older than its newest delta.
     pub fn window(&self, key: &TabKey, first_row: u32, count: u32) -> Result<WindowDto, IpcError> {
         let shared = self.tab(key)?;
-        let (version, mut rows) = {
+        let (version, mut rows, drives) = {
             let entry = lock(&shared);
             let listing = &entry.session.listing;
             (
                 listing.version(),
                 listing.window(first_row as usize, count as usize),
+                entry.drives.clone(),
             )
         };
         // After the tab's lock: a type the cache doesn't know yet asks the shell.
         for row in &mut rows {
-            row.type_name = files_shell::type_name_of(&row.name, row.is_dir);
+            match drives.get(&row.name) {
+                Some(drive) => {
+                    row.type_name = files_vfs::kind_name(drive.kind).to_owned();
+                    row.drive = Some(DriveColumns {
+                        letter: drive.letter.to_string(),
+                        total: drive.total,
+                        free: drive.free,
+                        percent_full: files_vfs::percent_full(drive.total, drive.free),
+                        filesystem: drive.filesystem.clone(),
+                    });
+                }
+                None => row.type_name = files_shell::type_name_of(&row.name, row.is_dir),
+            }
         }
         Ok(WindowDto {
             version,
@@ -319,7 +340,12 @@ impl Panes {
             let row = entry.session.listing.entry(id).ok_or_else(|| {
                 IpcError::new(ErrorCode::NotFound, "That item is no longer in the list.")
             })?;
-            let target = entry.session.address.join(&row.name);
+            // A drive's row in This PC is named by its label; it opens the drive's root.
+            let target = match entry.drives.get(&row.name) {
+                Some(drive) => Address::parse(&format!(r"{}:\", drive.letter))
+                    .map_err(|e| IpcError::new(ErrorCode::Invalid, e.to_string()))?,
+                None => entry.session.address.join(&row.name),
+            };
             if !row.is_dir {
                 target
             } else {
@@ -412,7 +438,8 @@ impl Drop for Panes {
 
 /// What `spawn_read` needs to start the read `begin_read` prepared.
 struct NextRead {
-    dir: PathBuf,
+    /// The folder, or None for This PC, whose rows are the drives.
+    dir: Option<PathBuf>,
     cancel: Arc<AtomicBool>,
     view: PaneView,
 }
@@ -429,24 +456,49 @@ fn begin_read(entry: &mut PaneEntry) -> Result<NextRead, IpcError> {
     entry.error = None;
     let view = view_of(&mut entry.session);
     entry.select_name = view.select_name.clone();
-    let dir = entry.session.address.verbatim().ok_or_else(|| {
-        IpcError::new(
-            ErrorCode::Unsupported,
-            "That kind of place can't be listed yet.",
-        )
-    })?;
+    entry.drives.clear();
+    let dir = match &entry.session.address {
+        Address::Pc => None,
+        address => Some(address.verbatim().ok_or_else(|| {
+            IpcError::new(
+                ErrorCode::Unsupported,
+                "That kind of place can't be listed yet.",
+            )
+        })?),
+    };
     Ok(NextRead { dir, cancel, view })
 }
 
 /// Starts the prepared read; called after the tab's lock is released. The thread then
-/// keeps the listing live until the tab moves on or closes (its `cancel` is set).
+/// keeps a folder live until the tab moves on or closes (its `cancel` is set).
 fn spawn_read(shared: &Arc<Mutex<PaneEntry>>, next: NextRead) -> Result<PaneView, IpcError> {
     let NextRead { dir, cancel, view } = next;
     let shared = shared.clone();
     std::thread::Builder::new()
         .name("listing".into())
-        .spawn(move || read_into(&shared, &dir, &cancel))?;
+        .spawn(move || match dir {
+            Some(dir) => read_into(&shared, &dir, &cancel),
+            None => read_pc(&shared, &cancel),
+        })?;
     Ok(view)
+}
+
+/// This PC: one row per drive, read once (F5 reads them again).
+fn read_pc(shared: &Mutex<PaneEntry>, cancel: &AtomicBool) {
+    let drives = files_win::drives();
+    let entries = files_vfs::pc_entries(&drives);
+    let mut entry = lock(shared);
+    if cancel.load(Ordering::Relaxed) {
+        return;
+    }
+    entry.drives = drives
+        .into_iter()
+        .map(|d| (files_vfs::drive_label(&d), d))
+        .collect();
+    entry.session.listing.push_batch(&entries);
+    entry.is_done = true;
+    (entry.sink)(delta_of(&entry));
+    entry.select_name = None;
 }
 
 fn read_into(shared: &Mutex<PaneEntry>, dir: &Path, cancel: &AtomicBool) {
@@ -532,6 +584,7 @@ fn view_of(session: &mut PaneSession) -> PaneView {
         address: session.address.display(),
         can_back: session.can_back(),
         can_forward: session.can_forward(),
+        can_up: session.address.parent().is_some(),
         select_name: session.take_select_name(),
         generation: session.listing.first_version(),
         filter: session.listing.filter().to_owned(),
@@ -771,6 +824,31 @@ mod tests {
             mixed.len(),
             &mixed[..mixed.len().min(5)]
         );
+    }
+
+    #[test]
+    fn this_pc_lists_the_drives_and_a_drive_opens_its_root() {
+        let panes = Panes::default();
+        let rx = open(&panes, &tab(1), "pc://This PC");
+        let done = last(&rx);
+        assert!(done.total >= 1, "at least the system drive");
+        let rows = panes.window(&tab(1), 0, 30).unwrap().rows;
+        let c = rows.iter().find(|r| r.name.ends_with("(C:)")).unwrap();
+        let columns = c.drive.as_ref().unwrap();
+        assert_eq!(columns.letter, "C");
+        assert!(columns.total > columns.free && columns.free > 0);
+        assert!(columns.percent_full <= 100);
+        assert!(!c.type_name.is_empty());
+        let view = match panes.entry_open(&tab(1), c.id, done.generation).unwrap() {
+            OpenOutcome::Navigated { view } => view,
+            OpenOutcome::Launched => panic!("a drive must open in the pane"),
+        };
+        assert_eq!(view.address, r"C:\");
+        assert!(view.can_up, "C: goes up to This PC");
+        let up = panes.up(&tab(1)).unwrap();
+        assert_eq!(up.address, "pc://This PC");
+        assert!(!up.can_up);
+        panes.close(&tab(1));
     }
 
     #[test]

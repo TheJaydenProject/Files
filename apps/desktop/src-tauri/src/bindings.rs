@@ -31,6 +31,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             window::window_new_with_tab,
             tree::drives_list,
             tree::tree_children,
+            tree::drive_get,
             settings::folders_toggle_hidden,
         ])
         .events(collect_events![
