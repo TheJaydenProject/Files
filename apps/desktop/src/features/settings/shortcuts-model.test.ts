@@ -3,6 +3,7 @@ import { buildKeymap, type UserKeys } from "../../commands/keymap";
 import type { Area, Command } from "../../commands/registry";
 import {
   bindingFor,
+  capturedKey,
   filterShortcutRows,
   keySheetRows,
   type ShortcutRow,
@@ -115,4 +116,27 @@ test("the key sheet lists the area's commands that have keys there, by title", (
     },
     { id: "app.exit", title: "Exit Files", keys: ["Ctrl+Shift+Q"] },
   ]);
+});
+
+test("a key still held from the press that started the wait isn't taken as the new key", () => {
+  // Final review M-12: Enter on Change, held a moment, repeats.
+  const press = (p: Partial<Parameters<typeof capturedKey>[0]>) =>
+    capturedKey({
+      key: "",
+      code: "",
+      ctrlKey: false,
+      altKey: false,
+      shiftKey: false,
+      metaKey: false,
+      isComposing: false,
+      repeat: false,
+      ...p,
+    });
+  expect(press({ key: "Enter", code: "Enter", repeat: true })).toBeNull();
+  expect(press({ key: "Enter", code: "Enter" })).toBe("Enter");
+  expect(press({ key: "Escape", code: "Escape" })).toBe("cancel");
+  expect(press({ key: "Shift", code: "ShiftLeft", shiftKey: true })).toBeNull();
+  expect(press({ key: "F8", code: "F8", ctrlKey: true, shiftKey: true })).toBe(
+    "Ctrl+Shift+F8",
+  );
 });

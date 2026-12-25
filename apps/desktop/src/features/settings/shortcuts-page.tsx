@@ -1,9 +1,9 @@
 import { type RefObject, useEffect, useState } from "react";
 import { commands, type SettingsDto_Serialize } from "../../bindings";
-import { chordFromEvent, formatSequence } from "../../commands/keys";
 import { KeysHint } from "../../components/keys-hint";
 import {
   bindingFor,
+  capturedKey,
   filterShortcutRows,
   type ShortcutChange,
   type ShortcutRow,
@@ -64,12 +64,10 @@ export function ShortcutsPage({
     const onKeyDown = (e: KeyboardEvent) => {
       e.preventDefault();
       e.stopImmediatePropagation();
-      const chord = chordFromEvent(e);
-      // A modifier on its own, or IME input: keep waiting for the key.
-      if (chord === null) return;
+      const keys = capturedKey(e);
+      if (keys === null) return;
       setWaiting(null);
-      const keys = formatSequence([chord]);
-      if (keys === "Esc") return;
+      if (keys === "cancel") return;
       void writeKey(
         waiting.row,
         { kind: waiting.kind, keys },

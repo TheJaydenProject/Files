@@ -140,3 +140,15 @@ test("an unreadable user key is reported, not bound", () => {
     },
   ]);
 });
+
+test("a list line of only unreadable keys is reported and ignored, not an unbinding", () => {
+  // Final review M-1, Review Focus 4: a typo must not take a command's keys away.
+  const km = buildKeymap(cmds, { "app.exit": ["Ctrl+Banana"] });
+  expect(km.invalid.map((i) => i.keys)).toEqual(["Ctrl+Banana"]);
+  expect(km.keysFor("app.exit")).toEqual(["Ctrl+Shift+Q"]);
+  // An empty list still unbinds, as DESIGN 7.6 says.
+  expect(buildKeymap(cmds, { "app.exit": [] }).keysFor("app.exit")).toEqual([]);
+  // One readable key among typos still replaces the command's own.
+  const mixed = buildKeymap(cmds, { "app.exit": ["Ctrl+Banana", "Ctrl+Q"] });
+  expect(mixed.keysFor("app.exit")).toEqual(["Ctrl+Q"]);
+});

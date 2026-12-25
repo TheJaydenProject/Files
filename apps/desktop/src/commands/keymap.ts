@@ -84,6 +84,11 @@ export function buildKeymap(
     const own = defaults.get(id);
     if (own === undefined) continue;
     const added = normalize(id, typeof value === "string" ? [value] : value);
+    // A list whose every key was unreadable is a typo, reported above, not "no keys":
+    // only an empty list unbinds (Review Focus 4: a bad line is ignored).
+    if (typeof value !== "string" && value.length > 0 && added.length === 0) {
+      continue;
+    }
     if (typeof value === "string") {
       configured.set(id, [...own, ...added.filter((k) => !own.includes(k))]);
     } else {

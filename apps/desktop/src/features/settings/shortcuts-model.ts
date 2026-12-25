@@ -1,6 +1,11 @@
 import type { KeyBindingDto } from "../../bindings";
 import type { Keymap, UserKeys } from "../../commands/keymap";
-import { formatSequence, parseSequence } from "../../commands/keys";
+import {
+  chordFromEvent,
+  formatSequence,
+  type KeyEventLike,
+  parseSequence,
+} from "../../commands/keys";
 import {
   type Area,
   type Command,
@@ -125,6 +130,21 @@ export function bindingFor(
     case "reset":
       return { kind: "reset" };
   }
+}
+
+/**
+ * What a key press means while a row waits for its key: the key as the grammar writes
+ * it, "cancel" for Esc, or null to keep waiting (a modifier alone, IME input, or a key
+ * repeating: the press that started the wait, Enter on Change, may still be held).
+ */
+export function capturedKey(
+  e: KeyEventLike & { repeat: boolean },
+): string | "cancel" | null {
+  if (e.repeat) return null;
+  const chord = chordFromEvent(e);
+  if (chord === null) return null;
+  const keys = formatSequence([chord]);
+  return keys === "Esc" ? "cancel" : keys;
 }
 
 export interface KeySheetRow {
