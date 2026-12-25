@@ -10,6 +10,7 @@ import { createDispatcher, fieldKeepsKey } from "./commands/dispatcher";
 import { buildKeymap } from "./commands/keymap";
 import { menuEntries } from "./commands/menus";
 import {
+  type Area,
   type Ctx,
   getCommand,
   listCommands,
@@ -27,14 +28,21 @@ import { setFavourites } from "./features/places/favourites";
 import { FavouritesBar } from "./features/places/favourites-bar";
 import { GoToDialog } from "./features/places/goto-dialog";
 import { RecentDialog } from "./features/places/recent-dialog";
+import { KeySheet } from "./features/settings/key-sheet";
 import {
   describeConflict,
   describeProblem,
 } from "./features/settings/problems";
 import { SettingsWindow } from "./features/settings/settings-window";
+import { keySheetRows } from "./features/settings/shortcuts-model";
 import { setWindowScale } from "./look";
 import { closeMenu, getMenu, subscribeMenu } from "./menu";
-import { getOverlay, setOverlay, subscribeOverlay } from "./overlay";
+import {
+  getOverlay,
+  isSettingsOverlay,
+  setOverlay,
+  subscribeOverlay,
+} from "./overlay";
 
 const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
 const NO_FAVOURITES: readonly Favourite[] = [];
@@ -82,6 +90,7 @@ function commandTitle(id: string): string {
 
 /** What a screen reader hears when a menu opens. */
 const MENU_LABELS: Partial<Record<MenuArea, string>> = {
+  main: "Main menu",
   tab: "Tab menu",
   crumb: "Breadcrumb menu",
   tree: "Folder tree menu",
@@ -167,11 +176,14 @@ export function App() {
     const dispatcher = createDispatcher(keymap, runCommand);
     const onKeyDown = (e: KeyboardEvent) => {
       // Behind an open overlay or menu only the commands that work while typing apply.
+      const overlay = getOverlay();
       const inField =
-        getOverlay() !== null ||
+        overlay !== null ||
         getMenu() !== null ||
         fieldKeepsKey(fieldOf(e.target), e);
-      if (dispatcher.handle(e, "main", inField)) {
+      // The Settings window has keys of its own: Esc there gives them back to the list.
+      const area: Area = isSettingsOverlay(overlay) ? "settings" : "main";
+      if (dispatcher.handle(e, area, inField)) {
         e.preventDefault();
         return;
       }
@@ -297,12 +309,23 @@ export function App() {
           onClose={closeMenu}
         />
       )}
-      {overlay === "settings" && (
+      {isSettingsOverlay(overlay) && (
         <SettingsWindow
+          // Opened again at the other place, it starts afresh there.
+          key={overlay}
           settings={settings}
-          invalidKeys={keymap.invalid}
+          keymap={keymap}
           conflicts={conflicts}
+          startAt={overlay === "shortcuts" ? "keys" : null}
           onSaved={setSettings}
+          onOpenFolder={() => runCommand("settings.open-folder")}
+          onClose={() => setOverlay(null)}
+        />
+      )}
+      {overlay === "keys" && (
+        <KeySheet
+          rows={keySheetRows(listCommands(), keymap, "main")}
+          onChangeKeys={() => setOverlay("shortcuts")}
           onClose={() => setOverlay(null)}
         />
       )}

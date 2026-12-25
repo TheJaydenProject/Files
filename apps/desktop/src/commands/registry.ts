@@ -3,6 +3,8 @@
 
 export type Area =
   | "main"
+  /** The Settings window over the main window, Keyboard shortcuts page included. */
+  | "settings"
   | "viewer"
   | "pdf"
   | "book"

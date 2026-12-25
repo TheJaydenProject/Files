@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use toml_edit::Item;
 
-use crate::config::{Config, Favourite};
+use crate::config::{Config, Favourite, KeyBinding};
 use crate::paths::DataDir;
 use crate::store::{EditError, SettingsProblem, TomlStore, read_text};
 
@@ -113,13 +113,46 @@ impl Settings {
 
     /// Several settings in one save, as `set_config` changes one: none or all of them.
     pub fn set_configs(&self, changes: Vec<(&str, Item)>) -> Result<Arc<Config>, EditError> {
+        self.edit_config(|store| {
+            for (dotted_key, value) in changes {
+                store.set(dotted_key, value)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Writes one `[keys]` line (DESIGN 7.6), or removes it for None, keeping the rest of
+    /// the file. The Keyboard shortcuts page writes this table and nothing else.
+    pub fn set_key(
+        &self,
+        command_id: &str,
+        binding: Option<&KeyBinding>,
+    ) -> Result<Arc<Config>, EditError> {
+        // Command ids have dots, so the id is a quoted key: keys."ops.duplicate".
+        let key = format!("keys.{}", toml_edit::Key::new(command_id).display_repr());
+        self.edit_config(|store| {
+            match binding {
+                Some(KeyBinding::Add(keys)) => store.set(&key, toml_edit::value(keys.as_str()))?,
+                Some(KeyBinding::Replace(list)) => {
+                    let array: toml_edit::Array = list.iter().map(String::as_str).collect();
+                    store.set(&key, toml_edit::value(array))?;
+                }
+                None => store.remove(&key),
+            }
+            Ok(())
+        })
+    }
+
+    /// Edits the file under the lock, as every save does, and keeps what it saved.
+    fn edit_config(
+        &self,
+        change: impl FnOnce(&mut TomlStore) -> Result<(), SettingsProblem>,
+    ) -> Result<Arc<Config>, EditError> {
         let path = self.dir.config();
         let mut inner = self.lock();
         let ((config, notes), text) = TomlStore::edit(&path, |store| {
             store.typed::<Config>()?;
-            for (dotted_key, value) in changes {
-                store.set(dotted_key, value)?;
-            }
+            change(store)?;
             store.typed_with_notes::<Config>()
         })?;
         let config = Arc::new(config);

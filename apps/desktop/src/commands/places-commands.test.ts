@@ -1,5 +1,6 @@
 import { beforeEach, expect, test } from "bun:test";
 import { buildKeymap } from "./keymap";
+import { menuEntries } from "./menus";
 import { type PlacesControls, registerPlacesCommands } from "./places-commands";
 import { getCommand, listCommands, resetRegistryForTests } from "./registry";
 
@@ -67,5 +68,13 @@ test("both live in the pane menu, as Part II lists them", () => {
   expect(titles).toEqual([
     "Add this folder to the favourites",
     "Remove this folder from the favourites",
+  ]);
+});
+
+test("Go to folder and Recent folders sit together in the main menu", () => {
+  const items = menuEntries(listCommands(), "main", CTX, () => []);
+  expect(items.map((e) => (e.kind === "item" ? e.title : "|"))).toEqual([
+    "Go to folder…",
+    "Recent folders…",
   ]);
 });

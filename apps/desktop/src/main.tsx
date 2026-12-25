@@ -9,7 +9,11 @@ import { registerPaneCommands } from "./commands/pane-commands";
 import { registerPlacesCommands } from "./commands/places-commands";
 import { registerTabCommands } from "./commands/tab-commands";
 import { frameControls } from "./features/frame/active-frame";
-import { paneControls, paneViewControls } from "./features/panes/active-pane";
+import {
+  activePane,
+  paneControls,
+  paneViewControls,
+} from "./features/panes/active-pane";
 import { scaleStep } from "./features/panes/zoom";
 import { placesControls } from "./features/places/favourites";
 import { windowScale } from "./look";
@@ -20,6 +24,26 @@ import "./app.css";
 registerAppCommands({
   palette: () => setOverlay("palette"),
   settings: () => setOverlay("settings"),
+  shortcuts: () => setOverlay("shortcuts"),
+  settingsFolder: () =>
+    void commands.settingsGet().then((result) => {
+      if (result.status === "error") {
+        console.error(
+          `The settings folder didn't open: ${result.error.message}`,
+        );
+        return;
+      }
+      setOverlay(null);
+      const pane = activePane();
+      pane?.openPlace(result.data.folder);
+      pane?.focusList();
+    }),
+  keySheet: () => setOverlay("keys"),
+  keysBack: () => {
+    setOverlay(null);
+    // The dialog hands focus back to whatever had it; Esc promises the list.
+    requestAnimationFrame(() => activePane()?.focusList());
+  },
 });
 registerNavCommands(paneControls);
 registerFrameCommands(frameControls);

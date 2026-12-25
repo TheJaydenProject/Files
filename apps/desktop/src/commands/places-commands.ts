@@ -53,6 +53,7 @@ export function registerPlacesCommands(places: PlacesControls): void {
     areas: ["main"],
     title: "Go to folder…",
     keys: ["Ctrl+G"],
+    menus: [{ area: "main", group: "go", order: 30 }],
     run: () => places.goTo(),
   });
   // The breadcrumb row's clock button runs this too (Task 2.6).
@@ -62,6 +63,7 @@ export function registerPlacesCommands(places: PlacesControls): void {
     areas: ["main"],
     title: "Recent folders…",
     keys: ["Ctrl+P"],
+    menus: [{ area: "main", group: "go", order: 31 }],
     run: () => places.recent(),
   });
 }

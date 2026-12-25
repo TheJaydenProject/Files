@@ -28,6 +28,8 @@ export interface Keymap {
   isPrefix(area: Area, sequence: string): boolean;
   /** The keys that really run the command, defaults before additions. */
   keysFor(id: string): string[];
+  /** The command's keys in display order, also the ones another command holds. */
+  listedKeys(id: string): string[];
   /** Whether the command also fires while typing in a text box. */
   inFields(id: string): boolean;
   readonly conflicts: readonly Conflict[];
@@ -168,6 +170,7 @@ export function buildKeymap(
         areas.some((area) => tables.get(area)?.get(k)?.id === id),
       );
     },
+    listedKeys: (id) => [...(configured.get(id) ?? [])],
     inFields: (id) => byId.get(id)?.inFields === true,
     conflicts,
     invalid,

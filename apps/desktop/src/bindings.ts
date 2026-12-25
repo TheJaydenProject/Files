@@ -76,6 +76,11 @@ export const commands = {
 	/** The palette's last commands, newest first, as state.toml kept them. */
 	paletteCommandsGet: (options?: InvokeOptions) => typedError<string[], IpcError_Serialize>(__TAURI_INVOKE("palette_commands_get", undefined, options)),
 	paletteCommandsSave: (request: PaletteCommandsRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("palette_commands_save", { request }, options)),
+	/**
+	 * Writes or removes the command's `[keys]` line. The new keys work at once: every window
+	 * hears of the change and rebuilds its keymap from it.
+	 */
+	settingsSetKey: (request: SetKeyRequest, options?: InvokeOptions) => typedError<SettingsDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("settings_set_key", { request }, options)),
 };
 
 /** Events */
@@ -319,6 +324,12 @@ export type IpcError_Serialize = {
  *  an array replaces them, and `[]` unbinds the command.
  */
 export type KeyBinding = string | string[];
+
+/**
+ *  What the page asks for: a key beside the command's own (`Add`), exactly these keys,
+ *  none unbinding it (`Replace`), or the command's own keys back (`Reset` removes the line).
+ */
+export type KeyBindingDto = { kind: "add"; keys: string } | { kind: "replace"; keys: string[] } | { kind: "reset" };
 
 export type LayoutDto = LayoutDto_Serialize | LayoutDto_Deserialize;
 
@@ -604,6 +615,11 @@ export type Row_Serialize = {
 	drive: DriveColumns | null,
 };
 
+export type SetKeyRequest = {
+	commandId: string,
+	binding: KeyBindingDto,
+};
+
 /**  One setting's new value, as the UI sends it. */
 export type SettingValue = { kind: "bool"; value: boolean } | 
 /**  Every integer setting fits in 32 bits, which a JavaScript number holds exactly. */
@@ -636,6 +652,9 @@ export type SettingsDto_Deserialize = {
 	config: Config_Deserialize,
 	problems: SettingsProblem[],
 	notes: SettingsProblem[],
+	/**  The settings folder and its config.toml, for the Settings file panel. */
+	folder: string,
+	file: string,
 };
 
 /**
@@ -646,6 +665,9 @@ export type SettingsDto_Serialize = {
 	config: Config_Serialize,
 	problems: SettingsProblem[],
 	notes: SettingsProblem[],
+	/**  The settings folder and its config.toml, for the Settings file panel. */
+	folder: string,
+	file: string,
 };
 
 /**

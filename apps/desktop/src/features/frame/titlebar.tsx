@@ -1,9 +1,11 @@
 import { type MouseEvent, useEffect, useRef, useState } from "react";
 import { commands, events, type MaxButtonLook } from "../../bindings";
+import { openMenu } from "../../menu";
 import "./titlebar.css";
 
 /** Segoe Fluent Icons' window-button glyphs, the ones Windows 11 draws itself. */
 const GLYPHS = {
+  menu: "\uE700",
   minimize: "\uE921",
   maximize: "\uE922",
   restore: "\uE923",
@@ -81,6 +83,25 @@ export function Titlebar() {
     <div className="titlebar" onMouseDown={onBarMouseDown}>
       <span className="titlebar-title">Files</span>
       <div className="titlebar-buttons">
+        {/* The main menu (DESIGN Part II, "main (three-bars button)"). */}
+        <button
+          type="button"
+          className="titlebar-button"
+          aria-label="Main menu"
+          aria-haspopup="menu"
+          title="Main menu"
+          onClick={(e) => {
+            const r = e.currentTarget.getBoundingClientRect();
+            openMenu({
+              area: "main",
+              x: r.left,
+              y: r.bottom,
+              returnFocus: e.currentTarget,
+            });
+          }}
+        >
+          <span aria-hidden="true">{GLYPHS.menu}</span>
+        </button>
         <button
           type="button"
           className="titlebar-button"

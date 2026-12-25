@@ -1,6 +1,7 @@
 import { beforeEach, expect, test } from "bun:test";
 import type { SortSpec } from "../bindings";
 import { buildKeymap } from "./keymap";
+import { menuEntries } from "./menus";
 import { type PaneViewControls, registerPaneCommands } from "./pane-commands";
 import { getCommand, listCommands, resetRegistryForTests } from "./registry";
 
@@ -124,4 +125,12 @@ test("with no pane the sort commands do nothing", async () => {
   await run("sort.folders-first");
   expect(calls).toEqual([]);
   expect(getCommand("sort.folders-first")?.lit?.(CTX)).toBe(false);
+});
+
+test("the main menu zooms the whole window in and out", () => {
+  const items = menuEntries(listCommands(), "main", CTX, () => []);
+  expect(items.map((e) => (e.kind === "item" ? e.title : "|"))).toEqual([
+    "Zoom the whole window in",
+    "Zoom the whole window out",
+  ]);
 });

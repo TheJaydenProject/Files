@@ -35,7 +35,14 @@ const pane = {
 beforeEach(() => {
   resetRegistryForTests();
   calls.length = 0;
-  registerAppCommands({ palette: () => {}, settings: () => {} });
+  registerAppCommands({
+    palette: () => {},
+    settings: () => {},
+    shortcuts: () => {},
+    settingsFolder: () => {},
+    keySheet: () => {},
+    keysBack: () => {},
+  });
   registerNavCommands(pane);
   registerFrameCommands(frame);
   registerTabCommands(frame);

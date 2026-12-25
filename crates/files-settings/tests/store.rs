@@ -506,3 +506,46 @@ fn missing_local_app_data_keeps_the_cache_in_the_data_folder() {
     let d = DataDir::resolve_with(|k| (k == "USERPROFILE").then(|| r"C:\Users\u".into())).unwrap();
     assert_eq!(d.cache(), Path::new(r"C:\Users\u\.files\cache"));
 }
+
+#[test]
+fn set_key_writes_and_reset_removes_the_line() {
+    let d = tempfile::tempdir().unwrap();
+    let before = "# my settings\n[look]\ntheme = \"light\" # bright\n";
+    let path = file(&d, before);
+    let settings = Settings::load(DataDir::at(d.path()));
+    let added = KeyBinding::Add("Q".into());
+    let config = settings.set_key("ops.duplicate", Some(&added)).unwrap();
+    assert_eq!(config.keys.get("ops.duplicate"), Some(&added));
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("[keys]\n\"ops.duplicate\" = \"Q\""), "{text}");
+
+    let replaced = KeyBinding::Replace(vec!["Ctrl+D".into(), "Q".into()]);
+    settings.set_key("ops.duplicate", Some(&replaced)).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        text.contains("\"ops.duplicate\" = [\"Ctrl+D\", \"Q\"]"),
+        "a second save replaces the line: {text}"
+    );
+
+    let config = settings.set_key("ops.duplicate", None).unwrap();
+    assert!(config.keys.is_empty());
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(!text.contains("ops.duplicate"), "{text}");
+    assert!(
+        text.starts_with(before),
+        "the rest of the file stays: {text}"
+    );
+}
+
+#[test]
+fn a_key_line_for_an_id_with_odd_characters_is_quoted() {
+    let d = tempfile::tempdir().unwrap();
+    let settings = Settings::load(DataDir::at(d.path()));
+    let config = settings
+        .set_key("a \"b\" c", Some(&KeyBinding::Replace(Vec::new())))
+        .unwrap();
+    assert_eq!(
+        config.keys.get("a \"b\" c"),
+        Some(&KeyBinding::Replace(Vec::new()))
+    );
+}

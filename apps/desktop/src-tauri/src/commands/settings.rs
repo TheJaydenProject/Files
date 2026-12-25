@@ -12,6 +12,9 @@ pub struct SettingsDto {
     pub config: Config,
     pub problems: Vec<SettingsProblem>,
     pub notes: Vec<SettingsProblem>,
+    /// The settings folder and its config.toml, for the Settings file panel.
+    pub folder: String,
+    pub file: String,
 }
 
 impl SettingsDto {
@@ -20,6 +23,8 @@ impl SettingsDto {
             config: (*settings.config()).clone(),
             problems: settings.problems(),
             notes: settings.notes(),
+            folder: settings.dir().root().display().to_string(),
+            file: settings.dir().config().display().to_string(),
         }
     }
 }
@@ -161,7 +166,7 @@ fn save_favourites(
 }
 
 /// The settings now, sent to every window and returned.
-fn announce(app: &tauri::AppHandle, state: &AppState) -> SettingsDto {
+pub(crate) fn announce(app: &tauri::AppHandle, state: &AppState) -> SettingsDto {
     let settings = SettingsDto::of(&state.settings);
     let changed = SettingsChanged {
         settings: settings.clone(),
