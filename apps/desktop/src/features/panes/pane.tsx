@@ -62,6 +62,17 @@ export function Pane({
   const driveLetter =
     /^([A-Za-z]):/.exec(state.address)?.[1]?.toUpperCase() ?? null;
 
+  // A visit, for Recent folders: once per folder that listed without an error, so F5
+  // and live changes don't count again.
+  const visitedRef = useRef<string | null>(null);
+  const isListed =
+    state.delta?.done === true && state.error === null && state.address !== "";
+  useEffect(() => {
+    if (!isListed || visitedRef.current === state.address) return;
+    visitedRef.current = state.address;
+    void commands.recentsVisit({ folder: state.address });
+  }, [isListed, state.address]);
+
   // The drive bar asks again with each new listing (a navigation or F5), not with every
   // change in the folder.
   useEffect(() => {

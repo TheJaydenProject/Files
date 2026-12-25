@@ -1,5 +1,6 @@
 use files_core::SortField;
 use serde::{Deserialize, Serialize};
+use toml::value::Datetime;
 
 use crate::paths::DataDir;
 use crate::store::{EditError, SettingsProblem, TomlStore};
@@ -14,7 +15,34 @@ pub struct State {
     /// Empty until a layout is saved; the UI then opens its own.
     #[serde(rename = "pane")]
     pub panes: Vec<PaneState>,
+    /// The window reads these through their own commands, with times as numbers.
+    #[specta(skip)]
+    pub recent: RecentState,
+    #[specta(skip)]
+    pub palette: PaletteState,
     pub flags: Flags,
+}
+
+/// `[recent]`: the folders visited, ranked by visits that fade with time (capped at 200).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecentState {
+    pub folders: Vec<RecentFolder>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RecentFolder {
+    pub folder: String,
+    pub visits: u32,
+    /// The last visit, as a TOML date-time in UTC.
+    pub last: Datetime,
+}
+
+/// `[palette]`: the commands the palette ran last, newest first (capped at 50).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PaletteState {
+    pub commands: Vec<String>,
 }
 
 impl Default for State {
@@ -24,6 +52,8 @@ impl Default for State {
             window: WindowState::default(),
             frame: FrameState::default(),
             panes: Vec::new(),
+            recent: RecentState::default(),
+            palette: PaletteState::default(),
             flags: Flags::default(),
         }
     }
@@ -180,6 +210,24 @@ pub fn save_layout(
         panes: &'a [PaneState],
     }
     save_keys(dir, &Layout { frame, panes }, &["frame", "pane"])
+}
+
+/// Saves `[recent]` and keeps the rest of `state.toml`.
+pub fn save_recent(dir: &DataDir, recent: &RecentState) -> Result<(), EditError> {
+    #[derive(Serialize)]
+    struct Recent<'a> {
+        recent: &'a RecentState,
+    }
+    save_keys(dir, &Recent { recent }, &["recent"])
+}
+
+/// Saves `[palette]` and keeps the rest of `state.toml`.
+pub fn save_palette(dir: &DataDir, palette: &PaletteState) -> Result<(), EditError> {
+    #[derive(Serialize)]
+    struct Palette<'a> {
+        palette: &'a PaletteState,
+    }
+    save_keys(dir, &Palette { palette }, &["palette"])
 }
 
 /// Saves where the windows are (`[window]`) and keeps the rest of `state.toml`.

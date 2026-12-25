@@ -198,7 +198,7 @@ pub fn folders_toggle_hidden(
 }
 
 /// Keeps what kind of failure a save was, so the UI can offer Retry or "Retry as admin".
-fn to_ipc_error(error: EditError) -> IpcError {
+pub(crate) fn to_ipc_error(error: EditError) -> IpcError {
     match error {
         EditError::Problem(problem) => IpcError::new(ErrorCode::Invalid, problem.to_string()),
         EditError::Io { path, error } => {

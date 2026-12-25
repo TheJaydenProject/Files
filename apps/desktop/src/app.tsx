@@ -18,12 +18,15 @@ import {
 } from "./commands/registry";
 import { ContextMenu } from "./components/context-menu";
 import { Frame } from "./features/frame/frame";
+import { tabTitle } from "./features/frame/tabs-model";
 import { Titlebar } from "./features/frame/titlebar";
 import { Palette } from "./features/palette/palette";
 import type { PaletteItem } from "./features/palette/palette-model";
 import { activePane } from "./features/panes/active-pane";
 import { setFavourites } from "./features/places/favourites";
 import { FavouritesBar } from "./features/places/favourites-bar";
+import { GoToDialog } from "./features/places/goto-dialog";
+import { RecentDialog } from "./features/places/recent-dialog";
 import {
   describeConflict,
   describeProblem,
@@ -35,7 +38,8 @@ import { getOverlay, setOverlay, subscribeOverlay } from "./overlay";
 const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
 const NO_FAVOURITES: readonly Favourite[] = [];
 const CTX: Ctx = { area: "main" };
-const RECENT_LIMIT = 8;
+/** The palette's last commands kept, as state.toml's `[palette] commands` keeps them. */
+const RECENT_LIMIT = 50;
 /** Input types where a key press is typing, not a command. */
 const TEXT_INPUTS = new Set([
   "text",
@@ -57,6 +61,14 @@ function isTextField(target: EventTarget | null): boolean {
   if (target.isContentEditable || target instanceof HTMLTextAreaElement)
     return true;
   return target instanceof HTMLInputElement && TEXT_INPUTS.has(target.type);
+}
+
+/** Opens `place` in the source pane, from a dialog or the palette, and puts the keys there. */
+function goToPlace(place: string): void {
+  setOverlay(null);
+  const pane = activePane();
+  pane?.openPlace(place);
+  pane?.focusList();
 }
 
 function commandTitle(id: string): string {
@@ -88,6 +100,13 @@ export function App() {
   const [home, setHome] = useState<string | null>(null);
   const overlay = useSyncExternalStore(subscribeOverlay, getOverlay);
   const menu = useSyncExternalStore(subscribeMenu, getMenu);
+
+  // The palette's last commands, from state.toml.
+  useEffect(() => {
+    void commands.paletteCommandsGet().then((result) => {
+      if (result.status === "ok") setRecent(result.data);
+    });
+  }, []);
 
   useEffect(() => {
     void commands.appHome().then((result) => {
@@ -218,13 +237,36 @@ export function App() {
           recent={recent}
           onRun={(id) => {
             setOverlay(null);
-            setRecent((r) =>
-              [id, ...r.filter((x) => x !== id)].slice(0, RECENT_LIMIT),
+            const kept = [id, ...recent.filter((x) => x !== id)].slice(
+              0,
+              RECENT_LIMIT,
             );
+            setRecent(kept);
+            void commands
+              .paletteCommandsSave({ commands: kept })
+              .then((result) => {
+                if (result.status === "error") {
+                  console.error(
+                    `the palette could not keep ${id} as run last: ${result.error.message}`,
+                  );
+                }
+              });
             runCommand(id);
           }}
+          onGo={goToPlace}
           onClose={() => setOverlay(null)}
         />
+      )}
+      {overlay === "goto" && (
+        <GoToDialog
+          folder={activePane()?.address() ?? home ?? ""}
+          title={tabTitle(activePane()?.address() ?? home ?? "")}
+          onGo={goToPlace}
+          onClose={() => setOverlay(null)}
+        />
+      )}
+      {overlay === "recent" && (
+        <RecentDialog onGo={goToPlace} onClose={() => setOverlay(null)} />
       )}
       {menu !== null && (
         <ContextMenu

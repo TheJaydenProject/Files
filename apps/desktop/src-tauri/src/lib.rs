@@ -32,6 +32,11 @@ pub struct AppState {
     pub shell: files_shell::StaPool,
     pub layout: Coalescer<LayoutDto>,
     pub geometry: Coalescer<WindowState>,
+    /// `[recent]`: the folders visited, as state.toml keeps them.
+    pub recents: Mutex<Vec<files_settings::RecentFolder>>,
+    pub recents_saver: Coalescer<files_settings::RecentState>,
+    /// `[palette] commands`, newest first.
+    pub palette: Mutex<Vec<String>>,
     /// The main window's edges when last not maximized: what a maximized window keeps
     /// in `state.toml`, so it restores to them.
     pub normal_edges: Mutex<Option<WindowGeometry>>,
@@ -110,6 +115,12 @@ pub fn run() {
         }
     });
     let geometry_dir = settings.clone();
+    let recents_dir = settings.clone();
+    let recents_saver = Coalescer::new(SAVE_EVERY, move |r: &files_settings::RecentState| {
+        if let Err(e) = files_settings::save_recent(recents_dir.dir(), r) {
+            tracing::warn!(error = %e, "the recent folders weren't saved");
+        }
+    });
     let geometry = Coalescer::new(SAVE_EVERY, move |w: &WindowState| {
         if let Err(e) = files_settings::save_window(geometry_dir.dir(), w) {
             tracing::warn!(error = %e, "the window's position wasn't saved");
@@ -126,6 +137,9 @@ pub fn run() {
             shell: files_shell::StaPool::new(2),
             layout,
             geometry,
+            recents: Mutex::new(saved.recent.folders.clone()),
+            recents_saver,
+            palette: Mutex::new(saved.palette.commands.clone()),
             normal_edges: Mutex::new(saved_geometry.clone().filter(|g| !g.maximized)),
             tabbed: saved.window.tabbed,
             max_buttons: commands::window::MaxButtons::default(),
@@ -186,6 +200,7 @@ pub fn run() {
             let state = handle.state::<AppState>();
             state.layout.flush();
             state.geometry.flush();
+            state.recents_saver.flush();
             drop(log_guard.take());
         }
     });

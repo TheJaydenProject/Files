@@ -1,4 +1,5 @@
 import { beforeEach, expect, test } from "bun:test";
+import { buildKeymap } from "./keymap";
 import { type PlacesControls, registerPlacesCommands } from "./places-commands";
 import { getCommand, listCommands, resetRegistryForTests } from "./registry";
 
@@ -11,6 +12,8 @@ const places: PlacesControls = {
   isFavourite: (place) => favourites.has(place.toLowerCase()),
   addFavourite: (name, place) => calls.push(`add ${name} ${place}`),
   removeFavourite: (place) => calls.push(`remove ${place}`),
+  goTo: () => calls.push("go to"),
+  recent: () => calls.push("recent"),
 };
 
 beforeEach(() => {
@@ -45,6 +48,16 @@ test("a favourite is saved under the folder's name and removed by its place", as
     "add This PC pc://This PC",
     "remove pc://This PC",
   ]);
+});
+
+test("Ctrl+G goes to a folder and Ctrl+P lists the recent ones", async () => {
+  const km = buildKeymap(listCommands(), {});
+  expect([km.invalid, km.conflicts]).toEqual([[], []]);
+  expect(km.lookup("main", "Ctrl+G")).toBe("places.go-to");
+  expect(km.lookup("main", "Ctrl+P")).toBe("places.recent");
+  await getCommand("places.go-to")?.run(CTX);
+  await getCommand("places.recent")?.run(CTX);
+  expect(calls).toEqual(["go to", "recent"]);
 });
 
 test("both live in the pane menu, as Part II lists them", () => {

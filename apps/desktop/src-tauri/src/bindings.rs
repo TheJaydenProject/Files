@@ -1,6 +1,6 @@
 use tauri_specta::{ErrorHandlingMode, collect_commands, collect_events};
 
-use crate::commands::{app, layout, listing, settings, tree, window};
+use crate::commands::{app, layout, listing, places, settings, tree, window};
 
 /// Every command and event the UI may use; `bindings.ts` is generated from this list.
 pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
@@ -35,6 +35,10 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             settings::folders_toggle_hidden,
             settings::favourites_add,
             settings::favourites_remove,
+            places::recents_visit,
+            places::recents_list,
+            places::palette_commands_get,
+            places::palette_commands_save,
         ])
         .events(collect_events![
             settings::SettingsChanged,

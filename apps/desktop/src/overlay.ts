@@ -1,7 +1,7 @@
 // Which overlay covers the main window. It lives outside React so the commands,
 // registered once at startup, can open it.
 
-export type Overlay = "palette" | "settings" | null;
+export type Overlay = "palette" | "settings" | "goto" | "recent" | null;
 
 let current: Overlay = null;
 const listeners = new Set<() => void>();

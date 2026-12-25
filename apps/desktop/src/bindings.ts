@@ -70,6 +70,12 @@ export const commands = {
 	favouritesAdd: (request: FavouriteAddRequest, options?: InvokeOptions) => typedError<SettingsDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("favourites_add", { request }, options)),
 	/** "Remove this folder from the favourites". */
 	favouritesRemove: (request: FavouriteRemoveRequest, options?: InvokeOptions) => typedError<SettingsDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("favourites_remove", { request }, options)),
+	/** A pane showed `folder`: one more visit, saved at most twice a second. */
+	recentsVisit: (request: RecentVisitRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("recents_visit", { request }, options)),
+	recentsList: (options?: InvokeOptions) => typedError<RecentFolderDto[], IpcError_Serialize>(__TAURI_INVOKE("recents_list", undefined, options)),
+	/** The palette's last commands, newest first, as state.toml kept them. */
+	paletteCommandsGet: (options?: InvokeOptions) => typedError<string[], IpcError_Serialize>(__TAURI_INVOKE("palette_commands_get", undefined, options)),
+	paletteCommandsSave: (request: PaletteCommandsRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("palette_commands_save", { request }, options)),
 };
 
 /** Events */
@@ -483,6 +489,11 @@ export type OpenOutcome_Deserialize = { kind: "navigated"; view: PaneView_Deseri
 
 export type OpenOutcome_Serialize = { kind: "navigated"; view: PaneView_Serialize } | { kind: "launched" };
 
+export type PaletteCommandsRequest = {
+	/**  Newest first. */
+	commands: string[],
+};
+
 export type PaneState = PaneState_Serialize | PaneState_Deserialize;
 
 export type PaneState_Deserialize = {
@@ -525,6 +536,19 @@ export type PaneView_Serialize = {
 	generation: number,
 	/**  The quick filter as typed; F5 keeps it, and so does a step that went nowhere. */
 	filter: string,
+};
+
+/**  One recent folder; the window ranks them. */
+export type RecentFolderDto = {
+	folder: string,
+	visits: number,
+	/**  Milliseconds since 1970; typed as a number, as Row's dates are. */
+	lastMs: number,
+};
+
+export type RecentVisitRequest = {
+	/**  The place a pane went to, as Rust wrote it. */
+	folder: string,
 };
 
 /**

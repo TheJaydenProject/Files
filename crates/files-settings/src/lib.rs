@@ -6,6 +6,7 @@ mod paths;
 mod settings;
 mod state;
 mod store;
+mod time;
 mod watch;
 
 pub use config::{
@@ -15,8 +16,9 @@ pub use config::{
 pub use paths::{APP_ID, DataDir};
 pub use settings::{Settings, SettingsEvent};
 pub use state::{
-    Flags, FrameState, PaneState, State, TabState, WindowGeometry, WindowState, save_layout,
-    save_window,
+    Flags, FrameState, PaletteState, PaneState, RecentFolder, RecentState, State, TabState,
+    WindowGeometry, WindowState, save_layout, save_palette, save_recent, save_window,
 };
 pub use store::{EditError, SettingsProblem, TomlStore};
+pub use time::{datetime_from_unix_ms, unix_ms_of};
 pub use watch::WatchGuard;

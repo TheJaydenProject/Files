@@ -8,6 +8,10 @@ export interface PlacesControls {
   isFavourite(place: string): boolean;
   addFavourite(name: string, place: string): void;
   removeFavourite(place: string): void;
+  /** Opens the Go to folder dialog. */
+  goTo(): void;
+  /** Opens the Recent folders dialog. */
+  recent(): void;
 }
 
 /**
@@ -42,5 +46,22 @@ export function registerPlacesCommands(places: PlacesControls): void {
       const here = places.here();
       if (here !== null) places.removeFavourite(here);
     },
+  });
+  registerCommand({
+    id: "places.go-to",
+    on: "window",
+    areas: ["main"],
+    title: "Go to folder…",
+    keys: ["Ctrl+G"],
+    run: () => places.goTo(),
+  });
+  // The breadcrumb row's clock button runs this too (Task 2.6).
+  registerCommand({
+    id: "places.recent",
+    on: "window",
+    areas: ["main"],
+    title: "Recent folders…",
+    keys: ["Ctrl+P"],
+    run: () => places.recent(),
   });
 }
