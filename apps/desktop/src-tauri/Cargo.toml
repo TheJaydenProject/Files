@@ -19,6 +19,7 @@ tauri-build = { version = "2.6", features = [] }
 [dependencies]
 files-core.workspace = true
 files-settings.workspace = true
+files-shell.workspace = true
 files-vfs.workspace = true
 files-win.workspace = true
 serde.workspace = true

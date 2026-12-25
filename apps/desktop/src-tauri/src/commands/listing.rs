@@ -250,12 +250,22 @@ impl Panes {
     /// Rows of the current version; the UI drops windows older than its newest delta.
     pub fn window(&self, key: &TabKey, first_row: u32, count: u32) -> Result<WindowDto, IpcError> {
         let shared = self.tab(key)?;
-        let entry = lock(&shared);
-        let listing = &entry.session.listing;
+        let (version, mut rows) = {
+            let entry = lock(&shared);
+            let listing = &entry.session.listing;
+            (
+                listing.version(),
+                listing.window(first_row as usize, count as usize),
+            )
+        };
+        // After the tab's lock: a type the cache doesn't know yet asks the shell.
+        for row in &mut rows {
+            row.type_name = files_shell::type_name_of(&row.name, row.is_dir);
+        }
         Ok(WindowDto {
-            version: listing.version(),
+            version,
             first_row,
-            rows: listing.window(first_row as usize, count as usize),
+            rows,
         })
     }
 
@@ -761,6 +771,25 @@ mod tests {
             mixed.len(),
             &mixed[..mixed.len().min(5)]
         );
+    }
+
+    #[test]
+    fn rows_carry_their_type_names() {
+        let d = folder_with(&["a.txt"]);
+        std::fs::create_dir(d.path().join("inner")).unwrap();
+        let panes = Panes::default();
+        last(&open(&panes, &tab(1), &d.path().display().to_string()));
+        let rows = panes.window(&tab(1), 0, 10).unwrap().rows;
+        let types: Vec<(String, String)> =
+            rows.into_iter().map(|r| (r.name, r.type_name)).collect();
+        assert_eq!(
+            types,
+            [
+                ("inner".to_owned(), files_shell::type_name_of("inner", true)),
+                ("a.txt".to_owned(), files_shell::type_name(".txt")),
+            ]
+        );
+        panes.close(&tab(1));
     }
 
     #[test]

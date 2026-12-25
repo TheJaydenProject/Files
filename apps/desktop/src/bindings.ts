@@ -498,6 +498,11 @@ export type Row_Deserialize = {
 	/**  Milliseconds since 1970. */
 	modifiedMs: number,
 	attributes: number,
+	/**
+	 *  "Text Document", as Explorer's Type column says; empty until the app fills it in
+	 *  (the shell's names come from files-shell, which this crate doesn't use).
+	 */
+	typeName: string,
 };
 
 /**
@@ -514,6 +519,11 @@ export type Row_Serialize = {
 	/**  Milliseconds since 1970. */
 	modifiedMs: number,
 	attributes: number,
+	/**
+	 *  "Text Document", as Explorer's Type column says; empty until the app fills it in
+	 *  (the shell's names come from files-shell, which this crate doesn't use).
+	 */
+	typeName: string,
 };
 
 /**  One setting's new value, as the UI sends it. */

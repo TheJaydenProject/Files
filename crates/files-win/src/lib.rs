@@ -5,6 +5,7 @@ mod caption;
 mod dir;
 mod fs;
 mod shell;
+mod shell_icon;
 mod sort;
 mod theme;
 mod volume;
@@ -18,6 +19,7 @@ pub use dir::{
 };
 pub use fs::replace_file;
 pub use shell::shell_open;
+pub use shell_icon::{ComApartment, ShellIcon, pump_messages, shell_icon_png, shell_type_name};
 pub use sort::sort_key;
 pub use theme::apps_use_light_theme;
 pub use volume::{DriveInfo, DriveKind, drives};

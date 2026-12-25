@@ -955,6 +955,7 @@ version = "0.1.0"
 dependencies = [
  "files-core",
  "files-settings",
+ "files-shell",
  "files-vfs",
  "files-win",
  "serde",
@@ -987,6 +988,13 @@ dependencies = [
  "tempfile",
  "toml",
  "toml_edit",
+]
+
+[[package]]
+name = "files-shell"
+version = "0.1.0"
+dependencies = [
+ "files-win",
 ]
 
 [[package]]

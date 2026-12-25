@@ -5,6 +5,7 @@ mod bindings;
 mod coalesce;
 mod commands;
 mod logging;
+mod protocols;
 #[cfg(test)]
 mod tests;
 mod window;
@@ -27,6 +28,8 @@ use crate::commands::settings::{SettingsChanged, SettingsDto};
 pub struct AppState {
     pub settings: Arc<Settings>,
     pub panes: commands::listing::Panes,
+    /// The shell's COM threads, for icons (the `files-icon` protocol).
+    pub shell: files_shell::StaPool,
     pub layout: Coalescer<LayoutDto>,
     pub geometry: Coalescer<WindowState>,
     /// The main window's edges when last not maximized: what a maximized window keeps
@@ -114,9 +117,13 @@ pub fn run() {
     });
     let app = tauri::Builder::default()
         .invoke_handler(specta.invoke_handler())
+        .register_asynchronous_uri_scheme_protocol("files-icon", protocols::serve_icon)
         .manage(AppState {
             settings: settings.clone(),
             panes,
+            // Two, so one slow icon (a program's own, from a slow drive) doesn't hold up
+            // the rest.
+            shell: files_shell::StaPool::new(2),
             layout,
             geometry,
             normal_edges: Mutex::new(saved_geometry.clone().filter(|g| !g.maximized)),

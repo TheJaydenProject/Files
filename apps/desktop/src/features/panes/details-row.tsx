@@ -2,28 +2,20 @@ import type { ReactNode } from "react";
 import type { Row_Serialize } from "../../bindings";
 import { formatDate } from "../../lib/format-date";
 import { formatSize } from "../../lib/format-size";
+import { iconUrl } from "./icon-url";
 
 /** At 100% zoom (DESIGN Slice 1 constraints). */
 export const ROW_HEIGHT = 24;
-
-/** Plain glyphs until real icons arrive in Slice 2. */
-function Glyph({ isDir }: { isDir: boolean }) {
-  return (
-    <svg className="pane-glyph" viewBox="0 0 16 16" aria-hidden="true">
-      {isDir ? (
-        <path d="M1.5 3.5h4.25l1.5 1.5h7.25v7.5h-13z" />
-      ) : (
-        <path d="M3.5 1.5h6l3 3v10h-9zM9.5 1.5v3h3" />
-      )}
-    </svg>
-  );
-}
 
 interface DetailsRowProps {
   index: number;
   row: Row_Serialize | undefined;
   isCursor: boolean;
   nowMs: number;
+  /** The folder the rows are in, for a program's own icon. */
+  folder: string;
+  /** The icon's size in screen pixels; it shows at 16 CSS pixels. */
+  iconSize: number;
   onPick(index: number): void;
   onOpen(index: number): void;
 }
@@ -33,6 +25,8 @@ export function DetailsRow({
   row,
   isCursor,
   nowMs,
+  folder,
+  iconSize,
   onPick,
   onOpen,
 }: DetailsRowProps) {
@@ -57,12 +51,21 @@ export function DetailsRow({
       ) : (
         <>
           <Cell className="pane-cell pane-name">
-            <Glyph isDir={row.isDir} />
+            {/* The Type column names it, so the picture is decoration. */}
+            <img
+              className="pane-icon"
+              src={iconUrl(row, folder, iconSize)}
+              alt=""
+              width={16}
+              height={16}
+              draggable={false}
+            />
             <span className="pane-name-text">{row.name}</span>
           </Cell>
           <Cell className="pane-cell pane-size">
             {row.size === null ? "" : formatSize(row.size, 1024)}
           </Cell>
+          <Cell className="pane-cell pane-type">{row.typeName}</Cell>
           <Cell className="pane-cell pane-date">
             {formatDate(row.modifiedMs, nowMs, "relative")}
           </Cell>

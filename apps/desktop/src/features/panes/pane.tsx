@@ -289,6 +289,7 @@ export function Pane({
             pageRows.current = n;
           }}
           sort={sort}
+          folder={state.address}
           onSort={(field) =>
             controls.setSort(
               // The sorted column again turns it round, as in Explorer.

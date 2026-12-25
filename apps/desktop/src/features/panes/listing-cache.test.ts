@@ -3,7 +3,15 @@ import type { Row_Serialize } from "../../bindings";
 import { ListingCache } from "./listing-cache";
 
 function row(name: string): Row_Serialize {
-  return { id: 0, name, isDir: false, size: 1, modifiedMs: 0, attributes: 0 };
+  return {
+    id: 0,
+    name,
+    isDir: false,
+    size: 1,
+    modifiedMs: 0,
+    attributes: 0,
+    typeName: "",
+  };
 }
 
 test("ignores windows from older versions", () => {

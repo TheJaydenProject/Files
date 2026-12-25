@@ -1,6 +1,6 @@
 /* The folder pane. Columns are shared by the header and every row. */
 .pane {
-  --pane-columns: minmax(0, 1fr) 96px 168px;
+  --pane-columns: minmax(0, 1fr) 96px 160px 168px;
   display: flex;
   flex: 1;
   flex-direction: column;
@@ -214,14 +214,10 @@
   text-overflow: ellipsis;
 }
 
-.pane-glyph {
+.pane-icon {
   flex: none;
   width: 16px;
   height: 16px;
-  fill: none;
-  stroke: currentColor;
-  stroke-linejoin: round;
-  opacity: 0.8;
 }
 
 .pane-size {
@@ -234,10 +230,18 @@
   font-variant-numeric: tabular-nums;
 }
 
+.pane-type,
 .pane-date {
   color: var(--muted);
 }
 
+.pane-type {
+  padding-right: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pane-row[aria-selected="true"] .pane-type,
 .pane-row[aria-selected="true"] .pane-date {
   color: inherit;
 }

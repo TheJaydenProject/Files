@@ -49,6 +49,9 @@ pub struct Row {
     #[specta(type = u32)]
     pub modified_ms: i64,
     pub attributes: u32,
+    /// "Text Document", as Explorer's Type column says; empty until the app fills it in
+    /// (the shell's names come from files-shell, which this crate doesn't use).
+    pub type_name: String,
 }
 
 /// A change to an open folder, as watching reports it.
@@ -558,6 +561,7 @@ impl Listing {
             size: r.size(),
             modified_ms: r.modified_ms,
             attributes: r.attributes,
+            type_name: String::new(),
         }
     }
 }

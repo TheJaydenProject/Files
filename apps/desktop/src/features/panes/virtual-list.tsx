@@ -60,6 +60,8 @@ interface VirtualListProps {
   /** How many rows PageUp and PageDown move: one screen less a row of overlap. */
   onPageRows(rows: number): void;
   sort: SortSpec;
+  /** The folder listed, for the rows' icons. */
+  folder: string;
   /** A column title was clicked. */
   onSort(field: SortField): void;
   /** The column titles were right-clicked: the sort menu opens at (x, y). */
@@ -80,9 +82,11 @@ export function VirtualList({
   onOpen,
   onPageRows,
   sort,
+  folder,
   onSort,
   onSortMenu,
 }: VirtualListProps) {
+  const iconSize = Math.round(16 * window.devicePixelRatio);
   const gridRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const nowMs = useNow();
@@ -180,6 +184,11 @@ export function VirtualList({
         >
           Size
         </ColumnHeader>
+        {/* biome-ignore lint/a11y/useFocusableInteractive: focus stays on the grid; Type doesn't sort yet. */}
+        {/* biome-ignore lint/a11y/useSemanticElements: a virtualised div grid; see DetailsRow. */}
+        <span role="columnheader" className="pane-type">
+          Type
+        </span>
         <ColumnHeader field="modified" sort={sort} onSort={onSort}>
           Modified
         </ColumnHeader>
@@ -199,6 +208,8 @@ export function VirtualList({
               row={rowAt(i)}
               isCursor={i === cursor}
               nowMs={nowMs}
+              folder={folder}
+              iconSize={iconSize}
               onPick={onPick}
               onOpen={onOpen}
             />
