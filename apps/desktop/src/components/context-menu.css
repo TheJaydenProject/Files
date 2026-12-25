@@ -47,6 +47,13 @@
   white-space: nowrap;
 }
 
+/* A toggle's tick; the column is there even while off, so the titles line up. */
+.context-menu-check {
+  flex: none;
+  width: 14px;
+  text-align: center;
+}
+
 .context-menu-separator {
   height: 1px;
   margin: 4px 6px;

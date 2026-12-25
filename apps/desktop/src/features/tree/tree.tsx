@@ -13,6 +13,8 @@ interface TreeProps {
   /** The source pane's folder; the tree follows it when `follow` is on. */
   activePath: string | null;
   follow: boolean;
+  /** Changes when `[folders]` shows other folders; every folder is read again then. */
+  filterKey: string;
   favourites: readonly Favourite[];
   /** Opens a folder in the source pane. */
   onOpen(place: string): void;
@@ -43,6 +45,7 @@ export function Tree({
   home,
   activePath,
   follow,
+  filterKey,
   favourites,
   onOpen,
   onClose,
@@ -63,12 +66,22 @@ export function Tree({
   const listRef = useRef<HTMLDivElement>(null);
   /** Folders being read now, so each is asked for once. */
   const loadingRef = useRef(new Set<string>());
+  /** The filter the folders were read with; an answer read with another is dropped. */
+  const filterRef = useRef(filterKey);
 
   useEffect(() => {
     void commands.drivesList().then((result) => {
       if (result.status === "ok") setDrives(result.data);
     });
   }, []);
+
+  // Hidden or system folders now show or hide: every folder is read again.
+  useEffect(() => {
+    if (filterRef.current === filterKey) return;
+    filterRef.current = filterKey;
+    loadingRef.current.clear();
+    setChildren(new Map());
+  }, [filterKey]);
 
   // A new active folder lets follow open what the person closed before.
   useEffect(() => {
@@ -101,7 +114,9 @@ export function Tree({
       if (!row.isExpanded || place === null || children.has(place)) continue;
       if (loadingRef.current.has(place)) continue;
       loadingRef.current.add(place);
+      const filter = filterRef.current;
       void commands.treeChildren({ path: place }).then((result) => {
+        if (filter !== filterRef.current) return;
         loadingRef.current.delete(place);
         // A folder that can't be read shows no subfolders, like an empty one.
         const names = result.status === "ok" ? result.data : [];

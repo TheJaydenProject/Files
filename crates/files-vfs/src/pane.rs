@@ -71,7 +71,9 @@ impl PaneSession {
 
     fn go(&mut self, to: Address) -> Address {
         self.address = to.clone();
+        let (show_hidden, show_system) = self.listing.visibility();
         self.listing = Listing::starting_at(self.listing.sort(), self.listing.version() + 1);
+        self.listing.set_visibility(show_hidden, show_system);
         self.select_name = None;
         to
     }
@@ -106,6 +108,16 @@ mod tests {
         p.navigate(a(r"C:\b"));
         assert_eq!(p.back(), Some(a(r"C:\a")));
         assert!(!p.can_back());
+    }
+
+    #[test]
+    fn navigating_keeps_what_is_shown() {
+        let mut p = PaneSession::new(a(r"C:\a"), SortSpec::default());
+        p.listing.set_visibility(false, true);
+        p.navigate(a(r"C:\b"));
+        assert_eq!(p.listing.visibility(), (false, true));
+        p.back();
+        assert_eq!(p.listing.visibility(), (false, true));
     }
 
     #[test]

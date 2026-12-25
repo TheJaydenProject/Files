@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 pub struct Config {
     pub version: u32,
     pub look: LookConfig,
+    pub folders: FoldersConfig,
     pub tree: TreeConfig,
     /// In file order: when two lines claim one key, the first wins (DESIGN 7.6).
     pub keys: IndexMap<String, KeyBinding>,
@@ -18,10 +19,51 @@ impl Default for Config {
         Self {
             version: 1,
             look: LookConfig::default(),
+            folders: FoldersConfig::default(),
             tree: TreeConfig::default(),
             keys: IndexMap::new(),
         }
     }
+}
+
+/// `[folders]`: what the panes list and how (DESIGN 8.2).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct FoldersConfig {
+    /// Hidden entries: the hidden attribute, and names starting with a dot. Ctrl+H
+    /// toggles this and `system` together.
+    pub hidden: bool,
+    /// Entries with the system attribute, such as desktop.ini.
+    pub system: bool,
+    /// An orange line on the row of the other pane's folder.
+    pub other_pane: bool,
+    /// 1024 (KB of 1,024 bytes) or 1000 (kB of 1,000).
+    pub sizes: u32,
+    pub dates: DateStyle,
+    /// A double click on empty space goes up a folder.
+    pub up_on_double_click: bool,
+}
+
+impl Default for FoldersConfig {
+    fn default() -> Self {
+        Self {
+            hidden: false,
+            system: false,
+            other_pane: true,
+            sizes: 1024,
+            dates: DateStyle::Relative,
+            up_on_double_click: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "lowercase")]
+pub enum DateStyle {
+    /// Today, Yesterday, a weekday, then the date.
+    #[default]
+    Relative,
+    Date,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]

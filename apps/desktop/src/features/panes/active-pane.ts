@@ -1,4 +1,6 @@
+import type { SortSpec } from "../../bindings";
 import type { PaneControls } from "../../commands/nav-commands";
+import type { SortControls } from "../../commands/pane-commands";
 
 /** What a mounted pane offers to keys and to the frame. */
 export interface ActivePane extends PaneControls {
@@ -8,6 +10,9 @@ export interface ActivePane extends PaneControls {
   openPlace(address: string): void;
   /** Puts the keyboard focus on the list. */
   focusList(): void;
+  sort(): SortSpec;
+  /** Sorts the listing and keeps the sort with the tab. */
+  setSort(sort: SortSpec): void;
 }
 
 let active: ActivePane | null = null;
@@ -48,4 +53,10 @@ export const paneControls: PaneControls = {
   up: () => active?.up(),
   refresh: () => active?.refresh(),
   editPath: () => active?.editPath(),
+};
+
+/** The same, for the sort commands; no pane means no sort. */
+export const sortControls: SortControls = {
+  sort: () => active?.sort() ?? null,
+  setSort: (sort) => active?.setSort(sort),
 };

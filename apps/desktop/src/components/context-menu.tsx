@@ -120,10 +120,12 @@ export function ContextMenu({
           // biome-ignore lint/suspicious/noArrayIndexKey: separators have no identity of their own; they never move within one open menu.
           <hr key={`separator-${index}`} className="context-menu-separator" />
         ) : (
+          // biome-ignore lint/a11y/useAriaPropsSupportedByRole: aria-checked is set only with role menuitemcheckbox, which supports it; the check can't follow the role chosen here.
           <button
             key={entry.id}
             type="button"
-            role="menuitem"
+            role={entry.isOn === null ? "menuitem" : "menuitemcheckbox"}
+            aria-checked={entry.isOn ?? undefined}
             className="context-menu-item"
             data-id={entry.id}
             tabIndex={-1}
@@ -135,6 +137,11 @@ export function ContextMenu({
               if (entry.isEnabled) e.currentTarget.focus();
             }}
           >
+            {entry.isOn !== null && (
+              <span className="context-menu-check" aria-hidden="true">
+                {entry.isOn ? "✓" : ""}
+              </span>
+            )}
             <span className="context-menu-title">{entry.title}</span>
             {entry.keys.length > 0 && <KeysHint keys={entry.keys} />}
           </button>

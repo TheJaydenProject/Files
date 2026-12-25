@@ -1,9 +1,17 @@
 import { Channel } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import {
+  type RefObject,
+  useCallback,
+  useEffect,
+  useReducer,
+  useRef,
+  useState,
+} from "react";
 import {
   commands,
   type ListingDelta_Serialize,
   type PaneView_Serialize,
+  type SortSpec,
 } from "../../bindings";
 import { ListingCache } from "./listing-cache";
 
@@ -97,9 +105,14 @@ export function paneReducer(s: PaneState, a: PaneAction): PaneState {
 
 /**
  * One pane tab: its state, the rows fetched so far, and the calls that change it. Rust
- * owns the listing; this keeps only counts and the windows of rows asked for.
+ * owns the listing; this keeps only counts and the windows of rows asked for. `sortRef`
+ * holds the tab's sort, which every open sends so the first rows come sorted.
  */
-export function usePane(tab: number, startAddress: string | null) {
+export function usePane(
+  tab: number,
+  startAddress: string | null,
+  sortRef: RefObject<SortSpec>,
+) {
   const [state, dispatch] = useReducer(
     paneReducer,
     initialPane(startAddress ?? ""),
@@ -144,12 +157,15 @@ export function usePane(tab: number, startAddress: string | null) {
       isAwaitingListing.current = true;
       performance.clearMarks();
       performance.mark("listing:open");
-      const result = await commands.listingOpen({ tab, address }, channel);
+      const result = await commands.listingOpen(
+        { tab, address, sort: sortRef.current },
+        channel,
+      );
       if (result.status === "error") return result.error.message;
       show(result.data);
       return null;
     },
-    [tab, cache, show],
+    [tab, cache, show, sortRef],
   );
 
   /** Asks Rust for rows of the current version; a stale answer is dropped. */

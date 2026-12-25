@@ -146,6 +146,30 @@
   font-size: 12px;
 }
 
+.pane-column-button {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  max-width: 100%;
+  padding: 2px 4px;
+  margin-left: -4px;
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: none;
+  border-radius: 4px;
+  cursor: default;
+}
+
+.pane-column-button:hover {
+  color: var(--fg);
+  background: var(--surface-hover);
+}
+
+.pane-sort-arrow {
+  font-size: 10px;
+}
+
 .pane-list {
   flex: 1;
   min-height: 0;

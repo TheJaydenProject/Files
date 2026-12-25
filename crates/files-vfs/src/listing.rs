@@ -105,6 +105,10 @@ pub struct Listing {
     bytes: u64,
     /// Records marked gone.
     gone: usize,
+    /// Whether hidden entries (the attribute, or a name starting with a dot) and system
+    /// entries are in the view; the counts include them either way.
+    show_hidden: bool,
+    show_system: bool,
     /// Live records by lower-cased name; built when the first change arrives, so a folder
     /// that never changes doesn't pay for it.
     by_name: Option<HashMap<String, u32>>,
@@ -132,6 +136,8 @@ impl Listing {
             files: 0,
             bytes: 0,
             gone: 0,
+            show_hidden: true,
+            show_system: true,
             by_name: None,
         }
     }
@@ -176,6 +182,20 @@ impl Listing {
         self.filter_lower = text.to_lowercase();
         self.filter = text.to_owned();
         self.rebuild_view();
+    }
+
+    /// `[folders] hidden` and `system`. A new listing shows everything.
+    pub fn set_visibility(&mut self, show_hidden: bool, show_system: bool) {
+        if (show_hidden, show_system) == (self.show_hidden, self.show_system) {
+            return;
+        }
+        (self.show_hidden, self.show_system) = (show_hidden, show_system);
+        self.rebuild_view();
+    }
+
+    /// (show hidden, show system).
+    pub fn visibility(&self) -> (bool, bool) {
+        (self.show_hidden, self.show_system)
     }
 
     pub fn version(&self) -> u64 {
@@ -480,7 +500,14 @@ impl Listing {
     }
 
     fn passes(&self, i: u32) -> bool {
-        self.filter_lower.is_empty() || self.name_of(i).to_lowercase().contains(&self.filter_lower)
+        let r = self.record(i);
+        let is_hidden = r.attributes & files_win::FILE_ATTRIBUTE_HIDDEN != 0
+            || self.names.get(r.name.0 as usize) == Some(&u16::from(b'.'));
+        let is_system = r.attributes & files_win::FILE_ATTRIBUTE_SYSTEM != 0;
+        (self.show_hidden || !is_hidden)
+            && (self.show_system || !is_system)
+            && (self.filter_lower.is_empty()
+                || self.name_of(i).to_lowercase().contains(&self.filter_lower))
     }
 
     /// Folders first when asked (in both directions), then the sort field, then the
@@ -843,6 +870,36 @@ mod tests {
         assert_eq!(names(&l), ["a", "c"]);
         assert_eq!(id_of(&l, "a"), a);
         assert_eq!(l.counts(), (0, 2, 3));
+    }
+
+    #[test]
+    fn hidden_and_system_entries_leave_the_view_but_not_the_counts() {
+        let mut l = Listing::new(SortSpec::default());
+        let mut secret = raw("secret", false, 1, 0);
+        secret.attributes |= files_win::FILE_ATTRIBUTE_HIDDEN;
+        let mut ini = raw("desktop.ini", false, 1, 0);
+        ini.attributes |= files_win::FILE_ATTRIBUTE_SYSTEM;
+        l.push_batch(&[
+            raw("a.txt", false, 1, 0),
+            secret,
+            raw(".git", true, 0, 0),
+            ini,
+        ]);
+        assert_eq!(names(&l).len(), 4, "a new listing shows everything");
+        l.set_visibility(false, true);
+        assert_eq!(names(&l), ["a.txt", "desktop.ini"]);
+        l.set_visibility(true, false);
+        assert_eq!(names(&l), [".git", "a.txt", "secret"]);
+        l.set_visibility(false, false);
+        assert_eq!(names(&l), ["a.txt"]);
+        assert_eq!((l.total(), l.counts()), (4, (1, 3, 3)));
+        assert_eq!(l.visibility(), (false, false));
+        l.apply(Change::Upsert(raw(".env", false, 1, 0)));
+        assert_eq!(
+            names(&l),
+            ["a.txt"],
+            "a hidden file made later stays hidden"
+        );
     }
 
     #[test]

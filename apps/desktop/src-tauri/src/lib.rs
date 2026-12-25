@@ -96,6 +96,9 @@ pub fn run() {
         tracing::warn!(%problem, "state.toml can't be read; opening the default window");
     }
     let saved_geometry = saved.window.tabs.first().cloned();
+    let panes = commands::listing::Panes::default();
+    let folders = settings.config().folders.clone();
+    panes.set_visibility(folders.hidden, folders.system);
     let specta = bindings::specta_builder();
     let layout_dir = settings.clone();
     let layout = Coalescer::new(SAVE_EVERY, move |l: &LayoutDto| {
@@ -113,7 +116,7 @@ pub fn run() {
         .invoke_handler(specta.invoke_handler())
         .manage(AppState {
             settings: settings.clone(),
-            panes: commands::listing::Panes::default(),
+            panes,
             layout,
             geometry,
             normal_edges: Mutex::new(saved_geometry.clone().filter(|g| !g.maximized)),
@@ -217,6 +220,10 @@ fn broadcast(handle: &tauri::AppHandle, settings: &Settings, event: &SettingsEve
         SettingsEvent::Changed(config) => {
             tracing::info!("config.toml changed");
             window::apply_look_everywhere(handle, &config.look);
+            handle
+                .state::<AppState>()
+                .panes
+                .set_visibility(config.folders.hidden, config.folders.system);
         }
         SettingsEvent::Problem(problem) => {
             tracing::warn!(%problem, "config.toml has a problem; keeping the last good values");

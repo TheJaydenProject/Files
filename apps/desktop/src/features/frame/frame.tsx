@@ -146,14 +146,17 @@ function tabChange(
  * The folder tree, the two panes, their tabs and the split (DESIGN Part II, "Panes,
  * tabs, views"). Every mounted tab's pane is one child of the grid, placed in its
  * pane's column, so swapping the panes or moving a tab across keeps its listing and
- * history. `treeFollows` is `[tree] follow`.
+ * history. `treeFollows` is `[tree] follow`; `treeFilter` names what `[folders]` shows,
+ * so the tree reads its folders again when that changes.
  */
 export function Frame({
   home,
   treeFollows,
+  treeFilter,
 }: {
   home: string;
   treeFollows: boolean;
+  treeFilter: string;
 }) {
   const [layout, setLayout] = useState<Layout | null>(null);
   /** Tabs shown at least once: only these have a pane, so only these read a folder. */
@@ -397,6 +400,7 @@ export function Frame({
           home={home}
           activePath={sourceTab?.place ?? null}
           follow={treeFollows}
+          filterKey={treeFilter}
           favourites={NO_FAVOURITES}
           onOpen={(place) => {
             if (sourceTab !== undefined) {
@@ -538,6 +542,14 @@ export function Frame({
               }
               onPlaceChange={(place) =>
                 dispatch({ type: "tabPlace", key: tab.key, place })
+              }
+              sort={{
+                field: tab.sort,
+                descending: tab.descending,
+                foldersFirst: tab.folders_first,
+              }}
+              onSortChange={(sort) =>
+                dispatch({ type: "tabSort", key: tab.key, sort })
               }
             />
           </div>

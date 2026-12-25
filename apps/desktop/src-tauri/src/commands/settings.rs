@@ -1,6 +1,7 @@
 use files_core::{ErrorCode, IpcError};
-use files_settings::{Config, EditError, Settings, SettingsProblem};
+use files_settings::{Config, EditError, FoldersConfig, Settings, SettingsProblem};
 use serde::{Deserialize, Serialize};
+use tauri_specta::Event;
 
 use crate::AppState;
 
@@ -78,9 +79,46 @@ pub fn settings_set(
         .settings
         .set_config(&request.key, request.value.into_item())
         .map_err(to_ipc_error)?;
-    // The file watcher skips Files' own saves, so the window's look changes here.
+    // The file watcher skips Files' own saves, so what they change applies here.
     crate::window::apply_look_everywhere(&app, &config.look);
+    state
+        .panes
+        .set_visibility(config.folders.hidden, config.folders.system);
     Ok(SettingsDto::of(&state.settings))
+}
+
+/// What Ctrl+H sets both `[folders] hidden` and `system` to: shown, unless both already
+/// show, so one press always shows everything.
+fn shows_after_toggle(folders: &FoldersConfig) -> bool {
+    !(folders.hidden && folders.system)
+}
+
+/// Ctrl+H: shows or hides hidden and system files together, in one save; every window
+/// hears of it as of an edit on disk.
+#[tauri::command(async)]
+pub fn folders_toggle_hidden(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<SettingsDto, IpcError> {
+    let show = shows_after_toggle(&state.settings.config().folders);
+    let config = state
+        .settings
+        .set_configs(vec![
+            ("folders.hidden", toml_edit::value(show)),
+            ("folders.system", toml_edit::value(show)),
+        ])
+        .map_err(to_ipc_error)?;
+    state
+        .panes
+        .set_visibility(config.folders.hidden, config.folders.system);
+    let settings = SettingsDto::of(&state.settings);
+    let changed = SettingsChanged {
+        settings: settings.clone(),
+    };
+    if let Err(e) = changed.emit(&app) {
+        tracing::warn!(error = %e, "couldn't send the new settings to the windows");
+    }
+    Ok(settings)
 }
 
 /// Keeps what kind of failure a save was, so the UI can offer Retry or "Retry as admin".
@@ -108,6 +146,19 @@ mod tests {
     use std::io;
 
     use super::*;
+
+    #[test]
+    fn ctrl_h_shows_both_unless_both_already_show() {
+        let folders = |hidden, system| files_settings::FoldersConfig {
+            hidden,
+            system,
+            ..Default::default()
+        };
+        assert!(shows_after_toggle(&folders(false, false)));
+        assert!(shows_after_toggle(&folders(true, false)));
+        assert!(shows_after_toggle(&folders(false, true)));
+        assert!(!shows_after_toggle(&folders(true, true)));
+    }
 
     #[test]
     fn the_request_is_one_struct() {

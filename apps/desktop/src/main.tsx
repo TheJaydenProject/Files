@@ -1,12 +1,14 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./app";
+import { commands } from "./bindings";
 import { registerAppCommands } from "./commands/app-commands";
 import { registerFrameCommands } from "./commands/frame-commands";
 import { registerNavCommands } from "./commands/nav-commands";
+import { registerPaneCommands } from "./commands/pane-commands";
 import { registerTabCommands } from "./commands/tab-commands";
 import { frameControls } from "./features/frame/active-frame";
-import { paneControls } from "./features/panes/active-pane";
+import { paneControls, sortControls } from "./features/panes/active-pane";
 import { setOverlay } from "./overlay";
 import "./styles/tokens.css";
 import "./app.css";
@@ -18,6 +20,15 @@ registerAppCommands({
 registerNavCommands(paneControls);
 registerFrameCommands(frameControls);
 registerTabCommands(frameControls);
+// Rust saves both [folders] keys and tells every window, as after an edit on disk.
+registerPaneCommands(sortControls, {
+  toggleHidden: () =>
+    void commands.foldersToggleHidden().then((result) => {
+      if (result.status === "error") {
+        console.error(`Hidden files didn't toggle: ${result.error.message}`);
+      }
+    }),
+});
 
 // Vite replaces the flag at build time, so normal builds drop this branch and the file.
 if (import.meta.env.VITE_E2E === "1") {

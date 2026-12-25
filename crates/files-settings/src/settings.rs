@@ -96,11 +96,18 @@ impl Settings {
     /// Refuses while that file is broken: Files never overwrites a file it couldn't
     /// parse (DESIGN 10). The edited document must still type-check before it is saved.
     pub fn set_config(&self, dotted_key: &str, value: Item) -> Result<Arc<Config>, EditError> {
+        self.set_configs(vec![(dotted_key, value)])
+    }
+
+    /// Several settings in one save, as `set_config` changes one: none or all of them.
+    pub fn set_configs(&self, changes: Vec<(&str, Item)>) -> Result<Arc<Config>, EditError> {
         let path = self.dir.config();
         let mut inner = self.lock();
         let ((config, notes), text) = TomlStore::edit(&path, |store| {
             store.typed::<Config>()?;
-            store.set(dotted_key, value)?;
+            for (dotted_key, value) in changes {
+                store.set(dotted_key, value)?;
+            }
             store.typed_with_notes::<Config>()
         })?;
         let config = Arc::new(config);

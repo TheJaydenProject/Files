@@ -32,6 +32,22 @@ test("a new layout opens two panes at home, split in the middle", () => {
   expect(two.frame).toEqual({ source: 0, split: 0.5, tree: true });
 });
 
+test("a tab keeps the sort it was given, for the next start", () => {
+  const key = two.panes[0]?.tabs[0]?.key ?? -1;
+  const sorted = layoutReducer(two, {
+    type: "tabSort",
+    key,
+    sort: { field: "size", descending: true, foldersFirst: false },
+  });
+  const tab = sorted.panes[0]?.tabs[0];
+  expect([tab?.sort, tab?.descending, tab?.folders_first]).toEqual([
+    "size",
+    true,
+    false,
+  ]);
+  expect(sorted.panes[1]?.tabs[0]?.sort).toBe("name");
+});
+
 test("F9 hides and shows the folder tree", () => {
   const hidden = layoutReducer(two, { type: "toggleTree" });
   expect(hidden.frame.tree).toBe(false);

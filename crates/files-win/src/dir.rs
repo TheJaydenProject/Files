@@ -20,6 +20,8 @@ use windows::core::PCWSTR;
 use crate::fs::wide;
 
 pub const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+pub const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+pub const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
 
 /// One batch (DESIGN D-15).
 const BATCH_BYTES: usize = 256 * 1024;

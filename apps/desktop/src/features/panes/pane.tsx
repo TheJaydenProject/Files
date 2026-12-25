@@ -3,6 +3,7 @@ import {
   commands,
   type IpcError_Serialize,
   type PaneView_Serialize,
+  type SortSpec,
 } from "../../bindings";
 import { getCommand } from "../../commands/registry";
 import { openMenu } from "../../menu";
@@ -30,6 +31,9 @@ interface PaneProps {
   onActivate(): void;
   /** The folder shown changed; the layout keeps it for the next start. */
   onPlaceChange(place: string): void;
+  /** The tab's sort, as the layout keeps it. */
+  sort: SortSpec;
+  onSortChange(sort: SortSpec): void;
 }
 
 /** Task 2.11 registers it; until then the bar has no clock button. */
@@ -42,8 +46,14 @@ export function Pane({
   isActive,
   onActivate,
   onPlaceChange,
+  sort,
+  onSortChange,
 }: PaneProps) {
-  const pane = usePane(tab, startAddress);
+  const sortRef = useRef(sort);
+  useEffect(() => {
+    sortRef.current = sort;
+  });
+  const pane = usePane(tab, startAddress, sortRef);
   const { state, dispatch } = pane;
   const rows = state.delta?.rowsInView ?? 0;
   const [notice, setNotice] = useState<string | null>(null);
@@ -134,6 +144,11 @@ export function Pane({
       sectionRef.current
         ?.querySelector<HTMLElement>(".pane-grid")
         ?.focus({ preventScroll: true }),
+    sort: () => sort,
+    setSort: (next) => {
+      void commands.listingSetSort({ tab, sort: next });
+      onSortChange(next);
+    },
     filterKey: (key) => {
       const next = applyFilterKey(state.filter, key);
       if (next.action === "up") {
@@ -273,6 +288,25 @@ export function Pane({
           onPageRows={(n) => {
             pageRows.current = n;
           }}
+          sort={sort}
+          onSort={(field) =>
+            controls.setSort(
+              // The sorted column again turns it round, as in Explorer.
+              field === sort.field
+                ? { ...sort, descending: !sort.descending }
+                : { ...sort, field, descending: false },
+            )
+          }
+          onSortMenu={(x, y) =>
+            openMenu({
+              area: "sort",
+              x,
+              y,
+              returnFocus:
+                sectionRef.current?.querySelector<HTMLElement>(".pane-grid") ??
+                null,
+            })
+          }
         />
       )}
       <StatusLine delta={state.delta} filter={state.filter} />

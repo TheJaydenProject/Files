@@ -74,5 +74,24 @@ test("items carry their keys, their menu text and whether they work", () => {
     title: "Close Downloads",
     keys: ["Ctrl+W", "Ctrl+F4"],
     isEnabled: false,
+    isOn: null,
   });
+});
+
+test("a toggle's item says whether it is on; others have no state", () => {
+  const entries = menuEntries(
+    [
+      cmd("on", "g", 1, { lit: () => true }),
+      cmd("off", "g", 2, { lit: () => false }),
+      cmd("text", "g", 3, { lit: () => "3 running" }),
+    ],
+    "tab",
+    CTX,
+    () => [],
+  );
+  expect(entries.map((e) => (e.kind === "item" ? e.isOn : "|"))).toEqual([
+    true,
+    false,
+    null,
+  ]);
 });

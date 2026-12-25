@@ -66,6 +66,7 @@ const MENU_LABELS: Partial<Record<MenuArea, string>> = {
   crumb: "Breadcrumb menu",
   tree: "Folder tree menu",
   pane: "Pane menu",
+  sort: "Sort menu",
 };
 
 /** `args` come from a menu, such as the tab it was opened on. */
@@ -192,6 +193,7 @@ export function App() {
           <Frame
             home={home}
             treeFollows={settings?.config.tree.follow ?? true}
+            treeFilter={`${settings?.config.folders.hidden ?? false}:${settings?.config.folders.system ?? false}`}
           />
         )}
       </main>

@@ -107,6 +107,9 @@ pub struct ListingOpenRequest {
     pub tab: TabId,
     /// As typed or pasted; parsed with `Address::parse`.
     pub address: String,
+    /// The tab's sort, so the first rows already come in its order; none keeps the
+    /// sort the tab's listing has.
+    pub sort: Option<SortSpec>,
 }
 
 #[derive(Debug, Deserialize, specta::Type)]
@@ -173,6 +176,9 @@ struct PaneEntry {
 #[derive(Default)]
 pub struct Panes {
     tabs: Mutex<HashMap<TabKey, Arc<Mutex<PaneEntry>>>>,
+    /// `[folders] hidden` and `system`, for every tab: (show hidden, show system). The
+    /// default hides both, as config.toml's defaults do.
+    visibility: Mutex<(bool, bool)>,
 }
 
 impl Panes {
@@ -182,6 +188,7 @@ impl Panes {
         &self,
         key: &TabKey,
         address: &str,
+        sort: Option<SortSpec>,
         sink: impl Fn(ListingDelta) + Send + Sync + 'static,
     ) -> Result<PaneView, IpcError> {
         let address = Address::parse(address)
@@ -194,12 +201,18 @@ impl Panes {
                 let mut entry = lock(&existing);
                 entry.sink = sink;
                 entry.session.navigate(address);
+                if let Some(sort) = sort {
+                    entry.session.listing.set_sort(sort);
+                }
                 let next = begin_read(&mut entry)?;
                 drop(entry);
                 (existing, next)
             } else {
+                let mut session = PaneSession::new(address, sort.unwrap_or_default());
+                let (show_hidden, show_system) = *lock(&self.visibility);
+                session.listing.set_visibility(show_hidden, show_system);
                 let mut entry = PaneEntry {
-                    session: PaneSession::new(address, SortSpec::default()),
+                    session,
                     sink,
                     cancel: Arc::new(AtomicBool::new(false)),
                     is_done: false,
@@ -262,7 +275,9 @@ impl Panes {
             let mut entry = lock(&shared);
             let old = &entry.session.listing;
             let (sort, filter, version) = (old.sort(), old.filter().to_owned(), old.version());
+            let (show_hidden, show_system) = old.visibility();
             let mut fresh = Listing::starting_at(sort, version + 1);
+            fresh.set_visibility(show_hidden, show_system);
             if !filter.is_empty() {
                 fresh.set_filter(&filter);
             }
@@ -320,6 +335,22 @@ impl Panes {
 
     pub fn up(&self, key: &TabKey) -> Result<PaneView, IpcError> {
         self.step(key, PaneSession::up)
+    }
+
+    /// `[folders] hidden` and `system` changed: every open tab follows at once, and so do
+    /// tabs opened later.
+    pub fn set_visibility(&self, show_hidden: bool, show_system: bool) {
+        *lock(&self.visibility) = (show_hidden, show_system);
+        for shared in lock(&self.tabs).values() {
+            let mut entry = lock(shared);
+            if entry.session.listing.visibility() != (show_hidden, show_system) {
+                entry
+                    .session
+                    .listing
+                    .set_visibility(show_hidden, show_system);
+                (entry.sink)(delta_of(&entry));
+            }
+        }
     }
 
     fn cancel_all(&self) {
@@ -518,11 +549,13 @@ pub fn listing_open(
     channel: Channel<ListingDelta>,
 ) -> Result<PaneView, IpcError> {
     let key = TabKey::of(&window, request.tab);
-    state.panes.open(&key, &request.address, move |delta| {
-        if let Err(e) = channel.send(delta) {
-            tracing::warn!(error = %e, "couldn't send a listing update to the window");
-        }
-    })
+    state
+        .panes
+        .open(&key, &request.address, request.sort, move |delta| {
+            if let Err(e) = channel.send(delta) {
+                tracing::warn!(error = %e, "couldn't send a listing update to the window");
+            }
+        })
 }
 
 /// The tab closed: its read stops and its listing is dropped.
@@ -634,7 +667,7 @@ mod tests {
     fn open(panes: &Panes, key: &TabKey, address: &str) -> mpsc::Receiver<ListingDelta> {
         let (tx, rx) = mpsc::channel();
         panes
-            .open(key, address, move |delta| {
+            .open(key, address, None, move |delta| {
                 let _ = tx.send(delta);
             })
             .unwrap();
@@ -731,6 +764,58 @@ mod tests {
     }
 
     #[test]
+    fn a_tab_hides_what_the_settings_hide_and_follows_a_change() {
+        let d = folder_with(&["a.txt", ".env"]);
+        let panes = Panes::default();
+        let rx = open(&panes, &tab(1), &d.path().display().to_string());
+        let done = last(&rx);
+        assert_eq!(
+            (done.rows_in_view, done.files),
+            (1, 2),
+            "hidden by default, still counted"
+        );
+        panes.set_visibility(true, true);
+        let shown = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert_eq!(shown.rows_in_view, 2);
+        panes.close(&tab(1));
+    }
+
+    #[test]
+    fn a_tab_opens_with_the_sort_it_asks_for_and_keeps_it() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("small.txt"), "x").unwrap();
+        std::fs::write(d.path().join("big.txt"), "x".repeat(100)).unwrap();
+        std::fs::create_dir(d.path().join("sub")).unwrap();
+        std::fs::write(d.path().join("sub").join("one.txt"), "x").unwrap();
+        std::fs::write(d.path().join("sub").join("two.txt"), "xx").unwrap();
+        let panes = Panes::default();
+        let (tx, rx) = mpsc::channel();
+        let biggest_first = SortSpec {
+            field: files_vfs::SortField::Size,
+            descending: true,
+            folders_first: false,
+        };
+        let address = d.path().display().to_string();
+        panes
+            .open(&tab(1), &address, Some(biggest_first), move |delta| {
+                let _ = tx.send(delta);
+            })
+            .unwrap();
+        last(&rx);
+        let names = |panes: &Panes| -> Vec<String> {
+            let rows = panes.window(&tab(1), 0, 10).unwrap().rows;
+            rows.into_iter().map(|r| r.name).collect()
+        };
+        assert_eq!(names(&panes), ["big.txt", "small.txt", "sub"]);
+        panes
+            .open(&tab(1), &format!(r"{address}\sub"), None, |_| {})
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(names(&panes), ["two.txt", "one.txt"]);
+        panes.close(&tab(1));
+    }
+
+    #[test]
     fn a_file_made_in_an_open_folder_reaches_the_tab() {
         let d = folder_with(&["a.txt"]);
         let panes = Panes::default();
@@ -755,7 +840,7 @@ mod tests {
     #[test]
     fn bad_address_is_invalid() {
         let e = Panes::default()
-            .open(&tab(1), "relative\\path", |_| {})
+            .open(&tab(1), "relative\\path", None, |_| {})
             .unwrap_err();
         assert_eq!(e.code, ErrorCode::Invalid);
     }

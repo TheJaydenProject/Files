@@ -7,6 +7,8 @@ export type MenuEntry =
       title: string;
       keys: readonly string[];
       isEnabled: boolean;
+      /** A toggle's state (Folders first); null for an item that isn't a toggle. */
+      isOn: boolean | null;
     }
   | { kind: "separator" };
 
@@ -34,12 +36,15 @@ export function menuEntries(
       entries.push({ kind: "separator" });
     }
     group = place.group;
+    const lit = command.lit?.(ctx);
     entries.push({
       kind: "item",
       id: command.id,
       title: command.menuText?.(ctx) ?? titleOf(command, ctx),
       keys: keysFor(command.id),
       isEnabled: command.enabled?.(ctx) ?? true,
+      // `lit` text is live status, such as "3 running", not an on or off.
+      isOn: typeof lit === "boolean" ? lit : null,
     });
   }
   return entries;

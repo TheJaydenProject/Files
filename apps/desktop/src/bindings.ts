@@ -24,7 +24,7 @@ export const commands = {
 	 * and how more windows are kept waits on the window-tabs decision.
 	 */
 	layoutSave: (request: LayoutSaveRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("layout_save", { request }, options)),
-	listingOpen: (request: ListingOpenRequest, channel: Channel<ListingDelta_Serialize>, options?: InvokeOptions) => typedError<PaneView_Serialize, IpcError_Serialize>(__TAURI_INVOKE("listing_open", { request, channel }, options)),
+	listingOpen: (request: ListingOpenRequest_Deserialize, channel: Channel<ListingDelta_Serialize>, options?: InvokeOptions) => typedError<PaneView_Serialize, IpcError_Serialize>(__TAURI_INVOKE("listing_open", { request, channel }, options)),
 	/** The tab closed: its read stops and its listing is dropped. */
 	listingClose: (request: TabRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("listing_close", { request }, options)),
 	listingWindow: (request: ListingWindowRequest, options?: InvokeOptions) => typedError<WindowDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("listing_window", { request }, options)),
@@ -57,7 +57,13 @@ export const commands = {
 	 */
 	windowNewWithTab: (request: WindowNewRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("window_new_with_tab", { request }, options)),
 	drivesList: (options?: InvokeOptions) => typedError<DriveDto[], IpcError_Serialize>(__TAURI_INVOKE("drives_list", undefined, options)),
+	/** The folder's subfolders, hidden and system ones as `[folders]` says, like the panes. */
 	treeChildren: (request: TreeChildrenRequest, options?: InvokeOptions) => typedError<string[], IpcError_Serialize>(__TAURI_INVOKE("tree_children", { request }, options)),
+	/**
+	 * Ctrl+H: shows or hides hidden and system files together, in one save; every window
+	 * hears of it as of an edit on disk.
+	 */
+	foldersToggleHidden: (options?: InvokeOptions) => typedError<SettingsDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("folders_toggle_hidden", undefined, options)),
 };
 
 /** Events */
@@ -117,6 +123,7 @@ export type Config = Config_Serialize | Config_Deserialize;
 export type Config_Deserialize = {
 	version?: number,
 	look?: LookConfig_Deserialize,
+	folders?: FoldersConfig_Deserialize,
 	tree?: TreeConfig_Deserialize,
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
 	keys?: { [key in string]: KeyBinding },
@@ -129,10 +136,15 @@ export type Config_Deserialize = {
 export type Config_Serialize = {
 	version: number,
 	look: LookConfig_Serialize,
+	folders: FoldersConfig_Serialize,
 	tree: TreeConfig_Serialize,
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
 	keys: { [key in string]: KeyBinding },
 };
+
+export type DateStyle = 
+/**  Today, Yesterday, a weekday, then the date. */
+"relative" | "date";
 
 /**
  *  One drive. The byte counts carry `#[specta(type = u32)]` only so TypeScript sees a
@@ -163,6 +175,45 @@ export type EntryOpenRequest = {
 
 /**  What kind of failure crossed the IPC boundary (DESIGN 7.2). */
 export type ErrorCode = "not_found" | "access_denied" | "in_use" | "busy" | "cancelled" | "invalid" | "too_big" | "remote_down" | "needs_answer" | "unsupported" | "internal";
+
+/**  `[folders]`: what the panes list and how (DESIGN 8.2). */
+export type FoldersConfig = FoldersConfig_Serialize | FoldersConfig_Deserialize;
+
+/**  `[folders]`: what the panes list and how (DESIGN 8.2). */
+export type FoldersConfig_Deserialize = {
+	/**
+	 *  Hidden entries: the hidden attribute, and names starting with a dot. Ctrl+H
+	 *  toggles this and `system` together.
+	 */
+	hidden?: boolean,
+	/**  Entries with the system attribute, such as desktop.ini. */
+	system?: boolean,
+	/**  An orange line on the row of the other pane's folder. */
+	other_pane?: boolean,
+	/**  1024 (KB of 1,024 bytes) or 1000 (kB of 1,000). */
+	sizes?: number,
+	dates?: DateStyle,
+	/**  A double click on empty space goes up a folder. */
+	up_on_double_click?: boolean,
+};
+
+/**  `[folders]`: what the panes list and how (DESIGN 8.2). */
+export type FoldersConfig_Serialize = {
+	/**
+	 *  Hidden entries: the hidden attribute, and names starting with a dot. Ctrl+H
+	 *  toggles this and `system` together.
+	 */
+	hidden: boolean,
+	/**  Entries with the system attribute, such as desktop.ini. */
+	system: boolean,
+	/**  An orange line on the row of the other pane's folder. */
+	other_pane: boolean,
+	/**  1024 (KB of 1,024 bytes) or 1000 (kB of 1,000). */
+	sizes: number,
+	dates: DateStyle,
+	/**  A double click on empty space goes up a folder. */
+	up_on_double_click: boolean,
+};
 
 export type FrameState = FrameState_Serialize | FrameState_Deserialize;
 
@@ -304,10 +355,28 @@ export type ListingFilterRequest = {
 	text: string,
 };
 
-export type ListingOpenRequest = {
+export type ListingOpenRequest = ListingOpenRequest_Serialize | ListingOpenRequest_Deserialize;
+
+export type ListingOpenRequest_Deserialize = {
 	tab: TabId,
 	/**  As typed or pasted; parsed with `Address::parse`. */
 	address: string,
+	/**
+	 *  The tab's sort, so the first rows already come in its order; none keeps the
+	 *  sort the tab's listing has.
+	 */
+	sort?: SortSpec | null,
+};
+
+export type ListingOpenRequest_Serialize = {
+	tab: TabId,
+	/**  As typed or pasted; parsed with `Address::parse`. */
+	address: string,
+	/**
+	 *  The tab's sort, so the first rows already come in its order; none keeps the
+	 *  sort the tab's listing has.
+	 */
+	sort: SortSpec | null,
 };
 
 export type ListingRefreshRequest = ListingRefreshRequest_Serialize | ListingRefreshRequest_Deserialize;

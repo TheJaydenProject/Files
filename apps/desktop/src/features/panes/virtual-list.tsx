@@ -1,23 +1,49 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import type { Row_Serialize } from "../../bindings";
+import type { Row_Serialize, SortField, SortSpec } from "../../bindings";
 import { useNow } from "../../lib/use-now";
 import { DetailsRow, ROW_HEIGHT } from "./details-row";
 import { computeWindow } from "./virtual-window";
 
 const OVERSCAN = 10;
 
+/** A column title that sorts by its column; the sort commands are the keyboard's way. */
 function ColumnHeader({
   className,
+  field,
+  sort,
+  onSort,
   children,
 }: {
   className?: string;
+  field: SortField;
+  sort: SortSpec;
+  onSort(field: SortField): void;
   children: ReactNode;
 }) {
+  const isSorted = sort.field === field;
+  const direction = sort.descending ? "descending" : "ascending";
   return (
-    // biome-ignore lint/a11y/useFocusableInteractive: focus stays on the grid; headers don't sort yet.
+    // biome-ignore lint/a11y/useFocusableInteractive: focus stays on the grid; the button inside takes the click.
     // biome-ignore lint/a11y/useSemanticElements: a virtualised div grid; see DetailsRow.
-    <span role="columnheader" className={className}>
-      {children}
+    <span
+      role="columnheader"
+      className={className}
+      aria-sort={isSorted ? direction : "none"}
+    >
+      <button
+        type="button"
+        className="pane-column-button"
+        tabIndex={-1}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => onSort(field)}
+      >
+        {children}
+        {isSorted && (
+          <span className="pane-sort-arrow" aria-hidden="true">
+            {sort.descending ? "▾" : "▴"}
+          </span>
+        )}
+      </button>
     </span>
   );
 }
@@ -33,6 +59,11 @@ interface VirtualListProps {
   onOpen(index: number): void;
   /** How many rows PageUp and PageDown move: one screen less a row of overlap. */
   onPageRows(rows: number): void;
+  sort: SortSpec;
+  /** A column title was clicked. */
+  onSort(field: SortField): void;
+  /** The column titles were right-clicked: the sort menu opens at (x, y). */
+  onSortMenu(x: number, y: number): void;
 }
 
 /**
@@ -48,6 +79,9 @@ export function VirtualList({
   onPick,
   onOpen,
   onPageRows,
+  sort,
+  onSort,
+  onSortMenu,
 }: VirtualListProps) {
   const gridRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -126,10 +160,29 @@ export function VirtualList({
     >
       {/* biome-ignore lint/a11y/useFocusableInteractive: focus stays on the grid. */}
       {/* biome-ignore lint/a11y/useSemanticElements: a virtualised div grid; see DetailsRow. */}
-      <div className="pane-columns" role="row" aria-rowindex={1}>
-        <ColumnHeader>Name</ColumnHeader>
-        <ColumnHeader className="pane-size">Size</ColumnHeader>
-        <ColumnHeader>Modified</ColumnHeader>
+      <div
+        className="pane-columns"
+        role="row"
+        aria-rowindex={1}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          onSortMenu(e.clientX, e.clientY);
+        }}
+      >
+        <ColumnHeader field="name" sort={sort} onSort={onSort}>
+          Name
+        </ColumnHeader>
+        <ColumnHeader
+          className="pane-size"
+          field="size"
+          sort={sort}
+          onSort={onSort}
+        >
+          Size
+        </ColumnHeader>
+        <ColumnHeader field="modified" sort={sort} onSort={onSort}>
+          Modified
+        </ColumnHeader>
       </div>
       {/* biome-ignore lint/a11y/useSemanticElements: the scrolling body of a virtualised div grid. */}
       <div

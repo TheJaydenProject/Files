@@ -12,7 +12,10 @@ mod watch;
 mod window;
 
 pub use caption::{ButtonState, MaxButtonSink, SinkKind};
-pub use dir::{FILE_ATTRIBUTE_DIRECTORY, RawEntry, read_dir_batches, stat_entry};
+pub use dir::{
+    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM, RawEntry,
+    read_dir_batches, stat_entry,
+};
 pub use fs::replace_file;
 pub use shell::shell_open;
 pub use sort::sort_key;

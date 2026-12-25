@@ -5,6 +5,8 @@ use files_core::{Address, ErrorCode, IpcError};
 use files_win::{DriveInfo, DriveKind};
 use serde::{Deserialize, Serialize};
 
+use crate::AppState;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum DriveKindDto {
@@ -69,17 +71,26 @@ pub struct TreeChildrenRequest {
     pub path: String,
 }
 
+/// The folder's subfolders, hidden and system ones as `[folders]` says, like the panes.
 #[tauri::command(async)]
-pub fn tree_children(request: TreeChildrenRequest) -> Result<Vec<String>, IpcError> {
-    let address = Address::parse(&request.path)
-        .map_err(|e| IpcError::new(ErrorCode::Invalid, e.to_string()))?;
+pub fn tree_children(
+    state: tauri::State<'_, AppState>,
+    request: TreeChildrenRequest,
+) -> Result<Vec<String>, IpcError> {
+    let folders = state.settings.config().folders.clone();
+    children_of(&request.path, folders.hidden, folders.system)
+}
+
+fn children_of(path: &str, show_hidden: bool, show_system: bool) -> Result<Vec<String>, IpcError> {
+    let address =
+        Address::parse(path).map_err(|e| IpcError::new(ErrorCode::Invalid, e.to_string()))?;
     let dir = address.verbatim().ok_or_else(|| {
         IpcError::new(
             ErrorCode::Unsupported,
             "That kind of place has no folders to show yet.",
         )
     })?;
-    Ok(files_vfs::subfolders(&dir)?)
+    Ok(files_vfs::subfolders(&dir, show_hidden, show_system)?)
 }
 
 #[cfg(test)]
@@ -87,22 +98,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_folder_lists_its_subfolders() {
+    fn a_folder_lists_its_subfolders_as_the_settings_show_them() {
         let d = tempfile::tempdir().unwrap();
         std::fs::create_dir(d.path().join("inner")).unwrap();
-        let names = tree_children(TreeChildrenRequest {
-            path: d.path().display().to_string(),
-        })
-        .unwrap();
-        assert_eq!(names, ["inner"]);
+        std::fs::create_dir(d.path().join(".git")).unwrap();
+        let path = d.path().display().to_string();
+        assert_eq!(children_of(&path, false, false).unwrap(), ["inner"]);
+        assert_eq!(children_of(&path, true, true).unwrap(), [".git", "inner"]);
     }
 
     #[test]
     fn a_relative_path_is_refused() {
-        let e = tree_children(TreeChildrenRequest {
-            path: "relative".into(),
-        })
-        .unwrap_err();
+        let e = children_of("relative", true, true).unwrap_err();
         assert_eq!(e.code, ErrorCode::Invalid);
     }
 }
