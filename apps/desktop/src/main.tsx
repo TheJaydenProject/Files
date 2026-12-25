@@ -2,12 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./app";
 import { commands } from "./bindings";
-import { registerAppCommands } from "./commands/app-commands";
-import { registerFrameCommands } from "./commands/frame-commands";
-import { registerNavCommands } from "./commands/nav-commands";
-import { registerPaneCommands } from "./commands/pane-commands";
-import { registerPlacesCommands } from "./commands/places-commands";
-import { registerTabCommands } from "./commands/tab-commands";
+import { registerAllCommands } from "./commands/register-all";
 import { frameControls } from "./features/frame/active-frame";
 import {
   activePane,
@@ -21,55 +16,57 @@ import { setOverlay } from "./overlay";
 import "./styles/tokens.css";
 import "./app.css";
 
-registerAppCommands({
-  palette: () => setOverlay("palette"),
-  settings: () => setOverlay("settings"),
-  shortcuts: () => setOverlay("shortcuts"),
-  settingsFolder: () =>
-    void commands.settingsGet().then((result) => {
-      if (result.status === "error") {
-        console.error(
-          `The settings folder didn't open: ${result.error.message}`,
-        );
-        return;
-      }
-      setOverlay(null);
-      const pane = activePane();
-      pane?.openPlace(result.data.folder);
-      pane?.focusList();
-    }),
-  keySheet: () => setOverlay("keys"),
-  keysBack: () => {
-    setOverlay(null);
-    // The dialog hands focus back to whatever had it; Esc promises the list.
-    requestAnimationFrame(() => activePane()?.focusList());
-  },
-});
-registerNavCommands(paneControls);
-registerFrameCommands(frameControls);
-registerTabCommands(frameControls);
-// Rust saves both [folders] keys and tells every window, as after an edit on disk.
-registerPaneCommands(paneViewControls, {
-  toggleHidden: () =>
-    void commands.foldersToggleHidden().then((result) => {
-      if (result.status === "error") {
-        console.error(`Hidden files didn't toggle: ${result.error.message}`);
-      }
-    }),
-  // Rust saves look.scale, zooms every window and tells them all.
-  zoomWindow: (by) =>
-    void commands
-      .settingsSet({
-        key: "look.scale",
-        value: { kind: "float", value: scaleStep(windowScale(), by) },
-      })
-      .then((result) => {
+registerAllCommands({
+  app: {
+    palette: () => setOverlay("palette"),
+    settings: () => setOverlay("settings"),
+    shortcuts: () => setOverlay("shortcuts"),
+    settingsFolder: () =>
+      void commands.settingsGet().then((result) => {
         if (result.status === "error") {
-          console.error(`The window didn't zoom: ${result.error.message}`);
+          console.error(
+            `The settings folder didn't open: ${result.error.message}`,
+          );
+          return;
+        }
+        setOverlay(null);
+        const pane = activePane();
+        pane?.openPlace(result.data.folder);
+        pane?.focusList();
+      }),
+    keySheet: () => setOverlay("keys"),
+    keysBack: () => {
+      setOverlay(null);
+      // The dialog hands focus back to whatever had it; Esc promises the list.
+      requestAnimationFrame(() => activePane()?.focusList());
+    },
+  },
+  pane: paneControls,
+  frame: frameControls,
+  paneView: paneViewControls,
+  // Rust saves both [folders] keys and tells every window, as after an edit on disk.
+  view: {
+    toggleHidden: () =>
+      void commands.foldersToggleHidden().then((result) => {
+        if (result.status === "error") {
+          console.error(`Hidden files didn't toggle: ${result.error.message}`);
         }
       }),
+    // Rust saves look.scale, zooms every window and tells them all.
+    zoomWindow: (by) =>
+      void commands
+        .settingsSet({
+          key: "look.scale",
+          value: { kind: "float", value: scaleStep(windowScale(), by) },
+        })
+        .then((result) => {
+          if (result.status === "error") {
+            console.error(`The window didn't zoom: ${result.error.message}`);
+          }
+        }),
+  },
+  places: placesControls,
 });
-registerPlacesCommands(placesControls);
 
 // Vite replaces the flag at build time, so normal builds drop this branch and the file.
 if (import.meta.env.VITE_E2E === "1") {
