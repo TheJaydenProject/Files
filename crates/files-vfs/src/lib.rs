@@ -5,9 +5,11 @@ mod listing;
 mod local;
 mod pane;
 mod tree;
+mod watch;
 
 pub use files_core::SortField;
-pub use listing::{EntryId, Listing, Row, SortSpec};
+pub use listing::{Change, EntryId, Listing, Row, SortSpec};
 pub use local::{ListingEvent, read_local};
 pub use pane::PaneSession;
 pub use tree::subfolders;
+pub use watch::read_and_watch;

@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use files_core::{Address, ErrorCode, IpcError};
-use files_vfs::{EntryId, Listing, ListingEvent, PaneSession, Row, SortSpec, read_local};
+use files_vfs::{EntryId, Listing, ListingEvent, PaneSession, Row, SortSpec, read_and_watch};
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
 
@@ -322,6 +322,12 @@ impl Panes {
         self.step(key, PaneSession::up)
     }
 
+    fn cancel_all(&self) {
+        for shared in lock(&self.tabs).values() {
+            lock(shared).cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
     fn tab(&self, key: &TabKey) -> Result<Arc<Mutex<PaneEntry>>, IpcError> {
         lock(&self.tabs)
             .get(key)
@@ -356,6 +362,13 @@ impl Panes {
     }
 }
 
+/// Each open tab's thread watches its folder until told to stop; nothing else would.
+impl Drop for Panes {
+    fn drop(&mut self) {
+        self.cancel_all();
+    }
+}
+
 /// What `spawn_read` needs to start the read `begin_read` prepared.
 struct NextRead {
     dir: PathBuf,
@@ -384,12 +397,13 @@ fn begin_read(entry: &mut PaneEntry) -> Result<NextRead, IpcError> {
     Ok(NextRead { dir, cancel, view })
 }
 
-/// Starts the prepared read; called after the tab's lock is released.
+/// Starts the prepared read; called after the tab's lock is released. The thread then
+/// keeps the listing live until the tab moves on or closes (its `cancel` is set).
 fn spawn_read(shared: &Arc<Mutex<PaneEntry>>, next: NextRead) -> Result<PaneView, IpcError> {
     let NextRead { dir, cancel, view } = next;
     let shared = shared.clone();
     std::thread::Builder::new()
-        .name("listing-read".into())
+        .name("listing".into())
         .spawn(move || read_into(&shared, &dir, &cancel))?;
     Ok(view)
 }
@@ -399,7 +413,7 @@ fn read_into(shared: &Mutex<PaneEntry>, dir: &Path, cancel: &AtomicBool) {
     // batch or the end of the read, so a slow drive that pauses mid-folder shows those
     // rows late. Upgrade: a timer that flushes a pending delta after 16 ms.
     let mut last_sent: Option<Instant> = None;
-    read_local(dir, cancel, &mut |event| {
+    read_and_watch(dir, cancel, &mut |event| {
         let mut entry = lock(shared);
         // A newer read took over while this one waited for the lock.
         if cancel.load(Ordering::Relaxed) {
@@ -416,6 +430,27 @@ fn read_into(shared: &Mutex<PaneEntry>, dir: &Path, cancel: &AtomicBool) {
             ListingEvent::Failed(error) => {
                 entry.is_done = true;
                 entry.error = Some(error);
+            }
+            // Already gathered over 50 ms by the watch, so each goes out at once.
+            ListingEvent::Changes(changes) => {
+                // Every change applies; `|=` doesn't stop at the first that changed something.
+                let mut changed = false;
+                for change in changes {
+                    changed |= entry.session.listing.apply(change);
+                }
+                if !changed {
+                    return;
+                }
+            }
+            ListingEvent::Replace(entries) => {
+                if !entry.session.listing.replace_all(entries) {
+                    return;
+                }
+            }
+            // SIMPLIFICATION: logged until the notification bell exists (DESIGN 13).
+            ListingEvent::Note(note) => {
+                tracing::warn!(folder = %dir.display(), "{note}");
+                return;
             }
         }
         last_sent = Some(Instant::now());
@@ -693,6 +728,28 @@ mod tests {
             mixed.len(),
             &mixed[..mixed.len().min(5)]
         );
+    }
+
+    #[test]
+    fn a_file_made_in_an_open_folder_reaches_the_tab() {
+        let d = folder_with(&["a.txt"]);
+        let panes = Panes::default();
+        let rx = open(&panes, &tab(1), &d.path().display().to_string());
+        let first = last(&rx);
+        std::fs::write(d.path().join("b.txt"), "x").unwrap();
+        let live = rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("a delta for the new file within a second");
+        assert_eq!((live.total, live.generation), (2, first.generation));
+        let names: Vec<String> = panes
+            .window(&tab(1), 0, 10)
+            .unwrap()
+            .rows
+            .into_iter()
+            .map(|r| r.name)
+            .collect();
+        assert_eq!(names, ["a.txt", "b.txt"]);
+        panes.close(&tab(1));
     }
 
     #[test]

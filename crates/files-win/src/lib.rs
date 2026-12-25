@@ -8,13 +8,15 @@ mod shell;
 mod sort;
 mod theme;
 mod volume;
+mod watch;
 mod window;
 
 pub use caption::{ButtonState, MaxButtonSink, SinkKind};
-pub use dir::{FILE_ATTRIBUTE_DIRECTORY, RawEntry, read_dir_batches};
+pub use dir::{FILE_ATTRIBUTE_DIRECTORY, RawEntry, read_dir_batches, stat_entry};
 pub use fs::replace_file;
 pub use shell::shell_open;
 pub use sort::sort_key;
 pub use theme::apps_use_light_theme;
 pub use volume::{DriveInfo, DriveKind, drives};
+pub use watch::{WatchEvent, WatchHandle, watch_dir};
 pub use window::{Rect, visible_rect};
