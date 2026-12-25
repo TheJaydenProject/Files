@@ -27,7 +27,7 @@ export const commands = {
 	listingOpen: (request: ListingOpenRequest_Deserialize, channel: Channel<ListingDelta_Serialize>, options?: InvokeOptions) => typedError<PaneView_Serialize, IpcError_Serialize>(__TAURI_INVOKE("listing_open", { request, channel }, options)),
 	/** The tab closed: its read stops and its listing is dropped. */
 	listingClose: (request: TabRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("listing_close", { request }, options)),
-	listingWindow: (request: ListingWindowRequest, options?: InvokeOptions) => typedError<WindowDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("listing_window", { request }, options)),
+	listingWindow: (request: ListingWindowRequest_Deserialize, options?: InvokeOptions) => typedError<WindowDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("listing_window", { request }, options)),
 	listingSetSort: (request: ListingSortRequest, options?: InvokeOptions) => typedError<VersionDto, IpcError_Serialize>(__TAURI_INVOKE("listing_set_sort", { request }, options)),
 	listingSetFilter: (request: ListingFilterRequest, options?: InvokeOptions) => typedError<VersionDto, IpcError_Serialize>(__TAURI_INVOKE("listing_set_filter", { request }, options)),
 	listingRefresh: (request: ListingRefreshRequest_Deserialize, options?: InvokeOptions) => typedError<PaneView_Serialize, IpcError_Serialize>(__TAURI_INVOKE("listing_refresh", { request }, options)),
@@ -387,6 +387,11 @@ export type ListingDelta_Deserialize = {
 	error?: IpcError_Deserialize | null,
 	/**  On the last delta after going up: the row of the folder you came from. */
 	selectRow?: number | null,
+	/**
+	 *  Made by a change on disk, not by the read or by Files: the UI keeps its cursor on
+	 *  the entry it was on (final review I-4).
+	 */
+	live: boolean,
 };
 
 /**
@@ -412,6 +417,11 @@ export type ListingDelta_Serialize = {
 	error: IpcError_Serialize | null,
 	/**  On the last delta after going up: the row of the folder you came from. */
 	selectRow: number | null,
+	/**
+	 *  Made by a change on disk, not by the read or by Files: the UI keeps its cursor on
+	 *  the entry it was on (final review I-4).
+	 */
+	live: boolean,
 };
 
 export type ListingFilterRequest = {
@@ -462,10 +472,22 @@ export type ListingSortRequest = {
 	sort: SortSpec,
 };
 
-export type ListingWindowRequest = {
+export type ListingWindowRequest = ListingWindowRequest_Serialize | ListingWindowRequest_Deserialize;
+
+export type ListingWindowRequest_Deserialize = {
 	tab: TabId,
 	firstRow: number,
 	count: number,
+	/**  An entry whose row to report too: the cursor's, after a change on disk. */
+	follow?: EntryId | null,
+};
+
+export type ListingWindowRequest_Serialize = {
+	tab: TabId,
+	firstRow: number,
+	count: number,
+	/**  An entry whose row to report too: the cursor's, after a change on disk. */
+	follow: EntryId | null,
 };
 
 export type LookConfig = LookConfig_Serialize | LookConfig_Deserialize;
@@ -792,12 +814,16 @@ export type WindowDto_Deserialize = {
 	version: number,
 	firstRow: number,
 	rows: Row_Deserialize[],
+	/**  Where the entry the request followed is now; None when it is gone or filtered out. */
+	followRow?: number | null,
 };
 
 export type WindowDto_Serialize = {
 	version: number,
 	firstRow: number,
 	rows: Row_Serialize[],
+	/**  Where the entry the request followed is now; None when it is gone or filtered out. */
+	followRow: number | null,
 };
 
 export type WindowNewRequest = WindowNewRequest_Serialize | WindowNewRequest_Deserialize;

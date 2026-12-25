@@ -77,6 +77,8 @@ interface VirtualListProps {
   /** The listing shown; a new one scrolls to the cursor and may take focus. */
   generation: number | null;
   rowAt(index: number): Row_Serialize | undefined;
+  /** False for a row kept on screen from before a change, which is asked for again. */
+  isFresh(index: number): boolean;
   fetchRows(firstRow: number, count: number): void;
   onPick(index: number): void;
   onOpen(index: number): void;
@@ -106,6 +108,7 @@ export function VirtualList({
   cursor,
   generation,
   rowAt,
+  isFresh,
   fetchRows,
   onPick,
   onOpen,
@@ -153,7 +156,7 @@ export function VirtualList({
     const start = Math.max(0, first - count);
     const end = Math.min(rows, first + 2 * count);
     for (let i = start; i < end; i++) {
-      if (rowAt(i) === undefined) {
+      if (!isFresh(i)) {
         fetchRows(start, end - start);
         return;
       }

@@ -34,6 +34,8 @@ export type PaneAction =
   | { type: "opened"; view: PaneView_Serialize }
   | { type: "delta"; delta: ListingDelta_Serialize }
   | { type: "cursor"; to: number }
+  /** After a change on disk: the cursor's entry, at row `from` before, is at `row` now. */
+  | { type: "follow"; from: number; row: number }
   | { type: "move"; by: number }
   | { type: "filter"; text: string }
   | { type: "editPath"; on: boolean };
@@ -93,6 +95,11 @@ export function paneReducer(s: PaneState, a: PaneAction): PaneState {
     }
     case "cursor":
       return { ...s, cursor: clampCursor(a.to, s.delta?.rowsInView ?? 0) };
+    // A cursor moved meanwhile (a key, a click) is where its owner put it.
+    case "follow":
+      return s.cursor === a.from
+        ? { ...s, cursor: clampCursor(a.row, s.delta?.rowsInView ?? 0) }
+        : s;
     // Relative to the cursor as it is now, so fast repeated keys never miss a step.
     case "move":
       return {
@@ -127,6 +134,15 @@ export function usePane(
   // True from an open until its listing's first delta: until then the state still
   // holds the previous folder, which must not set the new folder's marks.
   const isAwaitingListing = useRef(false);
+  // The listing of the latest delta, and the cursor as last rendered, for the channel.
+  const generationRef = useRef<number | null>(null);
+  const cursorRef = useRef(0);
+  useEffect(() => {
+    cursorRef.current = state.cursor;
+  });
+  // After a change on disk: the entry the cursor was on, until a window says where it
+  // is now (final review I-4).
+  const followRef = useRef<{ id: number; from: number } | null>(null);
 
   // Marks for the design-proving test (DESIGN 16): listing:open is set by `open`.
   useEffect(() => {
@@ -154,7 +170,20 @@ export function usePane(
       // Each open has its own channel, so its first message is the new listing's.
       channel.onmessage = (delta) => {
         isAwaitingListing.current = false;
-        if (cache.reset(delta.version)) setRows(cache.view());
+        const isSameListing = delta.generation === generationRef.current;
+        if (delta.live && isSameListing) {
+          const id = cache.row(cursorRef.current)?.id;
+          if (id !== undefined) {
+            followRef.current = { id, from: cursorRef.current };
+          }
+        }
+        if (cache.reset(delta.version, isSameListing)) setRows(cache.view());
+        if (
+          generationRef.current === null ||
+          delta.generation >= generationRef.current
+        ) {
+          generationRef.current = delta.generation;
+        }
         dispatch({ type: "delta", delta });
       };
       isAwaitingListing.current = true;
@@ -177,14 +206,38 @@ export function usePane(
       const key = `${cache.version}:${firstRow}:${count}`;
       if (inFlight.current.has(key)) return;
       inFlight.current.add(key);
-      const result = await commands.listingWindow({ tab, firstRow, count });
+      const follow = followRef.current;
+      const result = await commands.listingWindow({
+        tab,
+        firstRow,
+        count,
+        follow: follow?.id ?? null,
+      });
       inFlight.current.delete(key);
       if (result.status === "ok" && cache.accept(result.data)) {
         setRows(cache.view());
+      }
+      // Gone or filtered out, the entry leaves the cursor on the row that took its place.
+      if (
+        result.status === "ok" &&
+        follow !== null &&
+        followRef.current === follow
+      ) {
+        followRef.current = null;
+        const row = result.data.followRow;
+        if (row !== null) dispatch({ type: "follow", from: follow.from, row });
       }
     },
     [tab, cache],
   );
 
-  return { state, dispatch, rowAt: rows.row, open, fetchRows, show };
+  return {
+    state,
+    dispatch,
+    rowAt: rows.row,
+    isFresh: rows.isFresh,
+    open,
+    fetchRows,
+    show,
+  };
 }

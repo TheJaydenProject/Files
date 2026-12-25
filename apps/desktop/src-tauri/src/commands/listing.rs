@@ -64,6 +64,9 @@ pub struct ListingDelta {
     pub error: Option<IpcError>,
     /// On the last delta after going up: the row of the folder you came from.
     pub select_row: Option<u32>,
+    /// Made by a change on disk, not by the read or by Files: the UI keeps its cursor on
+    /// the entry it was on (final review I-4).
+    pub live: bool,
 }
 
 #[derive(Debug, Serialize, specta::Type)]
@@ -73,6 +76,8 @@ pub struct WindowDto {
     pub version: u64,
     pub first_row: u32,
     pub rows: Vec<Row>,
+    /// Where the entry the request followed is now; None when it is gone or filtered out.
+    pub follow_row: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, specta::Type)]
@@ -123,6 +128,8 @@ pub struct ListingWindowRequest {
     pub tab: TabId,
     pub first_row: u32,
     pub count: u32,
+    /// An entry whose row to report too: the cursor's, after a change on disk.
+    pub follow: Option<EntryId>,
 }
 
 #[derive(Debug, Deserialize, specta::Type)]
@@ -257,14 +264,27 @@ impl Panes {
 
     /// Rows of the current version; the UI drops windows older than its newest delta.
     pub fn window(&self, key: &TabKey, first_row: u32, count: u32) -> Result<WindowDto, IpcError> {
+        self.window_with(key, first_row, count, None)
+    }
+
+    /// As `window`, also saying where `follow` is now, read under the same lock as the
+    /// rows so the two agree.
+    pub fn window_with(
+        &self,
+        key: &TabKey,
+        first_row: u32,
+        count: u32,
+        follow: Option<EntryId>,
+    ) -> Result<WindowDto, IpcError> {
         let shared = self.tab(key)?;
-        let (version, mut rows, drives) = {
+        let (version, mut rows, drives, follow_row) = {
             let entry = lock(&shared);
             let listing = &entry.session.listing;
             (
                 listing.version(),
                 listing.window(first_row as usize, count as usize),
                 entry.drives.clone(),
+                follow.and_then(|id| listing.row_of(id)).map(self::count),
             )
         };
         // After the tab's lock: a type the cache doesn't know yet asks the shell.
@@ -287,6 +307,7 @@ impl Panes {
             version,
             first_row,
             rows,
+            follow_row,
         })
     }
 
@@ -383,7 +404,7 @@ impl Panes {
                     .session
                     .listing
                     .set_visibility(show_hidden, show_system);
-                (entry.sink)(delta_of(&entry));
+                (entry.sink)(delta_of(&entry, false));
             }
         }
     }
@@ -406,7 +427,7 @@ impl Panes {
         let shared = self.tab(key)?;
         let mut entry = lock(&shared);
         edit(&mut entry.session.listing);
-        (entry.sink)(delta_of(&entry));
+        (entry.sink)(delta_of(&entry, false));
         Ok(entry.session.listing.version())
     }
 
@@ -496,7 +517,7 @@ fn read_pc(shared: &Mutex<PaneEntry>, cancel: &AtomicBool) {
         .collect();
     entry.session.listing.push_batch(&entries);
     entry.is_done = true;
-    (entry.sink)(delta_of(&entry));
+    (entry.sink)(delta_of(&entry, false));
     entry.select_name = None;
 }
 
@@ -506,6 +527,8 @@ fn read_into(shared: &Mutex<PaneEntry>, dir: &Path, cancel: &AtomicBool) {
     // rows late. Upgrade: a timer that flushes a pending delta after 16 ms.
     let mut last_sent: Option<Instant> = None;
     read_and_watch(dir, cancel, &mut |event| {
+        // A change on disk rather than the read: the UI keeps its cursor on its entry.
+        let is_live = matches!(event, ListingEvent::Changes(_) | ListingEvent::Replace(_));
         let mut entry = lock(shared);
         // A newer read took over while this one waited for the lock.
         if cancel.load(Ordering::Relaxed) {
@@ -547,7 +570,7 @@ fn read_into(shared: &Mutex<PaneEntry>, dir: &Path, cancel: &AtomicBool) {
         }
         last_sent = Some(Instant::now());
         // Sent under the tab's lock, so a tab's deltas always arrive in version order.
-        (entry.sink)(delta_of(&entry));
+        (entry.sink)(delta_of(&entry, is_live));
         // The final delta carried select_row; later ones must not move the cursor back.
         if entry.is_done {
             entry.select_name = None;
@@ -555,7 +578,7 @@ fn read_into(shared: &Mutex<PaneEntry>, dir: &Path, cancel: &AtomicBool) {
     });
 }
 
-fn delta_of(entry: &PaneEntry) -> ListingDelta {
+fn delta_of(entry: &PaneEntry, live: bool) -> ListingDelta {
     let listing = &entry.session.listing;
     let (folders, files, bytes) = listing.counts();
     ListingDelta {
@@ -575,6 +598,7 @@ fn delta_of(entry: &PaneEntry) -> ListingDelta {
             .filter(|_| entry.is_done)
             .and_then(|name| listing.find_row_by_name(name))
             .map(count),
+        live,
     }
 }
 
@@ -638,7 +662,9 @@ pub fn listing_window(
     request: ListingWindowRequest,
 ) -> Result<WindowDto, IpcError> {
     let key = TabKey::of(&window, request.tab);
-    state.panes.window(&key, request.first_row, request.count)
+    state
+        .panes
+        .window_with(&key, request.first_row, request.count, request.follow)
 }
 
 #[tauri::command(async)]
@@ -982,6 +1008,27 @@ mod tests {
         panes.close(&tab(1));
     }
 
+    /// Final review I-4: a live change moves rows, and the window says where the cursor's
+    /// entry is now, so the cursor stays on the file it was on. A read's deltas aren't
+    /// live; a change on disk is.
+    #[test]
+    fn a_window_says_where_a_followed_entry_is_now() {
+        let d = folder_with(&["b.txt", "c.txt"]);
+        let panes = Panes::default();
+        let rx = open(&panes, &tab(1), &d.path().display().to_string());
+        assert!(!last(&rx).live, "a read's deltas are not live changes");
+        let rows = panes.window(&tab(1), 0, 10).unwrap().rows;
+        let c = rows.iter().find(|r| r.name == "c.txt").unwrap().id;
+        std::fs::write(d.path().join("a.txt"), "x").unwrap();
+        let live = rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("a delta for the new file");
+        assert!(live.live);
+        let w = panes.window_with(&tab(1), 0, 10, Some(c)).unwrap();
+        assert_eq!(w.follow_row, Some(2), "c.txt moved down a row");
+        assert_eq!(panes.window(&tab(1), 0, 10).unwrap().follow_row, None);
+        panes.close(&tab(1));
+    }
     #[test]
     fn bad_address_is_invalid() {
         let e = Panes::default()

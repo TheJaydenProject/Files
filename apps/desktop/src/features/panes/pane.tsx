@@ -360,6 +360,7 @@ export function Pane({
           cursor={state.cursor}
           generation={state.generation}
           rowAt={pane.rowAt}
+          isFresh={pane.isFresh}
           fetchRows={(first, count) => void pane.fetchRows(first, count)}
           onPick={(index) => dispatch({ type: "cursor", to: index })}
           onOpen={(index) => void openRow(index)}

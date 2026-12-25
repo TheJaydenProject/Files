@@ -19,6 +19,7 @@ function delta(p: Partial<ListingDelta_Serialize>): ListingDelta_Serialize {
     done: false,
     error: null,
     selectRow: null,
+    live: false,
     ...p,
   };
 }
@@ -193,4 +194,11 @@ test("the last delta after going up puts the cursor on the folder", () => {
     }),
   });
   expect(s.cursor).toBe(7);
+});
+
+test("a change on disk keeps the cursor on its entry, unless the cursor moved meanwhile", () => {
+  const s = showing(1, 10, { cursor: 4 });
+  expect(paneReducer(s, { type: "follow", from: 4, row: 5 }).cursor).toBe(5);
+  expect(paneReducer(s, { type: "follow", from: 3, row: 5 }).cursor).toBe(4);
+  expect(paneReducer(s, { type: "follow", from: 4, row: 40 }).cursor).toBe(9);
 });

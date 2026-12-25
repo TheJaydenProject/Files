@@ -265,6 +265,11 @@ impl Listing {
             .position(|&i| self.name_of(i).to_lowercase() == wanted)
     }
 
+    /// Where entry `id` is in the view; None when it is gone or filtered out.
+    pub fn row_of(&self, id: EntryId) -> Option<usize> {
+        self.view.iter().position(|&i| i == id.0)
+    }
+
     pub fn entry(&self, id: EntryId) -> Option<Row> {
         let record = self.records.get(usize::try_from(id.0).ok()?)?;
         (!record.is_gone).then(|| self.row(id.0))
