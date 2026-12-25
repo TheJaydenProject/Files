@@ -20,6 +20,10 @@
         "height": 900,
         "minWidth": 640,
         "minHeight": 400,
+        "decorations": false,
+        "transparent": true,
+        "shadow": true,
+        "visible": false,
         "browserAcceleratorKeys": false
       }
     ],

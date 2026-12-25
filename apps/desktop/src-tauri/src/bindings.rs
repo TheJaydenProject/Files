@@ -1,6 +1,6 @@
 use tauri_specta::{ErrorHandlingMode, collect_commands, collect_events};
 
-use crate::commands::{app, layout, listing, settings};
+use crate::commands::{app, layout, listing, settings, window};
 
 /// Every command and event the UI may use; `bindings.ts` is generated from this list.
 pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
@@ -22,8 +22,18 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             listing::pane_back,
             listing::pane_forward,
             listing::pane_up,
+            window::window_is_maximized,
+            window::window_minimize,
+            window::window_toggle_maximize,
+            window::window_close,
+            window::window_start_drag,
+            window::window_place_max_button,
         ])
-        .events(collect_events![settings::SettingsChanged])
+        .events(collect_events![
+            settings::SettingsChanged,
+            window::WindowStateChanged,
+            window::WindowButtonState
+        ])
         // Commands resolve to { status: "ok", data } or { status: "error", error: IpcError },
         // so the UI sees typed errors (DESIGN 7.2) instead of a thrown unknown.
         .error_handling(ErrorHandlingMode::Result)

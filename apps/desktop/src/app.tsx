@@ -17,6 +17,7 @@ import {
 } from "./commands/registry";
 import { ContextMenu } from "./components/context-menu";
 import { Frame } from "./features/frame/frame";
+import { Titlebar } from "./features/frame/titlebar";
 import { Palette } from "./features/palette/palette";
 import type { PaletteItem } from "./features/palette/palette-model";
 import { activePane } from "./features/panes/active-pane";
@@ -106,7 +107,15 @@ export function App() {
     };
   }, []);
 
-  // Until the settings arrive, keep the theme the window opened with (window.rs).
+  // Until the settings arrive, keep the theme and material the window opened with
+  // (window.rs); Rust applies the material itself, the page only clears its background.
+  const material = settings?.config.look.material;
+  useEffect(() => {
+    if (material !== undefined) {
+      document.documentElement.dataset.material = material;
+    }
+  }, [material]);
+
   const theme = settings?.config.look.theme;
   useEffect(() => {
     if (theme === undefined) return;
@@ -157,7 +166,8 @@ export function App() {
   const problems = settings?.problems ?? [];
 
   return (
-    <>
+    <div className="window">
+      <Titlebar />
       <main className="app">
         {problems.map((p) => (
           <p
@@ -224,6 +234,6 @@ export function App() {
           onClose={() => setOverlay(null)}
         />
       )}
-    </>
+    </div>
   );
 }

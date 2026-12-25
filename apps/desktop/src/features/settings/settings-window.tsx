@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import {
   commands,
+  type Material,
   type SettingsDto_Serialize,
   type Theme,
 } from "../../bindings";
@@ -24,12 +25,28 @@ const THEMES: readonly { value: Theme; label: string }[] = [
   { value: "system", label: "Follow Windows" },
 ];
 
-/** Words that find the Theme row: its label, its key, its choices. */
+const MATERIALS: readonly { value: Material; label: string }[] = [
+  { value: "mica", label: "Mica" },
+  { value: "mica-alt", label: "Mica Alt" },
+  { value: "acrylic", label: "Acrylic" },
+  { value: "blur", label: "Blur" },
+  { value: "none", label: "None" },
+];
+
+/** Words that find each row: its label, its key, its choices. */
 const THEME_WORDS = [
   "Theme",
   "look.theme",
   "Look",
   ...THEMES.map((t) => t.label),
+];
+const MATERIAL_WORDS = [
+  "Window material",
+  "look.material",
+  "Look",
+  "backdrop",
+  "transparency",
+  ...MATERIALS.map((m) => m.label),
 ];
 
 /** The settings overlay (DESIGN Part II, "The Settings window"). */
@@ -43,24 +60,30 @@ export function SettingsWindow({
   const dialogRef = useRef<HTMLDialogElement>(null);
   const findRef = useRef<HTMLInputElement>(null);
   const [filter, setFilter] = useState("");
-  const [saveError, setSaveError] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<{
+    key: string;
+    message: string;
+  } | null>(null);
 
   useModalDialog(dialogRef, findRef);
 
   const theme = settings?.config.look.theme ?? "dark";
-  const chooseTheme = async (value: Theme) => {
+  const material = settings?.config.look.material ?? "mica";
+  const choose = async (key: string, value: string) => {
     setSaveError(null);
     const result = await commands.settingsSet({
-      key: "look.theme",
+      key,
       value: { kind: "str", value },
     });
     if (result.status === "ok") onSaved(result.data);
-    else setSaveError(result.error.message);
+    else setSaveError({ key, message: result.error.message });
   };
 
   const q = filter.trim().toLowerCase();
-  const showTheme =
-    q === "" || THEME_WORDS.some((w) => w.toLowerCase().includes(q));
+  const matches = (words: readonly string[]) =>
+    q === "" || words.some((w) => w.toLowerCase().includes(q));
+  const showTheme = matches(THEME_WORDS);
+  const showMaterial = matches(MATERIAL_WORDS);
   const problems = settings?.problems ?? [];
   const notes = settings?.notes ?? [];
 
@@ -124,34 +147,64 @@ export function SettingsWindow({
           ))}
         </div>
       )}
-      {showTheme ? (
+      {showTheme || showMaterial ? (
         <section className="settings-section" aria-labelledby="settings-look">
           <h3 id="settings-look">Look</h3>
-          <fieldset className="settings-row">
-            <legend>Theme</legend>
-            <div className="settings-choices">
-              {THEMES.map((t) => (
-                <label key={t.value} className="settings-choice">
-                  <input
-                    type="radio"
-                    name="look.theme"
-                    value={t.value}
-                    checked={theme === t.value}
-                    onChange={() => void chooseTheme(t.value)}
-                  />
-                  {t.label}
-                </label>
-              ))}
-            </div>
-            <p className="settings-help">
-              Follow Windows switches with Windows' own dark or light setting.
-            </p>
-            {saveError !== null && (
-              <p className="settings-error" role="alert">
-                The theme didn't change: {saveError}
+          {showTheme && (
+            <fieldset className="settings-row">
+              <legend>Theme</legend>
+              <div className="settings-choices">
+                {THEMES.map((t) => (
+                  <label key={t.value} className="settings-choice">
+                    <input
+                      type="radio"
+                      name="look.theme"
+                      value={t.value}
+                      checked={theme === t.value}
+                      onChange={() => void choose("look.theme", t.value)}
+                    />
+                    {t.label}
+                  </label>
+                ))}
+              </div>
+              <p className="settings-help">
+                Follow Windows switches with Windows' own dark or light setting.
               </p>
-            )}
-          </fieldset>
+              {saveError?.key === "look.theme" && (
+                <p className="settings-error" role="alert">
+                  The theme didn't change: {saveError.message}
+                </p>
+              )}
+            </fieldset>
+          )}
+          {showMaterial && (
+            <fieldset className="settings-row">
+              <legend>Window material</legend>
+              <div className="settings-choices">
+                {MATERIALS.map((m) => (
+                  <label key={m.value} className="settings-choice">
+                    <input
+                      type="radio"
+                      name="look.material"
+                      value={m.value}
+                      checked={material === m.value}
+                      onChange={() => void choose("look.material", m.value)}
+                    />
+                    {m.label}
+                  </label>
+                ))}
+              </div>
+              <p className="settings-help">
+                What shows behind the titlebar and around the panes. Mica takes
+                its tint from your wallpaper; None keeps a plain background.
+              </p>
+              {saveError?.key === "look.material" && (
+                <p className="settings-error" role="alert">
+                  The material didn't change: {saveError.message}
+                </p>
+              )}
+            </fieldset>
+          )}
         </section>
       ) : (
         <p className="settings-empty" role="status">

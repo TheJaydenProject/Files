@@ -9,6 +9,7 @@ use crate::store::{EditError, SettingsProblem, TomlStore};
 #[serde(default)]
 pub struct State {
     pub version: u32,
+    pub window: WindowState,
     pub frame: FrameState,
     /// Empty until a layout is saved; the UI then opens its own.
     #[serde(rename = "pane")]
@@ -20,6 +21,7 @@ impl Default for State {
     fn default() -> Self {
         Self {
             version: 1,
+            window: WindowState::default(),
             frame: FrameState::default(),
             panes: Vec::new(),
             flags: Flags::default(),
@@ -34,6 +36,52 @@ impl State {
         match TomlStore::open(&dir.state()).and_then(|store| store.typed::<State>()) {
             Ok(state) => (state, None),
             Err(problem) => (State::default(), Some(problem)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct WindowState {
+    /// Window tabs share one window's titlebar.
+    pub tabbed: bool,
+    /// One per window tab.
+    #[serde(rename = "tab")]
+    pub tabs: Vec<WindowGeometry>,
+}
+
+impl Default for WindowState {
+    fn default() -> Self {
+        Self {
+            tabbed: true,
+            tabs: Vec::new(),
+        }
+    }
+}
+
+/// Where a window was: its outer edges in physical pixels, the monitor it was on (its
+/// device name, such as `\\.\DISPLAY1`) and whether it was maximized. A maximized
+/// window keeps the edges it restores to.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct WindowGeometry {
+    pub x: i32,
+    pub y: i32,
+    pub w: u32,
+    pub h: u32,
+    pub monitor: String,
+    pub maximized: bool,
+}
+
+impl Default for WindowGeometry {
+    fn default() -> Self {
+        Self {
+            x: 120,
+            y: 80,
+            w: 1400,
+            h: 900,
+            monitor: String::new(),
+            maximized: false,
         }
     }
 }
@@ -128,10 +176,25 @@ pub fn save_layout(
         #[serde(rename = "pane")]
         panes: &'a [PaneState],
     }
+    save_keys(dir, &Layout { frame, panes }, &["frame", "pane"])
+}
+
+/// Saves where the windows are (`[window]`) and keeps the rest of `state.toml`.
+pub fn save_window(dir: &DataDir, window: &WindowState) -> Result<(), EditError> {
+    #[derive(Serialize)]
+    struct Window<'a> {
+        window: &'a WindowState,
+    }
+    save_keys(dir, &Window { window }, &["window"])
+}
+
+/// Writes `keys`, taken from `value` serialized as a TOML document, into `state.toml`
+/// and changes nothing else there.
+fn save_keys(dir: &DataDir, value: &impl Serialize, keys: &[&str]) -> Result<(), EditError> {
     let path = dir.state();
     let own = |message: String| EditError::from(SettingsProblem::whole_file(&path, message));
-    let text = toml::to_string(&Layout { frame, panes }).map_err(|e| own(e.to_string()))?;
-    let layout = text
+    let text = toml::to_string(value).map_err(|e| own(e.to_string()))?;
+    let doc = text
         .parse::<toml_edit::DocumentMut>()
         .map_err(|e| own(e.to_string()))?;
     TomlStore::edit_or_reset(&path, |store| {
@@ -139,8 +202,8 @@ pub fn save_layout(
         if !store.contains("version") {
             store.set("version", toml_edit::value(1))?;
         }
-        for key in ["frame", "pane"] {
-            match layout.get(key) {
+        for key in keys {
+            match doc.get(key) {
                 Some(item) => store.set(key, item.clone())?,
                 None => store.remove(key),
             }

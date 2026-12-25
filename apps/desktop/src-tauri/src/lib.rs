@@ -2,26 +2,37 @@
 //! The Files app: wires the feature crates to Tauri commands, events and windows.
 
 mod bindings;
+mod coalesce;
 mod commands;
 mod logging;
 #[cfg(test)]
 mod tests;
 mod window;
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
-use files_settings::{DataDir, Settings, SettingsEvent, WatchGuard};
+use files_settings::{
+    DataDir, Settings, SettingsEvent, State, WatchGuard, WindowGeometry, WindowState,
+};
 use tauri::Manager;
 use tauri_specta::Event;
 
-use crate::commands::layout::{LayoutSaver, SAVE_EVERY};
+use crate::coalesce::Coalescer;
+use crate::commands::layout::{LayoutDto, SAVE_EVERY};
 use crate::commands::settings::{SettingsChanged, SettingsDto};
 
 /// What every command can reach.
 pub struct AppState {
     pub settings: Arc<Settings>,
     pub panes: commands::listing::Panes,
-    pub layout: LayoutSaver,
+    pub layout: Coalescer<LayoutDto>,
+    pub geometry: Coalescer<WindowState>,
+    /// The main window's edges when last not maximized: what a maximized window keeps
+    /// in `state.toml`, so it restores to them.
+    pub normal_edges: Mutex<Option<WindowGeometry>>,
+    /// `[window] tabbed` as loaded; saving the geometry keeps it.
+    pub tabbed: bool,
+    pub max_buttons: commands::window::MaxButtons,
 }
 
 /// Keeps the `config.toml` watch running for as long as the app does.
@@ -41,11 +52,22 @@ pub fn run() {
     for problem in settings.problems() {
         tracing::warn!(%problem, "settings file has a problem; using defaults");
     }
+    let (saved, problem) = State::load(settings.dir());
+    if let Some(problem) = problem {
+        tracing::warn!(%problem, "state.toml can't be read; opening the default window");
+    }
+    let saved_geometry = saved.window.tabs.first().cloned();
     let specta = bindings::specta_builder();
     let layout_dir = settings.clone();
-    let layout = LayoutSaver::new(SAVE_EVERY, move |l| {
+    let layout = Coalescer::new(SAVE_EVERY, move |l: &LayoutDto| {
         if let Err(e) = files_settings::save_layout(layout_dir.dir(), &l.frame, &l.panes) {
             tracing::warn!(error = %e, "the window layout wasn't saved");
+        }
+    });
+    let geometry_dir = settings.clone();
+    let geometry = Coalescer::new(SAVE_EVERY, move |w: &WindowState| {
+        if let Err(e) = files_settings::save_window(geometry_dir.dir(), w) {
+            tracing::warn!(error = %e, "the window's position wasn't saved");
         }
     });
     let app = tauri::Builder::default()
@@ -54,19 +76,38 @@ pub fn run() {
             settings: settings.clone(),
             panes: commands::listing::Panes::default(),
             layout,
+            geometry,
+            normal_edges: Mutex::new(saved_geometry.clone().filter(|g| !g.maximized)),
+            tabbed: saved.window.tabbed,
+            max_buttons: commands::window::MaxButtons::default(),
         })
-        .on_window_event(|window, event| {
+        .on_window_event(|window, event| match event {
             // A closed window's tabs stop reading and free their listings.
-            if let tauri::WindowEvent::Destroyed = event {
+            tauri::WindowEvent::Destroyed => {
+                let state = window.state::<AppState>();
+                state.panes.close_window(window.label());
+                state.max_buttons.forget(window.label());
+            }
+            tauri::WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 window
                     .state::<AppState>()
-                    .panes
-                    .close_window(window.label());
+                    .max_buttons
+                    .rescale(window, *scale_factor);
             }
+            tauri::WindowEvent::Resized(_) => {
+                commands::window::announce_state(window);
+                if window.label() == "main" {
+                    remember_geometry(window);
+                }
+            }
+            tauri::WindowEvent::Moved(_) if window.label() == "main" => {
+                remember_geometry(window);
+            }
+            _ => {}
         })
         .setup(move |app| {
             specta.mount_events(app)?;
-            window::build_main(app, settings.config().look.theme)?;
+            window::build_main(app, &settings.config().look, saved_geometry.as_ref())?;
             let handle = app.handle().clone();
             let source = settings.clone();
             match settings.watch(move |event| broadcast(&handle, &source, &event)) {
@@ -89,16 +130,52 @@ pub fn run() {
     app.run(move |handle, event| {
         if let tauri::RunEvent::Exit = event {
             tracing::info!("Files is exiting");
-            // A layout change from the last half second would otherwise be lost.
-            handle.state::<AppState>().layout.flush();
+            // Changes from the last half second would otherwise be lost.
+            let state = handle.state::<AppState>();
+            state.layout.flush();
+            state.geometry.flush();
             drop(log_guard.take());
         }
     });
 }
 
+/// Queues the main window's edges for `state.toml`. While maximized it keeps the edges
+/// the window restores to, and a minimized window is not recorded at all.
+fn remember_geometry(window: &tauri::Window) {
+    let Some(now) = window::geometry_of(window) else {
+        return;
+    };
+    let state = window.state::<AppState>();
+    let mut normal = state
+        .normal_edges
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let geometry = if now.maximized {
+        match normal.as_ref() {
+            Some(edges) => WindowGeometry {
+                monitor: now.monitor.clone(),
+                maximized: true,
+                ..edges.clone()
+            },
+            None => now,
+        }
+    } else {
+        *normal = Some(now.clone());
+        now
+    };
+    drop(normal);
+    state.geometry.save(WindowState {
+        tabbed: state.tabbed,
+        tabs: vec![geometry],
+    });
+}
+
 fn broadcast(handle: &tauri::AppHandle, settings: &Settings, event: &SettingsEvent) {
     match event {
-        SettingsEvent::Changed(_) => tracing::info!("config.toml changed"),
+        SettingsEvent::Changed(config) => {
+            tracing::info!("config.toml changed");
+            window::apply_look_everywhere(handle, &config.look);
+        }
         SettingsEvent::Problem(problem) => {
             tracing::warn!(%problem, "config.toml has a problem; keeping the last good values");
         }

@@ -27,11 +27,28 @@ export const commands = {
 	paneBack: (request: TabRequest, options?: InvokeOptions) => typedError<PaneView_Serialize, IpcError_Serialize>(__TAURI_INVOKE("pane_back", { request }, options)),
 	paneForward: (request: TabRequest, options?: InvokeOptions) => typedError<PaneView_Serialize, IpcError_Serialize>(__TAURI_INVOKE("pane_forward", { request }, options)),
 	paneUp: (request: TabRequest, options?: InvokeOptions) => typedError<PaneView_Serialize, IpcError_Serialize>(__TAURI_INVOKE("pane_up", { request }, options)),
+	windowIsMaximized: (options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("window_is_maximized", undefined, options)),
+	windowMinimize: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("window_minimize", undefined, options)),
+	windowToggleMaximize: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("window_toggle_maximize", undefined, options)),
+	windowClose: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("window_close", undefined, options)),
+	/**
+	 * Starts moving the window with the mouse, as a press on a native titlebar does.
+	 * Dragging it to a screen edge snaps it there.
+	 */
+	windowStartDrag: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("window_start_drag", undefined, options)),
+	/**
+	 * Covers the page's maximize button with the window that makes Windows 11 show Snap
+	 * Layouts there (files-win's caption.rs), creating it the first time. Not async: it
+	 * must run on the window's own thread.
+	 */
+	windowPlaceMaxButton: (request: MaxButtonPlaceRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("window_place_max_button", { request }, options)),
 };
 
 /** Events */
 export const events = {
 	settingsChanged: makeEvent<SettingsChanged_Serialize, SettingsChanged_Deserialize>("settings-changed"),
+	windowButtonState: makeEvent<WindowButtonState, WindowButtonState>("window-button-state"),
+	windowStateChanged: makeEvent<WindowStateChanged, WindowStateChanged>("window-state-changed"),
 };
 
 /** Built-in Tauri events */
@@ -295,6 +312,17 @@ export type LookConfig_Serialize = {
 
 export type Material = "mica" | "mica-alt" | "acrylic" | "blur" | "none";
 
+/**  How the page should draw its maximize button while Windows owns the mouse there. */
+export type MaxButtonLook = "normal" | "hovered" | "pressed";
+
+/**  Where the page's maximize button is, in CSS pixels from the top left of the page. */
+export type MaxButtonPlaceRequest = {
+	x: number | null,
+	y: number | null,
+	width: number | null,
+	height: number | null,
+};
+
 export type OpenOutcome = OpenOutcome_Serialize | OpenOutcome_Deserialize;
 
 export type OpenOutcome_Deserialize = { kind: "navigated"; view: PaneView_Deserialize } | { kind: "launched" };
@@ -493,6 +521,10 @@ export type VersionDto = {
 	version: number,
 };
 
+export type WindowButtonState = {
+	look: MaxButtonLook,
+};
+
 export type WindowDto = WindowDto_Serialize | WindowDto_Deserialize;
 
 export type WindowDto_Deserialize = {
@@ -505,6 +537,14 @@ export type WindowDto_Serialize = {
 	version: number,
 	firstRow: number,
 	rows: Row_Serialize[],
+};
+
+/**
+ *  Sent to a window when it is maximized or restored, so its titlebar shows the right
+ *  button.
+ */
+export type WindowStateChanged = {
+	maximized: boolean,
 };
 
 /* Tauri Specta runtime */

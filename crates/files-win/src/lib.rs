@@ -1,14 +1,18 @@
 //! Safe wrappers over Win32. This is the only Files crate allowed to contain
 //! `unsafe`; every `unsafe` block carries a `// SAFETY:` comment.
 
+mod caption;
 mod dir;
 mod fs;
 mod shell;
 mod sort;
 mod theme;
+mod window;
 
+pub use caption::{ButtonState, MaxButtonSink, SinkKind};
 pub use dir::{FILE_ATTRIBUTE_DIRECTORY, RawEntry, read_dir_batches};
 pub use fs::replace_file;
 pub use shell::shell_open;
 pub use sort::sort_key;
 pub use theme::apps_use_light_theme;
+pub use window::{Rect, visible_rect};

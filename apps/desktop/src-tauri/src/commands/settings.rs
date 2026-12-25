@@ -70,13 +70,16 @@ pub struct SettingsSetRequest {
 
 #[tauri::command(async)]
 pub fn settings_set(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     request: SettingsSetRequest,
 ) -> Result<SettingsDto, IpcError> {
-    state
+    let config = state
         .settings
         .set_config(&request.key, request.value.into_item())
         .map_err(to_ipc_error)?;
+    // The file watcher skips Files' own saves, so the window's look changes here.
+    crate::window::apply_look_everywhere(&app, &config.look);
     Ok(SettingsDto::of(&state.settings))
 }
 

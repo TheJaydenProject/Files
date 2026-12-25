@@ -1,0 +1,181 @@
+//! The custom titlebar's commands (DESIGN Part II, "Panes, tabs, views"). They go
+//! through Files' own commands rather than Tauri's window API, so the window keeps
+//! only the permission to listen for events.
+
+use std::collections::HashMap;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use files_core::{ErrorCode, IpcError};
+use files_win::{ButtonState, MaxButtonSink, Rect};
+use serde::{Deserialize, Serialize};
+use tauri_specta::Event;
+
+use crate::AppState;
+
+/// Sent to a window when it is maximized or restored, so its titlebar shows the right
+/// button.
+#[derive(Debug, Clone, Serialize, specta::Type, tauri_specta::Event)]
+pub struct WindowStateChanged {
+    pub maximized: bool,
+}
+
+/// Tells `window` whether it is maximized now.
+pub fn announce_state(window: &tauri::Window) {
+    let changed = WindowStateChanged {
+        maximized: window.is_maximized().unwrap_or(false),
+    };
+    if let Err(e) = changed.emit_to(window, window.label()) {
+        tracing::warn!(error = %e, "couldn't tell the titlebar the window's state");
+    }
+}
+
+fn failed(error: tauri::Error) -> IpcError {
+    IpcError::new(ErrorCode::Internal, "Windows didn't do that to the window.")
+        .with_detail(error.to_string())
+}
+
+// Not async: these run on the window's own thread, where Windows wants window changes,
+// and a drag must start while the mouse button is still down.
+
+#[tauri::command]
+pub fn window_is_maximized(window: tauri::Window) -> Result<bool, IpcError> {
+    window.is_maximized().map_err(failed)
+}
+
+#[tauri::command]
+pub fn window_minimize(window: tauri::Window) -> Result<(), IpcError> {
+    window.minimize().map_err(failed)
+}
+
+#[tauri::command]
+pub fn window_toggle_maximize(window: tauri::Window) -> Result<(), IpcError> {
+    if window.is_maximized().map_err(failed)? {
+        window.unmaximize().map_err(failed)
+    } else {
+        window.maximize().map_err(failed)
+    }
+}
+
+#[tauri::command]
+pub fn window_close(window: tauri::Window) -> Result<(), IpcError> {
+    window.close().map_err(failed)
+}
+
+/// Starts moving the window with the mouse, as a press on a native titlebar does.
+/// Dragging it to a screen edge snaps it there.
+#[tauri::command]
+pub fn window_start_drag(window: tauri::Window) -> Result<(), IpcError> {
+    window.start_dragging().map_err(failed)
+}
+
+/// Where the page's maximize button is, in CSS pixels from the top left of the page.
+#[derive(Debug, Clone, Copy, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MaxButtonPlaceRequest {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// How the page should draw its maximize button while Windows owns the mouse there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub enum MaxButtonLook {
+    Normal,
+    Hovered,
+    Pressed,
+}
+
+#[derive(Debug, Clone, Serialize, specta::Type, tauri_specta::Event)]
+pub struct WindowButtonState {
+    pub look: MaxButtonLook,
+}
+
+/// Each window's Snap Layouts window and where its button was last reported.
+#[derive(Default)]
+pub struct MaxButtons {
+    placed: Mutex<HashMap<String, (MaxButtonSink, MaxButtonPlaceRequest)>>,
+}
+
+impl MaxButtons {
+    fn lock(&self) -> MutexGuard<'_, HashMap<String, (MaxButtonSink, MaxButtonPlaceRequest)>> {
+        self.placed.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Puts a window's sink back over its button after the window's scale changed.
+    pub fn rescale(&self, window: &tauri::Window, scale: f64) {
+        if let Some((sink, css)) = self.lock().get(window.label()) {
+            sink.place(physical(*css, scale));
+        }
+    }
+
+    /// Windows destroys the sink with its window; this forgets it.
+    pub fn forget(&self, window: &str) {
+        self.lock().remove(window);
+    }
+}
+
+fn physical(css: MaxButtonPlaceRequest, scale: f64) -> Rect {
+    let px = |v: f64| (v * scale).round() as i32;
+    Rect {
+        left: px(css.x),
+        top: px(css.y),
+        right: px(css.x + css.width),
+        bottom: px(css.y + css.height),
+    }
+}
+
+/// Covers the page's maximize button with the window that makes Windows 11 show Snap
+/// Layouts there (files-win's caption.rs), creating it the first time. Not async: it
+/// must run on the window's own thread.
+#[tauri::command]
+pub fn window_place_max_button(
+    window: tauri::Window,
+    state: tauri::State<'_, AppState>,
+    request: MaxButtonPlaceRequest,
+) -> Result<(), IpcError> {
+    let scale = window.scale_factor().map_err(failed)?;
+    let mut placed = state.max_buttons.lock();
+    let sink = match placed.get(window.label()) {
+        Some((sink, _)) => *sink,
+        None => {
+            let hwnd = window.hwnd().map_err(failed)?.0 as isize;
+            let target = window.clone();
+            let (sink, kind) = MaxButtonSink::create(hwnd, move |s| announce_button(&target, s))?;
+            tracing::info!(?kind, window = window.label(), "Snap Layouts window made");
+            sink
+        }
+    };
+    sink.place(physical(request, scale));
+    placed.insert(window.label().to_owned(), (sink, request));
+    Ok(())
+}
+
+fn announce_button(window: &tauri::Window, state: ButtonState) {
+    let look = match state {
+        ButtonState::Normal => MaxButtonLook::Normal,
+        ButtonState::Hovered => MaxButtonLook::Hovered,
+        ButtonState::Pressed => MaxButtonLook::Pressed,
+    };
+    if let Err(e) = (WindowButtonState { look }).emit_to(window, window.label()) {
+        tracing::warn!(error = %e, "couldn't tell the titlebar how to draw its button");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_button_scales_to_physical_pixels() {
+        let css = MaxButtonPlaceRequest {
+            x: 1308.0,
+            y: 0.0,
+            width: 46.0,
+            height: 40.0,
+        };
+        let r = physical(css, 1.5);
+        assert_eq!((r.left, r.top, r.right, r.bottom), (1962, 0, 2031, 60));
+    }
+}

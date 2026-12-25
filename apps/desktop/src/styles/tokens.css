@@ -47,6 +47,24 @@
   --scrim: rgb(0 0 0 / 25%);
 }
 
+/* A window material (look.material, DESIGN 8.2) shows through the page's background.
+   Mica is solid enough for a clear one; acrylic and blur keep a tinted base, so text
+   keeps its contrast over a bright desktop. */
+:root[data-material="mica"],
+:root[data-material="mica-alt"] {
+  --bg: transparent;
+}
+
+:root[data-material="acrylic"],
+:root[data-material="blur"] {
+  --bg: rgb(28 28 28 / 60%);
+}
+
+:root[data-theme="light"][data-material="acrylic"],
+:root[data-theme="light"][data-material="blur"] {
+  --bg: rgb(245 245 245 / 60%);
+}
+
 html,
 body,
 #root {
