@@ -9,11 +9,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows::Win32::Foundation::{CloseHandle, ERROR_NOTIFY_ENUM_DIR, HANDLE};
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OVERLAPPED, FILE_LIST_DIRECTORY,
-    FILE_NOTIFY_CHANGE, FILE_NOTIFY_CHANGE_ATTRIBUTES, FILE_NOTIFY_CHANGE_CREATION,
-    FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE,
-    FILE_NOTIFY_CHANGE_SIZE, FILE_NOTIFY_INFORMATION, FILE_SHARE_DELETE, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, OPEN_EXISTING, ReadDirectoryChangesW,
+    BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OVERLAPPED,
+    FILE_LIST_DIRECTORY, FILE_NOTIFY_CHANGE, FILE_NOTIFY_CHANGE_ATTRIBUTES,
+    FILE_NOTIFY_CHANGE_CREATION, FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME,
+    FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SIZE, FILE_NOTIFY_INFORMATION,
+    FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    GetFileInformationByHandle, OPEN_EXISTING, ReadDirectoryChangesW,
 };
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::Threading::{CreateEventW, ResetEvent};
@@ -75,6 +76,57 @@ impl Drop for OwnedHandle {
 pub struct WatchHandle {
     dir: Arc<OwnedHandle>,
     stop: Arc<AtomicBool>,
+    /// The watched folder's identity, when its file system reports one.
+    id: Option<FolderId>,
+}
+
+/// What tells one folder from another on a machine: its volume and its file index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FolderId {
+    volume: u32,
+    index: u64,
+}
+
+fn folder_id(handle: HANDLE) -> io::Result<FolderId> {
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: `handle` is open for the call and `info` is a valid place to write.
+    unsafe { GetFileInformationByHandle(handle, &mut info) }?;
+    Ok(FolderId {
+        volume: info.dwVolumeSerialNumber,
+        index: (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+    })
+}
+
+/// The identity of whatever folder `dir_w` (NUL-terminated) names now.
+fn path_id(dir_w: &[u16]) -> io::Result<FolderId> {
+    // SAFETY: `dir_w` is NUL-terminated UTF-16 that lives until the call returns; only the
+    // attributes are asked for, and every kind of sharing is allowed.
+    let handle = OwnedHandle(unsafe {
+        CreateFileW(
+            PCWSTR(dir_w.as_ptr()),
+            FILE_READ_ATTRIBUTES.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            None,
+        )
+    }?);
+    folder_id(handle.0)
+}
+
+impl WatchHandle {
+    /// Whether `dir` still names the watched folder. The watch follows the folder itself,
+    /// so after a rename or a move (deleting to the Recycle Bin is one) it reports the
+    /// changes of a folder that is no longer at `dir`. Ok(false) when nothing is at `dir`
+    /// or another folder is; an error that says neither leaves the question open.
+    pub fn is_still_at(&self, dir: &Path) -> io::Result<bool> {
+        match path_id(&wide(dir)?) {
+            Ok(now) => Ok(self.id.is_none_or(|id| id == now)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
 }
 
 impl Drop for WatchHandle {
@@ -122,12 +174,21 @@ pub fn watch_dir(
     };
     // The first read starts here, so a folder that can't be watched fails now.
     watch.start()?;
+    // An identity counts only when opening the path again gives the same one: some
+    // network servers give each open its own, and then only a missing folder can tell.
+    let id = folder_id(handle.0)
+        .ok()
+        .filter(|id| path_id(&dir_w).ok() == Some(*id));
     let stop = Arc::new(AtomicBool::new(false));
     let thread_stop = stop.clone();
     std::thread::Builder::new()
         .name("folder-watch".into())
         .spawn(move || watch.run(&thread_stop, &on_event))?;
-    Ok(WatchHandle { dir: handle, stop })
+    Ok(WatchHandle {
+        dir: handle,
+        stop,
+        id,
+    })
 }
 
 /// What the watch thread owns. The buffer and the OVERLAPPED stay at one address (both

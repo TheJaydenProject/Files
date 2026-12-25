@@ -20,6 +20,9 @@ use crate::local::{ListingEvent, read_local};
 const GATHER: Duration = Duration::from_millis(50);
 /// How often a quiet watch looks at its cancel flag.
 const WAKE_EVERY: Duration = Duration::from_millis(250);
+/// How often a quiet watch checks that its folder is still at the path the tab shows: a
+/// rename or a move of the folder itself raises no event inside it.
+const PLACE_CHECK_EVERY: Duration = Duration::from_secs(1);
 /// More overflows than this within OVERFLOW_WINDOW switch the folder to polling.
 const OVERFLOW_LIMIT: usize = 3;
 const OVERFLOW_WINDOW: Duration = Duration::from_secs(60);
@@ -68,6 +71,7 @@ pub(crate) fn keep_live(
     on_event: &mut dyn FnMut(ListingEvent),
 ) {
     let mut overflows: VecDeque<Instant> = VecDeque::new();
+    let mut place_checked = Instant::now();
     while !cancel.load(Ordering::Relaxed) {
         let Some(rx) = events.as_ref() else {
             if !sleep(cancel, poll_every(read_time))
@@ -79,7 +83,18 @@ pub(crate) fn keep_live(
         };
         let first = match rx.recv_timeout(WAKE_EVERY) {
             Ok(event) => event,
-            Err(RecvTimeoutError::Timeout) => continue,
+            Err(RecvTimeoutError::Timeout) => {
+                if place_checked.elapsed() < PLACE_CHECK_EVERY {
+                    continue;
+                }
+                place_checked = Instant::now();
+                if !has_left(dir, watch.as_ref()) {
+                    continue;
+                }
+                // The folder left the path: as for a watch that stopped, the path is
+                // watched and read again, which reports a folder that isn't there.
+                WatchEvent::Stopped
+            }
             Err(RecvTimeoutError::Disconnected) => {
                 events = None;
                 continue;
@@ -103,6 +118,11 @@ pub(crate) fn keep_live(
         if cancel.load(Ordering::Relaxed) {
             return;
         }
+        // Names are looked up under `dir`, so first make sure the folder is still there.
+        if !gathered.is_lost && has_left(dir, watch.as_ref()) {
+            gathered.add(WatchEvent::Stopped);
+        }
+        place_checked = Instant::now();
         if !gathered.is_lost {
             let changes = gathered.resolve(dir);
             if !changes.is_empty() {
@@ -138,6 +158,12 @@ pub(crate) fn keep_live(
             )));
         }
     }
+}
+
+/// Whether the watched folder has left `dir`: renamed, moved, or another folder put in
+/// its place. A question the file system can't answer counts as no.
+fn has_left(dir: &Path, watch: Option<&WatchHandle>) -> bool {
+    watch.is_some_and(|w| matches!(w.is_still_at(dir), Ok(false)))
 }
 
 fn poll_every(read_time: Duration) -> Duration {
@@ -498,6 +524,47 @@ mod tests {
         stop(&cancel, thread);
         assert!(shown, "{:?}", names(&tab));
         assert!(notes.is_empty(), "{notes:?}");
+    }
+
+    /// Final review I-1: the watch follows the folder, not its path. A folder renamed or
+    /// moved away (deleting to the Recycle Bin is a move) is gone from the path the tab
+    /// shows, so the tab says so; it must not look the moved folder's changes up under
+    /// the old path and drop rows of files that still exist.
+    fn moved_away_reports_the_error(move_it: impl FnOnce(&Path, &Path)) {
+        let d = tempfile::tempdir().unwrap();
+        let x = d.path().join("x");
+        std::fs::create_dir(&x).unwrap();
+        for n in ["a.txt", "b.txt"] {
+            std::fs::write(x.join(n), "x").unwrap();
+        }
+        let (tab, cancel, thread) = open_live(&x);
+        assert!(eventually(Duration::from_secs(2), || done(&tab)));
+        move_it(&x, d.path());
+        let reported = eventually(Duration::from_secs(3), || {
+            tab.lock().unwrap().error.is_some()
+        });
+        stop(&cancel, thread);
+        assert!(reported, "still listed as if there: {:?}", names(&tab));
+    }
+
+    #[test]
+    fn a_folder_renamed_while_open_reports_the_error() {
+        moved_away_reports_the_error(|x, parent| {
+            let y = parent.join("y");
+            std::fs::rename(x, &y).unwrap();
+            // Changes in the renamed folder reach the watch, which follows it.
+            std::fs::write(y.join("a.txt"), "changed").unwrap();
+            std::fs::write(y.join("d.txt"), "x").unwrap();
+        });
+    }
+
+    #[test]
+    fn a_folder_moved_away_while_open_reports_the_error() {
+        moved_away_reports_the_error(|x, parent| {
+            let bin = parent.join("bin");
+            std::fs::create_dir(&bin).unwrap();
+            std::fs::rename(x, bin.join("$R123456")).unwrap();
+        });
     }
 
     #[test]
