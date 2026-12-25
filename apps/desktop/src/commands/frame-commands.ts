@@ -1,11 +1,39 @@
 import { registerCommand } from "./registry";
 
+/** A tab named by its pane and its place in that pane's row. */
+export interface TabTarget {
+  pane: number;
+  index: number;
+}
+
+export type TabCommand =
+  | "new"
+  | "close"
+  | "closeOthers"
+  | "closeRight"
+  | "closeAll"
+  | "reopen"
+  | "next"
+  | "previous"
+  | "duplicate"
+  | "moveLeft"
+  | "moveRight"
+  | "moveToOtherPane";
+
 /** What the window-level keys ask of the frame that holds the panes. */
 export interface FrameControls {
   switchPane(): void;
   /** Moves the split by a share of the window; positive widens the left pane. */
   moveSplit(by: number): void;
   resetSplit(): void;
+  /** On `target` (the tab whose menu ran it) or else the source pane's shown tab. */
+  tabs(command: TabCommand, target?: TabTarget): void;
+  /** `Ctrl+1` to `Ctrl+9` in the source pane; 9 is the last tab. */
+  jumpToTab(n: number): void;
+  canReopenTab(): boolean;
+  swapPanes(): void;
+  /** Opens the source pane's folder in the other, left or right pane. */
+  showFolderIn(pane: "other" | "left" | "right"): void;
 }
 
 /** How far "Widen the left/right pane" moves the split. */

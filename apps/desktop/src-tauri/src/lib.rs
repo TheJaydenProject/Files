@@ -55,6 +55,15 @@ pub fn run() {
             panes: commands::listing::Panes::default(),
             layout,
         })
+        .on_window_event(|window, event| {
+            // A closed window's tabs stop reading and free their listings.
+            if let tauri::WindowEvent::Destroyed = event {
+                window
+                    .state::<AppState>()
+                    .panes
+                    .close_window(window.label());
+            }
+        })
         .setup(move |app| {
             specta.mount_events(app)?;
             window::build_main(app, settings.config().look.theme)?;

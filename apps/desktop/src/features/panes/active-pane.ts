@@ -1,12 +1,17 @@
 import type { PaneControls } from "../../commands/nav-commands";
 
-/** What the active pane offers to keys; the pane sets it while it is mounted. */
+/** What a mounted pane offers to keys and to the frame. */
 export interface ActivePane extends PaneControls {
   /** A key the dispatcher didn't use, for the quick filter; true when it was used. */
   filterKey(key: string): boolean;
+  /** Opens a folder here, as typing it into the address box would. */
+  openPlace(address: string): void;
+  /** Puts the keyboard focus on the list. */
+  focusList(): void;
 }
 
 let active: ActivePane | null = null;
+const byTab = new Map<number, ActivePane>();
 
 export function setActivePane(pane: ActivePane | null): void {
   active = pane;
@@ -14,6 +19,21 @@ export function setActivePane(pane: ActivePane | null): void {
 
 export function activePane(): ActivePane | null {
   return active;
+}
+
+/**
+ * Every mounted pane by its tab, so the frame can reach one that isn't the source
+ * ("Show this folder in the other pane"). Returns the function that unregisters it.
+ */
+export function registerPane(tab: number, pane: ActivePane): () => void {
+  byTab.set(tab, pane);
+  return () => {
+    if (byTab.get(tab) === pane) byTab.delete(tab);
+  };
+}
+
+export function paneOfTab(tab: number): ActivePane | undefined {
+  return byTab.get(tab);
 }
 
 /**

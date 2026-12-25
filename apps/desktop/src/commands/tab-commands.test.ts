@@ -1,0 +1,92 @@
+import { beforeEach, expect, test } from "bun:test";
+import { registerAppCommands } from "./app-commands";
+import { type FrameControls, registerFrameCommands } from "./frame-commands";
+import { buildKeymap } from "./keymap";
+import { registerNavCommands } from "./nav-commands";
+import { listCommands, resetRegistryForTests } from "./registry";
+import { registerTabCommands } from "./tab-commands";
+
+const calls: string[] = [];
+const frame: FrameControls = {
+  switchPane: () => calls.push("switchPane"),
+  moveSplit: () => calls.push("moveSplit"),
+  resetSplit: () => calls.push("resetSplit"),
+  tabs: (command, target) =>
+    calls.push(`${command}${target ? ` ${target.pane}:${target.index}` : ""}`),
+  jumpToTab: (n) => calls.push(`jump ${n}`),
+  canReopenTab: () => false,
+  swapPanes: () => calls.push("swap"),
+  showFolderIn: (pane) => calls.push(`show ${pane}`),
+};
+const pane = {
+  moveCursor() {},
+  open() {},
+  back() {},
+  forward() {},
+  up() {},
+  refresh() {},
+  editPath() {},
+};
+
+beforeEach(() => {
+  resetRegistryForTests();
+  calls.length = 0;
+  registerAppCommands({ palette: () => {}, settings: () => {} });
+  registerNavCommands(pane);
+  registerFrameCommands(frame);
+  registerTabCommands(frame);
+});
+
+test("every tab and pane key parses and claims its key alone", () => {
+  const km = buildKeymap(listCommands(), {});
+  expect(km.invalid).toEqual([]);
+  expect(km.conflicts).toEqual([]);
+  const expected: Record<string, string> = {
+    "Ctrl+T": "tabs.new",
+    "Ctrl+W": "tabs.close",
+    "Ctrl+F4": "tabs.close",
+    "Ctrl+Shift+D": "tabs.close-others",
+    "Ctrl+Shift+W": "tabs.close-right",
+    "Ctrl+Shift+T": "tabs.reopen-closed",
+    "Ctrl+Tab": "tabs.next",
+    "Ctrl+Shift+Tab": "tabs.previous",
+    "Ctrl+1": "tabs.jump-1",
+    "Ctrl+9": "tabs.jump-9",
+    "Ctrl+Shift+PageUp": "tabs.move-left",
+    "Ctrl+Shift+PageDown": "tabs.move-right",
+    "Ctrl+U": "frame.swap-panes",
+    "Ctrl+Shift+Left": "frame.show-in-left",
+    "Ctrl+Shift+Right": "frame.show-in-right",
+  };
+  for (const [keys, id] of Object.entries(expected)) {
+    expect([keys, km.lookup("main", keys)]).toEqual([keys, id]);
+  }
+});
+
+test("a tab menu's tab reaches the command; a key acts on the shown tab", async () => {
+  const close = listCommands().find((c) => c.id === "tabs.close");
+  await close?.run({ area: "main" }, { pane: 1, index: 2 });
+  await close?.run({ area: "main" });
+  await close?.run({ area: "main" }, { pane: "x" });
+  expect(calls).toEqual(["close 1:2", "close", "close"]);
+});
+
+test("the tab menu lists Part II's items in order", () => {
+  const titles = listCommands()
+    .flatMap((c) =>
+      (c.menus ?? [])
+        .filter((m) => m.area === "tab")
+        .map((m) => ({ order: m.order, title: c.title })),
+    )
+    .sort((a, b) => a.order - b.order)
+    .map((m) => m.title);
+  expect(titles).toEqual([
+    "Close the tab",
+    "Close the other tabs",
+    "Close the tabs to the right",
+    "Close all the tabs",
+    "Duplicate the tab",
+    "Reopen the closed tab",
+    "Move the tab to the other pane",
+  ]);
+});

@@ -1,0 +1,46 @@
+import { type Command, type Ctx, type MenuArea, titleOf } from "./registry";
+
+export type MenuEntry =
+  | {
+      kind: "item";
+      id: string;
+      title: string;
+      keys: readonly string[];
+      isEnabled: boolean;
+    }
+  | { kind: "separator" };
+
+/**
+ * One menu's entries (DESIGN 7.10): every command that lists `area`, by its `order`,
+ * with a separator wherever the group changes. `when` hides an item, `enabled` greys it.
+ */
+export function menuEntries(
+  commands: readonly Command[],
+  area: MenuArea,
+  ctx: Ctx,
+  keysFor: (id: string) => readonly string[],
+): MenuEntry[] {
+  const placed = commands
+    .flatMap((command) => {
+      const place = command.menus?.find((m) => m.area === area);
+      const isShown = command.when?.(ctx) ?? true;
+      return place !== undefined && isShown ? [{ command, place }] : [];
+    })
+    .sort((a, b) => a.place.order - b.place.order);
+  const entries: MenuEntry[] = [];
+  let group: string | null = null;
+  for (const { command, place } of placed) {
+    if (group !== null && place.group !== group) {
+      entries.push({ kind: "separator" });
+    }
+    group = place.group;
+    entries.push({
+      kind: "item",
+      id: command.id,
+      title: command.menuText?.(ctx) ?? titleOf(command, ctx),
+      keys: keysFor(command.id),
+      isEnabled: command.enabled?.(ctx) ?? true,
+    });
+  }
+  return entries;
+}

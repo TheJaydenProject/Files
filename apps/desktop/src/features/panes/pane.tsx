@@ -4,7 +4,7 @@ import {
   type IpcError_Serialize,
   type PaneView_Serialize,
 } from "../../bindings";
-import { type ActivePane, setActivePane } from "./active-pane";
+import { type ActivePane, registerPane, setActivePane } from "./active-pane";
 import { AddressBar } from "./address-bar";
 import { applyFilterKey } from "./quick-filter";
 import { StatusLine } from "./status-line";
@@ -18,6 +18,7 @@ type ViewResult =
 
 interface PaneProps {
   tab: number;
+  /** Read once, when the pane mounts; after that it navigates by itself. */
   startAddress: string | null;
   /** The source pane: keys act on it; the other one tints warm (DESIGN Part II). */
   isActive: boolean;
@@ -40,17 +41,20 @@ export function Pane({
   const rows = state.delta?.rowsInView ?? 0;
   const [notice, setNotice] = useState<string | null>(null);
   const sectionRef = useRef<HTMLElement>(null);
+  const startRef = useRef(startAddress);
   const pageRows = useRef(20);
   const pendingFilter = useRef<string | null>(null);
   const { open } = pane;
 
   // The start folder opens here rather than in usePane, so a failure can show below.
+  // Later changes to the prop are the layout following this pane, not a request to go.
   useEffect(() => {
-    if (startAddress === null) return;
-    void open(startAddress).then((message) => {
+    const start = startRef.current;
+    if (start === null) return;
+    void open(start).then((message) => {
       if (message !== null) setNotice(message);
     });
-  }, [startAddress, open]);
+  }, [open]);
 
   const openRow = async (index: number) => {
     const row = pane.rowAt(index);
@@ -113,6 +117,16 @@ export function Pane({
         }),
       ),
     editPath: () => dispatch({ type: "editPath", on: true }),
+    openPlace: (address) => {
+      setNotice(null);
+      void open(address).then((message) => {
+        if (message !== null) setNotice(message);
+      });
+    },
+    focusList: () =>
+      sectionRef.current
+        ?.querySelector<HTMLElement>(".pane-grid")
+        ?.focus({ preventScroll: true }),
     filterKey: (key) => {
       const next = applyFilterKey(state.filter, key);
       if (next.action === "up") {
@@ -133,6 +147,8 @@ export function Pane({
     setActivePane(controls);
     return () => setActivePane(null);
   });
+
+  useEffect(() => registerPane(tab, controls));
 
   useEffect(() => {
     if (state.address !== "") onPlaceChange(state.address);

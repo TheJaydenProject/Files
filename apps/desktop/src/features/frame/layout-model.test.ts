@@ -4,6 +4,7 @@ import {
   type Layout,
   layoutFromDto,
   layoutReducer,
+  layoutToDto,
   newTab,
   type PaneLayout,
 } from "./layout-model";
@@ -71,4 +72,67 @@ test("clicking into a pane makes it the source", () => {
 test("a change that changes nothing keeps the same layout", () => {
   expect(layoutReducer(two, { type: "focusPane", pane: 0 })).toBe(two);
   expect(layoutReducer(two, { type: "place", pane: 0, place: HOME })).toBe(two);
+});
+
+test("every tab gets its own key, saved or new", () => {
+  const saved = {
+    frame: { source: 0, split: 0.5 },
+    panes: [{ tab: [newTab("A"), newTab("B")], active: 0 }],
+  };
+  const keys = layoutFromDto(saved, HOME).panes.flatMap((p) =>
+    p.tabs.map((t) => t.key),
+  );
+  expect(new Set(keys).size).toBe(keys.length);
+});
+
+test("state.toml gets the tabs without their keys", () => {
+  const dto = layoutToDto(two);
+  expect(dto.panes[0]?.tab?.[0]).toEqual(newTab(HOME));
+});
+
+test("swapping the panes moves their tabs across and the source with them", () => {
+  const right = layoutReducer(two, { type: "place", pane: 1, place: "D:\\" });
+  const swapped = layoutReducer(right, { type: "swapPanes" });
+  expect(swapped.panes.map(shown)).toEqual(["D:\\", HOME]);
+  expect(swapped.frame.source).toBe(1);
+  expect(swapped.panes[1]?.tabs[0]?.key).toBe(right.panes[0]?.tabs[0]?.key);
+});
+
+test("a place change reaches its own tab, shown or not", () => {
+  const withTwo = layoutReducer(two, {
+    type: "tabs",
+    pane: 0,
+    action: { type: "new", key: 601 },
+  });
+  // Tab 601 is shown; its neighbour (shown before) reports a new place.
+  const hiddenKey = withTwo.panes[0]?.tabs[0]?.key ?? -1;
+  const next = layoutReducer(withTwo, {
+    type: "tabPlace",
+    key: hiddenKey,
+    place: "E:\\",
+  });
+  expect(next.panes[0]?.tabs.map((t) => t.place)).toEqual(["E:\\", HOME]);
+  expect(
+    layoutReducer(next, { type: "tabPlace", key: hiddenKey, place: "E:\\" }),
+  ).toBe(next);
+  expect(
+    layoutReducer(next, { type: "tabPlace", key: 999, place: "F:\\" }),
+  ).toBe(next);
+});
+
+test("a tab moved to the other pane keeps its key and is shown there", () => {
+  const withTwo = layoutReducer(two, {
+    type: "tabs",
+    pane: 0,
+    action: { type: "new", key: 501 },
+  });
+  const moved = layoutReducer(withTwo, {
+    type: "moveTab",
+    pane: 0,
+    index: 1,
+    key: 502,
+  });
+  expect(moved.panes[0]?.tabs.length).toBe(1);
+  expect(moved.panes[1]?.tabs.map((t) => t.key)).toContain(501);
+  expect(moved.panes[1]?.tabs[moved.panes[1]?.active ?? -1]?.key).toBe(501);
 });

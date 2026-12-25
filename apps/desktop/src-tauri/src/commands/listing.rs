@@ -20,6 +20,23 @@ const DELTA_EVERY: Duration = Duration::from_millis(16);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
 pub struct TabId(pub u32);
 
+/// A tab's listing, named by its window and the id that window gave the tab, so every
+/// window can number its tabs from 1.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TabKey {
+    pub window: String,
+    pub tab: TabId,
+}
+
+impl TabKey {
+    fn of(window: &tauri::Window, tab: TabId) -> TabKey {
+        TabKey {
+            window: window.label().to_owned(),
+            tab,
+        }
+    }
+}
+
 /// What changed in a tab's listing; the UI fetches rows for the new version.
 ///
 /// Here and below, 64-bit counts carry `#[specta(type = u32)]` only so TypeScript sees a
@@ -152,10 +169,10 @@ struct PaneEntry {
     select_name: Option<String>,
 }
 
-/// Every open pane tab.
+/// Every open pane tab, in every window.
 #[derive(Default)]
 pub struct Panes {
-    tabs: Mutex<HashMap<TabId, Arc<Mutex<PaneEntry>>>>,
+    tabs: Mutex<HashMap<TabKey, Arc<Mutex<PaneEntry>>>>,
 }
 
 impl Panes {
@@ -163,7 +180,7 @@ impl Panes {
     /// starts reading; a read already running for the tab stops.
     pub fn open(
         &self,
-        tab: TabId,
+        key: &TabKey,
         address: &str,
         sink: impl Fn(ListingDelta) + Send + Sync + 'static,
     ) -> Result<PaneView, IpcError> {
@@ -172,7 +189,7 @@ impl Panes {
         let sink: Sink = Arc::new(sink);
         let (shared, next) = {
             let mut tabs = lock(&self.tabs);
-            if let Some(existing) = tabs.get(&tab) {
+            if let Some(existing) = tabs.get(key) {
                 let existing = existing.clone();
                 let mut entry = lock(&existing);
                 entry.sink = sink;
@@ -191,16 +208,35 @@ impl Panes {
                 };
                 let next = begin_read(&mut entry)?;
                 let shared = Arc::new(Mutex::new(entry));
-                tabs.insert(tab, shared.clone());
+                tabs.insert(key.clone(), shared.clone());
                 (shared, next)
             }
         };
         spawn_read(&shared, next)
     }
 
+    /// Stops the tab's read and forgets the tab. Closing a tab that isn't open is fine:
+    /// a remount or a closing window may get there first.
+    pub fn close(&self, key: &TabKey) {
+        if let Some(shared) = lock(&self.tabs).remove(key) {
+            lock(&shared).cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Forgets every tab of a window that closed.
+    pub fn close_window(&self, window: &str) {
+        lock(&self.tabs).retain(|key, shared| {
+            let keep = key.window != window;
+            if !keep {
+                lock(shared).cancel.store(true, Ordering::Relaxed);
+            }
+            keep
+        });
+    }
+
     /// Rows of the current version; the UI drops windows older than its newest delta.
-    pub fn window(&self, tab: TabId, first_row: u32, count: u32) -> Result<WindowDto, IpcError> {
-        let shared = self.tab(tab)?;
+    pub fn window(&self, key: &TabKey, first_row: u32, count: u32) -> Result<WindowDto, IpcError> {
+        let shared = self.tab(key)?;
         let entry = lock(&shared);
         let listing = &entry.session.listing;
         Ok(WindowDto {
@@ -210,18 +246,18 @@ impl Panes {
         })
     }
 
-    pub fn set_sort(&self, tab: TabId, sort: SortSpec) -> Result<u64, IpcError> {
-        self.change(tab, |listing| listing.set_sort(sort))
+    pub fn set_sort(&self, key: &TabKey, sort: SortSpec) -> Result<u64, IpcError> {
+        self.change(key, |listing| listing.set_sort(sort))
     }
 
-    pub fn set_filter(&self, tab: TabId, text: &str) -> Result<u64, IpcError> {
-        self.change(tab, |listing| listing.set_filter(text))
+    pub fn set_filter(&self, key: &TabKey, text: &str) -> Result<u64, IpcError> {
+        self.change(key, |listing| listing.set_filter(text))
     }
 
     /// Reads the folder again with the same sort and filter; select_name, when given,
     /// is where the cursor goes once the read is done.
-    pub fn refresh(&self, tab: TabId, select_name: Option<String>) -> Result<PaneView, IpcError> {
-        let shared = self.tab(tab)?;
+    pub fn refresh(&self, key: &TabKey, select_name: Option<String>) -> Result<PaneView, IpcError> {
+        let shared = self.tab(key)?;
         let next = {
             let mut entry = lock(&shared);
             let old = &entry.session.listing;
@@ -241,11 +277,11 @@ impl Panes {
     /// A folder opens in the pane; a file opens in its program.
     pub fn entry_open(
         &self,
-        tab: TabId,
+        key: &TabKey,
         id: EntryId,
         generation: u64,
     ) -> Result<OpenOutcome, IpcError> {
-        let shared = self.tab(tab)?;
+        let shared = self.tab(key)?;
         let file = {
             let mut entry = lock(&shared);
             if entry.session.listing.first_version() != generation {
@@ -274,28 +310,28 @@ impl Panes {
         Ok(OpenOutcome::Launched)
     }
 
-    pub fn back(&self, tab: TabId) -> Result<PaneView, IpcError> {
-        self.step(tab, PaneSession::back)
+    pub fn back(&self, key: &TabKey) -> Result<PaneView, IpcError> {
+        self.step(key, PaneSession::back)
     }
 
-    pub fn forward(&self, tab: TabId) -> Result<PaneView, IpcError> {
-        self.step(tab, PaneSession::forward)
+    pub fn forward(&self, key: &TabKey) -> Result<PaneView, IpcError> {
+        self.step(key, PaneSession::forward)
     }
 
-    pub fn up(&self, tab: TabId) -> Result<PaneView, IpcError> {
-        self.step(tab, PaneSession::up)
+    pub fn up(&self, key: &TabKey) -> Result<PaneView, IpcError> {
+        self.step(key, PaneSession::up)
     }
 
-    fn tab(&self, tab: TabId) -> Result<Arc<Mutex<PaneEntry>>, IpcError> {
+    fn tab(&self, key: &TabKey) -> Result<Arc<Mutex<PaneEntry>>, IpcError> {
         lock(&self.tabs)
-            .get(&tab)
+            .get(key)
             .cloned()
             .ok_or_else(|| IpcError::new(ErrorCode::NotFound, "That pane isn't open."))
     }
 
     /// Changes the listing and announces it, so counts and the version stay in one stream.
-    fn change(&self, tab: TabId, edit: impl FnOnce(&mut Listing)) -> Result<u64, IpcError> {
-        let shared = self.tab(tab)?;
+    fn change(&self, key: &TabKey, edit: impl FnOnce(&mut Listing)) -> Result<u64, IpcError> {
+        let shared = self.tab(key)?;
         let mut entry = lock(&shared);
         edit(&mut entry.session.listing);
         (entry.sink)(delta_of(&entry));
@@ -305,10 +341,10 @@ impl Panes {
     /// Back, forward or up; at the end of history or a root nothing changes.
     fn step(
         &self,
-        tab: TabId,
+        key: &TabKey,
         go: fn(&mut PaneSession) -> Option<Address>,
     ) -> Result<PaneView, IpcError> {
-        let shared = self.tab(tab)?;
+        let shared = self.tab(key)?;
         let next = {
             let mut entry = lock(&shared);
             if go(&mut entry.session).is_none() {
@@ -436,89 +472,114 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 // async: off the window's main thread (DESIGN 6.1); every one of these can touch disk.
 
+// Each command also gets the window that called it (Tauri passes it; the UI doesn't),
+// which names the tab together with the tab id.
+
 #[tauri::command(async)]
 pub fn listing_open(
+    window: tauri::Window,
     state: tauri::State<'_, AppState>,
     request: ListingOpenRequest,
     channel: Channel<ListingDelta>,
 ) -> Result<PaneView, IpcError> {
-    state
-        .panes
-        .open(request.tab, &request.address, move |delta| {
-            if let Err(e) = channel.send(delta) {
-                tracing::warn!(error = %e, "couldn't send a listing update to the window");
-            }
-        })
+    let key = TabKey::of(&window, request.tab);
+    state.panes.open(&key, &request.address, move |delta| {
+        if let Err(e) = channel.send(delta) {
+            tracing::warn!(error = %e, "couldn't send a listing update to the window");
+        }
+    })
+}
+
+/// The tab closed: its read stops and its listing is dropped.
+#[tauri::command(async)]
+pub fn listing_close(
+    window: tauri::Window,
+    state: tauri::State<'_, AppState>,
+    request: TabRequest,
+) -> Result<(), IpcError> {
+    state.panes.close(&TabKey::of(&window, request.tab));
+    Ok(())
 }
 
 #[tauri::command(async)]
 pub fn listing_window(
+    window: tauri::Window,
     state: tauri::State<'_, AppState>,
     request: ListingWindowRequest,
 ) -> Result<WindowDto, IpcError> {
-    state
-        .panes
-        .window(request.tab, request.first_row, request.count)
+    let key = TabKey::of(&window, request.tab);
+    state.panes.window(&key, request.first_row, request.count)
 }
 
 #[tauri::command(async)]
 pub fn listing_set_sort(
+    window: tauri::Window,
     state: tauri::State<'_, AppState>,
     request: ListingSortRequest,
 ) -> Result<VersionDto, IpcError> {
-    let version = state.panes.set_sort(request.tab, request.sort)?;
+    let key = TabKey::of(&window, request.tab);
+    let version = state.panes.set_sort(&key, request.sort)?;
     Ok(VersionDto { version })
 }
 
 #[tauri::command(async)]
 pub fn listing_set_filter(
+    window: tauri::Window,
     state: tauri::State<'_, AppState>,
     request: ListingFilterRequest,
 ) -> Result<VersionDto, IpcError> {
-    let version = state.panes.set_filter(request.tab, &request.text)?;
+    let key = TabKey::of(&window, request.tab);
+    let version = state.panes.set_filter(&key, &request.text)?;
     Ok(VersionDto { version })
 }
 
 #[tauri::command(async)]
 pub fn listing_refresh(
+    window: tauri::Window,
     state: tauri::State<'_, AppState>,
     request: ListingRefreshRequest,
 ) -> Result<PaneView, IpcError> {
-    state.panes.refresh(request.tab, request.select_name)
+    let key = TabKey::of(&window, request.tab);
+    state.panes.refresh(&key, request.select_name)
 }
 
 #[tauri::command(async)]
 pub fn entry_open(
+    window: tauri::Window,
     state: tauri::State<'_, AppState>,
     request: EntryOpenRequest,
 ) -> Result<OpenOutcome, IpcError> {
+    let key = TabKey::of(&window, request.tab);
     state
         .panes
-        .entry_open(request.tab, request.entry, request.generation)
+        .entry_open(&key, request.entry, request.generation)
 }
 
 #[tauri::command(async)]
 pub fn pane_back(
+    window: tauri::Window,
     state: tauri::State<'_, AppState>,
     request: TabRequest,
 ) -> Result<PaneView, IpcError> {
-    state.panes.back(request.tab)
+    state.panes.back(&TabKey::of(&window, request.tab))
 }
 
 #[tauri::command(async)]
 pub fn pane_forward(
+    window: tauri::Window,
     state: tauri::State<'_, AppState>,
     request: TabRequest,
 ) -> Result<PaneView, IpcError> {
-    state.panes.forward(request.tab)
+    state.panes.forward(&TabKey::of(&window, request.tab))
 }
 
 #[tauri::command(async)]
 pub fn pane_up(
+    window: tauri::Window,
     state: tauri::State<'_, AppState>,
     request: TabRequest,
 ) -> Result<PaneView, IpcError> {
-    state.panes.up(request.tab)
+    state.panes.up(&TabKey::of(&window, request.tab))
 }
 
 #[cfg(test)]
@@ -527,14 +588,60 @@ mod tests {
 
     use super::*;
 
-    fn open(panes: &Panes, tab: TabId, address: &str) -> mpsc::Receiver<ListingDelta> {
+    /// Tab `n` of the main window.
+    fn tab(n: u32) -> TabKey {
+        TabKey {
+            window: "main".into(),
+            tab: TabId(n),
+        }
+    }
+
+    fn open(panes: &Panes, key: &TabKey, address: &str) -> mpsc::Receiver<ListingDelta> {
         let (tx, rx) = mpsc::channel();
         panes
-            .open(tab, address, move |delta| {
+            .open(key, address, move |delta| {
                 let _ = tx.send(delta);
             })
             .unwrap();
         rx
+    }
+
+    fn folder_with(names: &[&str]) -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        for n in names {
+            std::fs::write(d.path().join(n), "x").unwrap();
+        }
+        d
+    }
+
+    #[test]
+    fn closing_a_tab_forgets_it() {
+        let d = folder_with(&["a.txt"]);
+        let panes = Panes::default();
+        last(&open(&panes, &tab(1), &d.path().display().to_string()));
+        panes.close(&tab(1));
+        let e = panes.window(&tab(1), 0, 10).unwrap_err();
+        assert_eq!(e.code, ErrorCode::NotFound);
+        // A tab closed twice (a remount, a window closing) is not an error.
+        panes.close(&tab(1));
+    }
+
+    #[test]
+    fn each_window_has_its_own_tab_ids() {
+        let a = folder_with(&["a.txt"]);
+        let b = folder_with(&["b.txt", "c.txt"]);
+        let panes = Panes::default();
+        let other = TabKey {
+            window: "files-2".into(),
+            tab: TabId(1),
+        };
+        last(&open(&panes, &tab(1), &a.path().display().to_string()));
+        last(&open(&panes, &other, &b.path().display().to_string()));
+        assert_eq!(panes.window(&tab(1), 0, 10).unwrap().rows.len(), 1);
+        assert_eq!(panes.window(&other, 0, 10).unwrap().rows.len(), 2);
+        panes.close_window("files-2");
+        assert!(panes.window(&other, 0, 10).is_err());
+        assert!(panes.window(&tab(1), 0, 10).is_ok());
     }
 
     fn last(rx: &mpsc::Receiver<ListingDelta>) -> ListingDelta {
@@ -548,10 +655,10 @@ mod tests {
             std::fs::write(d.path().join(n), "x").unwrap();
         }
         let panes = Panes::default();
-        let rx = open(&panes, TabId(1), &d.path().display().to_string());
+        let rx = open(&panes, &tab(1), &d.path().display().to_string());
         let done = last(&rx);
         assert_eq!((done.total, done.files, done.error.is_none()), (2, 2, true));
-        let w = panes.window(TabId(1), 0, 10).unwrap();
+        let w = panes.window(&tab(1), 0, 10).unwrap();
         assert_eq!(
             w.rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
             ["a.txt", "b.txt"]
@@ -571,11 +678,11 @@ mod tests {
         let panes = Panes::default();
         let mut mixed = Vec::new();
         for i in 0..3000u64 {
-            let rx = open(&panes, TabId(1), &big);
+            let rx = open(&panes, &tab(1), &big);
             rx.recv().unwrap(); // the big read is streaming
             let wait = Instant::now();
             while wait.elapsed() < Duration::from_micros((i % 9) * 120) {}
-            let done = last(&open(&panes, TabId(1), &empty));
+            let done = last(&open(&panes, &tab(1), &empty));
             if done.total != 0 {
                 mixed.push((i, done.total));
             }
@@ -591,7 +698,7 @@ mod tests {
     #[test]
     fn bad_address_is_invalid() {
         let e = Panes::default()
-            .open(TabId(1), "relative\\path", |_| {})
+            .open(&tab(1), "relative\\path", |_| {})
             .unwrap_err();
         assert_eq!(e.code, ErrorCode::Invalid);
     }
@@ -599,7 +706,7 @@ mod tests {
     #[test]
     fn a_missing_folder_sends_an_error_delta() {
         let panes = Panes::default();
-        let rx = open(&panes, TabId(1), r"C:\does-not-exist-files-test");
+        let rx = open(&panes, &tab(1), r"C:\does-not-exist-files-test");
         let done = last(&rx);
         assert_eq!(done.error.map(|e| e.code), Some(ErrorCode::NotFound));
     }
@@ -610,10 +717,10 @@ mod tests {
         std::fs::create_dir(d.path().join("inner")).unwrap();
         std::fs::write(d.path().join("inner").join("x.txt"), "x").unwrap();
         let panes = Panes::default();
-        let rx = open(&panes, TabId(1), &d.path().display().to_string());
+        let rx = open(&panes, &tab(1), &d.path().display().to_string());
         let parent = last(&rx).generation;
-        let inner = panes.window(TabId(1), 0, 10).unwrap().rows[0].id;
-        let view = match panes.entry_open(TabId(1), inner, parent).unwrap() {
+        let inner = panes.window(&tab(1), 0, 10).unwrap().rows[0].id;
+        let view = match panes.entry_open(&tab(1), inner, parent).unwrap() {
             OpenOutcome::Navigated { view } => view,
             OpenOutcome::Launched => panic!("a folder must navigate"),
         };
@@ -622,7 +729,7 @@ mod tests {
         assert_eq!(done.files, 1);
         // Every delta names the listing it belongs to, the one the view announced.
         assert_eq!(done.generation, view.generation);
-        let up = panes.up(TabId(1)).unwrap();
+        let up = panes.up(&tab(1)).unwrap();
         assert_eq!(up.select_name.as_deref(), Some("inner"));
         assert!(up.can_back);
         // The UI only holds windows of rows, so the read tells it where that folder is.
@@ -638,11 +745,11 @@ mod tests {
         std::fs::write(a.path().join("one.txt"), "x").unwrap();
         std::fs::create_dir(b.path().join("other")).unwrap();
         let panes = Panes::default();
-        let rx = open(&panes, TabId(1), &a.path().display().to_string());
+        let rx = open(&panes, &tab(1), &a.path().display().to_string());
         let old = last(&rx).generation;
-        let id = panes.window(TabId(1), 0, 1).unwrap().rows[0].id;
-        last(&open(&panes, TabId(1), &b.path().display().to_string()));
-        let e = panes.entry_open(TabId(1), id, old).unwrap_err();
+        let id = panes.window(&tab(1), 0, 1).unwrap().rows[0].id;
+        last(&open(&panes, &tab(1), &b.path().display().to_string()));
+        let e = panes.entry_open(&tab(1), id, old).unwrap_err();
         assert_eq!(e.code, ErrorCode::Busy);
         assert!(e.retryable);
     }
@@ -656,11 +763,11 @@ mod tests {
             std::fs::create_dir(d.path().join(name)).unwrap();
         }
         let panes = Panes::default();
-        let rx = open(&panes, TabId(1), &d.path().join("b").display().to_string());
+        let rx = open(&panes, &tab(1), &d.path().join("b").display().to_string());
         last(&rx);
-        panes.up(TabId(1)).unwrap();
+        panes.up(&tab(1)).unwrap();
         assert_eq!(last(&rx).select_row, Some(1));
-        panes.set_filter(TabId(1), "").unwrap();
+        panes.set_filter(&tab(1), "").unwrap();
         assert_eq!(rx.recv().unwrap().select_row, None);
     }
 
@@ -673,13 +780,13 @@ mod tests {
             std::fs::write(d.path().join(name), "x").unwrap();
         }
         let panes = Panes::default();
-        let rx = open(&panes, TabId(1), &d.path().display().to_string());
+        let rx = open(&panes, &tab(1), &d.path().display().to_string());
         last(&rx);
-        let view = panes.refresh(TabId(1), Some("c.txt".into())).unwrap();
+        let view = panes.refresh(&tab(1), Some("c.txt".into())).unwrap();
         assert_eq!(view.filter, "");
         assert_eq!(last(&rx).select_row, Some(2));
-        panes.set_filter(TabId(1), "B").unwrap();
-        let view = panes.refresh(TabId(1), None).unwrap();
+        panes.set_filter(&tab(1), "B").unwrap();
+        let view = panes.refresh(&tab(1), None).unwrap();
         assert_eq!(view.filter, "B");
         assert_eq!(last(&rx).rows_in_view, 1);
     }

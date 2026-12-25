@@ -13,6 +13,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             layout::layout_get,
             layout::layout_save,
             listing::listing_open,
+            listing::listing_close,
             listing::listing_window,
             listing::listing_set_sort,
             listing::listing_set_filter,

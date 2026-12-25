@@ -30,7 +30,7 @@ export function registerNavCommands(pane: PaneControls): void {
       title,
       keys,
       run,
-      when: isCursorKey ? () => false : undefined,
+      palette: isCursorKey ? false : undefined,
     });
   nav("nav.cursor-up", "Cursor up", ["Up"], () => pane.moveCursor(-1), true);
   nav(

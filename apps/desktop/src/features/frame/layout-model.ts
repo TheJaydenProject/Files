@@ -1,20 +1,23 @@
 import type {
   LayoutDto_Deserialize,
   LayoutDto_Serialize,
-  TabState_Serialize,
 } from "../../bindings";
+import {
+  newTab,
+  nextTabKey,
+  type PaneTabs,
+  type TabAction,
+  tabLayout,
+  tabsReducer,
+} from "./tabs-model";
 
-/** One tab as state.toml keeps it (DESIGN 8.3); hence the snake_case keys. */
-export type TabLayout = TabState_Serialize;
-
-export interface PaneLayout {
-  tabs: TabLayout[];
-  /** The tab shown, as an index into `tabs`. */
-  active: number;
-}
+export { newTab };
+export type PaneLayout = PaneTabs;
 
 /** The window: two panes side by side; `source` is the one keys act on. */
 export interface Layout {
+  /** Where a pane that loses its last tab opens. */
+  home: string;
   frame: { source: number; split: number };
   panes: PaneLayout[];
 }
@@ -23,28 +26,25 @@ export type LayoutAction =
   | { type: "switchPane" }
   | { type: "focusPane"; pane: number }
   | { type: "split"; value: number }
-  | { type: "place"; pane: number; place: string };
+  | { type: "place"; pane: number; place: string }
+  /** A tab's folder changed, shown or not; found by its key. */
+  | { type: "tabPlace"; key: number; place: string }
+  | { type: "tabs"; pane: number; action: TabAction }
+  | { type: "swapPanes" }
+  /** To the other pane; `key` is for the Home tab if the pane would be left empty. */
+  | { type: "moveTab"; pane: number; index: number; key: number };
 
 /** Neither pane ever gets narrower than this share of the window. */
 export const SPLIT_MIN = 0.15;
 export const SPLIT_MAX = 0.85;
 const PANE_COUNT = 2;
 
-export function newTab(place: string): TabLayout {
-  return {
-    place,
-    view: "details",
-    sort: "name",
-    descending: false,
-    folders_first: true,
-    group: "none",
-    zoom: 100,
-    columns: ["name", "size", "type", "modified", "attr"],
-  };
-}
-
 function paneAt(place: string): PaneLayout {
-  return { tabs: [newTab(place)], active: 0 };
+  return {
+    tabs: [{ ...newTab(place), key: nextTabKey() }],
+    active: 0,
+    closed: [],
+  };
 }
 
 /** In range and rounded to a thousandth, so repeated steps don't gather float noise. */
@@ -56,6 +56,7 @@ export function clampSplit(value: number): number {
 
 export function defaultLayout(home: string): Layout {
   return {
+    home,
     frame: { source: 0, split: 0.5 },
     panes: [paneAt(home), paneAt(home)],
   };
@@ -71,18 +72,21 @@ export function layoutFromDto(
 ): Layout {
   const panes = Array.from({ length: PANE_COUNT }, (_, i): PaneLayout => {
     const pane = saved.panes[i];
-    const tabs = (pane?.tab ?? []).map((t) =>
-      t.place === "" ? { ...t, place: home } : t,
-    );
+    const tabs = (pane?.tab ?? []).map((t) => ({
+      ...t,
+      place: t.place === "" ? home : t.place,
+      key: nextTabKey(),
+    }));
     if (pane === undefined || tabs.length === 0) return paneAt(home);
     const isActiveValid =
       Number.isInteger(pane.active) &&
       pane.active >= 0 &&
       pane.active < tabs.length;
-    return { tabs, active: isActiveValid ? pane.active : 0 };
+    return { tabs, active: isActiveValid ? pane.active : 0, closed: [] };
   });
   const { source, split } = saved.frame;
   return {
+    home,
     frame: {
       source: source === 1 ? 1 : 0,
       split: split === null ? 0.5 : clampSplit(split),
@@ -94,8 +98,16 @@ export function layoutFromDto(
 export function layoutToDto(layout: Layout): LayoutDto_Deserialize {
   return {
     frame: layout.frame,
-    panes: layout.panes.map((p) => ({ tab: p.tabs, active: p.active })),
+    panes: layout.panes.map((p) => ({
+      tab: p.tabs.map(tabLayout),
+      active: p.active,
+    })),
   };
+}
+
+function withPane(s: Layout, index: number, pane: PaneLayout): Layout {
+  if (s.panes[index] === pane) return s;
+  return { ...s, panes: s.panes.map((p, i) => (i === index ? pane : p)) };
 }
 
 /** Returns the same layout when nothing changes, so nothing re-renders or saves. */
@@ -112,19 +124,51 @@ export function layoutReducer(s: Layout, a: LayoutAction): Layout {
         ? s
         : { ...s, frame: { ...s.frame, split } };
     }
-    case "place": {
-      const pane = s.panes[a.pane];
-      const tab = pane?.tabs[pane.active];
-      if (pane === undefined || tab === undefined || tab.place === a.place) {
-        return s;
+    case "place":
+      return layoutReducer(s, {
+        type: "tabs",
+        pane: a.pane,
+        action: { type: "place", place: a.place },
+      });
+    case "tabPlace": {
+      for (const [paneIndex, pane] of s.panes.entries()) {
+        const tab = pane.tabs.find((t) => t.key === a.key);
+        if (tab === undefined) continue;
+        if (tab.place === a.place) return s;
+        const tabs = pane.tabs.map((t) =>
+          t.key === a.key ? { ...t, place: a.place } : t,
+        );
+        return withPane(s, paneIndex, { ...pane, tabs });
       }
-      const tabs = pane.tabs.map((t, i) =>
-        i === pane.active ? { ...t, place: a.place } : t,
-      );
+      return s;
+    }
+    case "tabs": {
+      const pane = s.panes[a.pane];
+      if (pane === undefined) return s;
+      return withPane(s, a.pane, tabsReducer(pane, a.action, s.home));
+    }
+    case "swapPanes": {
+      const [left, right] = s.panes;
+      if (left === undefined || right === undefined) return s;
+      // The source pane's tabs move across, and keys follow them.
       return {
         ...s,
-        panes: s.panes.map((p, i) => (i === a.pane ? { ...p, tabs } : p)),
+        frame: { ...s.frame, source: 1 - s.frame.source },
+        panes: [right, left],
       };
+    }
+    case "moveTab": {
+      const from = s.panes[a.pane];
+      const to = s.panes[1 - a.pane];
+      const tab = from?.tabs[a.index];
+      if (from === undefined || to === undefined || tab === undefined) return s;
+      const taken = tabsReducer(
+        from,
+        { type: "take", index: a.index, key: a.key },
+        s.home,
+      );
+      const arrived = tabsReducer(to, { type: "insert", tab }, s.home);
+      return withPane(withPane(s, a.pane, taken), 1 - a.pane, arrived);
     }
   }
 }

@@ -12,4 +12,9 @@ export const frameControls: FrameControls = {
   switchPane: () => active?.switchPane(),
   moveSplit: (by) => active?.moveSplit(by),
   resetSplit: () => active?.resetSplit(),
+  tabs: (command, target) => active?.tabs(command, target),
+  jumpToTab: (n) => active?.jumpToTab(n),
+  canReopenTab: () => active?.canReopenTab() ?? false,
+  swapPanes: () => active?.swapPanes(),
+  showFolderIn: (pane) => active?.showFolderIn(pane),
 };

@@ -6,7 +6,13 @@ import {
   useState,
 } from "react";
 import { commands } from "../../bindings";
-import { SPLIT_STEP } from "../../commands/frame-commands";
+import {
+  SPLIT_STEP,
+  type TabCommand,
+  type TabTarget,
+} from "../../commands/frame-commands";
+import { openMenu } from "../../menu";
+import { paneOfTab } from "../panes/active-pane";
 import { Pane } from "../panes/pane";
 import { setFrameControls } from "./active-frame";
 import {
@@ -20,13 +26,70 @@ import {
   SPLIT_MAX,
   SPLIT_MIN,
 } from "./layout-model";
+import { TabStrip } from "./tab-strip";
+import { nextTabKey, type TabAction } from "./tabs-model";
 import "./frame.css";
 
-/** The two panes and the split between them (DESIGN Part II, "Panes, tabs, views"). */
+/** The grid columns of the left and right pane; the splitter sits in column 2. */
+const COLUMNS = [1, 3];
+
+function shownKeys(layout: Layout): number[] {
+  return layout.panes.flatMap((p) => {
+    const tab = p.tabs[p.active];
+    return tab === undefined ? [] : [tab.key];
+  });
+}
+
+/** What a tab command does to the layout; `key` is for any tab it makes. */
+function tabChange(
+  command: TabCommand,
+  { pane, index }: TabTarget,
+  key: number,
+): LayoutAction {
+  const tabs = (action: TabAction): LayoutAction => ({
+    type: "tabs",
+    pane,
+    action,
+  });
+  switch (command) {
+    case "new":
+      return tabs({ type: "new", key });
+    case "close":
+      return tabs({ type: "close", index, key });
+    case "closeOthers":
+      return tabs({ type: "closeOthers", index });
+    case "closeRight":
+      return tabs({ type: "closeRight", index });
+    case "closeAll":
+      return tabs({ type: "closeAll", key });
+    case "reopen":
+      return tabs({ type: "reopen", key });
+    case "next":
+      return tabs({ type: "next" });
+    case "previous":
+      return tabs({ type: "previous" });
+    case "duplicate":
+      return tabs({ type: "duplicate", index, key });
+    case "moveLeft":
+      return tabs({ type: "move", index, by: -1 });
+    case "moveRight":
+      return tabs({ type: "move", index, by: 1 });
+    case "moveToOtherPane":
+      return { type: "moveTab", pane, index, key };
+  }
+}
+
+/**
+ * The two panes, their tabs and the split (DESIGN Part II, "Panes, tabs, views").
+ * Every mounted tab's pane is one child of the grid, placed in its pane's column, so
+ * swapping the panes or moving a tab across keeps its listing and history.
+ */
 export function Frame({ home }: { home: string }) {
   const [layout, setLayout] = useState<Layout | null>(null);
-  /** Where each pane opened; after that a pane navigates by itself. */
-  const [startPlaces, setStartPlaces] = useState<string[] | null>(null);
+  /** Tabs shown at least once: only these have a pane, so only these read a folder. */
+  const [mountedKeys, setMountedKeys] = useState<ReadonlySet<number>>(
+    () => new Set(),
+  );
   /** The split while it is dragged; the layout (and state.toml) gets it on release. */
   const [dragSplit, setDragSplit] = useState<number | null>(null);
   /** The same, set at once: the release can arrive before the last move has rendered. */
@@ -34,9 +97,15 @@ export function Frame({ home }: { home: string }) {
   const frameRef = useRef<HTMLDivElement>(null);
   /** The layout last loaded or sent to Rust, so the same one isn't saved twice. */
   const savedRef = useRef<Layout | null>(null);
+  /** The latest layout, for commands that only read it. */
+  const layoutRef = useRef<Layout | null>(null);
 
   const dispatch = (action: LayoutAction) =>
     setLayout((l) => (l === null ? l : layoutReducer(l, action)));
+
+  useEffect(() => {
+    layoutRef.current = layout;
+  });
 
   useEffect(() => {
     let isDisposed = false;
@@ -51,7 +120,6 @@ export function Frame({ home }: { home: string }) {
           : defaultLayout(home);
       savedRef.current = loaded;
       setLayout(loaded);
-      setStartPlaces(loaded.panes.map((p) => p.tabs[p.active]?.place ?? home));
     });
     return () => {
       isDisposed = true;
@@ -65,23 +133,73 @@ export function Frame({ home }: { home: string }) {
     void commands.layoutSave({ layout: layoutToDto(layout) });
   }, [layout]);
 
+  // A shown tab gets a pane for good; a tab that left the window stops its listing.
   useEffect(() => {
-    const apply = (action: LayoutAction) =>
-      setLayout((l) => (l === null ? l : layoutReducer(l, action)));
+    if (layout === null) return;
+    const live = new Set(layout.panes.flatMap((p) => p.tabs.map((t) => t.key)));
+    const gone = [...mountedKeys].filter((k) => !live.has(k));
+    const added = shownKeys(layout).filter((k) => !mountedKeys.has(k));
+    if (gone.length === 0 && added.length === 0) return;
+    for (const tab of gone) void commands.listingClose({ tab });
+    setMountedKeys(
+      new Set([...[...mountedKeys].filter((k) => live.has(k)), ...added]),
+    );
+  }, [layout, mountedKeys]);
+
+  useEffect(() => {
+    const update = (change: (l: Layout) => Layout) =>
+      setLayout((l) => (l === null ? l : change(l)));
+    const sourceTab = (l: Layout): TabTarget => ({
+      pane: l.frame.source,
+      index: l.panes[l.frame.source]?.active ?? 0,
+    });
     setFrameControls({
-      switchPane: () => apply({ type: "switchPane" }),
+      switchPane: () => update((l) => layoutReducer(l, { type: "switchPane" })),
       moveSplit: (by) =>
-        setLayout((l) =>
-          l === null
-            ? l
-            : layoutReducer(l, { type: "split", value: l.frame.split + by }),
+        update((l) =>
+          layoutReducer(l, { type: "split", value: l.frame.split + by }),
         ),
-      resetSplit: () => apply({ type: "split", value: 0.5 }),
+      resetSplit: () =>
+        update((l) => layoutReducer(l, { type: "split", value: 0.5 })),
+      tabs: (command, target) => {
+        const key = nextTabKey();
+        update((l) =>
+          layoutReducer(l, tabChange(command, target ?? sourceTab(l), key)),
+        );
+      },
+      jumpToTab: (n) =>
+        update((l) =>
+          layoutReducer(l, {
+            type: "tabs",
+            pane: l.frame.source,
+            action: { type: "jump", n },
+          }),
+        ),
+      canReopenTab: () => {
+        const l = layoutRef.current;
+        if (l === null) return false;
+        return (l.panes[l.frame.source]?.closed.length ?? 0) > 0;
+      },
+      swapPanes: () => update((l) => layoutReducer(l, { type: "swapPanes" })),
+      showFolderIn: (where) => {
+        const l = layoutRef.current;
+        if (l === null) return;
+        const source = l.frame.source;
+        const target =
+          where === "other" ? 1 - source : where === "left" ? 0 : 1;
+        const from = l.panes[source];
+        const to = l.panes[target];
+        if (target === source || from === undefined || to === undefined) return;
+        const place = from.tabs[from.active]?.place;
+        const shown = to.tabs[to.active];
+        if (place === undefined || shown === undefined) return;
+        paneOfTab(shown.key)?.openPlace(place);
+      },
     });
     return () => setFrameControls(null);
   }, []);
 
-  if (layout === null || startPlaces === null) return null;
+  if (layout === null) return null;
   const split = dragSplit ?? layout.frame.split;
 
   const splitAt = (clientX: number): number => {
@@ -121,15 +239,13 @@ export function Frame({ home }: { home: string }) {
     dispatch({ type: "split", value: next });
   };
 
-  const pane = (index: number) => (
-    <Pane
-      // One listing per pane until tabs arrive (Task 2.2).
-      tab={index + 1}
-      startAddress={startPlaces[index] ?? home}
-      isActive={layout.frame.source === index}
-      onActivate={() => dispatch({ type: "focusPane", pane: index })}
-      onPlaceChange={(place) => dispatch({ type: "place", pane: index, place })}
-    />
+  const mounted = layout.panes.flatMap((pane, paneIndex) =>
+    pane.tabs.flatMap((tab, index) => {
+      const isShown = index === pane.active;
+      return isShown || mountedKeys.has(tab.key)
+        ? [{ tab, paneIndex, isShown }]
+        : [];
+    }),
   );
 
   return (
@@ -140,7 +256,52 @@ export function Frame({ home }: { home: string }) {
         gridTemplateColumns: `minmax(0, ${split}fr) auto minmax(0, ${1 - split}fr)`,
       }}
     >
-      {pane(0)}
+      {layout.panes.map((pane, paneIndex) => (
+        <div
+          key={paneIndex === 0 ? "left" : "right"}
+          className="frame-strip"
+          style={{ gridColumn: COLUMNS[paneIndex] }}
+        >
+          <TabStrip
+            pane={paneIndex}
+            tabs={pane.tabs}
+            active={pane.active}
+            isSource={paneIndex === layout.frame.source}
+            onActivate={(index) => {
+              dispatch({ type: "focusPane", pane: paneIndex });
+              dispatch({
+                type: "tabs",
+                pane: paneIndex,
+                action: { type: "activate", index },
+              });
+            }}
+            onClose={(index) =>
+              dispatch({
+                type: "tabs",
+                pane: paneIndex,
+                action: { type: "close", index, key: nextTabKey() },
+              })
+            }
+            onNew={() => {
+              dispatch({ type: "focusPane", pane: paneIndex });
+              dispatch({
+                type: "tabs",
+                pane: paneIndex,
+                action: { type: "new", key: nextTabKey() },
+              });
+            }}
+            onMenu={(index, x, y, invoker) =>
+              openMenu({
+                area: "tab",
+                x,
+                y,
+                args: { pane: paneIndex, index },
+                returnFocus: invoker,
+              })
+            }
+          />
+        </div>
+      ))}
       {/* biome-ignore lint/a11y/useSemanticElements: a focusable window splitter (an ARIA separator with a value); <hr> takes neither focus nor a value. */}
       <div
         className="frame-splitter"
@@ -164,7 +325,24 @@ export function Frame({ home }: { home: string }) {
         onDoubleClick={() => dispatch({ type: "split", value: 0.5 })}
         onKeyDown={onSplitterKeyDown}
       />
-      {pane(1)}
+      {mounted.map(({ tab, paneIndex, isShown }) => (
+        <div
+          key={tab.key}
+          className="frame-pane"
+          style={{ gridColumn: COLUMNS[paneIndex] }}
+          hidden={!isShown}
+        >
+          <Pane
+            tab={tab.key}
+            startAddress={tab.place}
+            isActive={isShown && paneIndex === layout.frame.source}
+            onActivate={() => dispatch({ type: "focusPane", pane: paneIndex })}
+            onPlaceChange={(place) =>
+              dispatch({ type: "tabPlace", key: tab.key, place })
+            }
+          />
+        </div>
+      ))}
     </div>
   );
 }
