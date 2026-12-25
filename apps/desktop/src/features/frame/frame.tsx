@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
 } from "react";
+import type { Favourite } from "../../bindings";
 import { commands } from "../../bindings";
 import {
   SPLIT_STEP,
@@ -15,7 +16,6 @@ import { openMenu } from "../../menu";
 import { paneOfTab } from "../panes/active-pane";
 import { Pane } from "../panes/pane";
 import { Tree } from "../tree/tree";
-import type { Favourite } from "../tree/tree-model";
 import { setFrameControls } from "./active-frame";
 import {
   clampSplit,
@@ -77,9 +77,6 @@ async function openTabInNewWindow(
 
 /** The grid columns of the left and right pane; the splitter sits in column 2. */
 const COLUMNS = [1, 3];
-
-/** Favourites join the tree with Task 2.11's [[favourite]] entries. */
-const NO_FAVOURITES: readonly Favourite[] = [];
 
 /** The source pane's shown tab, if it has one. */
 function sourceTabKey(l: Layout): number | undefined {
@@ -151,10 +148,13 @@ function tabChange(
  */
 export function Frame({
   home,
+  favourites,
   treeFollows,
   treeFilter,
 }: {
   home: string;
+  /** `[[favourite]]`, shown in the tree. */
+  favourites: readonly Favourite[];
   treeFollows: boolean;
   treeFilter: string;
 }) {
@@ -401,7 +401,7 @@ export function Frame({
           activePath={sourceTab?.place ?? null}
           follow={treeFollows}
           filterKey={treeFilter}
-          favourites={NO_FAVOURITES}
+          favourites={favourites}
           onOpen={(place) => {
             if (sourceTab !== undefined) {
               paneOfTab(sourceTab.key)?.openPlace(place);

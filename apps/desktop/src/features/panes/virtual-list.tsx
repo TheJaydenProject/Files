@@ -85,6 +85,8 @@ interface VirtualListProps {
   onSort(field: SortField): void;
   /** The column titles were right-clicked: the sort menu opens at (x, y). */
   onSortMenu(x: number, y: number): void;
+  /** The list was right-clicked, or the menu key pressed: the pane menu opens. */
+  onPaneMenu(x: number, y: number): void;
 }
 
 /**
@@ -105,6 +107,7 @@ export function VirtualList({
   isPc,
   onSort,
   onSortMenu,
+  onPaneMenu,
 }: VirtualListProps) {
   const iconSize = Math.round(16 * window.devicePixelRatio);
   const gridRef = useRef<HTMLDivElement>(null);
@@ -182,6 +185,19 @@ export function VirtualList({
       aria-activedescendant={rows > 0 ? `pane-row-${cursor}` : undefined}
       tabIndex={0}
       data-view={isPc ? "pc" : "details"}
+      onKeyDown={(e) => {
+        const isMenuKey =
+          e.key === "ContextMenu" || (e.shiftKey && e.key === "F10");
+        if (!isMenuKey) return;
+        e.preventDefault();
+        e.stopPropagation();
+        // At the cursor row, where the keyboard is.
+        const at = gridRef.current
+          ?.querySelector(`#pane-row-${cursor}`)
+          ?.getBoundingClientRect();
+        const box = gridRef.current?.getBoundingClientRect();
+        onPaneMenu(at?.left ?? box?.left ?? 0, at?.bottom ?? box?.top ?? 0);
+      }}
     >
       {/* biome-ignore lint/a11y/useFocusableInteractive: focus stays on the grid. */}
       {/* biome-ignore lint/a11y/useSemanticElements: a virtualised div grid; see DetailsRow. */}
@@ -224,6 +240,12 @@ export function VirtualList({
         className="pane-list"
         role="rowgroup"
         onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+        // SIMPLIFICATION: a row's own menu comes with file operations (Slice 3); until
+        // then a right-click anywhere in the list opens the pane menu.
+        onContextMenu={(e) => {
+          e.preventDefault();
+          onPaneMenu(e.clientX, e.clientY);
+        }}
       >
         <div className="pane-list-space" style={{ height: rows * ROW_HEIGHT }}>
           {Array.from({ length: count }, (_, k) => first + k).map((i) => (

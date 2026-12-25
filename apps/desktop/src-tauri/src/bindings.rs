@@ -33,6 +33,8 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             tree::tree_children,
             tree::drive_get,
             settings::folders_toggle_hidden,
+            settings::favourites_add,
+            settings::favourites_remove,
         ])
         .events(collect_events![
             settings::SettingsChanged,

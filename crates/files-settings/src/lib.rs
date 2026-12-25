@@ -9,7 +9,8 @@ mod store;
 mod watch;
 
 pub use config::{
-    Config, DateStyle, FoldersConfig, KeyBinding, LookConfig, Material, Theme, TreeConfig,
+    Config, DateStyle, Favourite, FoldersConfig, KeyBinding, LookConfig, Material, Theme,
+    TreeConfig, WindowConfig,
 };
 pub use paths::{APP_ID, DataDir};
 pub use settings::{Settings, SettingsEvent};

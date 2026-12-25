@@ -1,7 +1,9 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use files_settings::{Config, DataDir, DateStyle, KeyBinding, Settings, State, Theme, TomlStore};
+use files_settings::{
+    Config, DataDir, DateStyle, Favourite, KeyBinding, Settings, State, Theme, TomlStore,
+};
 use tempfile::TempDir;
 
 fn file(d: &TempDir, text: &str) -> PathBuf {
@@ -41,6 +43,35 @@ fn folders_defaults_match_design_and_load_back() {
         (c.folders.hidden, c.folders.sizes, c.folders.dates),
         (true, 1000, DateStyle::Date)
     );
+}
+
+#[test]
+fn favourites_are_written_as_design_shows_and_load_back() {
+    let d = tempfile::tempdir().unwrap();
+    let settings = Settings::load(DataDir::at(d.path()));
+    assert!(
+        settings.config().window.favourites,
+        "the bar shows by default"
+    );
+    let list = vec![
+        Favourite {
+            name: "src".into(),
+            place: r"C:\src".into(),
+        },
+        Favourite {
+            name: "gone".into(),
+            place: r"C:\no-longer-there".into(),
+        },
+    ];
+    let config = settings.set_favourites(&list).unwrap();
+    assert_eq!(config.favourites, list);
+    let text = std::fs::read_to_string(d.path().join("config.toml")).unwrap();
+    assert!(
+        text.contains("[[favourite]]") && text.contains("name = \"src\""),
+        "{text}"
+    );
+    let emptied = settings.set_favourites(&[]).unwrap();
+    assert!(emptied.favourites.is_empty());
 }
 
 #[test]
@@ -280,6 +311,8 @@ fn open_waits_for_a_save_in_progress() {
     assert_eq!(reader.join().unwrap().look.theme, Theme::Light);
 }
 
+/// A section may live in both files (DESIGN 8.2 and 8.3 both have `[window]`); a setting
+/// may not.
 #[test]
 fn no_key_lives_in_both_files() {
     fn key_paths(prefix: &str, v: &toml::Value, out: &mut BTreeSet<String>) {
@@ -290,8 +323,11 @@ fn no_key_lives_in_both_files() {
                 } else {
                     format!("{prefix}.{k}")
                 };
-                out.insert(p.clone());
-                key_paths(&p, v, out);
+                if v.is_table() {
+                    key_paths(&p, v, out);
+                } else {
+                    out.insert(p);
+                }
             }
         }
     }

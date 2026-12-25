@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use toml_edit::Item;
 
-use crate::config::Config;
+use crate::config::{Config, Favourite};
 use crate::paths::DataDir;
 use crate::store::{EditError, SettingsProblem, TomlStore, read_text};
 
@@ -97,6 +97,18 @@ impl Settings {
     /// parse (DESIGN 10). The edited document must still type-check before it is saved.
     pub fn set_config(&self, dotted_key: &str, value: Item) -> Result<Arc<Config>, EditError> {
         self.set_configs(vec![(dotted_key, value)])
+    }
+
+    /// Writes the `[[favourite]]` entries, in this order; none removes them all.
+    pub fn set_favourites(&self, favourites: &[Favourite]) -> Result<Arc<Config>, EditError> {
+        let mut entries = toml_edit::ArrayOfTables::new();
+        for favourite in favourites {
+            let mut table = toml_edit::Table::new();
+            table.insert("name", toml_edit::value(favourite.name.as_str()));
+            table.insert("place", toml_edit::value(favourite.place.as_str()));
+            entries.push(table);
+        }
+        self.set_configs(vec![("favourite", Item::ArrayOfTables(entries))])
     }
 
     /// Several settings in one save, as `set_config` changes one: none or all of them.

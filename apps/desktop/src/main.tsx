@@ -6,9 +6,11 @@ import { registerAppCommands } from "./commands/app-commands";
 import { registerFrameCommands } from "./commands/frame-commands";
 import { registerNavCommands } from "./commands/nav-commands";
 import { registerPaneCommands } from "./commands/pane-commands";
+import { registerPlacesCommands } from "./commands/places-commands";
 import { registerTabCommands } from "./commands/tab-commands";
 import { frameControls } from "./features/frame/active-frame";
 import { paneControls, sortControls } from "./features/panes/active-pane";
+import { placesControls } from "./features/places/favourites";
 import { setOverlay } from "./overlay";
 import "./styles/tokens.css";
 import "./app.css";
@@ -29,6 +31,7 @@ registerPaneCommands(sortControls, {
       }
     }),
 });
+registerPlacesCommands(placesControls);
 
 // Vite replaces the flag at build time, so normal builds drop this branch and the file.
 if (import.meta.env.VITE_E2E === "1") {

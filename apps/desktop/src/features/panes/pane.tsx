@@ -164,6 +164,7 @@ export function Pane({
       sectionRef.current
         ?.querySelector<HTMLElement>(".pane-grid")
         ?.focus({ preventScroll: true }),
+    address: () => state.address,
     sort: () => sort,
     setSort: (next) => {
       void commands.listingSetSort({ tab, sort: next });
@@ -208,6 +209,14 @@ export function Pane({
   }, [isActive]);
 
   const recent = getCommand(RECENT_COMMAND);
+  const openPaneMenu = (x: number, y: number) =>
+    openMenu({
+      area: "pane",
+      x,
+      y,
+      returnFocus:
+        sectionRef.current?.querySelector<HTMLElement>(".pane-grid") ?? null,
+    });
 
   return (
     <section
@@ -293,7 +302,16 @@ export function Pane({
         </p>
       )}
       {state.error !== null ? (
-        <p className="pane-error" role="alert">
+        // A folder that's gone keeps its pane menu, with "Remove this folder from the
+        // favourites" when it was one (Review Focus 3); keys reach it from the palette.
+        <p
+          className="pane-error"
+          role="alert"
+          onContextMenu={(e) => {
+            e.preventDefault();
+            openPaneMenu(e.clientX, e.clientY);
+          }}
+        >
           {state.error}
         </p>
       ) : (
@@ -329,6 +347,7 @@ export function Pane({
                 null,
             })
           }
+          onPaneMenu={openPaneMenu}
         />
       )}
       <StatusLine

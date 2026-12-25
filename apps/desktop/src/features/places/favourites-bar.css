@@ -1,0 +1,29 @@
+/* The favourites bar, a row of buttons above the panes. */
+.favourites-bar {
+  display: flex;
+  flex: none;
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.favourites-bar-item {
+  flex: none;
+  max-width: 16em;
+  height: 26px;
+  padding: 0 10px;
+  overflow: hidden;
+  font: inherit;
+  font-size: 13px;
+  color: var(--fg);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: none;
+  border: none;
+  border-radius: 6px;
+}
+
+.favourites-bar-item:hover {
+  background: var(--surface-hover);
+}

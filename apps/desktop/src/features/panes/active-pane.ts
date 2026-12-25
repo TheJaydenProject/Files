@@ -10,6 +10,8 @@ export interface ActivePane extends PaneControls {
   openPlace(address: string): void;
   /** Puts the keyboard focus on the list. */
   focusList(): void;
+  /** The place shown, as Rust writes it. */
+  address(): string;
   sort(): SortSpec;
   /** Sorts the listing and keeps the sort with the tab. */
   setSort(sort: SortSpec): void;

@@ -66,6 +66,10 @@ export const commands = {
 	 * hears of it as of an edit on disk.
 	 */
 	foldersToggleHidden: (options?: InvokeOptions) => typedError<SettingsDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("folders_toggle_hidden", undefined, options)),
+	/** "Add this folder to the favourites". */
+	favouritesAdd: (request: FavouriteAddRequest, options?: InvokeOptions) => typedError<SettingsDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("favourites_add", { request }, options)),
+	/** "Remove this folder from the favourites". */
+	favouritesRemove: (request: FavouriteRemoveRequest, options?: InvokeOptions) => typedError<SettingsDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("favourites_remove", { request }, options)),
 };
 
 /** Events */
@@ -126,7 +130,10 @@ export type Config_Deserialize = {
 	version?: number,
 	look?: LookConfig_Deserialize,
 	folders?: FoldersConfig_Deserialize,
+	window?: WindowConfig_Deserialize,
 	tree?: TreeConfig_Deserialize,
+	/**  `[[favourite]]` entries, in the order shown. */
+	favourite?: Favourite[],
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
 	keys?: { [key in string]: KeyBinding },
 };
@@ -139,7 +146,10 @@ export type Config_Serialize = {
 	version: number,
 	look: LookConfig_Serialize,
 	folders: FoldersConfig_Serialize,
+	window: WindowConfig_Serialize,
 	tree: TreeConfig_Serialize,
+	/**  `[[favourite]]` entries, in the order shown. */
+	favourite: Favourite[],
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
 	keys: { [key in string]: KeyBinding },
 };
@@ -195,6 +205,22 @@ export type EntryOpenRequest = {
 
 /**  What kind of failure crossed the IPC boundary (DESIGN 7.2). */
 export type ErrorCode = "not_found" | "access_denied" | "in_use" | "busy" | "cancelled" | "invalid" | "too_big" | "remote_down" | "needs_answer" | "unsupported" | "internal";
+
+/**  A favourite place: shown in the tree and the favourites bar. */
+export type Favourite = {
+	name: string,
+	/**  An address the panes accept; it may be gone by now. */
+	place: string,
+};
+
+export type FavouriteAddRequest = {
+	name: string,
+	place: string,
+};
+
+export type FavouriteRemoveRequest = {
+	place: string,
+};
 
 /**  `[folders]`: what the panes list and how (DESIGN 8.2). */
 export type FoldersConfig = FoldersConfig_Serialize | FoldersConfig_Deserialize;
@@ -686,6 +712,31 @@ export type VersionDto = {
 
 export type WindowButtonState = {
 	look: MaxButtonLook,
+};
+
+/**  `[window]` in config.toml (DESIGN 8.2). */
+export type WindowConfig = WindowConfig_Serialize | WindowConfig_Deserialize;
+
+/**  `[window]` in config.toml (DESIGN 8.2). */
+export type WindowConfig_Deserialize = {
+	/**  The favourites bar. */
+	favourites?: boolean,
+	/**  The File buttons: Copy, Move, Rename, New Folder, Delete, Properties. */
+	buttons?: boolean,
+	close_to_tray?: boolean,
+	/**  How long a notice stays, 0.5 to 30 seconds. */
+	notice_seconds?: number | null,
+};
+
+/**  `[window]` in config.toml (DESIGN 8.2). */
+export type WindowConfig_Serialize = {
+	/**  The favourites bar. */
+	favourites: boolean,
+	/**  The File buttons: Copy, Move, Rename, New Folder, Delete, Properties. */
+	buttons: boolean,
+	close_to_tray: boolean,
+	/**  How long a notice stays, 0.5 to 30 seconds. */
+	notice_seconds: number | null,
 };
 
 export type WindowDto = WindowDto_Serialize | WindowDto_Deserialize;

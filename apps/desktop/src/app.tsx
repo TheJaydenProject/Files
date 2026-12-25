@@ -2,6 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import {
   commands,
   events,
+  type Favourite,
   type SettingsDto_Serialize,
   type Theme,
 } from "./bindings";
@@ -21,6 +22,8 @@ import { Titlebar } from "./features/frame/titlebar";
 import { Palette } from "./features/palette/palette";
 import type { PaletteItem } from "./features/palette/palette-model";
 import { activePane } from "./features/panes/active-pane";
+import { setFavourites } from "./features/places/favourites";
+import { FavouritesBar } from "./features/places/favourites-bar";
 import {
   describeConflict,
   describeProblem,
@@ -30,6 +33,7 @@ import { closeMenu, getMenu, subscribeMenu } from "./menu";
 import { getOverlay, setOverlay, subscribeOverlay } from "./overlay";
 
 const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
+const NO_FAVOURITES: readonly Favourite[] = [];
 const CTX: Ctx = { area: "main" };
 const RECENT_LIMIT = 8;
 /** Input types where a key press is typing, not a command. */
@@ -128,6 +132,10 @@ export function App() {
     return () => darkQuery.removeEventListener("change", onChange);
   }, [theme]);
 
+  // `favourite`, as config.toml names the entries.
+  const favourites = settings?.config.favourite ?? NO_FAVOURITES;
+  useEffect(() => setFavourites(favourites), [favourites]);
+
   const keymap = buildKeymap(listCommands(), settings?.config.keys ?? {});
 
   useEffect(() => {
@@ -189,9 +197,16 @@ export function App() {
             {describeProblem(n)}.
           </p>
         ))}
+        {settings?.config.window.favourites !== false && (
+          <FavouritesBar
+            favourites={favourites}
+            onOpen={(place) => activePane()?.openPlace(place)}
+          />
+        )}
         {home !== null && (
           <Frame
             home={home}
+            favourites={favourites}
             treeFollows={settings?.config.tree.follow ?? true}
             treeFilter={`${settings?.config.folders.hidden ?? false}:${settings?.config.folders.system ?? false}`}
           />

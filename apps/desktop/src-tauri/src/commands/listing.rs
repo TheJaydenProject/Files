@@ -952,12 +952,15 @@ mod tests {
         assert_eq!(e.code, ErrorCode::Invalid);
     }
 
+    /// Review Focus 3: a favourite whose folder is gone opens with the pane's usual
+    /// message, not a crash.
     #[test]
     fn a_missing_folder_sends_an_error_delta() {
         let panes = Panes::default();
         let rx = open(&panes, &tab(1), r"C:\does-not-exist-files-test");
-        let done = last(&rx);
-        assert_eq!(done.error.map(|e| e.code), Some(ErrorCode::NotFound));
+        let error = last(&rx).error.unwrap();
+        assert_eq!(error.code, ErrorCode::NotFound);
+        assert_eq!(error.message, "That file or folder doesn't exist.");
     }
 
     #[test]
