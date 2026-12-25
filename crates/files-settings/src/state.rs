@@ -60,14 +60,65 @@ impl Default for State {
 }
 
 impl State {
-    /// A missing file gives the defaults. A broken one gives the defaults and the
-    /// problem; the next save replaces it, keeping its text as `state.toml.bak`.
+    /// A missing file gives the defaults. Each section is read on its own, so a bad value
+    /// costs only its section, which starts afresh and is named in the problem (final
+    /// review I-6). A file that doesn't parse at all gives the defaults and the problem;
+    /// the next save replaces it and keeps its text as `state.toml.broken`.
     pub fn load(dir: &DataDir) -> (State, Option<SettingsProblem>) {
-        match TomlStore::open(&dir.state()).and_then(|store| store.typed::<State>()) {
-            Ok(state) => (state, None),
-            Err(problem) => (State::default(), Some(problem)),
-        }
+        let path = dir.state();
+        let table = match TomlStore::open(&path).and_then(|store| {
+            store
+                .text()
+                .parse::<toml::Table>()
+                .map_err(|e| SettingsProblem::whole_file(&path, e.to_string()))
+        }) {
+            Ok(table) => table,
+            Err(problem) => return (State::default(), Some(problem)),
+        };
+        let mut bad = Vec::new();
+        let state = State {
+            version: table
+                .get("version")
+                .and_then(toml::Value::as_integer)
+                .and_then(|n| u32::try_from(n).ok())
+                .unwrap_or(1),
+            window: section(&table, "window", &mut bad),
+            frame: section(&table, "frame", &mut bad),
+            panes: section(&table, "pane", &mut bad),
+            recent: section(&table, "recent", &mut bad),
+            palette: section(&table, "palette", &mut bad),
+            flags: section(&table, "flags", &mut bad),
+        };
+        let problem = (!bad.is_empty()).then(|| {
+            SettingsProblem::whole_file(
+                &path,
+                format!(
+                    "these parts couldn't be read and start afresh: {}",
+                    bad.join("; ")
+                ),
+            )
+        });
+        (state, problem)
     }
+}
+
+/// Section `key`, or its default when it's missing or can't be read; one that can't is
+/// named in `bad`.
+fn section<T: serde::de::DeserializeOwned + Default>(
+    table: &toml::Table,
+    key: &str,
+    bad: &mut Vec<String>,
+) -> T {
+    let Some(value) = table.get(key) else {
+        return T::default();
+    };
+    value
+        .clone()
+        .try_into()
+        .unwrap_or_else(|e: toml::de::Error| {
+            bad.push(format!("[{key}] {}", e.message().trim()));
+            T::default()
+        })
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]

@@ -224,9 +224,9 @@ impl TomlStore {
         Self::edit_with(path, false, change)
     }
 
-    /// Like `edit`, but a file that doesn't parse starts again from empty, and the
-    /// replace keeps its text as `<file>.bak`. Only for files Files writes itself
-    /// (`state.toml`), never for your preferences.
+    /// Like `edit`, but a file that doesn't parse starts again from empty, its text kept
+    /// as `<file>.broken`, which later saves don't touch (`<file>.bak` lasts one save).
+    /// Only for files Files writes itself (`state.toml`), never for your preferences.
     pub(crate) fn edit_or_reset<T>(
         path: &Path,
         change: impl FnOnce(&mut TomlStore) -> Result<T, SettingsProblem>,
@@ -255,7 +255,13 @@ impl TomlStore {
         };
         let mut store = match parsed {
             Ok(store) => store,
-            Err(_) if reset_broken => Self::parse(path, "")?,
+            Err(_) if reset_broken => {
+                // Nothing of the old text is thrown away until a copy is safe on disk.
+                if let Some(bytes) = read_bytes(path).map_err(io)? {
+                    write_synced(&sibling(path, ".broken"), &bytes).map_err(io)?;
+                }
+                Self::parse(path, "")?
+            }
             Err(problem) => return Err(problem.into()),
         };
         let value = change(&mut store)?;

@@ -162,3 +162,44 @@ fn state_broken_file_resets_and_keeps_a_backup() {
     let backup = std::fs::read_to_string(d.path().join("state.toml.bak")).unwrap();
     assert_eq!(backup, "this is [not toml");
 }
+
+/// Final review I-6: one bad value costs only its own section; the recents, the palette
+/// and the layout around it load as they were, and the next save keeps them.
+#[test]
+fn a_bad_value_in_one_section_keeps_the_others() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = DataDir::at(d.path());
+    std::fs::write(
+        dir.state(),
+        "version = 1\n[flags]\ntray_told = \"yes\"\n\n[palette]\ncommands = [\"frame.swap-panes\"]\n\n\
+         [[recent.folders]]\nfolder = 'C:\\src'\nvisits = 3\nlast = 2026-12-23T09:31:00Z\n\n\
+         [[recent.folders]]\nfolder = 'D:\\docs'\nvisits = 1\nlast = 2026-12-24T10:00:00Z\n",
+    )
+    .unwrap();
+    let (state, problem) = State::load(&dir);
+    assert_eq!(state.recent.folders.len(), 2, "{problem:?}");
+    assert_eq!(state.palette.commands, ["frame.swap-panes"]);
+    assert!(!state.flags.tray_told);
+    let problem = problem.expect("the bad section is reported");
+    assert!(problem.to_string().contains("flags"), "{problem}");
+    // A save of another section changes nothing else.
+    save_palette(&dir, &state.palette).unwrap();
+    let text = std::fs::read_to_string(dir.state()).unwrap();
+    assert!(text.contains("folder = 'D:\\docs'"), "{text}");
+}
+
+/// Final review I-6: a file that doesn't parse is replaced on the next save, and its
+/// text is kept where later saves don't overwrite it (state.toml.bak lasts one save).
+#[test]
+fn a_broken_file_keeps_its_text_after_later_saves() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = DataDir::at(d.path());
+    let broken = "version = 1\n[recent\nfolders = oops\n";
+    std::fs::write(dir.state(), broken).unwrap();
+    save_recent(&dir, &RecentState::default()).unwrap();
+    let (frame, panes) = layout(0.4, r"C:\Users\u");
+    save_layout(&dir, &frame, &panes).unwrap();
+    save_palette(&dir, &PaletteState::default()).unwrap();
+    let kept = std::fs::read_to_string(d.path().join("state.toml.broken")).unwrap();
+    assert_eq!(kept, broken);
+}
