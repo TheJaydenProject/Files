@@ -35,6 +35,11 @@
   overflow: hidden;
 }
 
+/* The pane keys don't act on tints warm (DESIGN Part II). */
+.pane[data-active="false"] .pane-grid {
+  background: var(--surface-inactive);
+}
+
 .pane-columns,
 .pane-row {
   display: grid;

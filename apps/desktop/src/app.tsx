@@ -13,10 +13,10 @@ import {
   listCommands,
   titleOf,
 } from "./commands/registry";
+import { Frame } from "./features/frame/frame";
 import { Palette } from "./features/palette/palette";
 import type { PaletteItem } from "./features/palette/palette-model";
 import { activePane } from "./features/panes/active-pane";
-import { Pane } from "./features/panes/pane";
 import {
   describeConflict,
   describeProblem,
@@ -163,7 +163,7 @@ export function App() {
             {describeProblem(n)}.
           </p>
         ))}
-        <Pane tab={1} startAddress={home} />
+        {home !== null && <Frame home={home} />}
       </main>
       {overlay === "palette" && (
         <Palette

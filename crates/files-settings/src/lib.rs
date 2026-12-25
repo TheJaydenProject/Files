@@ -11,6 +11,6 @@ mod watch;
 pub use config::{Config, KeyBinding, LookConfig, Material, Theme};
 pub use paths::{APP_ID, DataDir};
 pub use settings::{Settings, SettingsEvent};
-pub use state::{Flags, State};
+pub use state::{Flags, FrameState, PaneState, State, TabState, save_layout};
 pub use store::{EditError, SettingsProblem, TomlStore};
 pub use watch::WatchGuard;

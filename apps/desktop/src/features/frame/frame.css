@@ -1,0 +1,19 @@
+/* The two panes side by side; frame.tsx sets the column widths from the split. */
+.frame {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+}
+
+.frame-splitter {
+  width: 8px;
+  border-radius: 4px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.frame-splitter:hover,
+.frame-splitter:focus-visible {
+  background: var(--surface-hover);
+}

@@ -3,6 +3,7 @@
 
 use std::cmp::Ordering;
 
+use files_core::SortField;
 use files_win::{RawEntry, sort_key};
 use serde::{Deserialize, Serialize};
 
@@ -12,14 +13,6 @@ const UNIX_EPOCH_FILETIME: i64 = 116_444_736_000_000_000;
 /// An entry's place in its listing; stable while the listing lives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
 pub struct EntryId(pub u32);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub enum SortField {
-    Name,
-    Size,
-    Modified,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]

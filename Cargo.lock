@@ -977,6 +977,7 @@ name = "files-settings"
 version = "0.1.0"
 dependencies = [
  "fd-lock",
+ "files-core",
  "files-win",
  "indexmap",
  "notify",

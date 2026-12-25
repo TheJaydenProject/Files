@@ -14,12 +14,14 @@ use files_settings::{DataDir, Settings, SettingsEvent, WatchGuard};
 use tauri::Manager;
 use tauri_specta::Event;
 
+use crate::commands::layout::{LayoutSaver, SAVE_EVERY};
 use crate::commands::settings::{SettingsChanged, SettingsDto};
 
 /// What every command can reach.
 pub struct AppState {
     pub settings: Arc<Settings>,
     pub panes: commands::listing::Panes,
+    pub layout: LayoutSaver,
 }
 
 /// Keeps the `config.toml` watch running for as long as the app does.
@@ -40,11 +42,18 @@ pub fn run() {
         tracing::warn!(%problem, "settings file has a problem; using defaults");
     }
     let specta = bindings::specta_builder();
+    let layout_dir = settings.clone();
+    let layout = LayoutSaver::new(SAVE_EVERY, move |l| {
+        if let Err(e) = files_settings::save_layout(layout_dir.dir(), &l.frame, &l.panes) {
+            tracing::warn!(error = %e, "the window layout wasn't saved");
+        }
+    });
     let app = tauri::Builder::default()
         .invoke_handler(specta.invoke_handler())
         .manage(AppState {
             settings: settings.clone(),
             panes: commands::listing::Panes::default(),
+            layout,
         })
         .setup(move |app| {
             specta.mount_events(app)?;
@@ -68,9 +77,11 @@ pub fn run() {
     // App::run never returns: it ends the process with std::process::exit, so nothing on
     // this stack is dropped. Drop the log guard here, which waits for queued lines.
     let mut log_guard = Some(log_guard);
-    app.run(move |_handle, event| {
+    app.run(move |handle, event| {
         if let tauri::RunEvent::Exit = event {
             tracing::info!("Files is exiting");
+            // A layout change from the last half second would otherwise be lost.
+            handle.state::<AppState>().layout.flush();
             drop(log_guard.take());
         }
     });

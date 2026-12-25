@@ -14,6 +14,8 @@ export const commands = {
 	appExit: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("app_exit", undefined, options)),
 	/** The folder a new pane starts in: your profile folder, as in Explorer. */
 	appHome: (options?: InvokeOptions) => typedError<string, IpcError_Serialize>(__TAURI_INVOKE("app_home", undefined, options)),
+	layoutGet: (options?: InvokeOptions) => typedError<LayoutDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("layout_get", undefined, options)),
+	layoutSave: (request: LayoutSaveRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("layout_save", { request }, options)),
 	listingOpen: (request: ListingOpenRequest, channel: Channel<ListingDelta_Serialize>, options?: InvokeOptions) => typedError<PaneView_Serialize, IpcError_Serialize>(__TAURI_INVOKE("listing_open", { request, channel }, options)),
 	listingWindow: (request: ListingWindowRequest, options?: InvokeOptions) => typedError<WindowDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("listing_window", { request }, options)),
 	listingSetSort: (request: ListingSortRequest, options?: InvokeOptions) => typedError<VersionDto, IpcError_Serialize>(__TAURI_INVOKE("listing_set_sort", { request }, options)),
@@ -108,6 +110,22 @@ export type EntryOpenRequest = {
 /**  What kind of failure crossed the IPC boundary (DESIGN 7.2). */
 export type ErrorCode = "not_found" | "access_denied" | "in_use" | "busy" | "cancelled" | "invalid" | "too_big" | "remote_down" | "needs_answer" | "unsupported" | "internal";
 
+export type FrameState = FrameState_Serialize | FrameState_Deserialize;
+
+export type FrameState_Deserialize = {
+	/**  The source (active) pane: 0 is the left one. */
+	source?: number,
+	/**  The left pane's share of the width. */
+	split?: number | null,
+};
+
+export type FrameState_Serialize = {
+	/**  The source (active) pane: 0 is the left one. */
+	source: number,
+	/**  The left pane's share of the width. */
+	split: number | null,
+};
+
 /**  The one shape every failure takes when it reaches the UI (DESIGN 7.2). */
 export type IpcError = IpcError_Serialize | IpcError_Deserialize;
 
@@ -140,6 +158,30 @@ export type IpcError_Serialize = {
  *  an array replaces them, and `[]` unbinds the command.
  */
 export type KeyBinding = string | string[];
+
+export type LayoutDto = LayoutDto_Serialize | LayoutDto_Deserialize;
+
+export type LayoutDto_Deserialize = {
+	frame: FrameState_Deserialize,
+	/**  Empty when no layout was saved yet: the UI opens two panes at home. */
+	panes: PaneState_Deserialize[],
+};
+
+export type LayoutDto_Serialize = {
+	frame: FrameState_Serialize,
+	/**  Empty when no layout was saved yet: the UI opens two panes at home. */
+	panes: PaneState_Serialize[],
+};
+
+export type LayoutSaveRequest = LayoutSaveRequest_Serialize | LayoutSaveRequest_Deserialize;
+
+export type LayoutSaveRequest_Deserialize = {
+	layout: LayoutDto_Deserialize,
+};
+
+export type LayoutSaveRequest_Serialize = {
+	layout: LayoutDto_Serialize,
+};
 
 /**
  *  What changed in a tab's listing; the UI fetches rows for the new version.
@@ -256,6 +298,20 @@ export type OpenOutcome = OpenOutcome_Serialize | OpenOutcome_Deserialize;
 export type OpenOutcome_Deserialize = { kind: "navigated"; view: PaneView_Deserialize } | { kind: "launched" };
 
 export type OpenOutcome_Serialize = { kind: "navigated"; view: PaneView_Serialize } | { kind: "launched" };
+
+export type PaneState = PaneState_Serialize | PaneState_Deserialize;
+
+export type PaneState_Deserialize = {
+	tab?: TabState_Deserialize[],
+	/**  The tab shown, as an index into `tabs`. */
+	active?: number,
+};
+
+export type PaneState_Serialize = {
+	tab: TabState_Serialize[],
+	/**  The tab shown, as an index into `tabs`. */
+	active: number,
+};
 
 export type PaneView = PaneView_Serialize | PaneView_Deserialize;
 
@@ -384,6 +440,10 @@ export type SettingsSetRequest = {
 	value: SettingValue,
 };
 
+/**
+ *  What a listing sorts by. Here rather than in `files-vfs` because `state.toml` keeps it
+ *  for every tab (DESIGN 8.3).
+ */
 export type SortField = "name" | "size" | "modified";
 
 export type SortSpec = {
@@ -396,6 +456,32 @@ export type TabId = number;
 
 export type TabRequest = {
 	tab: TabId,
+};
+
+export type TabState = TabState_Serialize | TabState_Deserialize;
+
+export type TabState_Deserialize = {
+	place?: string,
+	/**  `details`, `detailsThumbs`, `thumbnails`, `tiles`, `large`, `small` or `list`. */
+	view?: string,
+	sort?: SortField,
+	descending?: boolean,
+	folders_first?: boolean,
+	group?: string,
+	zoom?: number,
+	columns?: string[],
+};
+
+export type TabState_Serialize = {
+	place: string,
+	/**  `details`, `detailsThumbs`, `thumbnails`, `tiles`, `large`, `small` or `list`. */
+	view: string,
+	sort: SortField,
+	descending: boolean,
+	folders_first: boolean,
+	group: string,
+	zoom: number,
+	columns: string[],
 };
 
 export type Theme = "dark" | "light" | "system";

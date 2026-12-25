@@ -16,18 +16,30 @@ type ViewResult =
   | { status: "ok"; data: PaneView_Serialize }
   | { status: "error"; error: IpcError_Serialize };
 
+interface PaneProps {
+  tab: number;
+  startAddress: string | null;
+  /** The source pane: keys act on it; the other one tints warm (DESIGN Part II). */
+  isActive: boolean;
+  /** A click or focus inside this pane. */
+  onActivate(): void;
+  /** The folder shown changed; the layout keeps it for the next start. */
+  onPlaceChange(place: string): void;
+}
+
 /** One folder pane: address, details view and status line (DESIGN Part II). */
 export function Pane({
   tab,
   startAddress,
-}: {
-  tab: number;
-  startAddress: string | null;
-}) {
+  isActive,
+  onActivate,
+  onPlaceChange,
+}: PaneProps) {
   const pane = usePane(tab, startAddress);
   const { state, dispatch } = pane;
   const rows = state.delta?.rowsInView ?? 0;
   const [notice, setNotice] = useState<string | null>(null);
+  const sectionRef = useRef<HTMLElement>(null);
   const pageRows = useRef(20);
   const pendingFilter = useRef<string | null>(null);
   const { open } = pane;
@@ -114,14 +126,38 @@ export function Pane({
     },
   };
 
-  // Keys reach this pane through the active-pane holder, with the latest state.
+  // Keys reach the source pane through the active-pane holder, with the latest state.
+  // React runs every cleanup before any setup, so switching panes never leaves both set.
   useEffect(() => {
+    if (!isActive) return;
     setActivePane(controls);
+    return () => setActivePane(null);
   });
-  useEffect(() => () => setActivePane(null), []);
+
+  useEffect(() => {
+    if (state.address !== "") onPlaceChange(state.address);
+  }, [state.address, onPlaceChange]);
+
+  // Becoming the source pane (Tab, or a command) brings the keyboard focus along, unless
+  // it is already somewhere inside this pane.
+  useEffect(() => {
+    const section = sectionRef.current;
+    if (!isActive || section === null) return;
+    if (section.contains(document.activeElement)) return;
+    section
+      .querySelector<HTMLElement>(".pane-grid")
+      ?.focus({ preventScroll: true });
+  }, [isActive]);
 
   return (
-    <section className="pane" aria-label={state.address}>
+    <section
+      ref={sectionRef}
+      className="pane"
+      aria-label={state.address}
+      data-active={isActive}
+      onPointerDownCapture={onActivate}
+      onFocusCapture={onActivate}
+    >
       <AddressBar
         address={state.address}
         isEditing={state.editingPath}

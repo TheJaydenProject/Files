@@ -1,6 +1,6 @@
 use tauri_specta::{ErrorHandlingMode, collect_commands, collect_events};
 
-use crate::commands::{app, listing, settings};
+use crate::commands::{app, layout, listing, settings};
 
 /// Every command and event the UI may use; `bindings.ts` is generated from this list.
 pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
@@ -10,6 +10,8 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             settings::settings_set,
             app::app_exit,
             app::app_home,
+            layout::layout_get,
+            layout::layout_save,
             listing::listing_open,
             listing::listing_window,
             listing::listing_set_sort,

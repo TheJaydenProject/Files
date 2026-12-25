@@ -5,6 +5,7 @@ mod listing;
 mod local;
 mod pane;
 
-pub use listing::{EntryId, Listing, Row, SortField, SortSpec};
+pub use files_core::SortField;
+pub use listing::{EntryId, Listing, Row, SortSpec};
 pub use local::{ListingEvent, read_local};
 pub use pane::PaneSession;

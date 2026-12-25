@@ -1,0 +1,74 @@
+import { expect, test } from "bun:test";
+import {
+  defaultLayout,
+  type Layout,
+  layoutFromDto,
+  layoutReducer,
+  newTab,
+  type PaneLayout,
+} from "./layout-model";
+
+const HOME = "C:\\Users\\u";
+const two: Layout = defaultLayout(HOME);
+
+const shown = (p: PaneLayout | undefined) => p?.tabs[p.active]?.place;
+
+test("Tab switches the source pane", () => {
+  expect(layoutReducer(two, { type: "switchPane" }).frame.source).toBe(1);
+});
+
+test("split clamps to 0.15–0.85", () => {
+  expect(layoutReducer(two, { type: "split", value: 0.99 }).frame.split).toBe(
+    0.85,
+  );
+  expect(layoutReducer(two, { type: "split", value: 0.01 }).frame.split).toBe(
+    0.15,
+  );
+});
+
+test("a new layout opens two panes at home, split in the middle", () => {
+  expect(two.panes.map(shown)).toEqual([HOME, HOME]);
+  expect(two.frame).toEqual({ source: 0, split: 0.5 });
+});
+
+test("a saved layout with no split opens in the middle", () => {
+  const saved = { frame: { source: 1, split: null }, panes: [] };
+  expect(layoutFromDto(saved, HOME).frame.split).toBe(0.5);
+});
+
+test("a saved layout gets its missing pane and loses bad numbers", () => {
+  const saved = {
+    frame: { source: 7, split: 3 },
+    panes: [{ tab: [newTab("D:\\")], active: 9 }],
+  };
+  const layout = layoutFromDto(saved, HOME);
+  expect(layout.panes.map(shown)).toEqual(["D:\\", HOME]);
+  expect(layout.frame).toEqual({ source: 0, split: 0.85 });
+});
+
+test("a pane saved with no tabs opens home", () => {
+  const saved = {
+    frame: { source: 0, split: 0.5 },
+    panes: [
+      { tab: [], active: 0 },
+      { tab: [newTab("D:\\")], active: 0 },
+    ],
+  };
+  expect(layoutFromDto(saved, HOME).panes.map(shown)).toEqual([HOME, "D:\\"]);
+});
+
+test("navigating changes the active tab's place", () => {
+  const next = layoutReducer(two, { type: "place", pane: 1, place: "D:\\" });
+  expect(next.panes.map(shown)).toEqual([HOME, "D:\\"]);
+});
+
+test("clicking into a pane makes it the source", () => {
+  expect(layoutReducer(two, { type: "focusPane", pane: 1 }).frame.source).toBe(
+    1,
+  );
+});
+
+test("a change that changes nothing keeps the same layout", () => {
+  expect(layoutReducer(two, { type: "focusPane", pane: 0 })).toBe(two);
+  expect(layoutReducer(two, { type: "place", pane: 0, place: HOME })).toBe(two);
+});
