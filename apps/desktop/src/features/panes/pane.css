@@ -351,3 +351,29 @@
 .pane-error {
   flex: 1;
 }
+
+/* F2: the name edited where it is. */
+.pane-rename {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+
+.pane-rename-input {
+  width: 100%;
+  padding: 0 4px;
+  font: inherit;
+  color: var(--fg);
+  background: var(--surface);
+  border: 1px solid var(--accent);
+  border-radius: 3px;
+}
+
+.pane-rename-input:focus-visible {
+  outline: 1px solid var(--accent);
+}
+
+/* A refused name: the reason is on the pane's notice line. */
+.pane-rename-input[aria-invalid="true"] {
+  border-color: var(--error);
+}

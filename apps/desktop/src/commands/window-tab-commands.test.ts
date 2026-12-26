@@ -33,6 +33,7 @@ beforeEach(() => {
     view: inert,
     places: inert,
     windowTabs,
+    ops: inert,
   } as AllControls);
 });
 

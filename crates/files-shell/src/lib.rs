@@ -4,11 +4,13 @@
 //! themselves live in files-win.
 
 mod icons;
+mod shellnew;
 mod sta;
 mod types;
 mod url;
 
 pub use icons::{IconSpec, icon_png};
+pub use shellnew::{ShellNewItem, shellnew_items, template_path};
 pub use sta::StaPool;
 pub use types::{type_name, type_name_of};
 pub use url::parse_icon_url;

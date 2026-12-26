@@ -18,6 +18,17 @@ export interface ActivePane extends PaneControls {
   /** The pane's zoom in percent, kept with the tab. */
   zoom(): number;
   setZoom(zoom: number): void;
+  /** The name of the row under the cursor; null when there is none. */
+  cursorName(): string | null;
+  /** Edits the name of the row under the cursor where it is (F2). */
+  rename(): void;
+  /**
+   * Reads the folder again and puts the cursor on `name` once it is listed; with
+   * `then: "rename"` its name opens for editing there, as a new item's does in Explorer.
+   */
+  reveal(name: string, then?: "rename"): Promise<void>;
+  /** Shows a message under the list, as a failed open does. */
+  notice(message: string): void;
 }
 
 let active: ActivePane | null = null;

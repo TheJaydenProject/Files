@@ -5,6 +5,7 @@ import { commands } from "./bindings";
 import { registerAllCommands } from "./commands/register-all";
 import { frameControls } from "./features/frame/active-frame";
 import { windowTabControls } from "./features/frame/active-window-tabs";
+import { opsControls } from "./features/ops/ops-actions";
 import {
   activePane,
   paneControls,
@@ -68,6 +69,7 @@ registerAllCommands({
   },
   places: placesControls,
   windowTabs: windowTabControls,
+  ops: opsControls,
 });
 
 // Vite replaces the flag at build time, so normal builds drop this branch and the file.

@@ -90,6 +90,14 @@ export const commands = {
 	opsPause: (request: JobRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("ops_pause", { request }, options)),
 	opsResume: (request: JobRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("ops_resume", { request }, options)),
 	opsCancel: (request: JobRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("ops_cancel", { request }, options)),
+	/** Makes "New folder", or the lowest free "New folder (N)", in `folder`; its name. */
+	opsNewFolder: (request: FolderRequest, options?: InvokeOptions) => typedError<string, IpcError_Serialize>(__TAURI_INVOKE("ops_new_folder", { request }, options)),
+	/** Makes a new file in `folder`; its name. */
+	opsNewFile: (request: NewFileRequest_Deserialize, options?: InvokeOptions) => typedError<string, IpcError_Serialize>(__TAURI_INVOKE("ops_new_file", { request }, options)),
+	/** Renames `path` in its folder; the new path. */
+	opsRename: (request: RenameRequest, options?: InvokeOptions) => typedError<string, IpcError_Serialize>(__TAURI_INVOKE("ops_rename", { request }, options)),
+	/** The New submenu: the shell's "New" types, less those `[new_menu] hidden` names. */
+	shellnewList: (options?: InvokeOptions) => typedError<ShellNewItemDto[], IpcError_Serialize>(__TAURI_INVOKE("shellnew_list", undefined, options)),
 };
 
 /** Events */
@@ -160,6 +168,7 @@ export type Config_Deserialize = {
 	folders?: FoldersConfig_Deserialize,
 	window?: WindowConfig_Deserialize,
 	tree?: TreeConfig_Deserialize,
+	new_menu?: NewMenuConfig_Deserialize,
 	/**  `[[favourite]]` entries, in the order shown. */
 	favourite?: Favourite[],
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
@@ -176,6 +185,7 @@ export type Config_Serialize = {
 	folders: FoldersConfig_Serialize,
 	window: WindowConfig_Serialize,
 	tree: TreeConfig_Serialize,
+	new_menu: NewMenuConfig_Serialize,
 	/**  `[[favourite]]` entries, in the order shown. */
 	favourite: Favourite[],
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
@@ -250,6 +260,10 @@ export type FavouriteAddRequest = {
 
 export type FavouriteRemoveRequest = {
 	place: string,
+};
+
+export type FolderRequest = {
+	folder: string,
 };
 
 /**  `[folders]`: what the panes list and how (DESIGN 8.2). */
@@ -627,6 +641,49 @@ export type MaxButtonPlaceRequest = {
 	height: number | null,
 };
 
+/**
+ *  A new file: a name of its own (New…), a type from the New submenu or New text file,
+ *  or both.
+ */
+export type NewFileRequest = NewFileRequest_Serialize | NewFileRequest_Deserialize;
+
+/**
+ *  A new file: a name of its own (New…), a type from the New submenu or New text file,
+ *  or both.
+ */
+export type NewFileRequest_Deserialize = {
+	folder: string,
+	name?: string | null,
+	/**  ".txt": the shell's "New" type to make, named after the type unless `name` says. */
+	extension?: string | null,
+};
+
+/**
+ *  A new file: a name of its own (New…), a type from the New submenu or New text file,
+ *  or both.
+ */
+export type NewFileRequest_Serialize = {
+	folder: string,
+	name: string | null,
+	/**  ".txt": the shell's "New" type to make, named after the type unless `name` says. */
+	extension: string | null,
+};
+
+/**  `[new_menu]`: the New submenu (DESIGN 8.2). */
+export type NewMenuConfig = NewMenuConfig_Serialize | NewMenuConfig_Deserialize;
+
+/**  `[new_menu]`: the New submenu (DESIGN 8.2). */
+export type NewMenuConfig_Deserialize = {
+	/**  The ShellNew extensions not shown, e.g. `[".bmp"]`. */
+	hidden?: string[],
+};
+
+/**  `[new_menu]`: the New submenu (DESIGN 8.2). */
+export type NewMenuConfig_Serialize = {
+	/**  The ShellNew extensions not shown, e.g. `[".bmp"]`. */
+	hidden: string[],
+};
+
 /**  What a job is to do. */
 export type OpSpec = 
 /**  Copies or moves files and folders into the folder `target`. */
@@ -726,6 +783,11 @@ export type RecentFolderDto = {
 export type RecentVisitRequest = {
 	/**  The place a pane went to, as Rust wrote it. */
 	folder: string,
+};
+
+export type RenameRequest = {
+	path: string,
+	name: string,
 };
 
 /**
@@ -852,6 +914,14 @@ export type SettingsSetRequest = {
 	/**  The dotted name, such as `look.theme`. */
 	key: string,
 	value: SettingValue,
+};
+
+/**  One item of the New submenu. */
+export type ShellNewItemDto = {
+	extension: string,
+	label: string,
+	/**  Shown flagged: making one would run a program, which Files doesn't do. */
+	couldRunAProgram: boolean,
 };
 
 /**

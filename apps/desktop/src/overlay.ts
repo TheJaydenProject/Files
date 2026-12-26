@@ -10,6 +10,8 @@ export type Overlay =
   | "keys"
   | "goto"
   | "recent"
+  /** New…: a new file's name, with its extension. */
+  | "newFile"
   | null;
 
 /** Whether the overlay is the Settings window, whose keys are the "settings" area's. */

@@ -11,6 +11,7 @@ pub struct Config {
     pub folders: FoldersConfig,
     pub window: WindowConfig,
     pub tree: TreeConfig,
+    pub new_menu: NewMenuConfig,
     /// `[[favourite]]` entries, in the order shown.
     #[serde(rename = "favourite")]
     pub favourites: Vec<Favourite>,
@@ -26,10 +27,19 @@ impl Default for Config {
             folders: FoldersConfig::default(),
             window: WindowConfig::default(),
             tree: TreeConfig::default(),
+            new_menu: NewMenuConfig::default(),
             favourites: Vec::new(),
             keys: IndexMap::new(),
         }
     }
+}
+
+/// `[new_menu]`: the New submenu (DESIGN 8.2).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct NewMenuConfig {
+    /// The ShellNew extensions not shown, e.g. `[".bmp"]`.
+    pub hidden: Vec<String>,
 }
 
 /// A favourite place: shown in the tree and the favourites bar.
@@ -162,4 +172,16 @@ pub enum Material {
 pub enum KeyBinding {
     Add(String),
     Replace(Vec<String>),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_menu_hides_the_extensions_it_names() {
+        let config: Config = toml::from_str("[new_menu]\nhidden = [\".bmp\"]\n").unwrap();
+        assert_eq!(config.new_menu.hidden, [".bmp"]);
+        assert!(Config::default().new_menu.hidden.is_empty());
+    }
 }

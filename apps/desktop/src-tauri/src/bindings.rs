@@ -47,6 +47,10 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             ops::ops_pause,
             ops::ops_resume,
             ops::ops_cancel,
+            ops::ops_new_folder,
+            ops::ops_new_file,
+            ops::ops_rename,
+            ops::shellnew_list,
         ])
         .events(collect_events![
             settings::SettingsChanged,

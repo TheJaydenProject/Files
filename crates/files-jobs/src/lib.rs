@@ -8,15 +8,19 @@
 mod ask;
 mod clash;
 mod copy;
+mod create;
 mod delete;
 mod queue;
+mod rename;
 
 use files_core::IpcError;
 use serde::{Deserialize, Serialize};
 
 pub use copy::{CopyEnv, CopyJob, CopyMode};
+pub use create::{NewContent, NewFile, new_file, new_folder};
 pub use delete::{DeleteEnv, DeleteJob, NoBinReason, bin_refusal};
 pub use queue::{JobCtx, Queue};
+pub use rename::rename;
 
 /// One job, unique for the life of the queue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]

@@ -9,10 +9,12 @@ import {
 import { getCommand } from "../../commands/registry";
 import { openMenu } from "../../menu";
 import { frameControls } from "../frame/active-frame";
+import { joinPath } from "../ops/ops-actions";
 import { type ActivePane, registerPane, setActivePane } from "./active-pane";
 import { AddressBar } from "./address-bar";
 import { BAR_GLYPHS, BarButton } from "./breadcrumbs";
 import { PC_ADDRESS } from "./crumbs";
+import type { Renaming } from "./details-row";
 import { applyFilterKey } from "./quick-filter";
 import { StatusLine } from "./status-line";
 import { usePane } from "./use-listing";
@@ -65,6 +67,10 @@ export function Pane({
   const rows = state.delta?.rowsInView ?? 0;
   const [notice, setNotice] = useState<string | null>(null);
   const [drive, setDrive] = useState<DriveDto | null>(null);
+  const [renaming, setRenaming] = useState<Renaming | null>(null);
+  // A new item to rename once the cursor is on it, and a rename being saved.
+  const pendingRename = useRef<string | null>(null);
+  const isSavingName = useRef(false);
   const driveLetter =
     /^([A-Za-z]):/.exec(state.address)?.[1]?.toUpperCase() ?? null;
 
@@ -203,6 +209,22 @@ export function Pane({
         ?.querySelector<HTMLElement>(".pane-grid")
         ?.focus({ preventScroll: true }),
     address: () => state.address,
+    cursorName: () => pane.rowAt(state.cursor)?.name ?? null,
+    rename: () => {
+      const row = pane.rowAt(state.cursor);
+      if (row === undefined) return;
+      setRenaming({
+        index: state.cursor,
+        name: row.name,
+        isDir: row.isDir,
+        error: null,
+      });
+    },
+    reveal: async (name, then) => {
+      if (then === "rename") pendingRename.current = name;
+      await go(() => commands.listingRefresh({ tab, selectName: name }));
+    },
+    notice: (message) => setNotice(message),
     zoom: () => zoom,
     setZoom: onZoomChange,
     sort: () => sort,
@@ -232,6 +254,50 @@ export function Pane({
   });
 
   useEffect(() => registerPane(tab, controls));
+
+  // A new item's name opens for editing once the cursor reaches its row.
+  useEffect(() => {
+    const name = pendingRename.current;
+    const row = pane.rowAt(state.cursor);
+    if (name === null || row?.name !== name) return;
+    pendingRename.current = null;
+    setRenaming({ index: state.cursor, name, isDir: row.isDir, error: null });
+  });
+
+  // Another folder: no rename carries over.
+  useEffect(() => {
+    void state.address;
+    pendingRename.current = null;
+    setRenaming(null);
+  }, [state.address]);
+
+  /** Ends an inline rename: null or the same name changes nothing; a refused name stays open with the reason. */
+  const finishRename = async (text: string | null) => {
+    const editing = renaming;
+    if (editing === null || isSavingName.current) return;
+    if (text === null || text === editing.name) {
+      if (editing.error !== null) setNotice(null);
+      setRenaming(null);
+      controls.focusList();
+      return;
+    }
+    isSavingName.current = true;
+    const result = await commands.opsRename({
+      path: joinPath(state.address, editing.name),
+      name: text,
+    });
+    isSavingName.current = false;
+    if (result.status === "error") {
+      // The reason shows on the pane's notice line; the box stays open for another try.
+      setNotice(result.error.message);
+      setRenaming({ ...editing, error: result.error.message });
+      return;
+    }
+    setNotice(null);
+    setRenaming(null);
+    await controls.reveal(text);
+    controls.focusList();
+  };
 
   useEffect(() => {
     if (state.address !== "") onPlaceChange(state.address);
@@ -337,7 +403,7 @@ export function Pane({
         )}
       </div>
       {notice !== null && (
-        <p className="pane-notice" role="status">
+        <p id="pane-notice" className="pane-notice" role="status">
           {notice}
         </p>
       )}
@@ -390,6 +456,8 @@ export function Pane({
           }
           onPaneMenu={openPaneMenu}
           zoom={zoom}
+          renaming={renaming}
+          onRenameDone={(text) => void finishRename(text)}
         />
       )}
       <StatusLine

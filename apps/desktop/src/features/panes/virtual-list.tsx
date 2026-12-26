@@ -7,7 +7,7 @@ import {
 } from "react";
 import type { Row_Serialize, SortField, SortSpec } from "../../bindings";
 import { useNow } from "../../lib/use-now";
-import { DetailsRow, ROW_HEIGHT } from "./details-row";
+import { DetailsRow, type Renaming, ROW_HEIGHT } from "./details-row";
 import { computeWindow } from "./virtual-window";
 
 const OVERSCAN = 10;
@@ -97,6 +97,10 @@ interface VirtualListProps {
   onPaneMenu(x: number, y: number): void;
   /** The pane's zoom in percent: rows, text and icons grow with it. */
   zoom: number;
+  /** The row whose name is being edited (F2), if any. */
+  renaming: Renaming | null;
+  /** The edit ended: the name typed, or null when it was given up. */
+  onRenameDone(text: string | null): void;
 }
 
 /**
@@ -119,6 +123,8 @@ export function VirtualList({
   onSort,
   onSortMenu,
   onPaneMenu,
+  renaming,
+  onRenameDone,
   zoom,
 }: VirtualListProps) {
   const rowHeight = Math.round((ROW_HEIGHT * zoom) / 100);
@@ -283,6 +289,8 @@ export function VirtualList({
               rowHeight={rowHeight}
               onPick={onPick}
               onOpen={onOpen}
+              renaming={renaming?.index === i ? renaming : null}
+              onRenameDone={onRenameDone}
             />
           ))}
         </div>
