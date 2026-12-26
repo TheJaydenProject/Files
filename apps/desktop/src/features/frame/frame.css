@@ -1,0 +1,189 @@
+/* The folder tree, then the panes. */
+.frame-row {
+  display: flex;
+  gap: 8px;
+  flex: 1;
+  min-height: 0;
+}
+
+/* A window tab that isn't shown; the display above would beat hidden's own. */
+.frame-row[hidden] {
+  display: none;
+}
+
+/* The two panes side by side: tab strips on the first row, panes on the second.
+   frame.tsx sets the column widths from the split and puts each pane in its column. */
+.frame {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  row-gap: 4px;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.frame-strip {
+  grid-row: 1;
+  min-width: 0;
+}
+
+.frame-pane {
+  display: flex;
+  grid-row: 2;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* The display above would beat the hidden attribute's own display: none. */
+.frame-pane[hidden] {
+  display: none;
+}
+
+.frame-splitter {
+  grid-row: 1 / 3;
+  grid-column: 2;
+  width: 8px;
+  border-radius: 4px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.frame-splitter:hover,
+.frame-splitter:focus-visible {
+  background: var(--surface-hover);
+}
+
+.tab-strip {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  height: 32px;
+}
+
+.tab-strip-tabs {
+  display: flex;
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.tab {
+  position: relative;
+  display: flex;
+  flex: 0 1 180px;
+  align-items: center;
+  min-width: 72px;
+  border-radius: 6px;
+}
+
+.tab:hover {
+  background: var(--surface-hover);
+}
+
+.tab[data-shown="true"] {
+  background: var(--surface);
+}
+
+.tab-button {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 28px 0 10px;
+  overflow: hidden;
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  background: none;
+  border: none;
+  border-radius: 6px;
+}
+
+.tab[data-shown="true"] .tab-button {
+  color: var(--fg);
+}
+
+.tab-strip[data-source="true"] .tab[data-shown="true"] .tab-button {
+  font-weight: 600;
+}
+
+.tab-close {
+  position: absolute;
+  right: 6px;
+  width: 20px;
+  height: 20px;
+  font-size: 15px;
+  line-height: 20px;
+  text-align: center;
+  color: var(--muted);
+  border-radius: 4px;
+  opacity: 0;
+}
+
+.tab:hover .tab-close,
+.tab[data-shown="true"] .tab-close {
+  opacity: 1;
+}
+
+.tab .tab-close:hover {
+  color: var(--fg);
+  background: var(--border);
+}
+
+.tab-new {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  font: inherit;
+  font-size: 16px;
+  color: var(--muted);
+  background: none;
+  border: none;
+  border-radius: 6px;
+}
+
+.tab-new:hover {
+  color: var(--fg);
+  background: var(--surface-hover);
+}
+
+/* A tab being dragged stays in its place, faded, until it lands. */
+.tab[data-dragging="true"] {
+  opacity: 0.4;
+}
+
+/* z-index 1 lifts these over the panes' positioned rows, which come later in the
+   page; menus and dialogs sit in the top layer above both. */
+.tab-ghost {
+  position: fixed;
+  z-index: 1;
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 4px 10px;
+  font-size: 13px;
+  color: var(--fg);
+  white-space: nowrap;
+  pointer-events: none;
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.tab-ghost-note {
+  color: var(--muted);
+}
+
+/* Where a dropped tab will go. */
+.tab-drop-marker {
+  position: fixed;
+  z-index: 1;
+  width: 2px;
+  pointer-events: none;
+  background: var(--accent);
+  border-radius: 1px;
+}

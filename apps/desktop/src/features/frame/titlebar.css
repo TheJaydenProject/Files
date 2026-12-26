@@ -1,0 +1,67 @@
+/* The window's own titlebar; the window's material shows through it. */
+.titlebar {
+  display: flex;
+  flex: none;
+  align-items: stretch;
+  height: 40px;
+  user-select: none;
+}
+
+/* The text lets presses through, so the whole bar drags. */
+.titlebar-title {
+  display: flex;
+  align-items: center;
+  padding: 0 14px;
+  font-size: 12px;
+  color: var(--muted);
+  pointer-events: none;
+}
+
+.titlebar-buttons {
+  display: flex;
+  margin-left: auto;
+}
+
+/* The window tabs, between the title and the buttons; the space they leave still drags
+   the window. frame.css draws the tabs themselves. */
+.window-tab-strip {
+  flex: 1;
+  align-self: center;
+  min-width: 0;
+}
+
+.titlebar-button {
+  width: 46px;
+  font-family: "Segoe Fluent Icons", "Segoe MDL2 Assets", sans-serif;
+  font-size: 10px;
+  color: var(--fg);
+  background: none;
+  border: none;
+}
+
+/* The maximize button gets its looks from Windows (data-look), which owns the mouse
+   there for Snap Layouts. */
+.titlebar-button:hover,
+.titlebar-button[data-look="hovered"] {
+  background: var(--surface-hover);
+}
+
+.titlebar-button:active,
+.titlebar-button[data-look="pressed"] {
+  background: var(--border);
+}
+
+/* Windows' own close-button red; white on it is 5.9:1. */
+.titlebar-close:hover,
+.titlebar-close:active {
+  color: #ffffff;
+  background: #c42b1c;
+}
+
+@media (forced-colors: active) {
+  .titlebar-button:hover {
+    forced-color-adjust: none;
+    color: HighlightText;
+    background: Highlight;
+  }
+}

@@ -1,0 +1,134 @@
+import { expect, test } from "bun:test";
+import type { DriveDto } from "../../bindings";
+import {
+  driveLabel,
+  type TreeInput,
+  type TreeNode,
+  treeModel,
+} from "./tree-model";
+
+const drive = (letter: string, label = ""): DriveDto => ({
+  letter,
+  label,
+  filesystem: "NTFS",
+  kind: "fixed",
+  total: 1000,
+  free: 400,
+});
+
+const base: TreeInput = {
+  home: "C:\\Users\\u",
+  favourites: [],
+  drives: [drive("C"), drive("D", "Data")],
+  activePath: null,
+  follow: true,
+  expanded: new Set(["pc"]),
+  children: new Map(),
+};
+
+const row = (rows: TreeNode[], label: string) =>
+  rows.find((r) => r.label === label);
+
+test("follow expands to the active folder", () => {
+  const rows = treeModel({ ...base, activePath: "C:\\Users\\u" });
+  const c = row(rows, "Local Disk (C:)");
+  const users = row(rows, "Users");
+  const u = row(rows, "u");
+  expect([
+    c?.isExpanded,
+    users?.isExpanded,
+    u?.isExpanded,
+    u?.isSelected,
+  ]).toEqual([true, true, true, true]);
+  expect([c?.depth, users?.depth, u?.depth]).toEqual([1, 2, 3]);
+  expect(rows.filter((r) => r.isSelected).length).toBe(1);
+});
+
+test("without follow, nothing opens by itself", () => {
+  const rows = treeModel({
+    ...base,
+    activePath: "C:\\Users\\u",
+    follow: false,
+    expanded: new Set(),
+  });
+  expect(rows.map((r) => r.label)).toEqual(["Home", "This PC"]);
+});
+
+test("loaded folders show under an expanded drive in Rust's order", () => {
+  const rows = treeModel({
+    ...base,
+    expanded: new Set(["pc", "drive:C"]),
+    children: new Map([["C:\\", ["Program Files", "Users", "Windows"]]]),
+  });
+  const under = rows.filter((r) => r.depth === 2).map((r) => r.label);
+  expect(under).toEqual(["Program Files", "Users", "Windows"]);
+  expect(row(rows, "Users")?.place).toBe("C:\\Users");
+});
+
+test("a folder known to have no subfolders can't be expanded", () => {
+  const rows = treeModel({
+    ...base,
+    activePath: "C:\\Users\\u",
+    children: new Map([["C:\\Users\\u", []]]),
+  });
+  expect(row(rows, "u")?.canExpand).toBe(false);
+  expect(row(rows, "Users")?.canExpand).toBe(true);
+});
+
+test("the active folder is found whatever its case", () => {
+  const rows = treeModel({
+    ...base,
+    activePath: "c:\\users\\U",
+    children: new Map([["C:\\", ["Users", "Windows"]]]),
+  });
+  expect(rows.filter((r) => r.label.toLowerCase() === "users").length).toBe(1);
+  expect(rows.find((r) => r.isSelected)?.label).toBe("U");
+});
+
+test("a drive root as the active folder selects the drive", () => {
+  const rows = treeModel({ ...base, activePath: "D:\\" });
+  expect(rows.find((r) => r.isSelected)?.label).toBe("Data (D:)");
+});
+
+test("a followed folder the person collapsed stays shut", () => {
+  const rows = treeModel({
+    ...base,
+    activePath: "C:\\Users\\u",
+    collapsed: new Set(["drive:C"]),
+  });
+  expect(row(rows, "Local Disk (C:)")?.isExpanded).toBe(false);
+  expect(row(rows, "Users")).toBeUndefined();
+});
+
+test("This PC opens in the pane, and is selected while it shows there", () => {
+  const rows = treeModel({ ...base, activePath: "pc://This PC" });
+  const pc = row(rows, "This PC");
+  expect([pc?.place, pc?.isSelected]).toEqual(["pc://This PC", true]);
+  expect(rows.filter((r) => r.isSelected).length).toBe(1);
+});
+
+test("drives are named as Explorer names them", () => {
+  expect(driveLabel(drive("C"))).toBe("Local Disk (C:)");
+  expect(driveLabel(drive("D", "Data"))).toBe("Data (D:)");
+  expect(driveLabel({ ...drive("E"), kind: "removable" })).toBe(
+    "USB Drive (E:)",
+  );
+});
+
+test("a favourite whose folder is gone still shows, with nothing under it", () => {
+  // Review Focus 3: the tree reads the folder, gets an error, and shows no subfolders.
+  const gone = { name: "gone", place: "C:\\gone" };
+  const rows = treeModel({
+    ...base,
+    favourites: [gone],
+    expanded: new Set(["pc", "fav:c:\\gone"]),
+    children: new Map([["C:\\gone", []]]),
+  });
+  const fav = row(rows, "gone");
+  expect([fav?.kind, fav?.place, fav?.canExpand, fav?.isExpanded]).toEqual([
+    "favourite",
+    "C:\\gone",
+    false,
+    false,
+  ]);
+});

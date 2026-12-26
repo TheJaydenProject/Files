@@ -3,6 +3,8 @@
 
 export type Area =
   | "main"
+  /** The Settings window over the main window, Keyboard shortcuts page included. */
+  | "settings"
   | "viewer"
   | "pdf"
   | "book"
@@ -18,6 +20,8 @@ export type MenuArea =
   | "pane"
   | "row"
   | "tab"
+  /** A window tab in the titlebar. */
+  | "windowTab"
   | "crumb"
   | "archive"
   | "folder"
@@ -51,6 +55,7 @@ export interface Command {
   lit?: (c: Ctx) => boolean | string; // toggle state or live status text
   inFields?: boolean; // works while typing
   everywhere?: boolean; // offered from any window
+  palette?: boolean; // false: keys and menus only, not offered in the palette
   run: (c: Ctx, args?: unknown) => void | Promise<void>;
 }
 

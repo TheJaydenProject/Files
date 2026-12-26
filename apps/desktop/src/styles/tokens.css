@@ -7,6 +7,8 @@
   --surface: #262626;
   --surface-raised: #2f2f2f;
   --surface-hover: #383838;
+  /* The inactive pane's warm tint; --muted keeps 5.9:1 on it. */
+  --surface-inactive: #2a2622;
   --fg: #e8e8e8;
   --muted: #a0a0a0;
   --border: #3c3c3c;
@@ -30,6 +32,7 @@
   --surface: #ffffff;
   --surface-raised: #ffffff;
   --surface-hover: #f0f0f0;
+  --surface-inactive: #fffaf3;
   --fg: #1b1b1b;
   --muted: #5f5f5f;
   --border: #d4d4d4;
@@ -42,6 +45,24 @@
   --error: #c42b1c;
   --problem-surface: rgb(196 43 28 / 6%);
   --scrim: rgb(0 0 0 / 25%);
+}
+
+/* A window material (look.material, DESIGN 8.2) shows through the page's background.
+   Mica is solid enough for a clear one; acrylic and blur keep a tinted base, so text
+   keeps its contrast over a bright desktop. */
+:root[data-material="mica"],
+:root[data-material="mica-alt"] {
+  --bg: transparent;
+}
+
+:root[data-material="acrylic"],
+:root[data-material="blur"] {
+  --bg: rgb(28 28 28 / 60%);
+}
+
+:root[data-theme="light"][data-material="acrylic"],
+:root[data-theme="light"][data-material="blur"] {
+  --bg: rgb(245 245 245 / 60%);
 }
 
 html,

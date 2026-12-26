@@ -1,0 +1,194 @@
+import type { DriveDto, DriveKindDto } from "../../bindings";
+import { PC_ADDRESS } from "../panes/crumbs";
+
+export type TreeNodeKind = "home" | "favourite" | "pc" | "drive" | "folder";
+
+/** One visible row of the folder tree. */
+export interface TreeNode {
+  /** Unique among the rows: the root it hangs under, then its place (lower-cased). */
+  id: string;
+  kind: TreeNodeKind;
+  label: string;
+  /** The place it opens in the pane (This PC's is the drives overview). */
+  place: string | null;
+  depth: number;
+  isExpanded: boolean;
+  /** The active pane's folder. */
+  isSelected: boolean;
+  /** False once its folder turned out to have no subfolders. */
+  canExpand: boolean;
+  /** A drive's space, for its free-space line. */
+  drive?: DriveDto;
+}
+
+export interface Favourite {
+  name: string;
+  place: string;
+}
+
+export interface TreeInput {
+  home: string;
+  favourites: readonly Favourite[];
+  drives: readonly DriveDto[];
+  activePath: string | null;
+  /** `[tree] follow`: open the tree to the active folder. */
+  follow: boolean;
+  /** Rows the person opened, by id. */
+  expanded: ReadonlySet<string>;
+  /** Rows the person closed although follow would open them, by id. */
+  collapsed?: ReadonlySet<string>;
+  /** Subfolder names by folder, as Rust read and sorted them. */
+  children: ReadonlyMap<string, readonly string[]>;
+}
+
+const KIND_NAMES: Record<DriveKindDto, string> = {
+  fixed: "Local Disk",
+  removable: "USB Drive",
+  network: "Network Drive",
+  optical: "DVD Drive",
+  ram: "RAM Disk",
+  unknown: "Drive",
+};
+
+/** "Data (D:)", or Explorer's name for the kind when the drive has no label. */
+export function driveLabel(d: DriveDto): string {
+  return `${d.label || KIND_NAMES[d.kind]} (${d.letter}:)`;
+}
+
+function join(parent: string, name: string): string {
+  return parent.endsWith("\\") ? `${parent}${name}` : `${parent}\\${name}`;
+}
+
+const lower = (s: string) => s.toLowerCase();
+
+/**
+ * The places from a drive root down to `path`: "C:\Users\u" gives "C:\", "C:\Users",
+ * "C:\Users\u". Empty for a path that isn't on a drive (a share, say).
+ */
+function chainOf(path: string): string[] {
+  const match = /^([A-Za-z]):\\?(.*)$/.exec(path);
+  if (match === null) return [];
+  const root = `${(match[1] ?? "").toUpperCase()}:\\`;
+  const chain = [root];
+  for (const part of (match[2] ?? "").split("\\").filter((p) => p !== "")) {
+    chain.push(join(chain.at(-1) ?? root, part));
+  }
+  return chain;
+}
+
+/**
+ * The folder tree's visible rows, top to bottom (DESIGN Part II, "Panes, tabs, views"):
+ * Home, favourites, then This PC with its drives. With follow on, the rows down to the
+ * active folder and the folder itself open, and it is selected under its drive, even
+ * before its parents' folders are read: the path alone gives the chain, and the rest
+ * fills in as folders load.
+ */
+export function treeModel(input: TreeInput): TreeNode[] {
+  const { drives, children, expanded } = input;
+  const chain =
+    input.follow && input.activePath ? chainOf(input.activePath) : [];
+  const driveId = chain[0] === undefined ? null : `drive:${chain[0][0]}`;
+  const onChain = new Set(chain.map(lower));
+  const forced = new Set<string>();
+  let selected: string | null = null;
+  if (driveId !== null && drives.some((d) => `drive:${d.letter}` === driveId)) {
+    forced.add("pc");
+    forced.add(driveId);
+    // The active folder opens too, showing its subfolders, as Explorer's tree does.
+    for (const place of chain.slice(1))
+      forced.add(`${driveId}>${lower(place)}`);
+    selected =
+      chain.length === 1 ? driveId : `${driveId}>${lower(chain.at(-1) ?? "")}`;
+  }
+  if (input.follow && input.activePath === PC_ADDRESS) selected = "pc";
+  const isOpen = (id: string) =>
+    (expanded.has(id) || forced.has(id)) && !input.collapsed?.has(id);
+  const canExpand = (place: string) => children.get(place)?.length !== 0;
+  const rows: TreeNode[] = [];
+
+  const folders = (rootId: string, parent: string, depth: number) => {
+    const names = [...(children.get(parent) ?? [])];
+    // The followed chain shows even before (or without, if filtered out) its folder.
+    const next = onChain.has(lower(parent))
+      ? chain[chain.findIndex((p) => lower(p) === lower(parent)) + 1]
+      : undefined;
+    const nextName = next?.slice(next.lastIndexOf("\\") + 1);
+    if (nextName && !names.some((n) => lower(n) === lower(nextName))) {
+      names.push(nextName);
+    }
+    for (const name of names) {
+      const place = join(parent, name);
+      const id = `${rootId}>${lower(place)}`;
+      const isExpandable = canExpand(place);
+      const isExpanded = isExpandable && isOpen(id);
+      rows.push({
+        id,
+        kind: "folder",
+        label: name,
+        place,
+        depth,
+        isExpanded,
+        isSelected: id === selected,
+        canExpand: isExpandable,
+      });
+      if (isExpanded) folders(rootId, place, depth + 1);
+    }
+  };
+
+  const root = (
+    id: string,
+    kind: TreeNodeKind,
+    label: string,
+    place: string,
+  ) => {
+    const isExpanded = canExpand(place) && isOpen(id);
+    rows.push({
+      id,
+      kind,
+      label,
+      place,
+      depth: 0,
+      isExpanded,
+      isSelected: id === selected,
+      canExpand: canExpand(place),
+    });
+    if (isExpanded) folders(id, place, 1);
+  };
+
+  root("home", "home", "Home", input.home);
+  for (const fav of input.favourites) {
+    root(`fav:${lower(fav.place)}`, "favourite", fav.name, fav.place);
+  }
+  // This PC opens the drives overview; its children are the drives, not a folder's.
+  const isPcOpen = isOpen("pc");
+  rows.push({
+    id: "pc",
+    kind: "pc",
+    label: "This PC",
+    place: PC_ADDRESS,
+    depth: 0,
+    isExpanded: isPcOpen,
+    isSelected: selected === "pc",
+    canExpand: true,
+  });
+  if (isPcOpen) {
+    for (const d of drives) {
+      const id = `drive:${d.letter}`;
+      const place = `${d.letter}:\\`;
+      const isExpanded = canExpand(place) && isOpen(id);
+      rows.push({
+        id,
+        kind: "drive",
+        label: driveLabel(d),
+        place,
+        depth: 1,
+        isExpanded,
+        isSelected: id === selected,
+        canExpand: canExpand(place),
+        drive: d,
+      });
+      if (isExpanded) folders(id, place, 2);
+    }
+  }
+  return rows;
+}

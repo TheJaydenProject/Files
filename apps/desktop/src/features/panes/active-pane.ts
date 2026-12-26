@@ -1,12 +1,27 @@
+import type { SortSpec } from "../../bindings";
 import type { PaneControls } from "../../commands/nav-commands";
+import type { PaneViewControls } from "../../commands/pane-commands";
 
-/** What the active pane offers to keys; the pane sets it while it is mounted. */
+/** What a mounted pane offers to keys and to the frame. */
 export interface ActivePane extends PaneControls {
   /** A key the dispatcher didn't use, for the quick filter; true when it was used. */
   filterKey(key: string): boolean;
+  /** Opens a folder here, as typing it into the address box would. */
+  openPlace(address: string): void;
+  /** Puts the keyboard focus on the list. */
+  focusList(): void;
+  /** The place shown, as Rust writes it. */
+  address(): string;
+  sort(): SortSpec;
+  /** Sorts the listing and keeps the sort with the tab. */
+  setSort(sort: SortSpec): void;
+  /** The pane's zoom in percent, kept with the tab. */
+  zoom(): number;
+  setZoom(zoom: number): void;
 }
 
 let active: ActivePane | null = null;
+const byTab = new Map<number, ActivePane>();
 
 export function setActivePane(pane: ActivePane | null): void {
   active = pane;
@@ -14,6 +29,21 @@ export function setActivePane(pane: ActivePane | null): void {
 
 export function activePane(): ActivePane | null {
   return active;
+}
+
+/**
+ * Every mounted pane by its tab, so the frame can reach one that isn't the source
+ * ("Show this folder in the other pane"). Returns the function that unregisters it.
+ */
+export function registerPane(tab: number, pane: ActivePane): () => void {
+  byTab.set(tab, pane);
+  return () => {
+    if (byTab.get(tab) === pane) byTab.delete(tab);
+  };
+}
+
+export function paneOfTab(tab: number): ActivePane | undefined {
+  return byTab.get(tab);
 }
 
 /**
@@ -28,4 +58,13 @@ export const paneControls: PaneControls = {
   up: () => active?.up(),
   refresh: () => active?.refresh(),
   editPath: () => active?.editPath(),
+  openElsewhere: (where) => active?.openElsewhere(where),
+};
+
+/** The same, for the sort and zoom commands; no pane means no sort and no zoom. */
+export const paneViewControls: PaneViewControls = {
+  sort: () => active?.sort() ?? null,
+  setSort: (sort) => active?.setSort(sort),
+  zoom: () => active?.zoom() ?? null,
+  setZoom: (zoom) => active?.setZoom(zoom),
 };

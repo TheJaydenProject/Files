@@ -2,24 +2,40 @@
 //! The Files app: wires the feature crates to Tauri commands, events and windows.
 
 mod bindings;
+mod coalesce;
 mod commands;
 mod logging;
+mod open_windows;
+mod protocols;
 #[cfg(test)]
 mod tests;
 mod window;
 
 use std::sync::{Arc, Mutex};
 
-use files_settings::{DataDir, Settings, SettingsEvent, WatchGuard};
+use files_settings::{DataDir, SavedWindow, Settings, SettingsEvent, State, WatchGuard};
 use tauri::Manager;
 use tauri_specta::Event;
 
+use crate::coalesce::Coalescer;
+use crate::commands::layout::SAVE_EVERY;
 use crate::commands::settings::{SettingsChanged, SettingsDto};
+use crate::open_windows::OpenWindows;
 
 /// What every command can reach.
 pub struct AppState {
     pub settings: Arc<Settings>,
     pub panes: commands::listing::Panes,
+    /// The shell's COM threads, for icons (the `files-icon` protocol).
+    pub shell: files_shell::StaPool,
+    /// Every window's tabs and place, as state.toml keeps them.
+    pub windows: OpenWindows,
+    /// `[recent]`: the folders visited, as state.toml keeps them.
+    pub recents: Mutex<Vec<files_settings::RecentFolder>>,
+    pub recents_saver: Coalescer<files_settings::RecentState>,
+    /// `[palette] commands`, newest first.
+    pub palette: Mutex<Vec<String>>,
+    pub max_buttons: commands::window::MaxButtons,
 }
 
 /// Keeps the `config.toml` watch running for as long as the app does.
@@ -39,16 +55,80 @@ pub fn run() {
     for problem in settings.problems() {
         tracing::warn!(%problem, "settings file has a problem; using defaults");
     }
+    let (saved, problem) = State::load(settings.dir());
+    if let Some(problem) = problem {
+        tracing::warn!(%problem, "state.toml can't be read; opening the default window");
+    }
+    let panes = commands::listing::Panes::default();
+    let folders = settings.config().folders.clone();
+    panes.set_visibility(folders.hidden, folders.system);
     let specta = bindings::specta_builder();
+    let windows_dir = settings.clone();
+    let windows = OpenWindows::new(saved.windows, SAVE_EVERY, move |w: &Vec<SavedWindow>| {
+        if let Err(e) = files_settings::save_windows(windows_dir.dir(), w) {
+            tracing::warn!(error = %e, "the windows and their tabs weren't saved");
+        }
+    });
+    let starts = windows.starts();
+    let recents_dir = settings.clone();
+    let recents_saver = Coalescer::new(SAVE_EVERY, move |r: &files_settings::RecentState| {
+        if let Err(e) = files_settings::save_recent(recents_dir.dir(), r) {
+            tracing::warn!(error = %e, "the recent folders weren't saved");
+        }
+    });
     let app = tauri::Builder::default()
         .invoke_handler(specta.invoke_handler())
+        .register_asynchronous_uri_scheme_protocol("files-icon", protocols::serve_icon)
         .manage(AppState {
             settings: settings.clone(),
-            panes: commands::listing::Panes::default(),
+            panes,
+            // Two, so one slow icon (a program's own, a shortcut to a server that doesn't
+            // answer) doesn't hold up the icons of plain extensions; files-win lets file
+            // lookups wait only for each other.
+            shell: files_shell::StaPool::new(2),
+            windows,
+            recents: Mutex::new(saved.recent.folders.clone()),
+            recents_saver,
+            palette: Mutex::new(saved.palette.commands.clone()),
+            max_buttons: commands::window::MaxButtons::default(),
+        })
+        .on_window_event(|window, event| match event {
+            // Closed by the user; Exit closes windows without asking, and keeps them all.
+            tauri::WindowEvent::CloseRequested { .. } => {
+                window.state::<AppState>().windows.close(window.label());
+            }
+            // A closed window's tabs stop reading and free their listings.
+            tauri::WindowEvent::Destroyed => {
+                let state = window.state::<AppState>();
+                state.panes.close_window(window.label());
+                state.max_buttons.forget(window.label());
+            }
+            tauri::WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
+                let state = window.state::<AppState>();
+                let scale =
+                    commands::window::sink_scale(*scale_factor, state.settings.config().look.scale);
+                state.max_buttons.rescale(window, scale);
+            }
+            tauri::WindowEvent::Resized(_) => {
+                commands::window::announce_state(window);
+                remember_geometry(window);
+            }
+            tauri::WindowEvent::Moved(_) => remember_geometry(window),
+            _ => {}
         })
         .setup(move |app| {
             specta.mount_events(app)?;
-            window::build_main(app, settings.config().look.theme)?;
+            let look = settings.config().look.clone();
+            // The main window opens last, so it ends up in front with the keys.
+            for (label, place) in starts.iter().rev() {
+                let built = window::build_window(app.handle(), label, &look, place.as_ref());
+                if label == "main" {
+                    built?;
+                } else if let Err(e) = built {
+                    tracing::warn!(error = %e, window = label, "a window from last time didn't open");
+                    app.state::<AppState>().windows.forget(label);
+                }
+            }
             let handle = app.handle().clone();
             let source = settings.clone();
             match settings.watch(move |event| broadcast(&handle, &source, &event)) {
@@ -68,17 +148,38 @@ pub fn run() {
     // App::run never returns: it ends the process with std::process::exit, so nothing on
     // this stack is dropped. Drop the log guard here, which waits for queued lines.
     let mut log_guard = Some(log_guard);
-    app.run(move |_handle, event| {
+    app.run(move |handle, event| {
         if let tauri::RunEvent::Exit = event {
             tracing::info!("Files is exiting");
+            // Changes from the last half second would otherwise be lost.
+            let state = handle.state::<AppState>();
+            state.windows.flush();
+            state.recents_saver.flush();
             drop(log_guard.take());
         }
     });
 }
 
+/// Queues a window's edges for `state.toml`; a minimized window is not recorded at all.
+fn remember_geometry(window: &tauri::Window) {
+    if let Some(now) = window::geometry_of(window) {
+        window
+            .state::<AppState>()
+            .windows
+            .moved(window.label(), now);
+    }
+}
+
 fn broadcast(handle: &tauri::AppHandle, settings: &Settings, event: &SettingsEvent) {
     match event {
-        SettingsEvent::Changed(_) => tracing::info!("config.toml changed"),
+        SettingsEvent::Changed(config) => {
+            tracing::info!("config.toml changed");
+            window::apply_look_everywhere(handle, &config.look);
+            handle
+                .state::<AppState>()
+                .panes
+                .set_visibility(config.folders.hidden, config.folders.system);
+        }
         SettingsEvent::Problem(problem) => {
             tracing::warn!(%problem, "config.toml has a problem; keeping the last good values");
         }

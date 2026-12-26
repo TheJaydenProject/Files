@@ -2,65 +2,92 @@ import { useRef, useState } from "react";
 import {
   commands,
   type SettingsDto_Serialize,
-  type Theme,
+  type SettingValue,
 } from "../../bindings";
-import type { InvalidKey } from "../../commands/keymap";
+import type { Keymap } from "../../commands/keymap";
+import { listCommands } from "../../commands/registry";
 import { useModalDialog } from "../../components/use-modal-dialog";
 import { describeProblem } from "./problems";
+import { FoldersSection } from "./sections/folders-section";
+import { LookSection } from "./sections/look-section";
+import { SettingsFileSection } from "./sections/settings-file-section";
+import { WindowSection } from "./sections/window-section";
+import {
+  ROW_WORDS,
+  type SaveError,
+  SECTION_ROWS,
+  type SectionProps,
+} from "./settings-catalog";
+import { filterShortcutRows, shortcutRows } from "./shortcuts-model";
+import { ShortcutsPage } from "./shortcuts-page";
 import "./settings-window.css";
 
 interface SettingsWindowProps {
   settings: SettingsDto_Serialize | null;
-  invalidKeys: readonly InvalidKey[];
+  keymap: Keymap;
   /** Keys that lost to another command, already in words (DESIGN B-7). */
   conflicts: readonly string[];
+  /** "keys" opens at the Keyboard shortcuts page, with its filter focused. */
+  startAt: "keys" | null;
   onSaved(next: SettingsDto_Serialize): void;
+  onOpenFolder(): void;
   onClose(): void;
 }
 
-const THEMES: readonly { value: Theme; label: string }[] = [
-  { value: "dark", label: "Dark" },
-  { value: "light", label: "Light" },
-  { value: "system", label: "Follow Windows" },
-];
-
-/** Words that find the Theme row: its label, its key, its choices. */
-const THEME_WORDS = [
-  "Theme",
-  "look.theme",
-  "Look",
-  ...THEMES.map((t) => t.label),
-];
-
-/** The settings overlay (DESIGN Part II, "The Settings window"). */
+/**
+ * The settings overlay (DESIGN Part II, "The Settings window"): a "Find a setting" box
+ * over sections stacked in Part II's order. Sections whose feature isn't built yet
+ * aren't shown.
+ */
 export function SettingsWindow({
   settings,
-  invalidKeys,
+  keymap,
   conflicts,
+  startAt,
   onSaved,
+  onOpenFolder,
   onClose,
 }: SettingsWindowProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const findRef = useRef<HTMLInputElement>(null);
+  const keysFindRef = useRef<HTMLInputElement>(null);
   const [filter, setFilter] = useState("");
-  const [saveError, setSaveError] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<SaveError | null>(null);
 
-  useModalDialog(dialogRef, findRef);
+  useModalDialog(dialogRef, startAt === "keys" ? keysFindRef : findRef);
 
-  const theme = settings?.config.look.theme ?? "dark";
-  const chooseTheme = async (value: Theme) => {
+  const save = async (key: string, value: SettingValue) => {
     setSaveError(null);
-    const result = await commands.settingsSet({
-      key: "look.theme",
-      value: { kind: "str", value },
-    });
+    const result = await commands.settingsSet({ key, value });
     if (result.status === "ok") onSaved(result.data);
-    else setSaveError(result.error.message);
+    else setSaveError({ key, message: result.error.message });
   };
 
   const q = filter.trim().toLowerCase();
-  const showTheme =
-    q === "" || THEME_WORDS.some((w) => w.toLowerCase().includes(q));
+  const isShown = (words: readonly string[]) =>
+    q === "" || words.some((w) => w.toLowerCase().includes(q));
+  const config = settings?.config ?? null;
+  const shortcuts = shortcutRows(listCommands(), keymap, config?.keys ?? {});
+  // "Find a setting" finds commands too; naming the page itself shows all of them.
+  const keyRows = isShown(ROW_WORDS.keys)
+    ? shortcuts
+    : filterShortcutRows(shortcuts, q);
+  const shows = {
+    look: SECTION_ROWS.look.some(isShown),
+    folders: SECTION_ROWS.folders.some(isShown),
+    window: SECTION_ROWS.window.some(isShown),
+    keys: keyRows.length > 0,
+    file: isShown(ROW_WORDS.file),
+  };
+  const sectionProps: SectionProps | null =
+    config === null
+      ? null
+      : {
+          config,
+          isShown,
+          save: (key, value) => void save(key, value),
+          saveError,
+        };
   const problems = settings?.problems ?? [];
   const notes = settings?.notes ?? [];
 
@@ -96,7 +123,7 @@ export function SettingsWindow({
         />
       </label>
       {(problems.length > 0 ||
-        invalidKeys.length > 0 ||
+        keymap.invalid.length > 0 ||
         conflicts.length > 0) && (
         <div className="settings-problems" role="alert">
           {problems.map((p) => (
@@ -105,7 +132,7 @@ export function SettingsWindow({
               file is fixed.
             </p>
           ))}
-          {invalidKeys.map((k) => (
+          {keymap.invalid.map((k) => (
             <p key={`${k.id}:${k.keys}`}>
               In [keys], "{k.keys}" for {k.id} does nothing: {k.message}
             </p>
@@ -124,36 +151,20 @@ export function SettingsWindow({
           ))}
         </div>
       )}
-      {showTheme ? (
-        <section className="settings-section" aria-labelledby="settings-look">
-          <h3 id="settings-look">Look</h3>
-          <fieldset className="settings-row">
-            <legend>Theme</legend>
-            <div className="settings-choices">
-              {THEMES.map((t) => (
-                <label key={t.value} className="settings-choice">
-                  <input
-                    type="radio"
-                    name="look.theme"
-                    value={t.value}
-                    checked={theme === t.value}
-                    onChange={() => void chooseTheme(t.value)}
-                  />
-                  {t.label}
-                </label>
-              ))}
-            </div>
-            <p className="settings-help">
-              Follow Windows switches with Windows' own dark or light setting.
-            </p>
-            {saveError !== null && (
-              <p className="settings-error" role="alert">
-                The theme didn't change: {saveError}
-              </p>
-            )}
-          </fieldset>
-        </section>
-      ) : (
+      {sectionProps !== null && shows.look && <LookSection {...sectionProps} />}
+      {sectionProps !== null && shows.folders && (
+        <FoldersSection {...sectionProps} />
+      )}
+      {sectionProps !== null && shows.window && (
+        <WindowSection {...sectionProps} />
+      )}
+      {shows.keys && (
+        <ShortcutsPage rows={keyRows} findRef={keysFindRef} onSaved={onSaved} />
+      )}
+      {settings !== null && shows.file && (
+        <SettingsFileSection file={settings.file} onOpenFolder={onOpenFolder} />
+      )}
+      {!Object.values(shows).some(Boolean) && (
         <p className="settings-empty" role="status">
           No setting matches "{filter.trim()}".
         </p>

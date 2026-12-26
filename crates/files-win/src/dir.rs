@@ -1,21 +1,27 @@
 //! Directory reading in 256 KiB batches (DESIGN D-15): each GetFileInformationByHandleEx
 //! call returns hundreds of entries with names, sizes, times and 128-bit file ids.
 
+use std::ffi::OsString;
 use std::mem::offset_of;
 use std::ops::ControlFlow;
+use std::os::windows::ffi::OsStringExt;
 use std::path::Path;
 
-use windows::Win32::Foundation::{CloseHandle, ERROR_NO_MORE_FILES, HANDLE};
+use windows::Win32::Foundation::{CloseHandle, ERROR_NO_MORE_FILES, FILETIME, HANDLE};
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_ID_EXTD_DIR_INFO, FILE_LIST_DIRECTORY,
-    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileIdExtdDirectoryInfo,
-    FileIdExtdDirectoryRestartInfo, GetFileInformationByHandleEx, OPEN_EXISTING,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FIND_FIRST_EX_FLAGS,
+    FileIdExtdDirectoryInfo, FileIdExtdDirectoryRestartInfo, FindClose, FindExInfoBasic,
+    FindExSearchNameMatch, FindFirstFileExW, GetFileInformationByHandleEx, OPEN_EXISTING,
+    WIN32_FIND_DATAW,
 };
 use windows::core::PCWSTR;
 
 use crate::fs::wide;
 
 pub const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
+pub const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
+pub const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
 
 /// One batch (DESIGN D-15).
 const BATCH_BYTES: usize = 256 * 1024;
@@ -99,6 +105,47 @@ pub fn read_dir_batches(
             return Ok(());
         }
     }
+}
+
+/// One entry of `dir` (a verbatim path) by name, with the name as stored on disk. Reads
+/// the folder's entry only, without opening the file, so a file another program holds
+/// open still answers. `file_id` is 0: this call doesn't report one.
+pub fn stat_entry(dir: &Path, name: &[u16]) -> std::io::Result<RawEntry> {
+    let path = wide(&dir.join(OsString::from_wide(name)))?;
+    let mut data = WIN32_FIND_DATAW::default();
+    // SAFETY: `path` is NUL-terminated and outlives the call; `data` is the structure
+    // FindExInfoBasic fills.
+    let find = unsafe {
+        FindFirstFileExW(
+            PCWSTR(path.as_ptr()),
+            FindExInfoBasic,
+            (&raw mut data).cast(),
+            FindExSearchNameMatch,
+            None,
+            FIND_FIRST_EX_FLAGS(0),
+        )
+    }?;
+    // SAFETY: `find` came from a successful FindFirstFileExW and is closed only here.
+    let _ = unsafe { FindClose(find) };
+    let len = data
+        .cFileName
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(data.cFileName.len());
+    Ok(RawEntry {
+        name: data.cFileName[..len].to_vec(),
+        attributes: data.dwFileAttributes,
+        size: (u64::from(data.nFileSizeHigh) << 32) | u64::from(data.nFileSizeLow),
+        created: ticks(data.ftCreationTime),
+        modified: ticks(data.ftLastWriteTime),
+        accessed: ticks(data.ftLastAccessTime),
+        file_id: 0,
+    })
+}
+
+/// A FILETIME as the i64 count of 100 ns ticks that RawEntry keeps.
+fn ticks(t: FILETIME) -> i64 {
+    i64::try_from((u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime)).unwrap_or(0)
 }
 
 /// Walks the FILE_ID_EXTD_DIR_INFO records through their NextEntryOffset chain. Every
@@ -216,6 +263,19 @@ mod tests {
         ];
         wanted.sort();
         assert_eq!(names(&verbatim(d.path())), wanted);
+    }
+
+    #[test]
+    fn stat_reports_one_entry_with_its_name_as_on_disk() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("Note.TXT"), "abcd").unwrap();
+        let w = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+        let e = stat_entry(&verbatim(d.path()), &w("note.txt")).unwrap();
+        assert_eq!(String::from_utf16(&e.name).unwrap(), "Note.TXT");
+        assert_eq!((e.size, e.is_dir()), (4, false));
+        assert!(e.modified > 0);
+        let gone = stat_entry(&verbatim(d.path()), &w("gone.txt")).unwrap_err();
+        assert_eq!(gone.kind(), std::io::ErrorKind::NotFound);
     }
 
     #[test]

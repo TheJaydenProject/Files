@@ -1,12 +1,61 @@
-import { type ReactNode, useEffect, useRef, useState } from "react";
-import type { Row_Serialize } from "../../bindings";
+import {
+  type CSSProperties,
+  type ReactNode,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+import type { Row_Serialize, SortField, SortSpec } from "../../bindings";
 import { useNow } from "../../lib/use-now";
 import { DetailsRow, ROW_HEIGHT } from "./details-row";
 import { computeWindow } from "./virtual-window";
 
 const OVERSCAN = 10;
 
+/** A column title that sorts by its column; the sort commands are the keyboard's way. */
 function ColumnHeader({
+  className,
+  field,
+  sort,
+  onSort,
+  children,
+}: {
+  className?: string;
+  field: SortField;
+  sort: SortSpec;
+  onSort(field: SortField): void;
+  children: ReactNode;
+}) {
+  const isSorted = sort.field === field;
+  const direction = sort.descending ? "descending" : "ascending";
+  return (
+    // biome-ignore lint/a11y/useFocusableInteractive: focus stays on the grid; the button inside takes the click.
+    // biome-ignore lint/a11y/useSemanticElements: a virtualised div grid; see DetailsRow.
+    <span
+      role="columnheader"
+      className={className}
+      aria-sort={isSorted ? direction : "none"}
+    >
+      <button
+        type="button"
+        className="pane-column-button"
+        tabIndex={-1}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => onSort(field)}
+      >
+        {children}
+        {isSorted && (
+          <span className="pane-sort-arrow" aria-hidden="true">
+            {sort.descending ? "▾" : "▴"}
+          </span>
+        )}
+      </button>
+    </span>
+  );
+}
+
+/** A column title that doesn't sort (yet): Type, and This PC's drive columns. */
+function PlainHeader({
   className,
   children,
 }: {
@@ -14,7 +63,7 @@ function ColumnHeader({
   children: ReactNode;
 }) {
   return (
-    // biome-ignore lint/a11y/useFocusableInteractive: focus stays on the grid; headers don't sort yet.
+    // biome-ignore lint/a11y/useFocusableInteractive: focus stays on the grid; these columns don't sort yet.
     // biome-ignore lint/a11y/useSemanticElements: a virtualised div grid; see DetailsRow.
     <span role="columnheader" className={className}>
       {children}
@@ -28,11 +77,26 @@ interface VirtualListProps {
   /** The listing shown; a new one scrolls to the cursor and may take focus. */
   generation: number | null;
   rowAt(index: number): Row_Serialize | undefined;
+  /** False for a row kept on screen from before a change, which is asked for again. */
+  isFresh(index: number): boolean;
   fetchRows(firstRow: number, count: number): void;
   onPick(index: number): void;
   onOpen(index: number): void;
   /** How many rows PageUp and PageDown move: one screen less a row of overlap. */
   onPageRows(rows: number): void;
+  sort: SortSpec;
+  /** The folder listed, for the rows' icons. */
+  folder: string;
+  /** This PC: the drive columns instead of a folder's. */
+  isPc: boolean;
+  /** A column title was clicked. */
+  onSort(field: SortField): void;
+  /** The column titles were right-clicked: the sort menu opens at (x, y). */
+  onSortMenu(x: number, y: number): void;
+  /** The list was right-clicked, or the menu key pressed: the pane menu opens. */
+  onPaneMenu(x: number, y: number): void;
+  /** The pane's zoom in percent: rows, text and icons grow with it. */
+  zoom: number;
 }
 
 /**
@@ -44,11 +108,22 @@ export function VirtualList({
   cursor,
   generation,
   rowAt,
+  isFresh,
   fetchRows,
   onPick,
   onOpen,
   onPageRows,
+  sort,
+  folder,
+  isPc,
+  onSort,
+  onSortMenu,
+  onPaneMenu,
+  zoom,
 }: VirtualListProps) {
+  const rowHeight = Math.round((ROW_HEIGHT * zoom) / 100);
+  const iconCss = Math.round((16 * zoom) / 100);
+  const iconSize = Math.round(iconCss * window.devicePixelRatio);
   const gridRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const nowMs = useNow();
@@ -64,13 +139,13 @@ export function VirtualList({
   }, []);
 
   useEffect(() => {
-    onPageRows(Math.max(1, Math.floor(height / ROW_HEIGHT) - 1));
-  }, [height, onPageRows]);
+    onPageRows(Math.max(1, Math.floor(height / rowHeight) - 1));
+  }, [height, rowHeight, onPageRows]);
 
   const { first, count } = computeWindow(
     scrollTop,
     height,
-    ROW_HEIGHT,
+    rowHeight,
     rows,
     OVERSCAN,
   );
@@ -81,7 +156,7 @@ export function VirtualList({
     const start = Math.max(0, first - count);
     const end = Math.min(rows, first + 2 * count);
     for (let i = start; i < end; i++) {
-      if (rowAt(i) === undefined) {
+      if (!isFresh(i)) {
         fetchRows(start, end - start);
         return;
       }
@@ -93,12 +168,12 @@ export function VirtualList({
   useEffect(() => {
     const list = listRef.current;
     if (list === null || generation === null) return;
-    const top = cursor * ROW_HEIGHT;
+    const top = cursor * rowHeight;
     if (top < list.scrollTop) list.scrollTop = top;
-    else if (top + ROW_HEIGHT > list.scrollTop + list.clientHeight) {
-      list.scrollTop = top + ROW_HEIGHT - list.clientHeight;
+    else if (top + rowHeight > list.scrollTop + list.clientHeight) {
+      list.scrollTop = top + rowHeight - list.clientHeight;
     }
-  }, [cursor, generation]);
+  }, [cursor, generation, rowHeight]);
 
   // Screen readers announce the cursor row through aria-activedescendant only while the
   // grid has focus; give it focus when a listing opens and nothing else holds it
@@ -123,13 +198,55 @@ export function VirtualList({
       aria-rowcount={rows + 1}
       aria-activedescendant={rows > 0 ? `pane-row-${cursor}` : undefined}
       tabIndex={0}
+      data-view={isPc ? "pc" : "details"}
+      onKeyDown={(e) => {
+        const isMenuKey =
+          e.key === "ContextMenu" || (e.shiftKey && e.key === "F10");
+        if (!isMenuKey) return;
+        e.preventDefault();
+        e.stopPropagation();
+        // At the cursor row, where the keyboard is.
+        const at = gridRef.current
+          ?.querySelector(`#pane-row-${cursor}`)
+          ?.getBoundingClientRect();
+        const box = gridRef.current?.getBoundingClientRect();
+        onPaneMenu(at?.left ?? box?.left ?? 0, at?.bottom ?? box?.top ?? 0);
+      }}
     >
       {/* biome-ignore lint/a11y/useFocusableInteractive: focus stays on the grid. */}
       {/* biome-ignore lint/a11y/useSemanticElements: a virtualised div grid; see DetailsRow. */}
-      <div className="pane-columns" role="row" aria-rowindex={1}>
-        <ColumnHeader>Name</ColumnHeader>
-        <ColumnHeader className="pane-size">Size</ColumnHeader>
-        <ColumnHeader>Modified</ColumnHeader>
+      <div
+        className="pane-columns"
+        role="row"
+        aria-rowindex={1}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          onSortMenu(e.clientX, e.clientY);
+        }}
+      >
+        <ColumnHeader field="name" sort={sort} onSort={onSort}>
+          Name
+        </ColumnHeader>
+        <ColumnHeader
+          className="pane-size"
+          field="size"
+          sort={sort}
+          onSort={onSort}
+        >
+          Size
+        </ColumnHeader>
+        <PlainHeader className="pane-type">Type</PlainHeader>
+        {isPc ? (
+          <>
+            <PlainHeader className="pane-size">Free Space</PlainHeader>
+            <PlainHeader>Percent Full</PlainHeader>
+            <PlainHeader className="pane-type">Filesystem</PlainHeader>
+          </>
+        ) : (
+          <ColumnHeader field="modified" sort={sort} onSort={onSort}>
+            Modified
+          </ColumnHeader>
+        )}
       </div>
       {/* biome-ignore lint/a11y/useSemanticElements: the scrolling body of a virtualised div grid. */}
       <div
@@ -137,8 +254,23 @@ export function VirtualList({
         className="pane-list"
         role="rowgroup"
         onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+        // SIMPLIFICATION: a row's own menu comes with file operations (Slice 3); until
+        // then a right-click anywhere in the list opens the pane menu.
+        onContextMenu={(e) => {
+          e.preventDefault();
+          onPaneMenu(e.clientX, e.clientY);
+        }}
       >
-        <div className="pane-list-space" style={{ height: rows * ROW_HEIGHT }}>
+        <div
+          className="pane-list-space"
+          style={
+            {
+              height: rows * rowHeight,
+              "--pane-zoom": zoom / 100,
+              "--pane-icon": `${iconCss}px`,
+            } as CSSProperties
+          }
+        >
           {Array.from({ length: count }, (_, k) => first + k).map((i) => (
             <DetailsRow
               key={i}
@@ -146,6 +278,9 @@ export function VirtualList({
               row={rowAt(i)}
               isCursor={i === cursor}
               nowMs={nowMs}
+              folder={folder}
+              iconSize={iconSize}
+              rowHeight={rowHeight}
               onPick={onPick}
               onOpen={onOpen}
             />

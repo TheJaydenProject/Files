@@ -14,20 +14,83 @@ export const commands = {
 	appExit: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("app_exit", undefined, options)),
 	/** The folder a new pane starts in: your profile folder, as in Explorer. */
 	appHome: (options?: InvokeOptions) => typedError<string, IpcError_Serialize>(__TAURI_INVOKE("app_home", undefined, options)),
-	listingOpen: (request: ListingOpenRequest, channel: Channel<ListingDelta_Serialize>, options?: InvokeOptions) => typedError<PaneView_Serialize, IpcError_Serialize>(__TAURI_INVOKE("listing_open", { request, channel }, options)),
-	listingWindow: (request: ListingWindowRequest, options?: InvokeOptions) => typedError<WindowDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("listing_window", { request }, options)),
+	/**
+	 * The window's tabs: what state.toml kept for it, what a torn-off tab opened it with,
+	 * or what its page sent last (a reload gets its own layout back).
+	 */
+	layoutGet: (options?: InvokeOptions) => typedError<WindowLayoutDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("layout_get", undefined, options)),
+	/** Keeps the window's tabs; state.toml gets every window's at most twice a second. */
+	layoutSave: (request: LayoutSaveRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("layout_save", { request }, options)),
+	listingOpen: (request: ListingOpenRequest_Deserialize, channel: Channel<ListingDelta_Serialize>, options?: InvokeOptions) => typedError<PaneView_Serialize, IpcError_Serialize>(__TAURI_INVOKE("listing_open", { request, channel }, options)),
+	/** The tab closed: its read stops and its listing is dropped. */
+	listingClose: (request: TabRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("listing_close", { request }, options)),
+	listingWindow: (request: ListingWindowRequest_Deserialize, options?: InvokeOptions) => typedError<WindowDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("listing_window", { request }, options)),
 	listingSetSort: (request: ListingSortRequest, options?: InvokeOptions) => typedError<VersionDto, IpcError_Serialize>(__TAURI_INVOKE("listing_set_sort", { request }, options)),
 	listingSetFilter: (request: ListingFilterRequest, options?: InvokeOptions) => typedError<VersionDto, IpcError_Serialize>(__TAURI_INVOKE("listing_set_filter", { request }, options)),
 	listingRefresh: (request: ListingRefreshRequest_Deserialize, options?: InvokeOptions) => typedError<PaneView_Serialize, IpcError_Serialize>(__TAURI_INVOKE("listing_refresh", { request }, options)),
 	entryOpen: (request: EntryOpenRequest, options?: InvokeOptions) => typedError<OpenOutcome_Serialize, IpcError_Serialize>(__TAURI_INVOKE("entry_open", { request }, options)),
+	entryPlace: (request: EntryOpenRequest, options?: InvokeOptions) => typedError<string | null, IpcError_Serialize>(__TAURI_INVOKE("entry_place", { request }, options)),
 	paneBack: (request: TabRequest, options?: InvokeOptions) => typedError<PaneView_Serialize, IpcError_Serialize>(__TAURI_INVOKE("pane_back", { request }, options)),
 	paneForward: (request: TabRequest, options?: InvokeOptions) => typedError<PaneView_Serialize, IpcError_Serialize>(__TAURI_INVOKE("pane_forward", { request }, options)),
 	paneUp: (request: TabRequest, options?: InvokeOptions) => typedError<PaneView_Serialize, IpcError_Serialize>(__TAURI_INVOKE("pane_up", { request }, options)),
+	windowIsMaximized: (options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("window_is_maximized", undefined, options)),
+	windowMinimize: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("window_minimize", undefined, options)),
+	windowToggleMaximize: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("window_toggle_maximize", undefined, options)),
+	windowClose: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("window_close", undefined, options)),
+	/**
+	 * Starts moving the window with the mouse, as a press on a native titlebar does.
+	 * Dragging it to a screen edge snaps it there.
+	 */
+	windowStartDrag: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("window_start_drag", undefined, options)),
+	/**
+	 * Opens the window menu (Restore, Move, Size, Minimize, Maximize, Close) under the
+	 * mouse, as a right-click on a native titlebar does (final review M-19).
+	 */
+	windowShowMenu: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("window_show_menu", undefined, options)),
+	/**
+	 * Covers the page's maximize button with the window that makes Windows 11 show Snap
+	 * Layouts there (files-win's caption.rs), creating it the first time. Not async: it
+	 * must run on the window's own thread.
+	 */
+	windowPlaceMaxButton: (request: MaxButtonPlaceRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("window_place_max_button", { request }, options)),
+	/**
+	 * Opens a new window with one window tab: a tab torn off its strip, or "Open the tab
+	 * in a new window" (DESIGN B-13). Async: building a window from the main thread's own
+	 * command could deadlock.
+	 */
+	windowNewWithTab: (request: WindowNewRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("window_new_with_tab", { request }, options)),
+	drivesList: (options?: InvokeOptions) => typedError<DriveDto[], IpcError_Serialize>(__TAURI_INVOKE("drives_list", undefined, options)),
+	/** The folder's subfolders, hidden and system ones as `[folders]` says, like the panes. */
+	treeChildren: (request: TreeChildrenRequest, options?: InvokeOptions) => typedError<string[], IpcError_Serialize>(__TAURI_INVOKE("tree_children", { request }, options)),
+	/** One drive's space, for the drive bar at the end of a pane's status line. */
+	driveGet: (request: DriveGetRequest, options?: InvokeOptions) => typedError<DriveDto, IpcError_Serialize>(__TAURI_INVOKE("drive_get", { request }, options)),
+	/**
+	 * Ctrl+H: shows or hides hidden and system files together, in one save; every window
+	 * hears of it as of an edit on disk.
+	 */
+	foldersToggleHidden: (options?: InvokeOptions) => typedError<SettingsDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("folders_toggle_hidden", undefined, options)),
+	/** "Add this folder to the favourites". */
+	favouritesAdd: (request: FavouriteAddRequest, options?: InvokeOptions) => typedError<SettingsDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("favourites_add", { request }, options)),
+	/** "Remove this folder from the favourites". */
+	favouritesRemove: (request: FavouriteRemoveRequest, options?: InvokeOptions) => typedError<SettingsDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("favourites_remove", { request }, options)),
+	/** A pane showed `folder`: one more visit, saved at most twice a second. */
+	recentsVisit: (request: RecentVisitRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("recents_visit", { request }, options)),
+	recentsList: (options?: InvokeOptions) => typedError<RecentFolderDto[], IpcError_Serialize>(__TAURI_INVOKE("recents_list", undefined, options)),
+	/** The palette's last commands, newest first, as state.toml kept them. */
+	paletteCommandsGet: (options?: InvokeOptions) => typedError<string[], IpcError_Serialize>(__TAURI_INVOKE("palette_commands_get", undefined, options)),
+	paletteCommandsSave: (request: PaletteCommandsRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("palette_commands_save", { request }, options)),
+	/**
+	 * Writes or removes the command's `[keys]` line. The new keys work at once: every window
+	 * hears of the change and rebuilds its keymap from it.
+	 */
+	settingsSetKey: (request: SettingsSetKeyRequest, options?: InvokeOptions) => typedError<SettingsDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("settings_set_key", { request }, options)),
 };
 
 /** Events */
 export const events = {
 	settingsChanged: makeEvent<SettingsChanged_Serialize, SettingsChanged_Deserialize>("settings-changed"),
+	windowButtonState: makeEvent<WindowButtonState, WindowButtonState>("window-button-state"),
+	windowStateChanged: makeEvent<WindowStateChanged, WindowStateChanged>("window-state-changed"),
 };
 
 /** Built-in Tauri events */
@@ -80,6 +143,11 @@ export type Config = Config_Serialize | Config_Deserialize;
 export type Config_Deserialize = {
 	version?: number,
 	look?: LookConfig_Deserialize,
+	folders?: FoldersConfig_Deserialize,
+	window?: WindowConfig_Deserialize,
+	tree?: TreeConfig_Deserialize,
+	/**  `[[favourite]]` entries, in the order shown. */
+	favourite?: Favourite[],
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
 	keys?: { [key in string]: KeyBinding },
 };
@@ -91,9 +159,53 @@ export type Config_Deserialize = {
 export type Config_Serialize = {
 	version: number,
 	look: LookConfig_Serialize,
+	folders: FoldersConfig_Serialize,
+	window: WindowConfig_Serialize,
+	tree: TreeConfig_Serialize,
+	/**  `[[favourite]]` entries, in the order shown. */
+	favourite: Favourite[],
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
 	keys: { [key in string]: KeyBinding },
 };
+
+export type DateStyle = 
+/**  Today, Yesterday, a weekday, then the date. */
+"relative" | "date";
+
+/**
+ *  A drive's columns in This PC (DESIGN Part II): Free Space, Percent Full, Filesystem;
+ *  its Size column is the total. The 64-bit sizes are typed as numbers, as Row's are.
+ */
+export type DriveColumns = {
+	/**  "C". */
+	letter: string,
+	total: number,
+	free: number,
+	percentFull: number,
+	filesystem: string,
+};
+
+/**
+ *  One drive. The byte counts carry `#[specta(type = u32)]` only so TypeScript sees a
+ *  plain `number` (specta writes f64 as `number | null`); they stay below 2^53.
+ */
+export type DriveDto = {
+	/**  "C". */
+	letter: string,
+	/**  Empty when the drive has none or didn't answer in time. */
+	label: string,
+	filesystem: string,
+	kind: DriveKindDto,
+	total: number,
+	free: number,
+};
+
+export type DriveGetRequest = {
+	/**  "C". */
+	letter: string,
+};
+
+export type DriveKindDto = "fixed" | "removable" | "network" | "optical" | "ram" | "unknown";
 
 /**  An entry's place in its listing; stable while the listing lives. */
 export type EntryId = number;
@@ -107,6 +219,81 @@ export type EntryOpenRequest = {
 
 /**  What kind of failure crossed the IPC boundary (DESIGN 7.2). */
 export type ErrorCode = "not_found" | "access_denied" | "in_use" | "busy" | "cancelled" | "invalid" | "too_big" | "remote_down" | "needs_answer" | "unsupported" | "internal";
+
+/**  A favourite place: shown in the tree and the favourites bar. */
+export type Favourite = {
+	name: string,
+	/**  An address the panes accept; it may be gone by now. */
+	place: string,
+};
+
+export type FavouriteAddRequest = {
+	name: string,
+	place: string,
+};
+
+export type FavouriteRemoveRequest = {
+	place: string,
+};
+
+/**  `[folders]`: what the panes list and how (DESIGN 8.2). */
+export type FoldersConfig = FoldersConfig_Serialize | FoldersConfig_Deserialize;
+
+/**  `[folders]`: what the panes list and how (DESIGN 8.2). */
+export type FoldersConfig_Deserialize = {
+	/**
+	 *  Hidden entries: the hidden attribute, and names starting with a dot. Ctrl+H
+	 *  toggles this and `system` together.
+	 */
+	hidden?: boolean,
+	/**  Entries with the system attribute, such as desktop.ini. */
+	system?: boolean,
+	/**  An orange line on the row of the other pane's folder. */
+	other_pane?: boolean,
+	/**  1024 (KB of 1,024 bytes) or 1000 (kB of 1,000). */
+	sizes?: number,
+	dates?: DateStyle,
+	/**  A double click on empty space goes up a folder. */
+	up_on_double_click?: boolean,
+};
+
+/**  `[folders]`: what the panes list and how (DESIGN 8.2). */
+export type FoldersConfig_Serialize = {
+	/**
+	 *  Hidden entries: the hidden attribute, and names starting with a dot. Ctrl+H
+	 *  toggles this and `system` together.
+	 */
+	hidden: boolean,
+	/**  Entries with the system attribute, such as desktop.ini. */
+	system: boolean,
+	/**  An orange line on the row of the other pane's folder. */
+	other_pane: boolean,
+	/**  1024 (KB of 1,024 bytes) or 1000 (kB of 1,000). */
+	sizes: number,
+	dates: DateStyle,
+	/**  A double click on empty space goes up a folder. */
+	up_on_double_click: boolean,
+};
+
+export type FrameState = FrameState_Serialize | FrameState_Deserialize;
+
+export type FrameState_Deserialize = {
+	/**  The source (active) pane: 0 is the left one. */
+	source?: number,
+	/**  The left pane's share of the width. */
+	split?: number | null,
+	/**  Whether the folder tree is shown (F9). */
+	tree?: boolean,
+};
+
+export type FrameState_Serialize = {
+	/**  The source (active) pane: 0 is the left one. */
+	source: number,
+	/**  The left pane's share of the width. */
+	split: number | null,
+	/**  Whether the folder tree is shown (F9). */
+	tree: boolean,
+};
 
 /**  The one shape every failure takes when it reaches the UI (DESIGN 7.2). */
 export type IpcError = IpcError_Serialize | IpcError_Deserialize;
@@ -142,6 +329,39 @@ export type IpcError_Serialize = {
 export type KeyBinding = string | string[];
 
 /**
+ *  What the page asks for: a key beside the command's own (`Add`), exactly these keys,
+ *  none unbinding it (`Replace`), or the command's own keys back (`Reset` removes the line).
+ */
+export type KeyBindingDto = { kind: "add"; keys: string } | { kind: "replace"; keys: string[] } | { kind: "reset" };
+
+/**  One window tab: its frame and its two panes. */
+export type LayoutDto = LayoutDto_Serialize | LayoutDto_Deserialize;
+
+/**  One window tab: its frame and its two panes. */
+export type LayoutDto_Deserialize = {
+	frame: FrameState_Deserialize,
+	/**  Empty when nothing was saved: the UI opens two panes at home. */
+	panes: PaneState_Deserialize[],
+};
+
+/**  One window tab: its frame and its two panes. */
+export type LayoutDto_Serialize = {
+	frame: FrameState_Serialize,
+	/**  Empty when nothing was saved: the UI opens two panes at home. */
+	panes: PaneState_Serialize[],
+};
+
+export type LayoutSaveRequest = LayoutSaveRequest_Serialize | LayoutSaveRequest_Deserialize;
+
+export type LayoutSaveRequest_Deserialize = {
+	layout: WindowLayoutDto_Deserialize,
+};
+
+export type LayoutSaveRequest_Serialize = {
+	layout: WindowLayoutDto_Serialize,
+};
+
+/**
  *  What changed in a tab's listing; the UI fetches rows for the new version.
  * 
  *  Here and below, 64-bit counts carry `#[specta(type = u32)]` only so TypeScript sees a
@@ -172,6 +392,11 @@ export type ListingDelta_Deserialize = {
 	error?: IpcError_Deserialize | null,
 	/**  On the last delta after going up: the row of the folder you came from. */
 	selectRow?: number | null,
+	/**
+	 *  Made by a change on disk, not by the read or by Files: the UI keeps its cursor on
+	 *  the entry it was on (final review I-4).
+	 */
+	live: boolean,
 };
 
 /**
@@ -197,6 +422,11 @@ export type ListingDelta_Serialize = {
 	error: IpcError_Serialize | null,
 	/**  On the last delta after going up: the row of the folder you came from. */
 	selectRow: number | null,
+	/**
+	 *  Made by a change on disk, not by the read or by Files: the UI keeps its cursor on
+	 *  the entry it was on (final review I-4).
+	 */
+	live: boolean,
 };
 
 export type ListingFilterRequest = {
@@ -204,10 +434,28 @@ export type ListingFilterRequest = {
 	text: string,
 };
 
-export type ListingOpenRequest = {
+export type ListingOpenRequest = ListingOpenRequest_Serialize | ListingOpenRequest_Deserialize;
+
+export type ListingOpenRequest_Deserialize = {
 	tab: TabId,
 	/**  As typed or pasted; parsed with `Address::parse`. */
 	address: string,
+	/**
+	 *  The tab's sort, so the first rows already come in its order; none keeps the
+	 *  sort the tab's listing has.
+	 */
+	sort?: SortSpec | null,
+};
+
+export type ListingOpenRequest_Serialize = {
+	tab: TabId,
+	/**  As typed or pasted; parsed with `Address::parse`. */
+	address: string,
+	/**
+	 *  The tab's sort, so the first rows already come in its order; none keeps the
+	 *  sort the tab's listing has.
+	 */
+	sort: SortSpec | null,
 };
 
 export type ListingRefreshRequest = ListingRefreshRequest_Serialize | ListingRefreshRequest_Deserialize;
@@ -229,10 +477,22 @@ export type ListingSortRequest = {
 	sort: SortSpec,
 };
 
-export type ListingWindowRequest = {
+export type ListingWindowRequest = ListingWindowRequest_Serialize | ListingWindowRequest_Deserialize;
+
+export type ListingWindowRequest_Deserialize = {
 	tab: TabId,
 	firstRow: number,
 	count: number,
+	/**  An entry whose row to report too: the cursor's, after a change on disk. */
+	follow?: EntryId | null,
+};
+
+export type ListingWindowRequest_Serialize = {
+	tab: TabId,
+	firstRow: number,
+	count: number,
+	/**  An entry whose row to report too: the cursor's, after a change on disk. */
+	follow: EntryId | null,
 };
 
 export type LookConfig = LookConfig_Serialize | LookConfig_Deserialize;
@@ -251,11 +511,41 @@ export type LookConfig_Serialize = {
 
 export type Material = "mica" | "mica-alt" | "acrylic" | "blur" | "none";
 
+/**  How the page should draw its maximize button while Windows owns the mouse there. */
+export type MaxButtonLook = "normal" | "hovered" | "pressed";
+
+/**  Where the page's maximize button is, in CSS pixels from the top left of the page. */
+export type MaxButtonPlaceRequest = {
+	x: number | null,
+	y: number | null,
+	width: number | null,
+	height: number | null,
+};
+
 export type OpenOutcome = OpenOutcome_Serialize | OpenOutcome_Deserialize;
 
 export type OpenOutcome_Deserialize = { kind: "navigated"; view: PaneView_Deserialize } | { kind: "launched" };
 
 export type OpenOutcome_Serialize = { kind: "navigated"; view: PaneView_Serialize } | { kind: "launched" };
+
+export type PaletteCommandsRequest = {
+	/**  Newest first. */
+	commands: string[],
+};
+
+export type PaneState = PaneState_Serialize | PaneState_Deserialize;
+
+export type PaneState_Deserialize = {
+	tab?: TabState_Deserialize[],
+	/**  The tab shown, as an index into `tabs`. */
+	active?: number,
+};
+
+export type PaneState_Serialize = {
+	tab: TabState_Serialize[],
+	/**  The tab shown, as an index into `tabs`. */
+	active: number,
+};
 
 export type PaneView = PaneView_Serialize | PaneView_Deserialize;
 
@@ -263,6 +553,8 @@ export type PaneView_Deserialize = {
 	address: string,
 	canBack: boolean,
 	canForward: boolean,
+	/**  Up has somewhere to go: a parent folder, or This PC above a drive. */
+	canUp: boolean,
 	/**  After going up: the folder to put the cursor on once it is listed. */
 	selectName?: string | null,
 	/**  The listing now shown (its first version), as in every ListingDelta. */
@@ -275,12 +567,27 @@ export type PaneView_Serialize = {
 	address: string,
 	canBack: boolean,
 	canForward: boolean,
+	/**  Up has somewhere to go: a parent folder, or This PC above a drive. */
+	canUp: boolean,
 	/**  After going up: the folder to put the cursor on once it is listed. */
 	selectName: string | null,
 	/**  The listing now shown (its first version), as in every ListingDelta. */
 	generation: number,
 	/**  The quick filter as typed; F5 keeps it, and so does a step that went nowhere. */
 	filter: string,
+};
+
+/**  One recent folder; the window ranks them. */
+export type RecentFolderDto = {
+	folder: string,
+	visits: number,
+	/**  Milliseconds since 1970; typed as a number, as Row's dates are. */
+	lastMs: number,
+};
+
+export type RecentVisitRequest = {
+	/**  The place a pane went to, as Rust wrote it. */
+	folder: string,
 };
 
 /**
@@ -304,6 +611,13 @@ export type Row_Deserialize = {
 	/**  Milliseconds since 1970. */
 	modifiedMs: number,
 	attributes: number,
+	/**
+	 *  "Text Document", as Explorer's Type column says; empty until the app fills it in
+	 *  (the shell's names come from files-shell, which this crate doesn't use).
+	 */
+	typeName: string,
+	/**  This PC's columns, on a drive's row only; the app fills them in. */
+	drive?: DriveColumns | null,
 };
 
 /**
@@ -320,6 +634,13 @@ export type Row_Serialize = {
 	/**  Milliseconds since 1970. */
 	modifiedMs: number,
 	attributes: number,
+	/**
+	 *  "Text Document", as Explorer's Type column says; empty until the app fills it in
+	 *  (the shell's names come from files-shell, which this crate doesn't use).
+	 */
+	typeName: string,
+	/**  This PC's columns, on a drive's row only; the app fills them in. */
+	drive: DriveColumns | null,
 };
 
 /**  One setting's new value, as the UI sends it. */
@@ -354,6 +675,9 @@ export type SettingsDto_Deserialize = {
 	config: Config_Deserialize,
 	problems: SettingsProblem[],
 	notes: SettingsProblem[],
+	/**  The settings folder and its config.toml, for the Settings file panel. */
+	folder: string,
+	file: string,
 };
 
 /**
@@ -364,6 +688,9 @@ export type SettingsDto_Serialize = {
 	config: Config_Serialize,
 	problems: SettingsProblem[],
 	notes: SettingsProblem[],
+	/**  The settings folder and its config.toml, for the Settings file panel. */
+	folder: string,
+	file: string,
 };
 
 /**
@@ -377,6 +704,11 @@ export type SettingsProblem = {
 	message: string,
 };
 
+export type SettingsSetKeyRequest = {
+	commandId: string,
+	binding: KeyBindingDto,
+};
+
 /**  Changes one setting; every command takes one request struct (DESIGN 7.2). */
 export type SettingsSetRequest = {
 	/**  The dotted name, such as `look.theme`. */
@@ -384,6 +716,10 @@ export type SettingsSetRequest = {
 	value: SettingValue,
 };
 
+/**
+ *  What a listing sorts by. Here rather than in `files-vfs` because `state.toml` keeps it
+ *  for every tab (DESIGN 8.3).
+ */
 export type SortField = "name" | "size" | "modified";
 
 export type SortSpec = {
@@ -398,11 +734,83 @@ export type TabRequest = {
 	tab: TabId,
 };
 
+export type TabState = TabState_Serialize | TabState_Deserialize;
+
+export type TabState_Deserialize = {
+	place?: string,
+	/**  `details`, `detailsThumbs`, `thumbnails`, `tiles`, `large`, `small` or `list`. */
+	view?: string,
+	sort?: SortField,
+	descending?: boolean,
+	folders_first?: boolean,
+	group?: string,
+	zoom?: number,
+	columns?: string[],
+};
+
+export type TabState_Serialize = {
+	place: string,
+	/**  `details`, `detailsThumbs`, `thumbnails`, `tiles`, `large`, `small` or `list`. */
+	view: string,
+	sort: SortField,
+	descending: boolean,
+	folders_first: boolean,
+	group: string,
+	zoom: number,
+	columns: string[],
+};
+
 export type Theme = "dark" | "light" | "system";
+
+export type TreeChildrenRequest = {
+	/**  A folder, as an address the panes accept. */
+	path: string,
+};
+
+export type TreeConfig = TreeConfig_Serialize | TreeConfig_Deserialize;
+
+export type TreeConfig_Deserialize = {
+	/**  The folder tree opens to the active pane's folder as it changes. */
+	follow?: boolean,
+};
+
+export type TreeConfig_Serialize = {
+	/**  The folder tree opens to the active pane's folder as it changes. */
+	follow: boolean,
+};
 
 /**  The listing's version after a sort or filter change. */
 export type VersionDto = {
 	version: number,
+};
+
+export type WindowButtonState = {
+	look: MaxButtonLook,
+};
+
+/**  `[window]` in config.toml (DESIGN 8.2). */
+export type WindowConfig = WindowConfig_Serialize | WindowConfig_Deserialize;
+
+/**  `[window]` in config.toml (DESIGN 8.2). */
+export type WindowConfig_Deserialize = {
+	/**  The favourites bar. */
+	favourites?: boolean,
+	/**  The File buttons: Copy, Move, Rename, New Folder, Delete, Properties. */
+	buttons?: boolean,
+	close_to_tray?: boolean,
+	/**  How long a notice stays, 0.5 to 30 seconds. */
+	notice_seconds?: number | null,
+};
+
+/**  `[window]` in config.toml (DESIGN 8.2). */
+export type WindowConfig_Serialize = {
+	/**  The favourites bar. */
+	favourites: boolean,
+	/**  The File buttons: Copy, Move, Rename, New Folder, Delete, Properties. */
+	buttons: boolean,
+	close_to_tray: boolean,
+	/**  How long a notice stays, 0.5 to 30 seconds. */
+	notice_seconds: number | null,
 };
 
 export type WindowDto = WindowDto_Serialize | WindowDto_Deserialize;
@@ -411,12 +819,67 @@ export type WindowDto_Deserialize = {
 	version: number,
 	firstRow: number,
 	rows: Row_Deserialize[],
+	/**  Where the entry the request followed is now; None when it is gone or filtered out. */
+	followRow?: number | null,
 };
 
 export type WindowDto_Serialize = {
 	version: number,
 	firstRow: number,
 	rows: Row_Serialize[],
+	/**  Where the entry the request followed is now; None when it is gone or filtered out. */
+	followRow: number | null,
+};
+
+/**  A window's tabs (the titlebar's window tabs) and the one shown. */
+export type WindowLayoutDto = WindowLayoutDto_Serialize | WindowLayoutDto_Deserialize;
+
+/**  A window's tabs (the titlebar's window tabs) and the one shown. */
+export type WindowLayoutDto_Deserialize = {
+	/**  Empty when nothing was saved: the UI opens one window tab at home. */
+	tabs: LayoutDto_Deserialize[],
+	/**  The window tab shown, as an index into `tabs`. */
+	active: number,
+};
+
+/**  A window's tabs (the titlebar's window tabs) and the one shown. */
+export type WindowLayoutDto_Serialize = {
+	/**  Empty when nothing was saved: the UI opens one window tab at home. */
+	tabs: LayoutDto_Serialize[],
+	/**  The window tab shown, as an index into `tabs`. */
+	active: number,
+};
+
+export type WindowNewRequest = WindowNewRequest_Serialize | WindowNewRequest_Deserialize;
+
+export type WindowNewRequest_Deserialize = {
+	/**
+	 *  The new window's one window tab: a pane tab torn off sits in its left pane, a
+	 *  window tab torn off comes whole.
+	 */
+	layout: LayoutDto_Deserialize,
+	/**  Where the tab was dropped, in physical screen pixels; the window opens under it. */
+	x?: number | null,
+	y?: number | null,
+};
+
+export type WindowNewRequest_Serialize = {
+	/**
+	 *  The new window's one window tab: a pane tab torn off sits in its left pane, a
+	 *  window tab torn off comes whole.
+	 */
+	layout: LayoutDto_Serialize,
+	/**  Where the tab was dropped, in physical screen pixels; the window opens under it. */
+	x: number | null,
+	y: number | null,
+};
+
+/**
+ *  Sent to a window when it is maximized or restored, so its titlebar shows the right
+ *  button.
+ */
+export type WindowStateChanged = {
+	maximized: boolean,
 };
 
 /* Tauri Specta runtime */

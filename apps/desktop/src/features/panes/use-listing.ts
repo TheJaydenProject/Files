@@ -1,9 +1,17 @@
 import { Channel } from "@tauri-apps/api/core";
-import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import {
+  type RefObject,
+  useCallback,
+  useEffect,
+  useReducer,
+  useRef,
+  useState,
+} from "react";
 import {
   commands,
   type ListingDelta_Serialize,
   type PaneView_Serialize,
+  type SortSpec,
 } from "../../bindings";
 import { ListingCache } from "./listing-cache";
 
@@ -16,12 +24,18 @@ export interface PaneState {
   filter: string;
   error: string | null;
   editingPath: boolean;
+  /** Whether Back, Forward and Up have somewhere to go, as Rust's last view said. */
+  canBack: boolean;
+  canForward: boolean;
+  canUp: boolean;
 }
 
 export type PaneAction =
   | { type: "opened"; view: PaneView_Serialize }
   | { type: "delta"; delta: ListingDelta_Serialize }
   | { type: "cursor"; to: number }
+  /** After a change on disk: the cursor's entry, at row `from` before, is at `row` now. */
+  | { type: "follow"; from: number; row: number }
   | { type: "move"; by: number }
   | { type: "filter"; text: string }
   | { type: "editPath"; on: boolean };
@@ -35,6 +49,9 @@ export function initialPane(address: string): PaneState {
     filter: "",
     error: null,
     editingPath: false,
+    canBack: false,
+    canForward: false,
+    canUp: false,
   };
 }
 
@@ -56,6 +73,9 @@ export function paneReducer(s: PaneState, a: PaneAction): PaneState {
         address: a.view.address,
         filter: a.view.filter,
         editingPath: false,
+        canBack: a.view.canBack,
+        canForward: a.view.canForward,
+        canUp: a.view.canUp,
       };
     case "delta": {
       const d = a.delta;
@@ -75,6 +95,11 @@ export function paneReducer(s: PaneState, a: PaneAction): PaneState {
     }
     case "cursor":
       return { ...s, cursor: clampCursor(a.to, s.delta?.rowsInView ?? 0) };
+    // A cursor moved meanwhile (a key, a click) is where its owner put it.
+    case "follow":
+      return s.cursor === a.from
+        ? { ...s, cursor: clampCursor(a.row, s.delta?.rowsInView ?? 0) }
+        : s;
     // Relative to the cursor as it is now, so fast repeated keys never miss a step.
     case "move":
       return {
@@ -90,9 +115,14 @@ export function paneReducer(s: PaneState, a: PaneAction): PaneState {
 
 /**
  * One pane tab: its state, the rows fetched so far, and the calls that change it. Rust
- * owns the listing; this keeps only counts and the windows of rows asked for.
+ * owns the listing; this keeps only counts and the windows of rows asked for. `sortRef`
+ * holds the tab's sort, which every open sends so the first rows come sorted.
  */
-export function usePane(tab: number, startAddress: string | null) {
+export function usePane(
+  tab: number,
+  startAddress: string | null,
+  sortRef: RefObject<SortSpec>,
+) {
   const [state, dispatch] = useReducer(
     paneReducer,
     initialPane(startAddress ?? ""),
@@ -104,6 +134,15 @@ export function usePane(tab: number, startAddress: string | null) {
   // True from an open until its listing's first delta: until then the state still
   // holds the previous folder, which must not set the new folder's marks.
   const isAwaitingListing = useRef(false);
+  // The listing of the latest delta, and the cursor as last rendered, for the channel.
+  const generationRef = useRef<number | null>(null);
+  const cursorRef = useRef(0);
+  useEffect(() => {
+    cursorRef.current = state.cursor;
+  });
+  // After a change on disk: the entry the cursor was on, until a window says where it
+  // is now (final review I-4).
+  const followRef = useRef<{ id: number; from: number } | null>(null);
 
   // Marks for the design-proving test (DESIGN 16): listing:open is set by `open`.
   useEffect(() => {
@@ -131,18 +170,34 @@ export function usePane(tab: number, startAddress: string | null) {
       // Each open has its own channel, so its first message is the new listing's.
       channel.onmessage = (delta) => {
         isAwaitingListing.current = false;
-        if (cache.reset(delta.version)) setRows(cache.view());
+        const isSameListing = delta.generation === generationRef.current;
+        if (delta.live && isSameListing) {
+          const id = cache.row(cursorRef.current)?.id;
+          if (id !== undefined) {
+            followRef.current = { id, from: cursorRef.current };
+          }
+        }
+        if (cache.reset(delta.version, isSameListing)) setRows(cache.view());
+        if (
+          generationRef.current === null ||
+          delta.generation >= generationRef.current
+        ) {
+          generationRef.current = delta.generation;
+        }
         dispatch({ type: "delta", delta });
       };
       isAwaitingListing.current = true;
       performance.clearMarks();
       performance.mark("listing:open");
-      const result = await commands.listingOpen({ tab, address }, channel);
+      const result = await commands.listingOpen(
+        { tab, address, sort: sortRef.current },
+        channel,
+      );
       if (result.status === "error") return result.error.message;
       show(result.data);
       return null;
     },
-    [tab, cache, show],
+    [tab, cache, show, sortRef],
   );
 
   /** Asks Rust for rows of the current version; a stale answer is dropped. */
@@ -151,14 +206,38 @@ export function usePane(tab: number, startAddress: string | null) {
       const key = `${cache.version}:${firstRow}:${count}`;
       if (inFlight.current.has(key)) return;
       inFlight.current.add(key);
-      const result = await commands.listingWindow({ tab, firstRow, count });
+      const follow = followRef.current;
+      const result = await commands.listingWindow({
+        tab,
+        firstRow,
+        count,
+        follow: follow?.id ?? null,
+      });
       inFlight.current.delete(key);
       if (result.status === "ok" && cache.accept(result.data)) {
         setRows(cache.view());
+      }
+      // Gone or filtered out, the entry leaves the cursor on the row that took its place.
+      if (
+        result.status === "ok" &&
+        follow !== null &&
+        followRef.current === follow
+      ) {
+        followRef.current = null;
+        const row = result.data.followRow;
+        if (row !== null) dispatch({ type: "follow", from: follow.from, row });
       }
     },
     [tab, cache],
   );
 
-  return { state, dispatch, rowAt: rows.row, open, fetchRows, show };
+  return {
+    state,
+    dispatch,
+    rowAt: rows.row,
+    isFresh: rows.isFresh,
+    open,
+    fetchRows,
+    show,
+  };
 }

@@ -20,12 +20,16 @@
         "height": 900,
         "minWidth": 640,
         "minHeight": 400,
+        "decorations": false,
+        "transparent": true,
+        "shadow": true,
+        "visible": false,
         "browserAcceleratorKeys": false
       }
     ],
     "security": {
-      "csp": "default-src 'self' ipc: http://ipc.localhost; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; font-src 'self' data:; object-src 'none'; frame-src 'none'",
-      "devCsp": "default-src 'self' ipc: http://ipc.localhost ws://localhost:1420; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; frame-src 'none'"
+      "csp": "default-src 'self' ipc: http://ipc.localhost; script-src 'self'; style-src 'self'; img-src 'self' data: blob: http://files-icon.localhost; font-src 'self' data:; object-src 'none'; frame-src 'none'",
+      "devCsp": "default-src 'self' ipc: http://ipc.localhost ws://localhost:1420; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http://files-icon.localhost; object-src 'none'; frame-src 'none'"
     }
   },
   "bundle": {

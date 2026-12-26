@@ -1,16 +1,110 @@
 /* The folder pane. Columns are shared by the header and every row. */
 .pane {
-  --pane-columns: minmax(0, 1fr) 96px 168px;
+  /* Name, then Size, Type and Modified at Part II's widths (72, 150, 156). A narrow
+     pane shrinks the others first (Modified to its narrow 90) and keeps the name
+     at least 120 pixels wide. */
+  --pane-columns: minmax(120px, 1fr) minmax(56px, 72px) minmax(80px, 150px)
+    minmax(90px, 156px);
   display: flex;
   flex: 1;
   flex-direction: column;
   gap: 6px;
+  /* A long breadcrumb trail scrolls inside its bar instead of widening the pane. */
+  min-width: 0;
   min-height: 0;
 }
 
-.pane-address {
-  width: 100%;
+/* Back, forward, up and refresh, then the path, then the row's own buttons. */
+.pane-bar {
+  display: flex;
+  gap: 2px;
+  align-items: center;
+}
+
+.pane-bar-button {
+  flex: none;
+  width: 30px;
   height: 30px;
+  font-family: "Segoe Fluent Icons", "Segoe MDL2 Assets", sans-serif;
+  font-size: 12px;
+  color: var(--fg);
+  background: none;
+  border: none;
+  border-radius: 6px;
+}
+
+.pane-bar-button:disabled {
+  color: var(--muted);
+  opacity: 0.5;
+}
+
+.pane-bar-button:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+
+.pane-crumbs {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-width: 0;
+  height: 30px;
+  margin-left: 4px;
+  /* The strip on the right stays free, so a click there edits even a long path. */
+  padding: 0 24px 0 3px;
+  border: 1px solid var(--control-border);
+  border-radius: 6px;
+  background: var(--surface);
+  cursor: text;
+}
+
+/* A long trail scrolls sideways, without a scrollbar, and shows its end. */
+.pane-crumb-list {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+  list-style: none;
+}
+
+.pane-crumb-item {
+  display: flex;
+  flex: none;
+  align-items: center;
+}
+
+.pane-crumb {
+  max-width: 16em;
+  height: 24px;
+  padding: 0 6px;
+  overflow: hidden;
+  font: inherit;
+  color: var(--fg);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: none;
+  border: none;
+  border-radius: 4px;
+  cursor: default;
+}
+
+.pane-crumb:hover {
+  background: var(--surface-hover);
+}
+
+.pane-crumb-separator {
+  padding: 0 1px;
+  color: var(--muted);
+}
+
+/* The path box that stands in for the crumbs while you type. */
+.pane-address {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  margin-left: 4px;
   padding: 0 10px;
   border: 1px solid var(--control-border);
   border-radius: 6px;
@@ -35,6 +129,32 @@
   overflow: hidden;
 }
 
+/* This PC: Name, Size (the total), Type, Free Space, Percent Full, Filesystem. */
+.pane-grid[data-view="pc"] {
+  --pane-columns: minmax(120px, 1fr) minmax(56px, 72px) minmax(80px, 170px)
+    minmax(64px, 80px) minmax(60px, 100px) minmax(48px, 72px);
+}
+
+.pane-full-bar {
+  display: block;
+  height: 8px;
+  margin-right: 12px;
+  overflow: hidden;
+  background: var(--border);
+  border-radius: 4px;
+}
+
+.pane-full-fill {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+
+/* The pane keys don't act on tints warm (DESIGN Part II). */
+.pane[data-active="false"] .pane-grid {
+  background: var(--surface-inactive);
+}
+
 .pane-columns,
 .pane-row {
   display: grid;
@@ -51,14 +171,41 @@
   font-size: 12px;
 }
 
+.pane-column-button {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  max-width: 100%;
+  padding: 2px 4px;
+  margin-left: -4px;
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: none;
+  border-radius: 4px;
+  cursor: default;
+}
+
+.pane-column-button:hover {
+  color: var(--fg);
+  background: var(--surface-hover);
+}
+
+.pane-sort-arrow {
+  font-size: 10px;
+}
+
 .pane-list {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
 }
 
+/* The pane's zoom: virtual-list.tsx sets --pane-zoom and --pane-icon here, and each
+   row's height. */
 .pane-list-space {
   position: relative;
+  font-size: calc(1em * var(--pane-zoom, 1));
 }
 
 .pane-row {
@@ -66,7 +213,6 @@
   top: 0;
   right: 0;
   left: 0;
-  height: 24px;
   contain: layout paint;
 }
 
@@ -95,14 +241,10 @@
   text-overflow: ellipsis;
 }
 
-.pane-glyph {
+.pane-icon {
   flex: none;
-  width: 16px;
-  height: 16px;
-  fill: none;
-  stroke: currentColor;
-  stroke-linejoin: round;
-  opacity: 0.8;
+  width: var(--pane-icon, 16px);
+  height: var(--pane-icon, 16px);
 }
 
 .pane-size {
@@ -115,21 +257,87 @@
   font-variant-numeric: tabular-nums;
 }
 
+.pane-type,
 .pane-date {
   color: var(--muted);
 }
 
+.pane-type {
+  padding-right: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pane-row[aria-selected="true"] .pane-type,
 .pane-row[aria-selected="true"] .pane-date {
   color: inherit;
 }
 
 .pane-status {
+  display: flex;
+  gap: 12px;
+  align-items: center;
   height: 22px;
   padding: 0 4px;
   color: var(--muted);
   font-size: 12px;
-  /* The status line separates its parts with two spaces. */
+}
+
+/* The status line separates its parts with two spaces. */
+.pane-status-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: pre;
+}
+
+/* At the right: the zoom widget (icon, percent, slider), then the drive bar. */
+.pane-zoom {
+  display: flex;
+  flex: none;
+  gap: 6px;
+  align-items: center;
+  margin-left: auto;
+}
+
+.pane-zoom-icon {
+  font-family: "Segoe Fluent Icons", "Segoe MDL2 Assets", sans-serif;
+  font-size: 11px;
+}
+
+.pane-zoom-value {
+  min-width: 3.5em;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.pane-zoom-slider {
+  width: 72px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+/* The drive bar: "C: 146 GB" and how full the drive is. */
+.pane-drive {
+  display: flex;
+  flex: none;
+  gap: 6px;
+  align-items: center;
+  white-space: nowrap;
+}
+
+.pane-drive-bar {
+  width: 56px;
+  height: 6px;
+  overflow: hidden;
+  background: var(--border);
+  border-radius: 3px;
+}
+
+.pane-drive-fill {
+  display: block;
+  height: 100%;
+  background: var(--accent);
 }
 
 .pane-error,

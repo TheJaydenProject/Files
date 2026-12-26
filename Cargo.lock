@@ -955,6 +955,7 @@ version = "0.1.0"
 dependencies = [
  "files-core",
  "files-settings",
+ "files-shell",
  "files-vfs",
  "files-win",
  "serde",
@@ -977,6 +978,7 @@ name = "files-settings"
 version = "0.1.0"
 dependencies = [
  "fd-lock",
+ "files-core",
  "files-win",
  "indexmap",
  "notify",
@@ -986,6 +988,13 @@ dependencies = [
  "tempfile",
  "toml",
  "toml_edit",
+]
+
+[[package]]
+name = "files-shell"
+version = "0.1.0"
+dependencies = [
+ "files-win",
 ]
 
 [[package]]

@@ -8,7 +8,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use files_core::{Address, ErrorCode, IpcError};
-use files_vfs::{EntryId, Listing, ListingEvent, PaneSession, Row, SortSpec, read_local};
+use files_vfs::{
+    DriveColumns, EntryId, Listing, ListingEvent, PaneSession, Row, SortSpec, read_and_watch,
+};
+use files_win::DriveInfo;
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
 
@@ -19,6 +22,23 @@ const DELTA_EVERY: Duration = Duration::from_millis(16);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
 pub struct TabId(pub u32);
+
+/// A tab's listing, named by its window and the id that window gave the tab, so every
+/// window can number its tabs from 1.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct TabKey {
+    pub window: String,
+    pub tab: TabId,
+}
+
+impl TabKey {
+    fn of(window: &tauri::Window, tab: TabId) -> TabKey {
+        TabKey {
+            window: window.label().to_owned(),
+            tab,
+        }
+    }
+}
 
 /// What changed in a tab's listing; the UI fetches rows for the new version.
 ///
@@ -44,6 +64,9 @@ pub struct ListingDelta {
     pub error: Option<IpcError>,
     /// On the last delta after going up: the row of the folder you came from.
     pub select_row: Option<u32>,
+    /// Made by a change on disk, not by the read or by Files: the UI keeps its cursor on
+    /// the entry it was on (final review I-4).
+    pub live: bool,
 }
 
 #[derive(Debug, Serialize, specta::Type)]
@@ -53,6 +76,8 @@ pub struct WindowDto {
     pub version: u64,
     pub first_row: u32,
     pub rows: Vec<Row>,
+    /// Where the entry the request followed is now; None when it is gone or filtered out.
+    pub follow_row: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, specta::Type)]
@@ -61,6 +86,8 @@ pub struct PaneView {
     pub address: String,
     pub can_back: bool,
     pub can_forward: bool,
+    /// Up has somewhere to go: a parent folder, or This PC above a drive.
+    pub can_up: bool,
     /// After going up: the folder to put the cursor on once it is listed.
     pub select_name: Option<String>,
     /// The listing now shown (its first version), as in every ListingDelta.
@@ -90,6 +117,9 @@ pub struct ListingOpenRequest {
     pub tab: TabId,
     /// As typed or pasted; parsed with `Address::parse`.
     pub address: String,
+    /// The tab's sort, so the first rows already come in its order; none keeps the
+    /// sort the tab's listing has.
+    pub sort: Option<SortSpec>,
 }
 
 #[derive(Debug, Deserialize, specta::Type)]
@@ -98,6 +128,8 @@ pub struct ListingWindowRequest {
     pub tab: TabId,
     pub first_row: u32,
     pub count: u32,
+    /// An entry whose row to report too: the cursor's, after a change on disk.
+    pub follow: Option<EntryId>,
 }
 
 #[derive(Debug, Deserialize, specta::Type)]
@@ -150,12 +182,17 @@ struct PaneEntry {
     error: Option<IpcError>,
     /// The folder to report as `select_row` once the read is done.
     select_name: Option<String>,
+    /// In This PC: each drive by its row's name; empty elsewhere.
+    drives: HashMap<String, DriveInfo>,
 }
 
-/// Every open pane tab.
+/// Every open pane tab, in every window.
 #[derive(Default)]
 pub struct Panes {
-    tabs: Mutex<HashMap<TabId, Arc<Mutex<PaneEntry>>>>,
+    tabs: Mutex<HashMap<TabKey, Arc<Mutex<PaneEntry>>>>,
+    /// `[folders] hidden` and `system`, for every tab: (show hidden, show system). The
+    /// default hides both, as config.toml's defaults do.
+    visibility: Mutex<(bool, bool)>,
 }
 
 impl Panes {
@@ -163,8 +200,9 @@ impl Panes {
     /// starts reading; a read already running for the tab stops.
     pub fn open(
         &self,
-        tab: TabId,
+        key: &TabKey,
         address: &str,
+        sort: Option<SortSpec>,
         sink: impl Fn(ListingDelta) + Send + Sync + 'static,
     ) -> Result<PaneView, IpcError> {
         let address = Address::parse(address)
@@ -172,61 +210,126 @@ impl Panes {
         let sink: Sink = Arc::new(sink);
         let (shared, next) = {
             let mut tabs = lock(&self.tabs);
-            if let Some(existing) = tabs.get(&tab) {
+            if let Some(existing) = tabs.get(key) {
                 let existing = existing.clone();
                 let mut entry = lock(&existing);
                 entry.sink = sink;
                 entry.session.navigate(address);
+                if let Some(sort) = sort {
+                    entry.session.listing.set_sort(sort);
+                }
                 let next = begin_read(&mut entry)?;
                 drop(entry);
                 (existing, next)
             } else {
+                let mut session = PaneSession::new(address, sort.unwrap_or_default());
+                let (show_hidden, show_system) = *lock(&self.visibility);
+                session.listing.set_visibility(show_hidden, show_system);
                 let mut entry = PaneEntry {
-                    session: PaneSession::new(address, SortSpec::default()),
+                    session,
                     sink,
                     cancel: Arc::new(AtomicBool::new(false)),
                     is_done: false,
                     error: None,
                     select_name: None,
+                    drives: HashMap::new(),
                 };
                 let next = begin_read(&mut entry)?;
                 let shared = Arc::new(Mutex::new(entry));
-                tabs.insert(tab, shared.clone());
+                tabs.insert(key.clone(), shared.clone());
                 (shared, next)
             }
         };
         spawn_read(&shared, next)
     }
 
+    /// Stops the tab's read and forgets the tab. Closing a tab that isn't open is fine:
+    /// a remount or a closing window may get there first.
+    pub fn close(&self, key: &TabKey) {
+        if let Some(shared) = lock(&self.tabs).remove(key) {
+            lock(&shared).cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Forgets every tab of a window that closed.
+    pub fn close_window(&self, window: &str) {
+        lock(&self.tabs).retain(|key, shared| {
+            let keep = key.window != window;
+            if !keep {
+                lock(shared).cancel.store(true, Ordering::Relaxed);
+            }
+            keep
+        });
+    }
+
     /// Rows of the current version; the UI drops windows older than its newest delta.
-    pub fn window(&self, tab: TabId, first_row: u32, count: u32) -> Result<WindowDto, IpcError> {
-        let shared = self.tab(tab)?;
-        let entry = lock(&shared);
-        let listing = &entry.session.listing;
+    pub fn window(&self, key: &TabKey, first_row: u32, count: u32) -> Result<WindowDto, IpcError> {
+        self.window_with(key, first_row, count, None)
+    }
+
+    /// As `window`, also saying where `follow` is now, read under the same lock as the
+    /// rows so the two agree.
+    pub fn window_with(
+        &self,
+        key: &TabKey,
+        first_row: u32,
+        count: u32,
+        follow: Option<EntryId>,
+    ) -> Result<WindowDto, IpcError> {
+        let shared = self.tab(key)?;
+        let (version, mut rows, drives, follow_row) = {
+            let entry = lock(&shared);
+            let listing = &entry.session.listing;
+            (
+                listing.version(),
+                listing.window(first_row as usize, count as usize),
+                entry.drives.clone(),
+                follow.and_then(|id| listing.row_of(id)).map(self::count),
+            )
+        };
+        // After the tab's lock: a type the cache doesn't know yet asks the shell.
+        for row in &mut rows {
+            match drives.get(&row.name) {
+                Some(drive) => {
+                    row.type_name = files_vfs::kind_name(drive.kind).to_owned();
+                    row.drive = Some(DriveColumns {
+                        letter: drive.letter.to_string(),
+                        total: drive.total,
+                        free: drive.free,
+                        percent_full: files_vfs::percent_full(drive.total, drive.free),
+                        filesystem: drive.filesystem.clone(),
+                    });
+                }
+                None => row.type_name = files_shell::type_name_of(&row.name, row.is_dir),
+            }
+        }
         Ok(WindowDto {
-            version: listing.version(),
+            version,
             first_row,
-            rows: listing.window(first_row as usize, count as usize),
+            rows,
+            follow_row,
         })
     }
 
-    pub fn set_sort(&self, tab: TabId, sort: SortSpec) -> Result<u64, IpcError> {
-        self.change(tab, |listing| listing.set_sort(sort))
+    pub fn set_sort(&self, key: &TabKey, sort: SortSpec) -> Result<u64, IpcError> {
+        self.change(key, |listing| listing.set_sort(sort))
     }
 
-    pub fn set_filter(&self, tab: TabId, text: &str) -> Result<u64, IpcError> {
-        self.change(tab, |listing| listing.set_filter(text))
+    pub fn set_filter(&self, key: &TabKey, text: &str) -> Result<u64, IpcError> {
+        self.change(key, |listing| listing.set_filter(text))
     }
 
     /// Reads the folder again with the same sort and filter; select_name, when given,
     /// is where the cursor goes once the read is done.
-    pub fn refresh(&self, tab: TabId, select_name: Option<String>) -> Result<PaneView, IpcError> {
-        let shared = self.tab(tab)?;
+    pub fn refresh(&self, key: &TabKey, select_name: Option<String>) -> Result<PaneView, IpcError> {
+        let shared = self.tab(key)?;
         let next = {
             let mut entry = lock(&shared);
             let old = &entry.session.listing;
             let (sort, filter, version) = (old.sort(), old.filter().to_owned(), old.version());
+            let (show_hidden, show_system) = old.visibility();
             let mut fresh = Listing::starting_at(sort, version + 1);
+            fresh.set_visibility(show_hidden, show_system);
             if !filter.is_empty() {
                 fresh.set_filter(&filter);
             }
@@ -241,25 +344,15 @@ impl Panes {
     /// A folder opens in the pane; a file opens in its program.
     pub fn entry_open(
         &self,
-        tab: TabId,
+        key: &TabKey,
         id: EntryId,
         generation: u64,
     ) -> Result<OpenOutcome, IpcError> {
-        let shared = self.tab(tab)?;
+        let shared = self.tab(key)?;
         let file = {
             let mut entry = lock(&shared);
-            if entry.session.listing.first_version() != generation {
-                return Err(IpcError::new(
-                    ErrorCode::Busy,
-                    "The list changed before that could open. Try again.",
-                )
-                .retryable());
-            }
-            let row = entry.session.listing.entry(id).ok_or_else(|| {
-                IpcError::new(ErrorCode::NotFound, "That item is no longer in the list.")
-            })?;
-            let target = entry.session.address.join(&row.name);
-            if !row.is_dir {
+            let (target, is_dir) = entry_target(&entry, id, generation)?;
+            if !is_dir {
                 target
             } else {
                 entry.session.navigate(target);
@@ -274,41 +367,77 @@ impl Panes {
         Ok(OpenOutcome::Launched)
     }
 
-    pub fn back(&self, tab: TabId) -> Result<PaneView, IpcError> {
-        self.step(tab, PaneSession::back)
+    /// Where a folder's row leads, without going there; None for a file. Ctrl+Enter and
+    /// Shift+Enter open it in the other pane or a new tab.
+    pub fn entry_place(
+        &self,
+        key: &TabKey,
+        id: EntryId,
+        generation: u64,
+    ) -> Result<Option<String>, IpcError> {
+        let shared = self.tab(key)?;
+        let entry = lock(&shared);
+        let (target, is_dir) = entry_target(&entry, id, generation)?;
+        Ok(is_dir.then(|| target.display()))
     }
 
-    pub fn forward(&self, tab: TabId) -> Result<PaneView, IpcError> {
-        self.step(tab, PaneSession::forward)
+    pub fn back(&self, key: &TabKey) -> Result<PaneView, IpcError> {
+        self.step(key, PaneSession::back)
     }
 
-    pub fn up(&self, tab: TabId) -> Result<PaneView, IpcError> {
-        self.step(tab, PaneSession::up)
+    pub fn forward(&self, key: &TabKey) -> Result<PaneView, IpcError> {
+        self.step(key, PaneSession::forward)
     }
 
-    fn tab(&self, tab: TabId) -> Result<Arc<Mutex<PaneEntry>>, IpcError> {
+    pub fn up(&self, key: &TabKey) -> Result<PaneView, IpcError> {
+        self.step(key, PaneSession::up)
+    }
+
+    /// `[folders] hidden` and `system` changed: every open tab follows at once, and so do
+    /// tabs opened later.
+    pub fn set_visibility(&self, show_hidden: bool, show_system: bool) {
+        *lock(&self.visibility) = (show_hidden, show_system);
+        for shared in lock(&self.tabs).values() {
+            let mut entry = lock(shared);
+            if entry.session.listing.visibility() != (show_hidden, show_system) {
+                entry
+                    .session
+                    .listing
+                    .set_visibility(show_hidden, show_system);
+                (entry.sink)(delta_of(&entry, false));
+            }
+        }
+    }
+
+    fn cancel_all(&self) {
+        for shared in lock(&self.tabs).values() {
+            lock(shared).cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn tab(&self, key: &TabKey) -> Result<Arc<Mutex<PaneEntry>>, IpcError> {
         lock(&self.tabs)
-            .get(&tab)
+            .get(key)
             .cloned()
             .ok_or_else(|| IpcError::new(ErrorCode::NotFound, "That pane isn't open."))
     }
 
     /// Changes the listing and announces it, so counts and the version stay in one stream.
-    fn change(&self, tab: TabId, edit: impl FnOnce(&mut Listing)) -> Result<u64, IpcError> {
-        let shared = self.tab(tab)?;
+    fn change(&self, key: &TabKey, edit: impl FnOnce(&mut Listing)) -> Result<u64, IpcError> {
+        let shared = self.tab(key)?;
         let mut entry = lock(&shared);
         edit(&mut entry.session.listing);
-        (entry.sink)(delta_of(&entry));
+        (entry.sink)(delta_of(&entry, false));
         Ok(entry.session.listing.version())
     }
 
     /// Back, forward or up; at the end of history or a root nothing changes.
     fn step(
         &self,
-        tab: TabId,
+        key: &TabKey,
         go: fn(&mut PaneSession) -> Option<Address>,
     ) -> Result<PaneView, IpcError> {
-        let shared = self.tab(tab)?;
+        let shared = self.tab(key)?;
         let next = {
             let mut entry = lock(&shared);
             if go(&mut entry.session).is_none() {
@@ -320,9 +449,17 @@ impl Panes {
     }
 }
 
+/// Each open tab's thread watches its folder until told to stop; nothing else would.
+impl Drop for Panes {
+    fn drop(&mut self) {
+        self.cancel_all();
+    }
+}
+
 /// What `spawn_read` needs to start the read `begin_read` prepared.
 struct NextRead {
-    dir: PathBuf,
+    /// The folder, or None for This PC, whose rows are the drives.
+    dir: Option<PathBuf>,
     cancel: Arc<AtomicBool>,
     view: PaneView,
 }
@@ -339,23 +476,51 @@ fn begin_read(entry: &mut PaneEntry) -> Result<NextRead, IpcError> {
     entry.error = None;
     let view = view_of(&mut entry.session);
     entry.select_name = view.select_name.clone();
-    let dir = entry.session.address.verbatim().ok_or_else(|| {
-        IpcError::new(
-            ErrorCode::Unsupported,
-            "That kind of place can't be listed yet.",
-        )
-    })?;
+    entry.drives.clear();
+    let dir = match &entry.session.address {
+        Address::Pc => None,
+        address => Some(address.verbatim().ok_or_else(|| {
+            IpcError::new(
+                ErrorCode::Unsupported,
+                "That kind of place can't be listed yet.",
+            )
+        })?),
+    };
     Ok(NextRead { dir, cancel, view })
 }
 
-/// Starts the prepared read; called after the tab's lock is released.
+/// Starts the prepared read; called after the tab's lock is released. The thread then
+/// keeps a folder live until the tab moves on or closes (its `cancel` is set).
 fn spawn_read(shared: &Arc<Mutex<PaneEntry>>, next: NextRead) -> Result<PaneView, IpcError> {
     let NextRead { dir, cancel, view } = next;
     let shared = shared.clone();
     std::thread::Builder::new()
-        .name("listing-read".into())
-        .spawn(move || read_into(&shared, &dir, &cancel))?;
+        .name("listing".into())
+        .spawn(move || match dir {
+            Some(dir) => read_into(&shared, &dir, &cancel),
+            None => read_pc(&shared, &cancel),
+        })?;
     Ok(view)
+}
+
+/// This PC: one row per drive, read once (F5 reads them again).
+fn read_pc(shared: &Mutex<PaneEntry>, cancel: &AtomicBool) {
+    let drives = files_win::drives();
+    let entries = files_vfs::pc_entries(&drives);
+    let mut entry = lock(shared);
+    if cancel.load(Ordering::Relaxed) {
+        return;
+    }
+    entry.drives = drives
+        .into_iter()
+        .map(|d| (files_vfs::drive_label(&d), d))
+        .collect();
+    // By letter, as Explorer lists drives, whatever their labels (final review M-19).
+    entry.session.listing.set_name_key(files_vfs::pc_name_key);
+    entry.session.listing.push_batch(&entries);
+    entry.is_done = true;
+    (entry.sink)(delta_of(&entry, false));
+    entry.select_name = None;
 }
 
 fn read_into(shared: &Mutex<PaneEntry>, dir: &Path, cancel: &AtomicBool) {
@@ -363,7 +528,9 @@ fn read_into(shared: &Mutex<PaneEntry>, dir: &Path, cancel: &AtomicBool) {
     // batch or the end of the read, so a slow drive that pauses mid-folder shows those
     // rows late. Upgrade: a timer that flushes a pending delta after 16 ms.
     let mut last_sent: Option<Instant> = None;
-    read_local(dir, cancel, &mut |event| {
+    read_and_watch(dir, cancel, &mut |event| {
+        // A change on disk rather than the read: the UI keeps its cursor on its entry.
+        let is_live = matches!(event, ListingEvent::Changes(_) | ListingEvent::Replace(_));
         let mut entry = lock(shared);
         // A newer read took over while this one waited for the lock.
         if cancel.load(Ordering::Relaxed) {
@@ -381,10 +548,31 @@ fn read_into(shared: &Mutex<PaneEntry>, dir: &Path, cancel: &AtomicBool) {
                 entry.is_done = true;
                 entry.error = Some(error);
             }
+            // Already gathered over 50 ms by the watch, so each goes out at once.
+            ListingEvent::Changes(changes) => {
+                // Every change applies; `|=` doesn't stop at the first that changed something.
+                let mut changed = false;
+                for change in changes {
+                    changed |= entry.session.listing.apply(change);
+                }
+                if !changed {
+                    return;
+                }
+            }
+            ListingEvent::Replace(entries) => {
+                if !entry.session.listing.replace_all(entries) {
+                    return;
+                }
+            }
+            // SIMPLIFICATION: logged until the notification bell exists (DESIGN 13).
+            ListingEvent::Note(note) => {
+                tracing::warn!(folder = %dir.display(), "{note}");
+                return;
+            }
         }
         last_sent = Some(Instant::now());
         // Sent under the tab's lock, so a tab's deltas always arrive in version order.
-        (entry.sink)(delta_of(&entry));
+        (entry.sink)(delta_of(&entry, is_live));
         // The final delta carried select_row; later ones must not move the cursor back.
         if entry.is_done {
             entry.select_name = None;
@@ -392,7 +580,7 @@ fn read_into(shared: &Mutex<PaneEntry>, dir: &Path, cancel: &AtomicBool) {
     });
 }
 
-fn delta_of(entry: &PaneEntry) -> ListingDelta {
+fn delta_of(entry: &PaneEntry, live: bool) -> ListingDelta {
     let listing = &entry.session.listing;
     let (folders, files, bytes) = listing.counts();
     ListingDelta {
@@ -412,6 +600,7 @@ fn delta_of(entry: &PaneEntry) -> ListingDelta {
             .filter(|_| entry.is_done)
             .and_then(|name| listing.find_row_by_name(name))
             .map(count),
+        live,
     }
 }
 
@@ -420,6 +609,7 @@ fn view_of(session: &mut PaneSession) -> PaneView {
         address: session.address.display(),
         can_back: session.can_back(),
         can_forward: session.can_forward(),
+        can_up: session.address.parent().is_some(),
         select_name: session.take_select_name(),
         generation: session.listing.first_version(),
         filter: session.listing.filter().to_owned(),
@@ -436,89 +626,157 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 // async: off the window's main thread (DESIGN 6.1); every one of these can touch disk.
 
+// Each command also gets the window that called it (Tauri passes it; the UI doesn't),
+// which names the tab together with the tab id.
+
 #[tauri::command(async)]
 pub fn listing_open(
+    window: tauri::Window,
     state: tauri::State<'_, AppState>,
     request: ListingOpenRequest,
     channel: Channel<ListingDelta>,
 ) -> Result<PaneView, IpcError> {
+    let key = TabKey::of(&window, request.tab);
     state
         .panes
-        .open(request.tab, &request.address, move |delta| {
+        .open(&key, &request.address, request.sort, move |delta| {
             if let Err(e) = channel.send(delta) {
                 tracing::warn!(error = %e, "couldn't send a listing update to the window");
             }
         })
 }
 
+/// The tab closed: its read stops and its listing is dropped.
+#[tauri::command(async)]
+pub fn listing_close(
+    window: tauri::Window,
+    state: tauri::State<'_, AppState>,
+    request: TabRequest,
+) -> Result<(), IpcError> {
+    state.panes.close(&TabKey::of(&window, request.tab));
+    Ok(())
+}
+
 #[tauri::command(async)]
 pub fn listing_window(
+    window: tauri::Window,
     state: tauri::State<'_, AppState>,
     request: ListingWindowRequest,
 ) -> Result<WindowDto, IpcError> {
+    let key = TabKey::of(&window, request.tab);
     state
         .panes
-        .window(request.tab, request.first_row, request.count)
+        .window_with(&key, request.first_row, request.count, request.follow)
 }
 
 #[tauri::command(async)]
 pub fn listing_set_sort(
+    window: tauri::Window,
     state: tauri::State<'_, AppState>,
     request: ListingSortRequest,
 ) -> Result<VersionDto, IpcError> {
-    let version = state.panes.set_sort(request.tab, request.sort)?;
+    let key = TabKey::of(&window, request.tab);
+    let version = state.panes.set_sort(&key, request.sort)?;
     Ok(VersionDto { version })
 }
 
 #[tauri::command(async)]
 pub fn listing_set_filter(
+    window: tauri::Window,
     state: tauri::State<'_, AppState>,
     request: ListingFilterRequest,
 ) -> Result<VersionDto, IpcError> {
-    let version = state.panes.set_filter(request.tab, &request.text)?;
+    let key = TabKey::of(&window, request.tab);
+    let version = state.panes.set_filter(&key, &request.text)?;
     Ok(VersionDto { version })
 }
 
 #[tauri::command(async)]
 pub fn listing_refresh(
+    window: tauri::Window,
     state: tauri::State<'_, AppState>,
     request: ListingRefreshRequest,
 ) -> Result<PaneView, IpcError> {
-    state.panes.refresh(request.tab, request.select_name)
+    let key = TabKey::of(&window, request.tab);
+    state.panes.refresh(&key, request.select_name)
 }
 
 #[tauri::command(async)]
 pub fn entry_open(
+    window: tauri::Window,
     state: tauri::State<'_, AppState>,
     request: EntryOpenRequest,
 ) -> Result<OpenOutcome, IpcError> {
+    let key = TabKey::of(&window, request.tab);
     state
         .panes
-        .entry_open(request.tab, request.entry, request.generation)
+        .entry_open(&key, request.entry, request.generation)
+}
+
+#[tauri::command(async)]
+pub fn entry_place(
+    window: tauri::Window,
+    state: tauri::State<'_, AppState>,
+    request: EntryOpenRequest,
+) -> Result<Option<String>, IpcError> {
+    let key = TabKey::of(&window, request.tab);
+    state
+        .panes
+        .entry_place(&key, request.entry, request.generation)
+}
+
+/// Where a row of the tab's listing leads, and whether it is a folder. The id must come
+/// from the listing shown now: an older one could name something else (final review I-6).
+fn entry_target(
+    entry: &PaneEntry,
+    id: EntryId,
+    generation: u64,
+) -> Result<(Address, bool), IpcError> {
+    if entry.session.listing.first_version() != generation {
+        return Err(IpcError::new(
+            ErrorCode::Busy,
+            "The list changed before that could open. Try again.",
+        )
+        .retryable());
+    }
+    let row =
+        entry.session.listing.entry(id).ok_or_else(|| {
+            IpcError::new(ErrorCode::NotFound, "That item is no longer in the list.")
+        })?;
+    // A drive's row in This PC is named by its label; it opens the drive's root.
+    let target = match entry.drives.get(&row.name) {
+        Some(drive) => Address::parse(&format!(r"{}:\", drive.letter))
+            .map_err(|e| IpcError::new(ErrorCode::Invalid, e.to_string()))?,
+        None => entry.session.address.join(&row.name),
+    };
+    Ok((target, row.is_dir))
 }
 
 #[tauri::command(async)]
 pub fn pane_back(
+    window: tauri::Window,
     state: tauri::State<'_, AppState>,
     request: TabRequest,
 ) -> Result<PaneView, IpcError> {
-    state.panes.back(request.tab)
+    state.panes.back(&TabKey::of(&window, request.tab))
 }
 
 #[tauri::command(async)]
 pub fn pane_forward(
+    window: tauri::Window,
     state: tauri::State<'_, AppState>,
     request: TabRequest,
 ) -> Result<PaneView, IpcError> {
-    state.panes.forward(request.tab)
+    state.panes.forward(&TabKey::of(&window, request.tab))
 }
 
 #[tauri::command(async)]
 pub fn pane_up(
+    window: tauri::Window,
     state: tauri::State<'_, AppState>,
     request: TabRequest,
 ) -> Result<PaneView, IpcError> {
-    state.panes.up(request.tab)
+    state.panes.up(&TabKey::of(&window, request.tab))
 }
 
 #[cfg(test)]
@@ -527,14 +785,60 @@ mod tests {
 
     use super::*;
 
-    fn open(panes: &Panes, tab: TabId, address: &str) -> mpsc::Receiver<ListingDelta> {
+    /// Tab `n` of the main window.
+    fn tab(n: u32) -> TabKey {
+        TabKey {
+            window: "main".into(),
+            tab: TabId(n),
+        }
+    }
+
+    fn open(panes: &Panes, key: &TabKey, address: &str) -> mpsc::Receiver<ListingDelta> {
         let (tx, rx) = mpsc::channel();
         panes
-            .open(tab, address, move |delta| {
+            .open(key, address, None, move |delta| {
                 let _ = tx.send(delta);
             })
             .unwrap();
         rx
+    }
+
+    fn folder_with(names: &[&str]) -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        for n in names {
+            std::fs::write(d.path().join(n), "x").unwrap();
+        }
+        d
+    }
+
+    #[test]
+    fn closing_a_tab_forgets_it() {
+        let d = folder_with(&["a.txt"]);
+        let panes = Panes::default();
+        last(&open(&panes, &tab(1), &d.path().display().to_string()));
+        panes.close(&tab(1));
+        let e = panes.window(&tab(1), 0, 10).unwrap_err();
+        assert_eq!(e.code, ErrorCode::NotFound);
+        // A tab closed twice (a remount, a window closing) is not an error.
+        panes.close(&tab(1));
+    }
+
+    #[test]
+    fn each_window_has_its_own_tab_ids() {
+        let a = folder_with(&["a.txt"]);
+        let b = folder_with(&["b.txt", "c.txt"]);
+        let panes = Panes::default();
+        let other = TabKey {
+            window: "files-2".into(),
+            tab: TabId(1),
+        };
+        last(&open(&panes, &tab(1), &a.path().display().to_string()));
+        last(&open(&panes, &other, &b.path().display().to_string()));
+        assert_eq!(panes.window(&tab(1), 0, 10).unwrap().rows.len(), 1);
+        assert_eq!(panes.window(&other, 0, 10).unwrap().rows.len(), 2);
+        panes.close_window("files-2");
+        assert!(panes.window(&other, 0, 10).is_err());
+        assert!(panes.window(&tab(1), 0, 10).is_ok());
     }
 
     fn last(rx: &mpsc::Receiver<ListingDelta>) -> ListingDelta {
@@ -548,10 +852,10 @@ mod tests {
             std::fs::write(d.path().join(n), "x").unwrap();
         }
         let panes = Panes::default();
-        let rx = open(&panes, TabId(1), &d.path().display().to_string());
+        let rx = open(&panes, &tab(1), &d.path().display().to_string());
         let done = last(&rx);
         assert_eq!((done.total, done.files, done.error.is_none()), (2, 2, true));
-        let w = panes.window(TabId(1), 0, 10).unwrap();
+        let w = panes.window(&tab(1), 0, 10).unwrap();
         assert_eq!(
             w.rows.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
             ["a.txt", "b.txt"]
@@ -571,11 +875,11 @@ mod tests {
         let panes = Panes::default();
         let mut mixed = Vec::new();
         for i in 0..3000u64 {
-            let rx = open(&panes, TabId(1), &big);
+            let rx = open(&panes, &tab(1), &big);
             rx.recv().unwrap(); // the big read is streaming
             let wait = Instant::now();
             while wait.elapsed() < Duration::from_micros((i % 9) * 120) {}
-            let done = last(&open(&panes, TabId(1), &empty));
+            let done = last(&open(&panes, &tab(1), &empty));
             if done.total != 0 {
                 mixed.push((i, done.total));
             }
@@ -589,19 +893,161 @@ mod tests {
     }
 
     #[test]
+    fn this_pc_lists_the_drives_and_a_drive_opens_its_root() {
+        let panes = Panes::default();
+        let rx = open(&panes, &tab(1), "pc://This PC");
+        let done = last(&rx);
+        assert!(done.total >= 1, "at least the system drive");
+        let rows = panes.window(&tab(1), 0, 30).unwrap().rows;
+        let c = rows.iter().find(|r| r.name.ends_with("(C:)")).unwrap();
+        let columns = c.drive.as_ref().unwrap();
+        assert_eq!(columns.letter, "C");
+        assert!(columns.total > columns.free && columns.free > 0);
+        assert!(columns.percent_full <= 100);
+        assert!(!c.type_name.is_empty());
+        let view = match panes.entry_open(&tab(1), c.id, done.generation).unwrap() {
+            OpenOutcome::Navigated { view } => view,
+            OpenOutcome::Launched => panic!("a drive must open in the pane"),
+        };
+        assert_eq!(view.address, r"C:\");
+        assert!(view.can_up, "C: goes up to This PC");
+        let up = panes.up(&tab(1)).unwrap();
+        assert_eq!(up.address, "pc://This PC");
+        assert!(!up.can_up);
+        panes.close(&tab(1));
+    }
+
+    #[test]
+    fn rows_carry_their_type_names() {
+        let d = folder_with(&["a.txt"]);
+        std::fs::create_dir(d.path().join("inner")).unwrap();
+        let panes = Panes::default();
+        last(&open(&panes, &tab(1), &d.path().display().to_string()));
+        let rows = panes.window(&tab(1), 0, 10).unwrap().rows;
+        let types: Vec<(String, String)> =
+            rows.into_iter().map(|r| (r.name, r.type_name)).collect();
+        assert_eq!(
+            types,
+            [
+                ("inner".to_owned(), files_shell::type_name_of("inner", true)),
+                ("a.txt".to_owned(), files_shell::type_name(".txt")),
+            ]
+        );
+        panes.close(&tab(1));
+    }
+
+    #[test]
+    fn a_tab_hides_what_the_settings_hide_and_follows_a_change() {
+        let d = folder_with(&["a.txt", ".env"]);
+        let panes = Panes::default();
+        let rx = open(&panes, &tab(1), &d.path().display().to_string());
+        let done = last(&rx);
+        assert_eq!(
+            (done.rows_in_view, done.files),
+            (1, 2),
+            "hidden by default, still counted"
+        );
+        panes.set_visibility(true, true);
+        let shown = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert_eq!(shown.rows_in_view, 2);
+        panes.close(&tab(1));
+    }
+
+    #[test]
+    fn a_tab_opens_with_the_sort_it_asks_for_and_keeps_it() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("small.txt"), "x").unwrap();
+        std::fs::write(d.path().join("big.txt"), "x".repeat(100)).unwrap();
+        std::fs::create_dir(d.path().join("sub")).unwrap();
+        std::fs::write(d.path().join("sub").join("one.txt"), "x").unwrap();
+        std::fs::write(d.path().join("sub").join("two.txt"), "xx").unwrap();
+        let panes = Panes::default();
+        let (tx, rx) = mpsc::channel();
+        let biggest_first = SortSpec {
+            field: files_vfs::SortField::Size,
+            descending: true,
+            folders_first: false,
+        };
+        let address = d.path().display().to_string();
+        panes
+            .open(&tab(1), &address, Some(biggest_first), move |delta| {
+                let _ = tx.send(delta);
+            })
+            .unwrap();
+        last(&rx);
+        let names = |panes: &Panes| -> Vec<String> {
+            let rows = panes.window(&tab(1), 0, 10).unwrap().rows;
+            rows.into_iter().map(|r| r.name).collect()
+        };
+        assert_eq!(names(&panes), ["big.txt", "small.txt", "sub"]);
+        panes
+            .open(&tab(1), &format!(r"{address}\sub"), None, |_| {})
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(names(&panes), ["two.txt", "one.txt"]);
+        panes.close(&tab(1));
+    }
+
+    #[test]
+    fn a_file_made_in_an_open_folder_reaches_the_tab() {
+        let d = folder_with(&["a.txt"]);
+        let panes = Panes::default();
+        let rx = open(&panes, &tab(1), &d.path().display().to_string());
+        let first = last(&rx);
+        std::fs::write(d.path().join("b.txt"), "x").unwrap();
+        let live = rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("a delta for the new file within a second");
+        assert_eq!((live.total, live.generation), (2, first.generation));
+        let names: Vec<String> = panes
+            .window(&tab(1), 0, 10)
+            .unwrap()
+            .rows
+            .into_iter()
+            .map(|r| r.name)
+            .collect();
+        assert_eq!(names, ["a.txt", "b.txt"]);
+        panes.close(&tab(1));
+    }
+
+    /// Final review I-4: a live change moves rows, and the window says where the cursor's
+    /// entry is now, so the cursor stays on the file it was on. A read's deltas aren't
+    /// live; a change on disk is.
+    #[test]
+    fn a_window_says_where_a_followed_entry_is_now() {
+        let d = folder_with(&["b.txt", "c.txt"]);
+        let panes = Panes::default();
+        let rx = open(&panes, &tab(1), &d.path().display().to_string());
+        assert!(!last(&rx).live, "a read's deltas are not live changes");
+        let rows = panes.window(&tab(1), 0, 10).unwrap().rows;
+        let c = rows.iter().find(|r| r.name == "c.txt").unwrap().id;
+        std::fs::write(d.path().join("a.txt"), "x").unwrap();
+        let live = rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("a delta for the new file");
+        assert!(live.live);
+        let w = panes.window_with(&tab(1), 0, 10, Some(c)).unwrap();
+        assert_eq!(w.follow_row, Some(2), "c.txt moved down a row");
+        assert_eq!(panes.window(&tab(1), 0, 10).unwrap().follow_row, None);
+        panes.close(&tab(1));
+    }
+    #[test]
     fn bad_address_is_invalid() {
         let e = Panes::default()
-            .open(TabId(1), "relative\\path", |_| {})
+            .open(&tab(1), "relative\\path", None, |_| {})
             .unwrap_err();
         assert_eq!(e.code, ErrorCode::Invalid);
     }
 
+    /// Review Focus 3: a favourite whose folder is gone opens with the pane's usual
+    /// message, not a crash.
     #[test]
     fn a_missing_folder_sends_an_error_delta() {
         let panes = Panes::default();
-        let rx = open(&panes, TabId(1), r"C:\does-not-exist-files-test");
-        let done = last(&rx);
-        assert_eq!(done.error.map(|e| e.code), Some(ErrorCode::NotFound));
+        let rx = open(&panes, &tab(1), r"C:\does-not-exist-files-test");
+        let error = last(&rx).error.unwrap();
+        assert_eq!(error.code, ErrorCode::NotFound);
+        assert_eq!(error.message, "That file or folder doesn't exist.");
     }
 
     #[test]
@@ -610,10 +1056,10 @@ mod tests {
         std::fs::create_dir(d.path().join("inner")).unwrap();
         std::fs::write(d.path().join("inner").join("x.txt"), "x").unwrap();
         let panes = Panes::default();
-        let rx = open(&panes, TabId(1), &d.path().display().to_string());
+        let rx = open(&panes, &tab(1), &d.path().display().to_string());
         let parent = last(&rx).generation;
-        let inner = panes.window(TabId(1), 0, 10).unwrap().rows[0].id;
-        let view = match panes.entry_open(TabId(1), inner, parent).unwrap() {
+        let inner = panes.window(&tab(1), 0, 10).unwrap().rows[0].id;
+        let view = match panes.entry_open(&tab(1), inner, parent).unwrap() {
             OpenOutcome::Navigated { view } => view,
             OpenOutcome::Launched => panic!("a folder must navigate"),
         };
@@ -622,13 +1068,39 @@ mod tests {
         assert_eq!(done.files, 1);
         // Every delta names the listing it belongs to, the one the view announced.
         assert_eq!(done.generation, view.generation);
-        let up = panes.up(TabId(1)).unwrap();
+        let up = panes.up(&tab(1)).unwrap();
         assert_eq!(up.select_name.as_deref(), Some("inner"));
         assert!(up.can_back);
         // The UI only holds windows of rows, so the read tells it where that folder is.
         assert_eq!(last(&rx).select_row, Some(0));
     }
 
+    /// Ctrl+Enter and Shift+Enter (Part II): a folder's row says where it leads, so the
+    /// other pane or a new tab can open it; the tab itself goes nowhere.
+    #[test]
+    fn a_folder_row_names_its_place_without_navigating() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir(d.path().join("inner")).unwrap();
+        std::fs::write(d.path().join("note.txt"), "x").unwrap();
+        let panes = Panes::default();
+        let rx = open(&panes, &tab(1), &d.path().display().to_string());
+        let generation = last(&rx).generation;
+        let rows = panes.window(&tab(1), 0, 10).unwrap().rows;
+        let id_of = |name: &str| rows.iter().find(|r| r.name == name).unwrap().id;
+        let place = panes
+            .entry_place(&tab(1), id_of("inner"), generation)
+            .unwrap()
+            .expect("a folder leads somewhere");
+        assert!(place.ends_with(r"\inner"), "{place}");
+        assert_eq!(
+            panes
+                .entry_place(&tab(1), id_of("note.txt"), generation)
+                .unwrap(),
+            None,
+            "a file has no place to show in a pane"
+        );
+        assert_eq!(panes.window(&tab(1), 0, 10).unwrap().rows.len(), 2);
+    }
     /// Final review I-6: between a navigation and the new listing's first delta the UI
     /// still shows the old rows; an id from them must not open something else.
     #[test]
@@ -638,11 +1110,11 @@ mod tests {
         std::fs::write(a.path().join("one.txt"), "x").unwrap();
         std::fs::create_dir(b.path().join("other")).unwrap();
         let panes = Panes::default();
-        let rx = open(&panes, TabId(1), &a.path().display().to_string());
+        let rx = open(&panes, &tab(1), &a.path().display().to_string());
         let old = last(&rx).generation;
-        let id = panes.window(TabId(1), 0, 1).unwrap().rows[0].id;
-        last(&open(&panes, TabId(1), &b.path().display().to_string()));
-        let e = panes.entry_open(TabId(1), id, old).unwrap_err();
+        let id = panes.window(&tab(1), 0, 1).unwrap().rows[0].id;
+        last(&open(&panes, &tab(1), &b.path().display().to_string()));
+        let e = panes.entry_open(&tab(1), id, old).unwrap_err();
         assert_eq!(e.code, ErrorCode::Busy);
         assert!(e.retryable);
     }
@@ -656,11 +1128,11 @@ mod tests {
             std::fs::create_dir(d.path().join(name)).unwrap();
         }
         let panes = Panes::default();
-        let rx = open(&panes, TabId(1), &d.path().join("b").display().to_string());
+        let rx = open(&panes, &tab(1), &d.path().join("b").display().to_string());
         last(&rx);
-        panes.up(TabId(1)).unwrap();
+        panes.up(&tab(1)).unwrap();
         assert_eq!(last(&rx).select_row, Some(1));
-        panes.set_filter(TabId(1), "").unwrap();
+        panes.set_filter(&tab(1), "").unwrap();
         assert_eq!(rx.recv().unwrap().select_row, None);
     }
 
@@ -673,13 +1145,13 @@ mod tests {
             std::fs::write(d.path().join(name), "x").unwrap();
         }
         let panes = Panes::default();
-        let rx = open(&panes, TabId(1), &d.path().display().to_string());
+        let rx = open(&panes, &tab(1), &d.path().display().to_string());
         last(&rx);
-        let view = panes.refresh(TabId(1), Some("c.txt".into())).unwrap();
+        let view = panes.refresh(&tab(1), Some("c.txt".into())).unwrap();
         assert_eq!(view.filter, "");
         assert_eq!(last(&rx).select_row, Some(2));
-        panes.set_filter(TabId(1), "B").unwrap();
-        let view = panes.refresh(TabId(1), None).unwrap();
+        panes.set_filter(&tab(1), "B").unwrap();
+        let view = panes.refresh(&tab(1), None).unwrap();
         assert_eq!(view.filter, "B");
         assert_eq!(last(&rx).rows_in_view, 1);
     }

@@ -19,6 +19,7 @@ function delta(p: Partial<ListingDelta_Serialize>): ListingDelta_Serialize {
     done: false,
     error: null,
     selectRow: null,
+    live: false,
     ...p,
   };
 }
@@ -28,12 +29,35 @@ function view(p: Partial<PaneView_Serialize>): PaneView_Serialize {
     address: String.raw`C:\x`,
     canBack: true,
     canForward: false,
+    canUp: true,
     selectName: null,
     generation: 1,
     filter: "",
     ...p,
   };
 }
+
+test("a view says whether Back and Forward can go", () => {
+  const opened = paneReducer(initial, {
+    type: "opened",
+    view: view({ canBack: true, canForward: false }),
+  });
+  expect([opened.canBack, opened.canForward]).toEqual([true, false]);
+  const forward = paneReducer(opened, {
+    type: "opened",
+    view: view({ canBack: false, canForward: true }),
+  });
+  expect([forward.canBack, forward.canForward]).toEqual([false, true]);
+});
+
+test("a view says whether Up has somewhere to go", () => {
+  const top = paneReducer(initial, {
+    type: "opened",
+    view: view({ address: "pc://This PC", canUp: false }),
+  });
+  expect(top.canUp).toBe(false);
+  expect(paneReducer(top, { type: "opened", view: view({}) }).canUp).toBe(true);
+});
 
 /** A pane showing listing `generation` with `rows` rows. */
 function showing(generation: number, rows: number, p: Partial<PaneState> = {}) {
@@ -170,4 +194,11 @@ test("the last delta after going up puts the cursor on the folder", () => {
     }),
   });
   expect(s.cursor).toBe(7);
+});
+
+test("a change on disk keeps the cursor on its entry, unless the cursor moved meanwhile", () => {
+  const s = showing(1, 10, { cursor: 4 });
+  expect(paneReducer(s, { type: "follow", from: 4, row: 5 }).cursor).toBe(5);
+  expect(paneReducer(s, { type: "follow", from: 3, row: 5 }).cursor).toBe(4);
+  expect(paneReducer(s, { type: "follow", from: 4, row: 40 }).cursor).toBe(9);
 });

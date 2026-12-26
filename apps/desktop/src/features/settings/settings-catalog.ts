@@ -1,0 +1,75 @@
+import type {
+  Config_Serialize,
+  Material,
+  SettingValue,
+  Theme,
+} from "../../bindings";
+
+/** A save that failed, shown under the row it came from. */
+export interface SaveError {
+  key: string;
+  message: string;
+}
+
+/** What every section of the Settings window gets. */
+export interface SectionProps {
+  config: Config_Serialize;
+  /** Whether a row with these words shows under the "Find a setting" filter. */
+  isShown(words: readonly string[]): boolean;
+  save(key: string, value: SettingValue): void;
+  saveError: SaveError | null;
+}
+
+export const THEMES: readonly { value: Theme; label: string }[] = [
+  { value: "dark", label: "Dark" },
+  { value: "light", label: "Light" },
+  { value: "system", label: "Follow Windows" },
+];
+
+export const MATERIALS: readonly { value: Material; label: string }[] = [
+  { value: "mica", label: "Mica" },
+  { value: "mica-alt", label: "Mica Alt" },
+  { value: "acrylic", label: "Acrylic" },
+  { value: "blur", label: "Blur" },
+  { value: "none", label: "None" },
+];
+
+/** `look.scale`'s steps, as Ctrl+Shift+= and Ctrl+Shift+- take them: 0.5 to 3.0. */
+export const SCALES: readonly number[] = Array.from(
+  { length: 26 },
+  (_, i) => (5 + i) / 10,
+);
+
+/**
+ * Words that find each row: its label, its key in config.toml, its section and its
+ * choices. Only settings whose feature is built have a row; the rest stay hidden.
+ */
+export const ROW_WORDS = {
+  theme: ["Theme", "look.theme", "Look", ...THEMES.map((t) => t.label)],
+  material: [
+    "Window material",
+    "look.material",
+    "Look",
+    "backdrop",
+    "transparency",
+    ...MATERIALS.map((m) => m.label),
+  ],
+  scale: ["Interface scale", "look.scale", "Look", "zoom", "size"],
+  hidden: ["Show hidden files", "folders.hidden", "Folders", "dot"],
+  system: ["Show system files", "folders.system", "Folders", "desktop.ini"],
+  favourites: ["Favourites bar", "window.favourites", "Window", "favorites"],
+  treeFollow: [
+    "The folder tree follows the active pane",
+    "tree.follow",
+    "Window",
+  ],
+  keys: ["Keyboard shortcuts", "keys", "shortcut", "keyboard", "hotkey"],
+  file: ["Settings file", "config.toml", "Open the settings folder"],
+} satisfies Record<string, readonly string[]>;
+
+/** The rows of each section, in the order Part II stacks the sections. */
+export const SECTION_ROWS = {
+  look: [ROW_WORDS.theme, ROW_WORDS.material, ROW_WORDS.scale],
+  folders: [ROW_WORDS.hidden, ROW_WORDS.system],
+  window: [ROW_WORDS.favourites, ROW_WORDS.treeFollow],
+} satisfies Record<string, readonly (readonly string[])[]>;

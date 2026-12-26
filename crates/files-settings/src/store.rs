@@ -191,6 +191,11 @@ impl TomlStore {
         Ok(())
     }
 
+    /// Whether the document has `key` at its top level.
+    pub(crate) fn contains(&self, key: &str) -> bool {
+        self.doc.contains_key(key)
+    }
+
     pub fn remove(&mut self, dotted_key: &str) {
         let Ok(parts) = Key::parse(dotted_key) else {
             return;
@@ -216,6 +221,24 @@ impl TomlStore {
         path: &Path,
         change: impl FnOnce(&mut TomlStore) -> Result<T, SettingsProblem>,
     ) -> Result<(T, String), EditError> {
+        Self::edit_with(path, false, change)
+    }
+
+    /// Like `edit`, but a file that doesn't parse starts again from empty, its text kept
+    /// as `<file>.broken`, which later saves don't touch (`<file>.bak` lasts one save).
+    /// Only for files Files writes itself (`state.toml`), never for your preferences.
+    pub(crate) fn edit_or_reset<T>(
+        path: &Path,
+        change: impl FnOnce(&mut TomlStore) -> Result<T, SettingsProblem>,
+    ) -> Result<(T, String), EditError> {
+        Self::edit_with(path, true, change)
+    }
+
+    fn edit_with<T>(
+        path: &Path,
+        reset_broken: bool,
+        change: impl FnOnce(&mut TomlStore) -> Result<T, SettingsProblem>,
+    ) -> Result<(T, String), EditError> {
         let io = |error: io::Error| EditError::Io {
             path: path.to_owned(),
             error,
@@ -226,11 +249,21 @@ impl TomlStore {
         let mut lock = fd_lock::RwLock::new(open_lock_file(path).map_err(io)?);
         let _guard = lock.write().map_err(io)?;
         recover_locked(path).map_err(io)?;
-        let text = match read_bytes(path).map_err(io)? {
-            Some(bytes) => decode(path, bytes)?,
-            None => String::new(),
+        let parsed = match read_bytes(path).map_err(io)? {
+            Some(bytes) => decode(path, bytes).and_then(|text| Self::parse(path, &text)),
+            None => Self::parse(path, ""),
         };
-        let mut store = Self::parse(path, &text)?;
+        let mut store = match parsed {
+            Ok(store) => store,
+            Err(_) if reset_broken => {
+                // Nothing of the old text is thrown away until a copy is safe on disk.
+                if let Some(bytes) = read_bytes(path).map_err(io)? {
+                    write_synced(&sibling(path, ".broken"), &bytes).map_err(io)?;
+                }
+                Self::parse(path, "")?
+            }
+            Err(problem) => return Err(problem.into()),
+        };
         let value = change(&mut store)?;
         store.write_locked().map_err(io)?;
         Ok((value, store.text()))

@@ -26,10 +26,13 @@ impl PaneSession {
     }
 
     /// Drops forward history and starts a fresh listing with the same sort, no filter.
+    /// The folder you are in reads again without a step of its own, as in Explorer.
     pub fn navigate(&mut self, to: Address) {
-        self.history.truncate(self.at + 1);
-        self.history.push(to.clone());
-        self.at = self.history.len() - 1;
+        if to != self.address {
+            self.history.truncate(self.at + 1);
+            self.history.push(to.clone());
+            self.at = self.history.len() - 1;
+        }
         self.go(to);
     }
 
@@ -68,7 +71,9 @@ impl PaneSession {
 
     fn go(&mut self, to: Address) -> Address {
         self.address = to.clone();
+        let (show_hidden, show_system) = self.listing.visibility();
         self.listing = Listing::starting_at(self.listing.sort(), self.listing.version() + 1);
+        self.listing.set_visibility(show_hidden, show_system);
         self.select_name = None;
         to
     }
@@ -95,12 +100,34 @@ mod tests {
     }
 
     #[test]
+    fn opening_the_folder_you_are_in_adds_no_step() {
+        let mut p = PaneSession::new(a(r"C:\a"), SortSpec::default());
+        p.navigate(a(r"C:\a"));
+        assert!(!p.can_back());
+        p.navigate(a(r"C:\b"));
+        p.navigate(a(r"C:\b"));
+        assert_eq!(p.back(), Some(a(r"C:\a")));
+        assert!(!p.can_back());
+    }
+
+    #[test]
+    fn navigating_keeps_what_is_shown() {
+        let mut p = PaneSession::new(a(r"C:\a"), SortSpec::default());
+        p.listing.set_visibility(false, true);
+        p.navigate(a(r"C:\b"));
+        assert_eq!(p.listing.visibility(), (false, true));
+        p.back();
+        assert_eq!(p.listing.visibility(), (false, true));
+    }
+
+    #[test]
     fn up_remembers_the_child_to_select() {
         let mut p = PaneSession::new(a(r"C:\a\b"), SortSpec::default());
         assert_eq!(p.up().unwrap().display(), r"C:\a");
         assert_eq!(p.take_select_name().as_deref(), Some("b"));
         let mut root = PaneSession::new(a(r"C:\"), SortSpec::default());
-        assert_eq!(root.up(), None);
+        assert_eq!(root.up(), Some(Address::Pc), "a drive goes up to This PC");
+        assert_eq!(root.up(), None, "This PC is the top");
     }
 
     #[test]

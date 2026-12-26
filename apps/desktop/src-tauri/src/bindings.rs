@@ -1,6 +1,6 @@
 use tauri_specta::{ErrorHandlingMode, collect_commands, collect_events};
 
-use crate::commands::{app, listing, settings};
+use crate::commands::{app, keys, layout, listing, places, settings, tree, window};
 
 /// Every command and event the UI may use; `bindings.ts` is generated from this list.
 pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
@@ -10,17 +10,44 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             settings::settings_set,
             app::app_exit,
             app::app_home,
+            layout::layout_get,
+            layout::layout_save,
             listing::listing_open,
+            listing::listing_close,
             listing::listing_window,
             listing::listing_set_sort,
             listing::listing_set_filter,
             listing::listing_refresh,
             listing::entry_open,
+            listing::entry_place,
             listing::pane_back,
             listing::pane_forward,
             listing::pane_up,
+            window::window_is_maximized,
+            window::window_minimize,
+            window::window_toggle_maximize,
+            window::window_close,
+            window::window_start_drag,
+            window::window_show_menu,
+            window::window_place_max_button,
+            window::window_new_with_tab,
+            tree::drives_list,
+            tree::tree_children,
+            tree::drive_get,
+            settings::folders_toggle_hidden,
+            settings::favourites_add,
+            settings::favourites_remove,
+            places::recents_visit,
+            places::recents_list,
+            places::palette_commands_get,
+            places::palette_commands_save,
+            keys::settings_set_key,
         ])
-        .events(collect_events![settings::SettingsChanged])
+        .events(collect_events![
+            settings::SettingsChanged,
+            window::WindowStateChanged,
+            window::WindowButtonState
+        ])
         // Commands resolve to { status: "ok", data } or { status: "error", error: IpcError },
         // so the UI sees typed errors (DESIGN 7.2) instead of a thrown unknown.
         .error_handling(ErrorHandlingMode::Result)

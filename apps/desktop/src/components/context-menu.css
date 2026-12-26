@@ -1,0 +1,70 @@
+/* A popover in the top layer; context-menu.tsx sets left and top. */
+.context-menu {
+  inset: auto;
+  min-width: 220px;
+  margin: 0;
+  padding: 4px;
+  color: var(--fg);
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.context-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  width: 100%;
+  min-height: 28px;
+  padding: 0 10px;
+  font: inherit;
+  text-align: left;
+  color: inherit;
+  background: none;
+  border: none;
+  border-radius: 4px;
+}
+
+.context-menu-item:focus-visible,
+.context-menu-item:focus {
+  outline: none;
+  background: var(--cursor-row);
+  color: var(--cursor-row-fg);
+}
+
+.context-menu-item:focus kbd {
+  color: var(--cursor-row-fg);
+  background: transparent;
+  border-color: var(--cursor-row-key-border);
+}
+
+.context-menu-item[aria-disabled="true"] {
+  color: var(--muted);
+}
+
+.context-menu-title {
+  flex: 1;
+  white-space: nowrap;
+}
+
+/* A toggle's tick; the column is there even while off, so the titles line up. */
+.context-menu-check {
+  flex: none;
+  width: 14px;
+  text-align: center;
+}
+
+.context-menu-separator {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--border);
+  border: none;
+}
+
+@media (forced-colors: active) {
+  .context-menu-item:focus {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+  }
+}

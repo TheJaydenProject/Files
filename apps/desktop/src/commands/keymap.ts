@@ -28,6 +28,8 @@ export interface Keymap {
   isPrefix(area: Area, sequence: string): boolean;
   /** The keys that really run the command, defaults before additions. */
   keysFor(id: string): string[];
+  /** The command's keys in display order, also the ones another command holds. */
+  listedKeys(id: string): string[];
   /** Whether the command also fires while typing in a text box. */
   inFields(id: string): boolean;
   readonly conflicts: readonly Conflict[];
@@ -82,6 +84,11 @@ export function buildKeymap(
     const own = defaults.get(id);
     if (own === undefined) continue;
     const added = normalize(id, typeof value === "string" ? [value] : value);
+    // A list whose every key was unreadable is a typo, reported above, not "no keys":
+    // only an empty list unbinds (Review Focus 4: a bad line is ignored).
+    if (typeof value !== "string" && value.length > 0 && added.length === 0) {
+      continue;
+    }
     if (typeof value === "string") {
       configured.set(id, [...own, ...added.filter((k) => !own.includes(k))]);
     } else {
@@ -168,6 +175,7 @@ export function buildKeymap(
         areas.some((area) => tables.get(area)?.get(k)?.id === id),
       );
     },
+    listedKeys: (id) => [...(configured.get(id) ?? [])],
     inFields: (id) => byId.get(id)?.inFields === true,
     conflicts,
     invalid,

@@ -1,12 +1,22 @@
-//! The main window, built from tauri.conf.json (where `create` is false) so it opens in
-//! the theme the settings ask for: index.html starts dark, and without this a
-//! light-theme user saw dark frames until the settings arrived.
+//! The main window, built from tauri.conf.json (where `create` is false and `visible`
+//! false) so it opens in the theme and material the settings ask for, where it was last
+//! time: index.html starts dark, and without this a light-theme user saw dark frames
+//! until the settings arrived.
 
-use files_settings::Theme;
-use tauri::utils::config::Color;
+use files_settings::{LookConfig, Material, Theme, WindowGeometry};
+use files_win::{Rect, visible_rect};
+use tauri::utils::config::{Color, WindowEffectsConfig};
+use tauri::window::{Effect, EffectsBuilder};
+use tauri::{Manager, PhysicalPosition, PhysicalSize};
 
-pub fn build_main(app: &tauri::App, theme: Theme) -> Result<(), Box<dyn std::error::Error>> {
-    let config = app
+/// A window like the main one, named `label`, opened at `place` when given.
+pub fn build_window(
+    handle: &tauri::AppHandle,
+    label: &str,
+    look: &LookConfig,
+    place: Option<&WindowGeometry>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut config = handle
         .config()
         .app
         .windows
@@ -14,12 +24,159 @@ pub fn build_main(app: &tauri::App, theme: Theme) -> Result<(), Box<dyn std::err
         .find(|w| w.label == "main")
         .cloned()
         .ok_or("tauri.conf.json has no window labelled main")?;
-    let is_dark = starts_dark(theme, files_win::apps_use_light_theme);
-    tauri::WebviewWindowBuilder::from_config(app.handle(), &config)?
-        .initialization_script(theme_script(is_dark))
-        .background_color(background(is_dark))
+    label.clone_into(&mut config.label);
+    let is_dark = starts_dark(look.theme, files_win::apps_use_light_theme);
+    let window = tauri::WebviewWindowBuilder::from_config(handle, &config)?
+        .initialization_script(look_script(is_dark, look.material))
+        .background_color(webview_background(is_dark, look.material))
         .build()?;
+    if let Some(place) = place {
+        restore(&window, place);
+    }
+    apply_look(&window, look);
+    // Shown last, so it never appears in the wrong place or without its material.
+    window.show()?;
     Ok(())
+}
+
+/// Puts the window back where it was, onto a monitor that still exists if its old one
+/// is gone (a laptop taken off its dock), and maximizes it again if it was.
+fn restore(window: &tauri::WebviewWindow, saved: &WindowGeometry) {
+    let monitors: Vec<Rect> = window
+        .available_monitors()
+        .unwrap_or_default()
+        .iter()
+        .map(|m| {
+            let area = m.work_area();
+            rect_at(
+                area.position.x,
+                area.position.y,
+                area.size.width,
+                area.size.height,
+            )
+        })
+        .collect();
+    let r = visible_rect(rect_at(saved.x, saved.y, saved.w, saved.h), &monitors);
+    let size = PhysicalSize::new(r.width().unsigned_abs(), r.height().unsigned_abs());
+    let placed = window
+        .set_position(PhysicalPosition::new(r.left, r.top))
+        .and_then(|()| window.set_size(size));
+    if let Err(e) = placed {
+        tracing::warn!(error = %e, "the window couldn't go back where it was");
+    }
+    if saved.maximized
+        && let Err(e) = window.maximize()
+    {
+        tracing::warn!(error = %e, "the window couldn't be maximized again");
+    }
+}
+
+fn rect_at(x: i32, y: i32, w: u32, h: u32) -> Rect {
+    let w = i32::try_from(w).unwrap_or(i32::MAX);
+    let h = i32::try_from(h).unwrap_or(i32::MAX);
+    Rect {
+        left: x,
+        top: y,
+        right: x.saturating_add(w),
+        bottom: y.saturating_add(h),
+    }
+}
+
+/// Where a window is now; None while it is minimized, when Windows parks it far off
+/// screen. A maximized window reports its maximized edges here; the caller keeps the
+/// edges it restores to.
+pub fn geometry_of(window: &tauri::Window) -> Option<WindowGeometry> {
+    if window.is_minimized().unwrap_or(false) {
+        return None;
+    }
+    let position = window.outer_position().ok()?;
+    let size = window.inner_size().ok()?;
+    let monitor = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .and_then(|m| m.name().cloned())
+        .unwrap_or_default();
+    Some(WindowGeometry {
+        x: position.x,
+        y: position.y,
+        w: size.width,
+        h: size.height,
+        monitor,
+        maximized: window.is_maximized().unwrap_or(false),
+    })
+}
+
+/// Applies the theme and material to every open window, live.
+pub fn apply_look_everywhere(app: &tauri::AppHandle, look: &LookConfig) {
+    for window in app.webview_windows().values() {
+        apply_look(window, look);
+    }
+}
+
+/// The material behind the page, the webview's own background (clear wherever a
+/// material should show) and the window's theme, which tints the material.
+fn apply_look(window: &tauri::WebviewWindow, look: &LookConfig) {
+    let is_dark = starts_dark(look.theme, files_win::apps_use_light_theme);
+    let theme = match look.theme {
+        Theme::Dark => Some(tauri::Theme::Dark),
+        Theme::Light => Some(tauri::Theme::Light),
+        Theme::System => None,
+    };
+    let applied = window
+        .set_theme(theme)
+        .and_then(|()| window.set_effects(effects(look.material, look.theme)))
+        .and_then(|()| {
+            window.set_background_color(Some(webview_background(is_dark, look.material)))
+        })
+        .and_then(|()| window.set_zoom(window_zoom(look.scale)));
+    if let Err(e) = applied {
+        tracing::warn!(error = %e, "the window's theme, material or zoom didn't change");
+    }
+}
+
+/// `look.scale` as the webview's zoom: 0.5 to 3.0, and the normal size for a value that
+/// isn't a number (a hand edit gone wrong).
+pub(crate) fn window_zoom(scale: f64) -> f64 {
+    if scale.is_nan() {
+        return 1.0;
+    }
+    scale.clamp(0.5, 3.0)
+}
+
+/// Mica and Mica Alt follow the theme Files uses; "Follow Windows" lets Windows decide.
+fn effects(material: Material, theme: Theme) -> Option<WindowEffectsConfig> {
+    let effect = match (material, theme) {
+        (Material::None, _) => return None,
+        (Material::Mica, Theme::Dark) => Effect::MicaDark,
+        (Material::Mica, Theme::Light) => Effect::MicaLight,
+        (Material::Mica, Theme::System) => Effect::Mica,
+        (Material::MicaAlt, Theme::Dark) => Effect::TabbedDark,
+        (Material::MicaAlt, Theme::Light) => Effect::TabbedLight,
+        (Material::MicaAlt, Theme::System) => Effect::Tabbed,
+        (Material::Acrylic, _) => Effect::Acrylic,
+        (Material::Blur, _) => Effect::Blur,
+    };
+    Some(EffectsBuilder::new().effect(effect).build())
+}
+
+/// What shows where the page is see-through: clear for a material, else the page's own
+/// background, so nothing flashes before the page paints.
+fn webview_background(is_dark: bool, material: Material) -> Color {
+    match material {
+        Material::None => background(is_dark),
+        _ => Color(0, 0, 0, 0),
+    }
+}
+
+fn material_name(material: Material) -> &'static str {
+    match material {
+        Material::Mica => "mica",
+        Material::MicaAlt => "mica-alt",
+        Material::Acrylic => "acrylic",
+        Material::Blur => "blur",
+        Material::None => "none",
+    }
 }
 
 /// "Follow Windows" asks Windows now; once loaded, the page keeps following it.
@@ -31,13 +188,18 @@ fn starts_dark(theme: Theme, windows_is_light: impl FnOnce() -> bool) -> bool {
     }
 }
 
-/// Runs before any page script and sets `data-theme` as soon as `<html>` exists, which
-/// is before the first frame is drawn.
-fn theme_script(is_dark: bool) -> String {
+/// Runs before any page script and sets `data-theme` and `data-material` as soon as
+/// `<html>` exists, which is before the first frame is drawn.
+fn look_script(is_dark: bool, material: Material) -> String {
     let theme = if is_dark { "dark" } else { "light" };
+    let material = material_name(material);
     format!(
         r#"(() => {{
-  const apply = () => {{ document.documentElement.dataset.theme = "{theme}"; }};
+  const apply = () => {{
+    const root = document.documentElement;
+    root.dataset.theme = "{theme}";
+    root.dataset.material = "{material}";
+  }};
   if (document.documentElement) {{ apply(); return; }}
   new MutationObserver((_, observer) => {{
     if (!document.documentElement) return;
@@ -70,9 +232,59 @@ mod tests {
     }
 
     #[test]
-    fn the_script_sets_the_theme_it_was_given() {
-        assert!(theme_script(false).contains(r#"dataset.theme = "light""#));
-        assert!(theme_script(true).contains(r#"dataset.theme = "dark""#));
+    fn the_script_sets_the_theme_and_material_it_was_given() {
+        let light = look_script(false, Material::MicaAlt);
+        assert!(light.contains(r#"dataset.theme = "light""#), "{light}");
+        assert!(
+            light.contains(r#"dataset.material = "mica-alt""#),
+            "{light}"
+        );
+        assert!(look_script(true, Material::None).contains(r#"dataset.theme = "dark""#));
+    }
+
+    #[test]
+    fn materials_follow_the_theme_files_uses() {
+        let effect = |material, theme| {
+            effects(material, theme).and_then(|config| config.effects.first().copied())
+        };
+        assert_eq!(effect(Material::Mica, Theme::Dark), Some(Effect::MicaDark));
+        assert_eq!(
+            effect(Material::Mica, Theme::Light),
+            Some(Effect::MicaLight)
+        );
+        assert_eq!(effect(Material::Mica, Theme::System), Some(Effect::Mica));
+        assert_eq!(
+            effect(Material::MicaAlt, Theme::Dark),
+            Some(Effect::TabbedDark)
+        );
+        assert_eq!(
+            effect(Material::MicaAlt, Theme::System),
+            Some(Effect::Tabbed)
+        );
+        assert_eq!(
+            effect(Material::Acrylic, Theme::Light),
+            Some(Effect::Acrylic)
+        );
+        assert_eq!(effect(Material::Blur, Theme::Dark), Some(Effect::Blur));
+        assert!(effects(Material::None, Theme::Dark).is_none());
+    }
+
+    #[test]
+    fn the_window_zoom_stays_between_half_and_three_times() {
+        assert_eq!(window_zoom(1.2), 1.2);
+        assert_eq!(window_zoom(0.1), 0.5);
+        assert_eq!(window_zoom(9.0), 3.0);
+        assert_eq!(
+            window_zoom(f64::NAN),
+            1.0,
+            "a broken value is the normal size"
+        );
+    }
+
+    #[test]
+    fn the_webview_is_clear_behind_a_material_and_solid_without_one() {
+        assert_eq!(webview_background(true, Material::Mica).3, 0);
+        assert_eq!(webview_background(true, Material::None), background(true));
     }
 
     #[test]

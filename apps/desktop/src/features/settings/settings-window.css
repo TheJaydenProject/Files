@@ -101,3 +101,148 @@
   margin: 8px 0 0;
   color: var(--error);
 }
+
+.settings-help-tight {
+  margin-top: 0;
+  padding-left: 24px;
+}
+
+.settings-row + .settings-row {
+  margin-top: 16px;
+}
+
+/* A label over its control: Interface scale. */
+.settings-field {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+}
+
+.settings-select {
+  min-height: 32px;
+  padding: 0 8px;
+  font: inherit;
+  color: var(--fg);
+  background: var(--surface);
+  border: 1px solid var(--control-border);
+  border-radius: 6px;
+}
+
+.settings-text {
+  max-width: 65ch;
+  margin: 0 0 12px;
+}
+
+.settings-path {
+  margin: 0 0 12px;
+  font-family: "Cascadia Mono", Consolas, monospace;
+  font-size: 13px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+/* The Keyboard shortcuts page. */
+.shortcuts-find {
+  margin-bottom: 8px;
+}
+
+.shortcuts {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.shortcut {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 16px;
+  align-items: center;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.shortcut-what {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 8px;
+  align-items: baseline;
+  min-width: 0;
+}
+
+.shortcut-id {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.shortcut-keys {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  align-items: center;
+  grid-column: 1;
+}
+
+.shortcut-key {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+}
+
+/* Another command holds this key: kept in the list, but it does nothing. */
+.shortcut-key[data-unused] kbd {
+  text-decoration: line-through;
+  opacity: 0.6;
+}
+
+.shortcut-yours {
+  font-size: 12px;
+  color: var(--lit);
+}
+
+.shortcut-none,
+.shortcut-waiting {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.shortcut-waiting {
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.shortcut-buttons {
+  display: flex;
+  gap: 4px;
+  grid-column: 2;
+  grid-row: 1 / span 2;
+}
+
+.shortcut-button {
+  min-height: 28px;
+  padding: 0 8px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--fg);
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
+}
+
+.shortcut-button:hover {
+  background: var(--surface-hover);
+}
+
+.shortcut-button:focus-visible {
+  border-color: var(--control-border);
+}
+
+.shortcut:hover .shortcut-button {
+  border-color: var(--control-border);
+}
+
+.shortcut-note {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 12px;
+  color: var(--error);
+}

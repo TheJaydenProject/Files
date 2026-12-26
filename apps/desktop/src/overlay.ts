@@ -1,7 +1,21 @@
 // Which overlay covers the main window. It lives outside React so the commands,
 // registered once at startup, can open it.
 
-export type Overlay = "palette" | "settings" | null;
+export type Overlay =
+  | "palette"
+  | "settings"
+  /** Settings, opened at the Keyboard shortcuts page. */
+  | "shortcuts"
+  /** The F1 sheet of the window's keys. */
+  | "keys"
+  | "goto"
+  | "recent"
+  | null;
+
+/** Whether the overlay is the Settings window, whose keys are the "settings" area's. */
+export function isSettingsOverlay(overlay: Overlay): boolean {
+  return overlay === "settings" || overlay === "shortcuts";
+}
 
 let current: Overlay = null;
 const listeners = new Set<() => void>();

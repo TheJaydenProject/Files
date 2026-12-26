@@ -2,6 +2,7 @@ import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { KeysHint } from "../../components/keys-hint";
 import { useModalDialog } from "../../components/use-modal-dialog";
 import { fuzzyMatch } from "../../lib/fuzzy";
+import { paletteMode } from "../places/places-model";
 import { type PaletteItem, rankCommands } from "./palette-model";
 import "./palette.css";
 
@@ -9,19 +10,26 @@ interface PaletteProps {
   items: readonly PaletteItem[];
   recent: readonly string[];
   onRun(id: string): void;
+  /** A path typed into the box, or a search that matched no command: go there. */
+  onGo(place: string): void;
   onClose(): void;
 }
 
 const optionId = (index: number) => `palette-option-${index}`;
 
-/** The command palette (DESIGN Part II, "Command palette"); path mode arrives in Slice 2. */
-export function Palette({ items, recent, onRun, onClose }: PaletteProps) {
+/**
+ * The command palette (DESIGN Part II, "Command palette"): commands, or a path when the
+ * text looks like one; a search that matches nothing goes to the text as typed.
+ */
+export function Palette({ items, recent, onRun, onGo, onClose }: PaletteProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState("");
   const [cursor, setCursor] = useState(0);
-  const ranked = rankCommands(query, items, recent);
-  const active = Math.min(cursor, ranked.length - 1);
+  const typed = query.trim();
+  const isPath = paletteMode(typed) === "path";
+  const ranked = isPath ? [] : rankCommands(query, items, recent);
+  const active = isPath ? 0 : Math.min(cursor, ranked.length - 1);
 
   useModalDialog(dialogRef, inputRef);
 
@@ -44,6 +52,7 @@ export function Palette({ items, recent, onRun, onClose }: PaletteProps) {
       e.preventDefault();
       const item = ranked[active];
       if (item !== undefined) onRun(item.id);
+      else if (typed !== "") onGo(typed);
     }
   };
 
@@ -88,6 +97,19 @@ export function Palette({ items, recent, onRun, onClose }: PaletteProps) {
         aria-label="Commands"
         className="palette-list"
       >
+        {isPath && (
+          // biome-ignore lint/a11y/useKeyWithClickEvents: keyboard selection happens in the text box.
+          // biome-ignore lint/a11y/useFocusableInteractive: options are reached through aria-activedescendant.
+          <div
+            id={optionId(0)}
+            role="option"
+            aria-selected="true"
+            className="palette-row"
+            onClick={() => onGo(typed)}
+          >
+            <span className="palette-title">Go to {typed}</span>
+          </div>
+        )}
         {ranked.map((item, index) => (
           // Combobox pattern (WAI-ARIA APG): focus stays in the text box, which moves
           // through the options with aria-activedescendant, so options take no focus or keys.
@@ -114,9 +136,9 @@ export function Palette({ items, recent, onRun, onClose }: PaletteProps) {
           </div>
         ))}
       </div>
-      {ranked.length === 0 && (
+      {!isPath && ranked.length === 0 && (
         <p className="palette-empty" role="status">
-          No match.
+          {typed === "" ? "No match." : "No match. Enter goes there as typed."}
         </p>
       )}
       <p className="palette-footer">

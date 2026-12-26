@@ -1,6 +1,7 @@
 use files_core::{ErrorCode, IpcError};
-use files_settings::{Config, EditError, Settings, SettingsProblem};
+use files_settings::{Config, EditError, Favourite, FoldersConfig, Settings, SettingsProblem};
 use serde::{Deserialize, Serialize};
+use tauri_specta::Event;
 
 use crate::AppState;
 
@@ -11,6 +12,9 @@ pub struct SettingsDto {
     pub config: Config,
     pub problems: Vec<SettingsProblem>,
     pub notes: Vec<SettingsProblem>,
+    /// The settings folder and its config.toml, for the Settings file panel.
+    pub folder: String,
+    pub file: String,
 }
 
 impl SettingsDto {
@@ -19,6 +23,8 @@ impl SettingsDto {
             config: (*settings.config()).clone(),
             problems: settings.problems(),
             notes: settings.notes(),
+            folder: settings.dir().root().display().to_string(),
+            file: settings.dir().config().display().to_string(),
         }
     }
 }
@@ -70,18 +76,136 @@ pub struct SettingsSetRequest {
 
 #[tauri::command(async)]
 pub fn settings_set(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     request: SettingsSetRequest,
 ) -> Result<SettingsDto, IpcError> {
-    state
+    let config = state
         .settings
         .set_config(&request.key, request.value.into_item())
         .map_err(to_ipc_error)?;
-    Ok(SettingsDto::of(&state.settings))
+    // The file watcher skips Files' own saves, so what they change applies here.
+    crate::window::apply_look_everywhere(&app, &config.look);
+    state
+        .panes
+        .set_visibility(config.folders.hidden, config.folders.system);
+    // Every window hears of it, as of an edit on disk: another window's copy of the
+    // settings would otherwise stay as it was.
+    Ok(announce(&app, &state))
+}
+
+/// The favourites with `place` added at the end, unless it is one already (places match
+/// ignoring case, as Windows paths do).
+fn with_favourite(list: &[Favourite], name: &str, place: &str) -> Vec<Favourite> {
+    let mut list = list.to_vec();
+    if !list.iter().any(|f| f.place.eq_ignore_ascii_case(place)) {
+        list.push(Favourite {
+            name: name.to_owned(),
+            place: place.to_owned(),
+        });
+    }
+    list
+}
+
+/// The favourites without `place`. Nothing looks at the disk, so a favourite whose folder
+/// is gone (Review Focus 3) removes like any other.
+fn without_favourite(list: &[Favourite], place: &str) -> Vec<Favourite> {
+    list.iter()
+        .filter(|f| !f.place.eq_ignore_ascii_case(place))
+        .cloned()
+        .collect()
+}
+
+#[derive(Debug, Clone, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct FavouriteAddRequest {
+    pub name: String,
+    pub place: String,
+}
+
+#[derive(Debug, Clone, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct FavouriteRemoveRequest {
+    pub place: String,
+}
+
+/// "Add this folder to the favourites".
+#[tauri::command(async)]
+pub fn favourites_add(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    request: FavouriteAddRequest,
+) -> Result<SettingsDto, IpcError> {
+    let list = with_favourite(
+        &state.settings.config().favourites,
+        &request.name,
+        &request.place,
+    );
+    save_favourites(&app, &state, &list)
+}
+
+/// "Remove this folder from the favourites".
+#[tauri::command(async)]
+pub fn favourites_remove(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    request: FavouriteRemoveRequest,
+) -> Result<SettingsDto, IpcError> {
+    let list = without_favourite(&state.settings.config().favourites, &request.place);
+    save_favourites(&app, &state, &list)
+}
+
+/// Saves the list and tells every window, as after an edit on disk.
+fn save_favourites(
+    app: &tauri::AppHandle,
+    state: &AppState,
+    list: &[Favourite],
+) -> Result<SettingsDto, IpcError> {
+    state.settings.set_favourites(list).map_err(to_ipc_error)?;
+    Ok(announce(app, state))
+}
+
+/// The settings now, sent to every window and returned.
+pub(crate) fn announce(app: &tauri::AppHandle, state: &AppState) -> SettingsDto {
+    let settings = SettingsDto::of(&state.settings);
+    let changed = SettingsChanged {
+        settings: settings.clone(),
+    };
+    if let Err(e) = changed.emit(app) {
+        tracing::warn!(error = %e, "couldn't send the new settings to the windows");
+    }
+    settings
+}
+
+/// What Ctrl+H sets both `[folders] hidden` and `system` to: shown, unless both already
+/// show, so one press always shows everything.
+fn shows_after_toggle(folders: &FoldersConfig) -> bool {
+    !(folders.hidden && folders.system)
+}
+
+/// Ctrl+H: shows or hides hidden and system files together, in one save; every window
+/// hears of it as of an edit on disk.
+#[tauri::command(async)]
+pub fn folders_toggle_hidden(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<SettingsDto, IpcError> {
+    let show = shows_after_toggle(&state.settings.config().folders);
+    let config = state
+        .settings
+        .set_configs(vec![
+            ("folders.hidden", toml_edit::value(show)),
+            ("folders.system", toml_edit::value(show)),
+        ])
+        .map_err(to_ipc_error)?;
+    state
+        .panes
+        .set_visibility(config.folders.hidden, config.folders.system);
+    Ok(announce(&app, &state))
 }
 
 /// Keeps what kind of failure a save was, so the UI can offer Retry or "Retry as admin".
-fn to_ipc_error(error: EditError) -> IpcError {
+pub(crate) fn to_ipc_error(error: EditError) -> IpcError {
     match error {
         EditError::Problem(problem) => IpcError::new(ErrorCode::Invalid, problem.to_string()),
         EditError::Io { path, error } => {
@@ -105,6 +229,76 @@ mod tests {
     use std::io;
 
     use super::*;
+
+    fn fav(name: &str, place: &str) -> files_settings::Favourite {
+        files_settings::Favourite {
+            name: name.into(),
+            place: place.into(),
+        }
+    }
+    /// Review Focus 3 (Task 2.11): a favourite whose folder is gone opens with the pane's
+    /// usual message, gives the tree an error it shows as no subfolders (never a panic),
+    /// and still removes, since removing never looks at the disk.
+    #[test]
+    fn missing_favourite_opens_with_error_not_crash() {
+        use crate::commands::listing::{Panes, TabId, TabKey};
+        let d = tempfile::tempdir().unwrap();
+        let gone = d.path().join("gone");
+        std::fs::create_dir(&gone).unwrap();
+        let place = gone.display().to_string();
+        std::fs::remove_dir(&gone).unwrap();
+
+        let panes = Panes::default();
+        let key = TabKey {
+            window: "main".into(),
+            tab: TabId(1),
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        panes
+            .open(&key, &place, None, move |delta| {
+                let _ = tx.send(delta);
+            })
+            .unwrap();
+        let done = rx.iter().find(|delta| delta.done).unwrap();
+        assert_eq!(
+            done.error.map(|e| e.message).as_deref(),
+            Some("That file or folder doesn't exist.")
+        );
+        panes.close(&key);
+
+        let tree = crate::commands::tree::children_of(&place, false, false);
+        assert_eq!(tree.unwrap_err().code, ErrorCode::NotFound);
+
+        let list = vec![fav("gone", &place), fav("src", r"C:\src")];
+        assert_eq!(
+            without_favourite(&list, &place),
+            vec![fav("src", r"C:\src")]
+        );
+    }
+
+    #[test]
+    fn a_folder_is_a_favourite_once_and_removes_by_its_place() {
+        let list = with_favourite(&[], "src", r"C:\src");
+        assert_eq!(list, [fav("src", r"C:\src")]);
+        assert_eq!(with_favourite(&list, "again", r"c:\SRC"), list, "once");
+        let two = with_favourite(&list, "gone", r"C:\no-longer-there");
+        // A favourite whose folder is gone still removes: nothing looks at the disk.
+        assert_eq!(without_favourite(&two, r"c:\no-longer-there"), list);
+        assert_eq!(without_favourite(&list, r"C:\other"), list);
+    }
+
+    #[test]
+    fn ctrl_h_shows_both_unless_both_already_show() {
+        let folders = |hidden, system| files_settings::FoldersConfig {
+            hidden,
+            system,
+            ..Default::default()
+        };
+        assert!(shows_after_toggle(&folders(false, false)));
+        assert!(shows_after_toggle(&folders(true, false)));
+        assert!(shows_after_toggle(&folders(false, true)));
+        assert!(!shows_after_toggle(&folders(true, true)));
+    }
 
     #[test]
     fn the_request_is_one_struct() {

@@ -1,0 +1,34 @@
+/** This PC's address, as Rust writes it (files-core `Address::Pc`). */
+export const PC_ADDRESS = "pc://This PC";
+
+/** One segment of a pane's breadcrumb trail. */
+export interface Crumb {
+  label: string;
+  /** The folder it opens: the address up to and including this segment. */
+  address: string;
+}
+
+/**
+ * The breadcrumb trail of an address in Rust's display form (`C:\Users\u` or
+ * `\\server\share\x`): the root first, then one crumb per folder. An address of any
+ * other kind is one crumb.
+ */
+export function crumbs(address: string): Crumb[] {
+  if (address === "") return [];
+  if (address === PC_ADDRESS) return [{ label: "This PC", address }];
+  const drive = /^([A-Za-z]:)\\?(.*)$/.exec(address);
+  const share = /^(\\\\[^\\]+\\[^\\]+)\\?(.*)$/.exec(address);
+  const match = drive ?? share;
+  if (match === null) return [{ label: address, address }];
+  const root = match[1] ?? "";
+  // A drive's root keeps its backslash ("C:\"); a share's root has none.
+  const trail: Crumb[] = [
+    { label: root, address: drive === null ? root : `${root}\\` },
+  ];
+  let path = root;
+  for (const name of (match[2] ?? "").split("\\").filter((n) => n !== "")) {
+    path = `${path}\\${name}`;
+    trail.push({ label: name, address: path });
+  }
+  return trail;
+}

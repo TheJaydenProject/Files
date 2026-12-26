@@ -1,18 +1,74 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./app";
-import { registerAppCommands } from "./commands/app-commands";
-import { registerNavCommands } from "./commands/nav-commands";
-import { paneControls } from "./features/panes/active-pane";
+import { commands } from "./bindings";
+import { registerAllCommands } from "./commands/register-all";
+import { frameControls } from "./features/frame/active-frame";
+import { windowTabControls } from "./features/frame/active-window-tabs";
+import {
+  activePane,
+  paneControls,
+  paneViewControls,
+} from "./features/panes/active-pane";
+import { scaleStep } from "./features/panes/zoom";
+import { placesControls } from "./features/places/favourites";
+import { windowScale } from "./look";
 import { setOverlay } from "./overlay";
 import "./styles/tokens.css";
 import "./app.css";
 
-registerAppCommands({
-  palette: () => setOverlay("palette"),
-  settings: () => setOverlay("settings"),
+registerAllCommands({
+  app: {
+    palette: () => setOverlay("palette"),
+    settings: () => setOverlay("settings"),
+    shortcuts: () => setOverlay("shortcuts"),
+    settingsFolder: () =>
+      void commands.settingsGet().then((result) => {
+        if (result.status === "error") {
+          console.error(
+            `The settings folder didn't open: ${result.error.message}`,
+          );
+          return;
+        }
+        setOverlay(null);
+        const pane = activePane();
+        pane?.openPlace(result.data.folder);
+        pane?.focusList();
+      }),
+    keySheet: () => setOverlay("keys"),
+    keysBack: () => {
+      setOverlay(null);
+      // The dialog hands focus back to whatever had it; Esc promises the list.
+      requestAnimationFrame(() => activePane()?.focusList());
+    },
+  },
+  pane: paneControls,
+  frame: frameControls,
+  paneView: paneViewControls,
+  // Rust saves both [folders] keys and tells every window, as after an edit on disk.
+  view: {
+    toggleHidden: () =>
+      void commands.foldersToggleHidden().then((result) => {
+        if (result.status === "error") {
+          console.error(`Hidden files didn't toggle: ${result.error.message}`);
+        }
+      }),
+    // Rust saves look.scale, zooms every window and tells them all.
+    zoomWindow: (by) =>
+      void commands
+        .settingsSet({
+          key: "look.scale",
+          value: { kind: "float", value: scaleStep(windowScale(), by) },
+        })
+        .then((result) => {
+          if (result.status === "error") {
+            console.error(`The window didn't zoom: ${result.error.message}`);
+          }
+        }),
+  },
+  places: placesControls,
+  windowTabs: windowTabControls,
 });
-registerNavCommands(paneControls);
 
 // Vite replaces the flag at build time, so normal builds drop this branch and the file.
 if (import.meta.env.VITE_E2E === "1") {

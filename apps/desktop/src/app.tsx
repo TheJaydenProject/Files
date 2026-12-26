@@ -2,31 +2,56 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import {
   commands,
   events,
+  type Favourite,
   type SettingsDto_Serialize,
   type Theme,
 } from "./bindings";
-import { createDispatcher } from "./commands/dispatcher";
+import { createDispatcher, fieldKeepsKey } from "./commands/dispatcher";
 import { buildKeymap } from "./commands/keymap";
+import { menuEntries } from "./commands/menus";
 import {
+  type Area,
   type Ctx,
   getCommand,
   listCommands,
+  type MenuArea,
   titleOf,
 } from "./commands/registry";
+import { ContextMenu } from "./components/context-menu";
+import { Frame } from "./features/frame/frame";
+import { tabTitle } from "./features/frame/tabs-model";
+import { Titlebar } from "./features/frame/titlebar";
+import { useWindowTabs } from "./features/frame/use-window-tabs";
+import { WindowTabsBar } from "./features/frame/window-tab-strip";
+import { changeLayout } from "./features/frame/window-tabs-model";
 import { Palette } from "./features/palette/palette";
 import type { PaletteItem } from "./features/palette/palette-model";
 import { activePane } from "./features/panes/active-pane";
-import { Pane } from "./features/panes/pane";
+import { setFavourites } from "./features/places/favourites";
+import { FavouritesBar } from "./features/places/favourites-bar";
+import { GoToDialog } from "./features/places/goto-dialog";
+import { RecentDialog } from "./features/places/recent-dialog";
+import { KeySheet } from "./features/settings/key-sheet";
 import {
   describeConflict,
   describeProblem,
 } from "./features/settings/problems";
 import { SettingsWindow } from "./features/settings/settings-window";
-import { getOverlay, setOverlay, subscribeOverlay } from "./overlay";
+import { keySheetRows } from "./features/settings/shortcuts-model";
+import { setWindowScale } from "./look";
+import { closeMenu, getMenu, subscribeMenu } from "./menu";
+import {
+  getOverlay,
+  isSettingsOverlay,
+  setOverlay,
+  subscribeOverlay,
+} from "./overlay";
 
 const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
+const NO_FAVOURITES: readonly Favourite[] = [];
 const CTX: Ctx = { area: "main" };
-const RECENT_LIMIT = 8;
+/** The palette's last commands kept, as state.toml's `[palette] commands` keeps them. */
+const RECENT_LIMIT = 50;
 /** Input types where a key press is typing, not a command. */
 const TEXT_INPUTS = new Set([
   "text",
@@ -43,11 +68,22 @@ function applyTheme(theme: Theme): void {
   document.documentElement.dataset.theme = isDark ? "dark" : "light";
 }
 
-function isTextField(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
+/** What kind of field has the keys, for `fieldKeepsKey`. */
+function fieldOf(target: EventTarget | null): "text" | "slider" | null {
+  if (!(target instanceof HTMLElement)) return null;
   if (target.isContentEditable || target instanceof HTMLTextAreaElement)
-    return true;
-  return target instanceof HTMLInputElement && TEXT_INPUTS.has(target.type);
+    return "text";
+  if (!(target instanceof HTMLInputElement)) return null;
+  if (target.type === "range") return "slider";
+  return TEXT_INPUTS.has(target.type) ? "text" : null;
+}
+
+/** Opens `place` in the source pane, from a dialog or the palette, and puts the keys there. */
+function goToPlace(place: string): void {
+  setOverlay(null);
+  const pane = activePane();
+  pane?.openPlace(place);
+  pane?.focusList();
 }
 
 function commandTitle(id: string): string {
@@ -55,10 +91,22 @@ function commandTitle(id: string): string {
   return command === undefined ? id : titleOf(command, CTX);
 }
 
-function runCommand(id: string): void {
+/** What a screen reader hears when a menu opens. */
+const MENU_LABELS: Partial<Record<MenuArea, string>> = {
+  main: "Main menu",
+  tab: "Tab menu",
+  windowTab: "Window tab menu",
+  crumb: "Breadcrumb menu",
+  tree: "Folder tree menu",
+  pane: "Pane menu",
+  sort: "Sort menu",
+};
+
+/** `args` come from a menu, such as the tab it was opened on. */
+function runCommand(id: string, args?: unknown): void {
   const command = getCommand(id);
   if (command === undefined) return;
-  (async () => command.run(CTX))().catch((e: unknown) => {
+  (async () => command.run(CTX, args))().catch((e: unknown) => {
     console.error(`Command ${id} failed:`, e);
   });
 }
@@ -67,7 +115,16 @@ export function App() {
   const [settings, setSettings] = useState<SettingsDto_Serialize | null>(null);
   const [recent, setRecent] = useState<string[]>([]);
   const [home, setHome] = useState<string | null>(null);
+  const { windowTabs, update: updateWindowTabs } = useWindowTabs(home);
   const overlay = useSyncExternalStore(subscribeOverlay, getOverlay);
+  const menu = useSyncExternalStore(subscribeMenu, getMenu);
+
+  // The palette's last commands, from state.toml.
+  useEffect(() => {
+    void commands.paletteCommandsGet().then((result) => {
+      if (result.status === "ok") setRecent(result.data);
+    });
+  }, []);
 
   useEffect(() => {
     void commands.appHome().then((result) => {
@@ -92,7 +149,15 @@ export function App() {
     };
   }, []);
 
-  // Until the settings arrive, keep the theme the window opened with (window.rs).
+  // Until the settings arrive, keep the theme and material the window opened with
+  // (window.rs); Rust applies the material itself, the page only clears its background.
+  const material = settings?.config.look.material;
+  useEffect(() => {
+    if (material !== undefined) {
+      document.documentElement.dataset.material = material;
+    }
+  }, [material]);
+
   const theme = settings?.config.look.theme;
   useEffect(() => {
     if (theme === undefined) return;
@@ -104,14 +169,26 @@ export function App() {
     return () => darkQuery.removeEventListener("change", onChange);
   }, [theme]);
 
+  // `favourite`, as config.toml names the entries.
+  const favourites = settings?.config.favourite ?? NO_FAVOURITES;
+  useEffect(() => setFavourites(favourites), [favourites]);
+  const scale = settings?.config.look.scale ?? 1;
+  useEffect(() => setWindowScale(scale), [scale]);
+
   const keymap = buildKeymap(listCommands(), settings?.config.keys ?? {});
 
   useEffect(() => {
     const dispatcher = createDispatcher(keymap, runCommand);
     const onKeyDown = (e: KeyboardEvent) => {
-      // Behind an open overlay only the commands that work while typing apply.
-      const inField = getOverlay() !== null || isTextField(e.target);
-      if (dispatcher.handle(e, "main", inField)) {
+      // Behind an open overlay or menu only the commands that work while typing apply.
+      const overlay = getOverlay();
+      const inField =
+        overlay !== null ||
+        getMenu() !== null ||
+        fieldKeepsKey(fieldOf(e.target), e);
+      // The Settings window has keys of its own: Esc there gives them back to the list.
+      const area: Area = isSettingsOverlay(overlay) ? "settings" : "main";
+      if (dispatcher.handle(e, area, inField)) {
         e.preventDefault();
         return;
       }
@@ -128,7 +205,7 @@ export function App() {
   }, [keymap]);
 
   const items: PaletteItem[] = listCommands()
-    .filter((c) => c.when?.(CTX) ?? true)
+    .filter((c) => c.palette !== false && (c.when?.(CTX) ?? true))
     .map((c) => ({
       id: c.id,
       title: titleOf(c, CTX),
@@ -142,7 +219,12 @@ export function App() {
   const problems = settings?.problems ?? [];
 
   return (
-    <>
+    <div className="window">
+      <Titlebar>
+        {windowTabs !== null && (
+          <WindowTabsBar windowTabs={windowTabs} update={updateWindowTabs} />
+        )}
+      </Titlebar>
       <main className="app">
         {problems.map((p) => (
           <p
@@ -163,7 +245,27 @@ export function App() {
             {describeProblem(n)}.
           </p>
         ))}
-        <Pane tab={1} startAddress={home} />
+        {settings?.config.window.favourites !== false && (
+          <FavouritesBar
+            favourites={favourites}
+            onOpen={(place) => activePane()?.openPlace(place)}
+          />
+        )}
+        {home !== null &&
+          windowTabs?.tabs.map((tab, index) => (
+            <Frame
+              key={tab.key}
+              layout={tab.layout}
+              onChange={(change) =>
+                updateWindowTabs((s) => changeLayout(s, tab.key, change))
+              }
+              isShown={index === windowTabs.active}
+              home={home}
+              favourites={favourites}
+              treeFollows={settings?.config.tree.follow ?? true}
+              treeFilter={`${settings?.config.folders.hidden ?? false}:${settings?.config.folders.system ?? false}`}
+            />
+          ))}
       </main>
       {overlay === "palette" && (
         <Palette
@@ -171,23 +273,78 @@ export function App() {
           recent={recent}
           onRun={(id) => {
             setOverlay(null);
-            setRecent((r) =>
-              [id, ...r.filter((x) => x !== id)].slice(0, RECENT_LIMIT),
+            const kept = [id, ...recent.filter((x) => x !== id)].slice(
+              0,
+              RECENT_LIMIT,
             );
+            setRecent(kept);
+            void commands
+              .paletteCommandsSave({ commands: kept })
+              .then((result) => {
+                if (result.status === "error") {
+                  console.error(
+                    `the palette could not keep ${id} as run last: ${result.error.message}`,
+                  );
+                }
+              });
             runCommand(id);
           }}
+          onGo={goToPlace}
           onClose={() => setOverlay(null)}
         />
       )}
-      {overlay === "settings" && (
+      {overlay === "goto" && (
+        <GoToDialog
+          folder={activePane()?.address() ?? home ?? ""}
+          title={tabTitle(activePane()?.address() ?? home ?? "")}
+          onGo={goToPlace}
+          onClose={() => setOverlay(null)}
+        />
+      )}
+      {overlay === "recent" && (
+        <RecentDialog onGo={goToPlace} onClose={() => setOverlay(null)} />
+      )}
+      {menu !== null && (
+        <ContextMenu
+          key={menu.id}
+          entries={menuEntries(listCommands(), menu.area, CTX, keymap.keysFor)}
+          x={menu.x}
+          y={menu.y}
+          label={MENU_LABELS[menu.area] ?? "Menu"}
+          onRun={(id) => {
+            closeMenu();
+            runCommand(id, menu.args);
+            // A command that removed the item the menu came from (closing its tab)
+            // leaves the focus nowhere; give it back to the list.
+            requestAnimationFrame(() => {
+              if (document.activeElement === document.body) {
+                activePane()?.focusList();
+              }
+            });
+          }}
+          onClose={closeMenu}
+        />
+      )}
+      {isSettingsOverlay(overlay) && (
         <SettingsWindow
+          // Opened again at the other place, it starts afresh there.
+          key={overlay}
           settings={settings}
-          invalidKeys={keymap.invalid}
+          keymap={keymap}
           conflicts={conflicts}
+          startAt={overlay === "shortcuts" ? "keys" : null}
           onSaved={setSettings}
+          onOpenFolder={() => runCommand("settings.open-folder")}
           onClose={() => setOverlay(null)}
         />
       )}
-    </>
+      {overlay === "keys" && (
+        <KeySheet
+          rows={keySheetRows(listCommands(), keymap, "main")}
+          onChangeKeys={() => setOverlay("shortcuts")}
+          onClose={() => setOverlay(null)}
+        />
+      )}
+    </div>
   );
 }

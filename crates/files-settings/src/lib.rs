@@ -6,11 +6,20 @@ mod paths;
 mod settings;
 mod state;
 mod store;
+mod time;
 mod watch;
 
-pub use config::{Config, KeyBinding, LookConfig, Material, Theme};
+pub use config::{
+    Config, DateStyle, Favourite, FoldersConfig, KeyBinding, LookConfig, Material, Theme,
+    TreeConfig, WindowConfig,
+};
 pub use paths::{APP_ID, DataDir};
 pub use settings::{Settings, SettingsEvent};
-pub use state::{Flags, State};
+pub use state::{
+    Flags, FrameState, PaletteState, PaneState, RecentFolder, RecentState, STATE_VERSION,
+    SavedWindow, State, TabState, WindowGeometry, WindowTabState, save_palette, save_recent,
+    save_windows,
+};
 pub use store::{EditError, SettingsProblem, TomlStore};
+pub use time::{datetime_from_unix_ms, unix_ms_of};
 pub use watch::WatchGuard;

@@ -5,6 +5,33 @@ import type { Area } from "./registry";
 /** How long the first chord of a sequence waits for the next one (DESIGN 7.6). */
 export const CHORD_TIMEOUT_MS = 1500;
 
+/** The keys a slider moves with. */
+const SLIDER_KEYS = new Set([
+  "ArrowLeft",
+  "ArrowRight",
+  "ArrowUp",
+  "ArrowDown",
+  "Home",
+  "End",
+  "PageUp",
+  "PageDown",
+]);
+
+/**
+ * Whether the focused field keeps a key from the commands: a text box keeps every key
+ * (only `inFields` commands still fire), a slider only the keys it moves with, so F9 or
+ * Ctrl+= still work after a click on the zoom slider.
+ */
+export function fieldKeepsKey(
+  field: "text" | "slider" | null,
+  e: KeyEventLike,
+): boolean {
+  if (field === "slider") {
+    return SLIDER_KEYS.has(e.key) && !e.ctrlKey && !e.altKey && !e.metaKey;
+  }
+  return field === "text";
+}
+
 export interface Dispatcher {
   /** Runs the command a key press completes; true when the press was used. */
   handle(e: KeyEventLike, area: Area, inField: boolean): boolean;

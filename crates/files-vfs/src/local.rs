@@ -7,10 +7,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use files_core::IpcError;
 use files_win::RawEntry;
 
+use crate::listing::Change;
+
 pub enum ListingEvent {
     Batch(Vec<RawEntry>),
     Done,
     Failed(IpcError),
+    /// After the read: what changed since, gathered over 50 ms.
+    Changes(Vec<Change>),
+    /// After the watch lost track, or on a poll: the whole folder, read again.
+    Replace(Vec<RawEntry>),
+    /// Something to tell the person (DESIGN 13 alerts), such as a switch to polling.
+    Note(String),
 }
 
 /// Sends each batch as Windows returns it, then `Done`, or `Failed` with the reason.

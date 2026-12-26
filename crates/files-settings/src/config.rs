@@ -8,6 +8,12 @@ use serde::{Deserialize, Serialize};
 pub struct Config {
     pub version: u32,
     pub look: LookConfig,
+    pub folders: FoldersConfig,
+    pub window: WindowConfig,
+    pub tree: TreeConfig,
+    /// `[[favourite]]` entries, in the order shown.
+    #[serde(rename = "favourite")]
+    pub favourites: Vec<Favourite>,
     /// In file order: when two lines claim one key, the first wins (DESIGN 7.6).
     pub keys: IndexMap<String, KeyBinding>,
 }
@@ -17,8 +23,97 @@ impl Default for Config {
         Self {
             version: 1,
             look: LookConfig::default(),
+            folders: FoldersConfig::default(),
+            window: WindowConfig::default(),
+            tree: TreeConfig::default(),
+            favourites: Vec::new(),
             keys: IndexMap::new(),
         }
+    }
+}
+
+/// A favourite place: shown in the tree and the favourites bar.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct Favourite {
+    pub name: String,
+    /// An address the panes accept; it may be gone by now.
+    pub place: String,
+}
+
+/// `[window]` in config.toml (DESIGN 8.2).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct WindowConfig {
+    /// The favourites bar.
+    pub favourites: bool,
+    /// The File buttons: Copy, Move, Rename, New Folder, Delete, Properties.
+    pub buttons: bool,
+    pub close_to_tray: bool,
+    /// How long a notice stays, 0.5 to 30 seconds.
+    pub notice_seconds: f64,
+}
+
+impl Default for WindowConfig {
+    fn default() -> Self {
+        Self {
+            favourites: true,
+            buttons: true,
+            close_to_tray: true,
+            notice_seconds: 4.0,
+        }
+    }
+}
+
+/// `[folders]`: what the panes list and how (DESIGN 8.2).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct FoldersConfig {
+    /// Hidden entries: the hidden attribute, and names starting with a dot. Ctrl+H
+    /// toggles this and `system` together.
+    pub hidden: bool,
+    /// Entries with the system attribute, such as desktop.ini.
+    pub system: bool,
+    /// An orange line on the row of the other pane's folder.
+    pub other_pane: bool,
+    /// 1024 (KB of 1,024 bytes) or 1000 (kB of 1,000).
+    pub sizes: u32,
+    pub dates: DateStyle,
+    /// A double click on empty space goes up a folder.
+    pub up_on_double_click: bool,
+}
+
+impl Default for FoldersConfig {
+    fn default() -> Self {
+        Self {
+            hidden: false,
+            system: false,
+            other_pane: true,
+            sizes: 1024,
+            dates: DateStyle::Relative,
+            up_on_double_click: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "lowercase")]
+pub enum DateStyle {
+    /// Today, Yesterday, a weekday, then the date.
+    #[default]
+    Relative,
+    Date,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct TreeConfig {
+    /// The folder tree opens to the active pane's folder as it changes.
+    pub follow: bool,
+}
+
+impl Default for TreeConfig {
+    fn default() -> Self {
+        Self { follow: true }
     }
 }
 

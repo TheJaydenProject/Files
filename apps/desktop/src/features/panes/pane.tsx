@@ -1,11 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 import {
   commands,
+  type DriveDto,
   type IpcError_Serialize,
   type PaneView_Serialize,
+  type SortSpec,
 } from "../../bindings";
-import { type ActivePane, setActivePane } from "./active-pane";
+import { getCommand } from "../../commands/registry";
+import { openMenu } from "../../menu";
+import { frameControls } from "../frame/active-frame";
+import { type ActivePane, registerPane, setActivePane } from "./active-pane";
 import { AddressBar } from "./address-bar";
+import { BAR_GLYPHS, BarButton } from "./breadcrumbs";
+import { PC_ADDRESS } from "./crumbs";
 import { applyFilterKey } from "./quick-filter";
 import { StatusLine } from "./status-line";
 import { usePane } from "./use-listing";
@@ -16,29 +23,92 @@ type ViewResult =
   | { status: "ok"; data: PaneView_Serialize }
   | { status: "error"; error: IpcError_Serialize };
 
+interface PaneProps {
+  tab: number;
+  /** Read once, when the pane mounts; after that it navigates by itself. */
+  startAddress: string | null;
+  /** The source pane: keys act on it; the other one tints warm (DESIGN Part II). */
+  isActive: boolean;
+  /** A click or focus inside this pane. */
+  onActivate(): void;
+  /** The folder shown changed; the layout keeps it for the next start. */
+  onPlaceChange(place: string): void;
+  /** The tab's sort, as the layout keeps it. */
+  sort: SortSpec;
+  onSortChange(sort: SortSpec): void;
+  /** The tab's zoom in percent, as the layout keeps it. */
+  zoom: number;
+  onZoomChange(zoom: number): void;
+}
+
+/** Task 2.11 registers it; until then the bar has no clock button. */
+const RECENT_COMMAND = "places.recent";
+
 /** One folder pane: address, details view and status line (DESIGN Part II). */
 export function Pane({
   tab,
   startAddress,
-}: {
-  tab: number;
-  startAddress: string | null;
-}) {
-  const pane = usePane(tab, startAddress);
+  isActive,
+  onActivate,
+  onPlaceChange,
+  sort,
+  onSortChange,
+  zoom,
+  onZoomChange,
+}: PaneProps) {
+  const sortRef = useRef(sort);
+  useEffect(() => {
+    sortRef.current = sort;
+  });
+  const pane = usePane(tab, startAddress, sortRef);
   const { state, dispatch } = pane;
   const rows = state.delta?.rowsInView ?? 0;
   const [notice, setNotice] = useState<string | null>(null);
+  const [drive, setDrive] = useState<DriveDto | null>(null);
+  const driveLetter =
+    /^([A-Za-z]):/.exec(state.address)?.[1]?.toUpperCase() ?? null;
+
+  // A visit, for Recent folders: once per folder that listed without an error, so F5
+  // and live changes don't count again.
+  const visitedRef = useRef<string | null>(null);
+  const isListed =
+    state.delta?.done === true && state.error === null && state.address !== "";
+  useEffect(() => {
+    if (!isListed || visitedRef.current === state.address) return;
+    visitedRef.current = state.address;
+    void commands.recentsVisit({ folder: state.address });
+  }, [isListed, state.address]);
+
+  // The drive bar asks again with each new listing (a navigation or F5), not with every
+  // change in the folder.
+  useEffect(() => {
+    if (driveLetter === null || state.generation === null) {
+      setDrive(null);
+      return;
+    }
+    let isCurrent = true;
+    void commands.driveGet({ letter: driveLetter }).then((result) => {
+      if (isCurrent) setDrive(result.status === "ok" ? result.data : null);
+    });
+    return () => {
+      isCurrent = false;
+    };
+  }, [driveLetter, state.generation]);
+  const sectionRef = useRef<HTMLElement>(null);
+  const startRef = useRef(startAddress);
   const pageRows = useRef(20);
   const pendingFilter = useRef<string | null>(null);
   const { open } = pane;
 
   // The start folder opens here rather than in usePane, so a failure can show below.
+  // Later changes to the prop are the layout following this pane, not a request to go.
   useEffect(() => {
-    if (startAddress === null) return;
-    void open(startAddress).then((message) => {
+    const start = startRef.current;
+    if (start === null) return;
+    void open(start).then((message) => {
       if (message !== null) setNotice(message);
     });
-  }, [startAddress, open]);
+  }, [open]);
 
   const openRow = async (index: number) => {
     const row = pane.rowAt(index);
@@ -52,6 +122,26 @@ export function Pane({
     });
     if (result.status === "error") setNotice(result.error.message);
     else if (result.data.kind === "navigated") pane.show(result.data.view);
+  };
+
+  // Ctrl+Enter and Shift+Enter (Part II): a folder opens in the other pane or a new
+  // tab beside this one; a file has nowhere else to go, so it opens as Enter opens it.
+  const openRowElsewhere = async (
+    index: number,
+    where: "otherPane" | "newTab",
+  ) => {
+    const row = pane.rowAt(index);
+    if (row === undefined || state.generation === null) return;
+    if (!row.isDir) return openRow(index);
+    setNotice(null);
+    const result = await commands.entryPlace({
+      tab,
+      entry: row.id,
+      generation: state.generation,
+    });
+    if (result.status === "error") setNotice(result.error.message);
+    else if (result.data !== null)
+      frameControls.openPlace(result.data, tab, where);
   };
 
   const go = async (step: () => Promise<ViewResult>) => {
@@ -89,6 +179,7 @@ export function Pane({
       }
     },
     open: () => void openRow(state.cursor),
+    openElsewhere: (where) => void openRowElsewhere(state.cursor, where),
     back: () => void go(() => commands.paneBack({ tab })),
     forward: () => void go(() => commands.paneForward({ tab })),
     up: () => void go(() => commands.paneUp({ tab })),
@@ -101,6 +192,24 @@ export function Pane({
         }),
       ),
     editPath: () => dispatch({ type: "editPath", on: true }),
+    openPlace: (address) => {
+      setNotice(null);
+      void open(address).then((message) => {
+        if (message !== null) setNotice(message);
+      });
+    },
+    focusList: () =>
+      sectionRef.current
+        ?.querySelector<HTMLElement>(".pane-grid")
+        ?.focus({ preventScroll: true }),
+    address: () => state.address,
+    zoom: () => zoom,
+    setZoom: onZoomChange,
+    sort: () => sort,
+    setSort: (next) => {
+      void commands.listingSetSort({ tab, sort: next });
+      onSortChange(next);
+    },
     filterKey: (key) => {
       const next = applyFilterKey(state.filter, key);
       if (next.action === "up") {
@@ -114,37 +223,135 @@ export function Pane({
     },
   };
 
-  // Keys reach this pane through the active-pane holder, with the latest state.
+  // Keys reach the source pane through the active-pane holder, with the latest state.
+  // React runs every cleanup before any setup, so switching panes never leaves both set.
   useEffect(() => {
+    if (!isActive) return;
     setActivePane(controls);
+    return () => setActivePane(null);
   });
-  useEffect(() => () => setActivePane(null), []);
+
+  useEffect(() => registerPane(tab, controls));
+
+  useEffect(() => {
+    if (state.address !== "") onPlaceChange(state.address);
+  }, [state.address, onPlaceChange]);
+
+  // Becoming the source pane (Tab, or a command) brings the keyboard focus along, unless
+  // it is already somewhere inside this pane.
+  useEffect(() => {
+    const section = sectionRef.current;
+    if (!isActive || section === null) return;
+    if (section.contains(document.activeElement)) return;
+    section
+      .querySelector<HTMLElement>(".pane-grid")
+      ?.focus({ preventScroll: true });
+  }, [isActive]);
+
+  const recent = getCommand(RECENT_COMMAND);
+  const openPaneMenu = (x: number, y: number) =>
+    openMenu({
+      area: "pane",
+      x,
+      y,
+      returnFocus:
+        sectionRef.current?.querySelector<HTMLElement>(".pane-grid") ?? null,
+    });
 
   return (
-    <section className="pane" aria-label={state.address}>
-      <AddressBar
-        address={state.address}
-        isEditing={state.editingPath}
-        onEdit={() => dispatch({ type: "editPath", on: true })}
-        onSubmit={(text) => {
-          setNotice(null);
-          // A path Rust rejects stays in the box, with the reason below it.
-          void open(text).then((message) => {
-            if (message !== null) setNotice(message);
-          });
-        }}
-        onCancel={() => {
-          dispatch({ type: "editPath", on: false });
-          setNotice(null);
-        }}
-      />
+    <section
+      ref={sectionRef}
+      className="pane"
+      aria-label={state.address}
+      data-active={isActive}
+      onPointerDownCapture={onActivate}
+      onFocusCapture={onActivate}
+    >
+      <div className="pane-bar">
+        <BarButton
+          glyph={BAR_GLYPHS.back}
+          label="Back"
+          keys="Alt+Left"
+          isDisabled={!state.canBack}
+          onClick={controls.back}
+        />
+        <BarButton
+          glyph={BAR_GLYPHS.forward}
+          label="Forward"
+          keys="Alt+Right"
+          isDisabled={!state.canForward}
+          onClick={controls.forward}
+        />
+        <BarButton
+          glyph={BAR_GLYPHS.up}
+          label="Up one folder"
+          keys="Alt+Up"
+          isDisabled={!state.canUp}
+          onClick={controls.up}
+        />
+        <BarButton
+          glyph={BAR_GLYPHS.refresh}
+          label="Refresh"
+          keys="F5"
+          onClick={controls.refresh}
+        />
+        <AddressBar
+          address={state.address}
+          isEditing={state.editingPath}
+          onEdit={() => dispatch({ type: "editPath", on: true })}
+          onSubmit={(text) => {
+            setNotice(null);
+            // A path Rust rejects stays in the box, with the reason below it.
+            void open(text).then((message) => {
+              if (message !== null) setNotice(message);
+            });
+          }}
+          onCancel={() => {
+            dispatch({ type: "editPath", on: false });
+            setNotice(null);
+          }}
+          onGo={(address) => {
+            // The folder you're in reads again, keeping the cursor, as F5 does.
+            if (address === state.address) controls.refresh();
+            else controls.openPlace(address);
+          }}
+          onCrumbMenu={(place, x, y) =>
+            openMenu({
+              area: "crumb",
+              x,
+              y,
+              args: { tab, place },
+              returnFocus:
+                sectionRef.current?.querySelector<HTMLElement>(".pane-grid") ??
+                null,
+            })
+          }
+        />
+        {recent !== undefined && (
+          <BarButton
+            glyph={BAR_GLYPHS.history}
+            label="Recent folders"
+            keys="Ctrl+P"
+            onClick={() => void recent.run({ area: "main" })}
+          />
+        )}
+      </div>
       {notice !== null && (
         <p className="pane-notice" role="status">
           {notice}
         </p>
       )}
       {state.error !== null ? (
-        <p className="pane-error" role="alert">
+        // A folder that's gone keeps its pane menu, with "Remove this folder from the
+        // favourites" when it was one (Review Focus 3); keys reach it from the palette.
+        <p
+          className="pane-error"
+          role="alert"
+          onContextMenu={(e) => {
+            e.preventDefault();
+            openPaneMenu(e.clientX, e.clientY);
+          }}
+        >
           {state.error}
         </p>
       ) : (
@@ -153,15 +360,46 @@ export function Pane({
           cursor={state.cursor}
           generation={state.generation}
           rowAt={pane.rowAt}
+          isFresh={pane.isFresh}
           fetchRows={(first, count) => void pane.fetchRows(first, count)}
           onPick={(index) => dispatch({ type: "cursor", to: index })}
           onOpen={(index) => void openRow(index)}
           onPageRows={(n) => {
             pageRows.current = n;
           }}
+          sort={sort}
+          folder={state.address}
+          isPc={state.address === PC_ADDRESS}
+          onSort={(field) =>
+            controls.setSort(
+              // The sorted column again turns it round, as in Explorer.
+              field === sort.field
+                ? { ...sort, descending: !sort.descending }
+                : { ...sort, field, descending: false },
+            )
+          }
+          onSortMenu={(x, y) =>
+            openMenu({
+              area: "sort",
+              x,
+              y,
+              returnFocus:
+                sectionRef.current?.querySelector<HTMLElement>(".pane-grid") ??
+                null,
+            })
+          }
+          onPaneMenu={openPaneMenu}
+          zoom={zoom}
         />
       )}
-      <StatusLine delta={state.delta} filter={state.filter} />
+      <StatusLine
+        delta={state.delta}
+        filter={state.filter}
+        isPc={state.address === PC_ADDRESS}
+        drive={drive}
+        zoom={zoom}
+        onZoom={onZoomChange}
+      />
     </section>
   );
 }

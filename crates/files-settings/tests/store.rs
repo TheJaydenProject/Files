@@ -1,7 +1,9 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use files_settings::{Config, DataDir, KeyBinding, Settings, State, Theme, TomlStore};
+use files_settings::{
+    Config, DataDir, DateStyle, Favourite, KeyBinding, Settings, State, Theme, TomlStore,
+};
 use tempfile::TempDir;
 
 fn file(d: &TempDir, text: &str) -> PathBuf {
@@ -18,6 +20,87 @@ fn missing_file_gives_defaults() {
         .typed()
         .unwrap();
     assert_eq!((c.look.theme, c.look.scale), (Theme::Dark, 1.0));
+}
+
+#[test]
+fn folders_defaults_match_design_and_load_back() {
+    let d = tempfile::tempdir().unwrap();
+    let f = Config::default().folders;
+    assert_eq!(
+        (
+            f.hidden,
+            f.system,
+            f.other_pane,
+            f.sizes,
+            f.dates,
+            f.up_on_double_click
+        ),
+        (false, false, true, 1024, DateStyle::Relative, false)
+    );
+    let text = "[folders]\nhidden = true\nsizes = 1000\ndates = \"date\"\n";
+    let c: Config = TomlStore::open(&file(&d, text)).unwrap().typed().unwrap();
+    assert_eq!(
+        (c.folders.hidden, c.folders.sizes, c.folders.dates),
+        (true, 1000, DateStyle::Date)
+    );
+}
+
+#[test]
+fn favourites_are_written_as_design_shows_and_load_back() {
+    let d = tempfile::tempdir().unwrap();
+    let settings = Settings::load(DataDir::at(d.path()));
+    assert!(
+        settings.config().window.favourites,
+        "the bar shows by default"
+    );
+    let list = vec![
+        Favourite {
+            name: "src".into(),
+            place: r"C:\src".into(),
+        },
+        Favourite {
+            name: "gone".into(),
+            place: r"C:\no-longer-there".into(),
+        },
+    ];
+    let config = settings.set_favourites(&list).unwrap();
+    assert_eq!(config.favourites, list);
+    let text = std::fs::read_to_string(d.path().join("config.toml")).unwrap();
+    assert!(
+        text.contains("[[favourite]]") && text.contains("name = \"src\""),
+        "{text}"
+    );
+    let emptied = settings.set_favourites(&[]).unwrap();
+    assert!(emptied.favourites.is_empty());
+}
+
+#[test]
+fn two_settings_change_in_one_save() {
+    let d = tempfile::tempdir().unwrap();
+    let settings = Settings::load(DataDir::at(d.path()));
+    let config = settings
+        .set_configs(vec![
+            ("folders.hidden", toml_edit::value(true)),
+            ("folders.system", toml_edit::value(true)),
+        ])
+        .unwrap();
+    assert!(config.folders.hidden && config.folders.system);
+    let text = std::fs::read_to_string(d.path().join("config.toml")).unwrap();
+    assert!(
+        text.contains("hidden = true") && text.contains("system = true"),
+        "{text}"
+    );
+}
+
+#[test]
+fn tree_follow_defaults_on_and_loads_off() {
+    let d = tempfile::tempdir().unwrap();
+    assert!(Config::default().tree.follow);
+    let c: Config = TomlStore::open(&file(&d, "[tree]\nfollow = false\n"))
+        .unwrap()
+        .typed()
+        .unwrap();
+    assert!(!c.tree.follow);
 }
 
 #[test]
@@ -228,6 +311,8 @@ fn open_waits_for_a_save_in_progress() {
     assert_eq!(reader.join().unwrap().look.theme, Theme::Light);
 }
 
+/// A section may live in both files (DESIGN 8.2 and 8.3 both have `[window]`); a setting
+/// may not.
 #[test]
 fn no_key_lives_in_both_files() {
     fn key_paths(prefix: &str, v: &toml::Value, out: &mut BTreeSet<String>) {
@@ -238,8 +323,11 @@ fn no_key_lives_in_both_files() {
                 } else {
                     format!("{prefix}.{k}")
                 };
-                out.insert(p.clone());
-                key_paths(&p, v, out);
+                if v.is_table() {
+                    key_paths(&p, v, out);
+                } else {
+                    out.insert(p);
+                }
             }
         }
     }
@@ -417,4 +505,47 @@ fn relative_files_home_is_made_absolute() {
 fn missing_local_app_data_keeps_the_cache_in_the_data_folder() {
     let d = DataDir::resolve_with(|k| (k == "USERPROFILE").then(|| r"C:\Users\u".into())).unwrap();
     assert_eq!(d.cache(), Path::new(r"C:\Users\u\.files\cache"));
+}
+
+#[test]
+fn set_key_writes_and_reset_removes_the_line() {
+    let d = tempfile::tempdir().unwrap();
+    let before = "# my settings\n[look]\ntheme = \"light\" # bright\n";
+    let path = file(&d, before);
+    let settings = Settings::load(DataDir::at(d.path()));
+    let added = KeyBinding::Add("Q".into());
+    let config = settings.set_key("ops.duplicate", Some(&added)).unwrap();
+    assert_eq!(config.keys.get("ops.duplicate"), Some(&added));
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("[keys]\n\"ops.duplicate\" = \"Q\""), "{text}");
+
+    let replaced = KeyBinding::Replace(vec!["Ctrl+D".into(), "Q".into()]);
+    settings.set_key("ops.duplicate", Some(&replaced)).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        text.contains("\"ops.duplicate\" = [\"Ctrl+D\", \"Q\"]"),
+        "a second save replaces the line: {text}"
+    );
+
+    let config = settings.set_key("ops.duplicate", None).unwrap();
+    assert!(config.keys.is_empty());
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(!text.contains("ops.duplicate"), "{text}");
+    assert!(
+        text.starts_with(before),
+        "the rest of the file stays: {text}"
+    );
+}
+
+#[test]
+fn a_key_line_for_an_id_with_odd_characters_is_quoted() {
+    let d = tempfile::tempdir().unwrap();
+    let settings = Settings::load(DataDir::at(d.path()));
+    let config = settings
+        .set_key("a \"b\" c", Some(&KeyBinding::Replace(Vec::new())))
+        .unwrap();
+    assert_eq!(
+        config.keys.get("a \"b\" c"),
+        Some(&KeyBinding::Replace(Vec::new()))
+    );
 }

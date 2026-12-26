@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Breadcrumbs } from "./breadcrumbs";
 
 interface AddressBarProps {
   address: string;
@@ -6,26 +7,33 @@ interface AddressBarProps {
   onEdit(): void;
   onSubmit(text: string): void;
   onCancel(): void;
+  /** A crumb was clicked: open its folder in this pane. */
+  onGo(address: string): void;
+  /** Opens the crumb menu for `address` at (x, y). */
+  onCrumbMenu(address: string, x: number, y: number): void;
 }
 
-/** The current folder; F4, Ctrl+L and Alt+D (Task 1.9) or a click turn it into a box. */
+/**
+ * The current folder as breadcrumbs; F4, Ctrl+L and Alt+D (Task 1.9) or a click beside
+ * the crumbs turn it into a box.
+ */
 export function AddressBar({
   address,
   isEditing,
   onEdit,
   onSubmit,
   onCancel,
+  onGo,
+  onCrumbMenu,
 }: AddressBarProps) {
   if (!isEditing) {
     return (
-      <button
-        type="button"
-        className="pane-address"
-        onClick={onEdit}
-        title="Edit the path (F4)"
-      >
-        {address}
-      </button>
+      <Breadcrumbs
+        address={address}
+        onGo={onGo}
+        onMenu={onCrumbMenu}
+        onEdit={onEdit}
+      />
     );
   }
   // Mounted fresh on every edit, so it starts from the current address, all selected.
@@ -38,7 +46,7 @@ function PathInput({
   address,
   onSubmit,
   onCancel,
-}: Omit<AddressBarProps, "isEditing" | "onEdit">) {
+}: Pick<AddressBarProps, "address" | "onSubmit" | "onCancel">) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [text, setText] = useState(address);
 

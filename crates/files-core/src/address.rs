@@ -8,7 +8,11 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
 pub enum Address {
     Local(String),
+    /// This PC, the drives overview (DESIGN 7.4: `pc://This PC`).
+    Pc,
 }
+
+const PC_ADDRESS: &str = "pc://This PC";
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AddressError {
@@ -31,6 +35,9 @@ impl Address {
         }
         if s.is_empty() {
             return Err(AddressError::Empty);
+        }
+        if s.eq_ignore_ascii_case(PC_ADDRESS) {
+            return Ok(Address::Pc);
         }
         let s = if let Some(rest) = strip_prefix_ignore_case(s, "file:///") {
             percent_decode(rest)
@@ -68,32 +75,40 @@ impl Address {
     pub fn display(&self) -> String {
         match self {
             Address::Local(s) => s.clone(),
+            Address::Pc => PC_ADDRESS.to_owned(),
         }
     }
 
     /// `\\?\C:\x` or `\\?\UNC\server\share\x`, the form Windows file APIs take for long
-    /// paths. Places that aren't Windows paths will return `None`.
+    /// paths. Places that aren't Windows paths, such as This PC, return `None`.
     pub fn verbatim(&self) -> Option<PathBuf> {
-        let Address::Local(s) = self;
+        let Address::Local(s) = self else {
+            return None;
+        };
         Some(PathBuf::from(match s.strip_prefix(r"\\") {
             Some(unc) => format!(r"\\?\UNC\{unc}"),
             None => format!(r"\\?\{s}"),
         }))
     }
 
-    /// `None` at a drive root or a share root.
+    /// This PC above a drive root, as in Explorer; `None` at a share root and at This PC.
     pub fn parent(&self) -> Option<Address> {
-        let Address::Local(s) = self;
+        let Address::Local(s) = self else {
+            return None;
+        };
         let (root, rest) = split_root(s)?;
         if rest.is_empty() {
-            return None;
+            return (!root.starts_with(r"\\")).then_some(Address::Pc);
         }
         let parent = rest.rsplit_once('\\').map_or("", |(head, _)| head);
         Some(Address::Local(join_root(&root, parent)))
     }
 
+    /// The place `name` inside this one. In This PC, `name` is a drive (`C:`).
     pub fn join(&self, name: &str) -> Address {
-        let Address::Local(s) = self;
+        let Address::Local(s) = self else {
+            return Address::parse(name).unwrap_or(Address::Pc);
+        };
         Address::Local(if s.ends_with('\\') {
             format!("{s}{name}")
         } else {
@@ -101,9 +116,11 @@ impl Address {
         })
     }
 
-    /// `None` at a root.
+    /// `None` at a root and at This PC.
     pub fn file_name(&self) -> Option<String> {
-        let Address::Local(s) = self;
+        let Address::Local(s) = self else {
+            return None;
+        };
         let (_, rest) = split_root(s)?;
         rest.rsplit('\\')
             .next()
@@ -211,10 +228,22 @@ mod tests {
     }
 
     #[test]
+    fn this_pc_round_trips() {
+        assert_eq!(Address::parse("pc://This PC"), Ok(Address::Pc));
+        assert_eq!(Address::parse(" PC://this pc "), Ok(Address::Pc));
+        assert_eq!(Address::Pc.display(), "pc://This PC");
+        assert_eq!(Address::parse(&Address::Pc.display()), Ok(Address::Pc));
+        assert_eq!(Address::Pc.verbatim(), None);
+        assert_eq!(Address::Pc.parent(), None);
+        assert_eq!(Address::Pc.file_name(), None);
+    }
+
+    #[test]
     fn parent_join_and_name() {
         let a = Address::parse(r"C:\a\b").unwrap();
         assert_eq!(a.parent().unwrap().display(), r"C:\a");
-        assert_eq!(Address::parse(r"C:\").unwrap().parent(), None);
+        // Up from a drive goes to This PC, as in Explorer.
+        assert_eq!(Address::parse(r"C:\").unwrap().parent(), Some(Address::Pc));
         assert_eq!(Address::parse(r"\\srv\share").unwrap().parent(), None);
         assert_eq!(a.join("c.txt").display(), r"C:\a\b\c.txt");
         assert_eq!(a.file_name().as_deref(), Some("b"));

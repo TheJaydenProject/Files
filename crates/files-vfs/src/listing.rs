@@ -2,7 +2,9 @@
 //! UI asks for the rows on screen.
 
 use std::cmp::Ordering;
+use std::collections::HashMap;
 
+use files_core::SortField;
 use files_win::{RawEntry, sort_key};
 use serde::{Deserialize, Serialize};
 
@@ -12,14 +14,6 @@ const UNIX_EPOCH_FILETIME: i64 = 116_444_736_000_000_000;
 /// An entry's place in its listing; stable while the listing lives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
 pub struct EntryId(pub u32);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub enum SortField {
-    Name,
-    Size,
-    Modified,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -55,6 +49,38 @@ pub struct Row {
     #[specta(type = u32)]
     pub modified_ms: i64,
     pub attributes: u32,
+    /// "Text Document", as Explorer's Type column says; empty until the app fills it in
+    /// (the shell's names come from files-shell, which this crate doesn't use).
+    pub type_name: String,
+    /// This PC's columns, on a drive's row only; the app fills them in.
+    pub drive: Option<DriveColumns>,
+}
+
+/// A drive's columns in This PC (DESIGN Part II): Free Space, Percent Full, Filesystem;
+/// its Size column is the total. The 64-bit sizes are typed as numbers, as Row's are.
+#[derive(Debug, Clone, PartialEq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DriveColumns {
+    /// "C".
+    pub letter: String,
+    #[specta(type = u32)]
+    pub total: u64,
+    #[specta(type = u32)]
+    pub free: u64,
+    pub percent_full: u32,
+    pub filesystem: String,
+}
+
+/// A change to an open folder, as watching reports it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Change {
+    /// Created or changed: the entry as it is now. It replaces an entry of the same name.
+    Upsert(RawEntry),
+    /// The entry of this name is gone.
+    Removed(Vec<u16>),
+    /// `from` was renamed; `to` is the entry as it is now. It keeps its id, and replaces
+    /// an entry that already had the new name.
+    Renamed { from: Vec<u16>, to: RawEntry },
 }
 
 /// A fixed-size record; names and sort keys live in two shared buffers.
@@ -64,6 +90,10 @@ struct Record {
     attributes: u32,
     size: u64,
     modified_ms: i64,
+    /// 0 when the drive doesn't give one, or the entry came from a single lookup.
+    file_id: u128,
+    /// Removed from the folder; the record stays so other entries keep their ids.
+    is_gone: bool,
 }
 
 impl Record {
@@ -93,6 +123,18 @@ pub struct Listing {
     folders: u32,
     files: u32,
     bytes: u64,
+    /// Records marked gone.
+    gone: usize,
+    /// Whether hidden entries (the attribute, or a name starting with a dot) and system
+    /// entries are in the view; the counts include them either way.
+    show_hidden: bool,
+    show_system: bool,
+    /// Live records by lower-cased name; built when the first change arrives, so a folder
+    /// that never changes doesn't pay for it.
+    by_name: Option<HashMap<String, u32>>,
+    /// Turns a name into the key it sorts by: Windows' own order, unless the listing
+    /// says otherwise (This PC sorts drives by letter).
+    name_key: fn(&[u16]) -> Vec<u8>,
 }
 
 impl Listing {
@@ -116,7 +158,18 @@ impl Listing {
             folders: 0,
             files: 0,
             bytes: 0,
+            gone: 0,
+            show_hidden: true,
+            show_system: true,
+            by_name: None,
+            name_key: sort_key,
         }
+    }
+
+    /// Sorts names by `key` instead of Windows' order. Set before any entry arrives:
+    /// the keys of entries already here stay as they were.
+    pub fn set_name_key(&mut self, key: fn(&[u16]) -> Vec<u8>) {
+        self.name_key = key;
     }
 
     /// Sorts the batch on its own and merges it into the view in one linear pass, so a
@@ -161,6 +214,20 @@ impl Listing {
         self.rebuild_view();
     }
 
+    /// `[folders] hidden` and `system`. A new listing shows everything.
+    pub fn set_visibility(&mut self, show_hidden: bool, show_system: bool) {
+        if (show_hidden, show_system) == (self.show_hidden, self.show_system) {
+            return;
+        }
+        (self.show_hidden, self.show_system) = (show_hidden, show_system);
+        self.rebuild_view();
+    }
+
+    /// (show hidden, show system).
+    pub fn visibility(&self) -> (bool, bool) {
+        (self.show_hidden, self.show_system)
+    }
+
     pub fn version(&self) -> u64 {
         self.version
     }
@@ -183,7 +250,7 @@ impl Listing {
     }
 
     pub fn total(&self) -> usize {
-        self.records.len()
+        self.records.len() - self.gone
     }
 
     /// Folders, files and the bytes of the files, over every entry (the filter aside).
@@ -208,44 +275,274 @@ impl Listing {
             .position(|&i| self.name_of(i).to_lowercase() == wanted)
     }
 
-    pub fn entry(&self, id: EntryId) -> Option<Row> {
-        (usize::try_from(id.0).ok()? < self.records.len()).then(|| self.row(id.0))
+    /// Where entry `id` is in the view; None when it is gone or filtered out.
+    pub fn row_of(&self, id: EntryId) -> Option<usize> {
+        self.view.iter().position(|&i| i == id.0)
     }
 
-    fn add(&mut self, entry: &RawEntry) {
-        let name = (index(self.names.len()), index(entry.name.len()));
-        self.names.extend_from_slice(&entry.name);
-        let key_bytes = sort_key(&entry.name);
-        let key = (index(self.keys.len()), index(key_bytes.len()));
-        self.keys.extend_from_slice(&key_bytes);
-        let record = Record {
+    pub fn entry(&self, id: EntryId) -> Option<Row> {
+        let record = self.records.get(usize::try_from(id.0).ok()?)?;
+        (!record.is_gone).then(|| self.row(id.0))
+    }
+
+    /// Applies one change from watching; false when it changed nothing, and then the
+    /// version stays as it was.
+    pub fn apply(&mut self, change: Change) -> bool {
+        self.index_names();
+        let changed = match change {
+            Change::Upsert(entry) => match self.find(&entry.name) {
+                Some(i) => self.update(i, &entry),
+                None => {
+                    let i = self.add(&entry);
+                    self.view_insert(i);
+                    true
+                }
+            },
+            Change::Removed(name) => self.find(&name).map(|i| self.remove(i)).is_some(),
+            Change::Renamed { from, to } => match self.find(&from) {
+                Some(i) => {
+                    if let Some(other) = self.find(&to.name).filter(|&j| j != i) {
+                        self.remove(other);
+                    }
+                    self.update(i, &to)
+                }
+                None => return self.apply(Change::Upsert(to)),
+            },
+        };
+        if changed {
+            self.version += 1;
+        }
+        changed
+    }
+
+    /// Makes the listing match `entries`, a fresh read of the whole folder (after the
+    /// watch lost track, or a poll). Entries are matched by file id where the drive gives
+    /// one, else by name, and keep their ids; the rest come and go. False when nothing
+    /// changed.
+    pub fn replace_all(&mut self, entries: Vec<RawEntry>) -> bool {
+        self.index_names();
+        let by_id: HashMap<u128, u32> = self
+            .live()
+            .filter(|&i| self.record(i).file_id != 0)
+            .map(|i| (self.record(i).file_id, i))
+            .collect();
+        let mut is_matched = vec![false; self.records.len()];
+        let mut pairs = Vec::new();
+        let mut fresh = Vec::new();
+        for (k, entry) in entries.iter().enumerate() {
+            let found = (entry.file_id != 0)
+                .then(|| by_id.get(&entry.file_id).copied())
+                .flatten()
+                .or_else(|| self.find(&entry.name))
+                .filter(|&i| !is_matched[i as usize]);
+            match found {
+                Some(i) => {
+                    is_matched[i as usize] = true;
+                    pairs.push((i, k));
+                }
+                None => fresh.push(k),
+            }
+        }
+        let mut changed = false;
+        for (i, k) in pairs {
+            if self.differs(i, &entries[k]) {
+                self.set_fields(i, &entries[k]);
+                changed = true;
+            }
+        }
+        for (i, &matched) in is_matched.iter().enumerate() {
+            if !matched && !self.records[i].is_gone {
+                self.records[i].is_gone = true;
+                self.gone += 1;
+                changed = true;
+            }
+        }
+        for k in fresh {
+            self.add(&entries[k]);
+            changed = true;
+        }
+        if changed {
+            self.by_name = None;
+            self.index_names();
+            self.recount();
+            self.rebuild_view();
+        }
+        changed
+    }
+
+    /// Appends a record and counts it; returns its index.
+    fn add(&mut self, entry: &RawEntry) -> u32 {
+        let (name, key) = self.store_name(&entry.name);
+        let i = index(self.records.len());
+        self.records.push(Record {
             name,
             key,
             attributes: entry.attributes,
             size: entry.size,
-            modified_ms: (entry.modified - UNIX_EPOCH_FILETIME) / 10_000,
-        };
-        if record.is_dir() {
-            self.folders += 1;
-        } else {
-            self.files += 1;
-            self.bytes += record.size;
+            modified_ms: to_unix_ms(entry.modified),
+            file_id: entry.file_id,
+            is_gone: false,
+        });
+        self.tally(i, true);
+        if let Some(by_name) = &mut self.by_name {
+            by_name.insert(lower(&entry.name), i);
         }
-        self.records.push(record);
+        i
+    }
+
+    /// Puts a name and its sort key in the shared buffers.
+    fn store_name(&mut self, name: &[u16]) -> ((u32, u32), (u32, u32)) {
+        let at = (index(self.names.len()), index(name.len()));
+        self.names.extend_from_slice(name);
+        let key_bytes = (self.name_key)(name);
+        let key = (index(self.keys.len()), index(key_bytes.len()));
+        self.keys.extend_from_slice(&key_bytes);
+        (at, key)
+    }
+
+    /// Changes record `i` to `entry`, keeping its id, and moves it to its new place.
+    fn update(&mut self, i: u32, entry: &RawEntry) -> bool {
+        if !self.differs(i, entry) {
+            return false;
+        }
+        self.view_remove(i);
+        self.tally(i, false);
+        let old = self.name_of(i).to_lowercase();
+        self.set_fields(i, entry);
+        let new = lower(&entry.name);
+        if old != new
+            && let Some(by_name) = &mut self.by_name
+        {
+            by_name.remove(&old);
+            by_name.insert(new, i);
+        }
+        self.tally(i, true);
+        self.view_insert(i);
+        true
+    }
+
+    fn remove(&mut self, i: u32) {
+        self.view_remove(i);
+        self.tally(i, false);
+        let name = self.name_of(i).to_lowercase();
+        if let Some(by_name) = &mut self.by_name {
+            by_name.remove(&name);
+        }
+        self.records[i as usize].is_gone = true;
+        self.gone += 1;
+    }
+
+    fn differs(&self, i: u32, entry: &RawEntry) -> bool {
+        let r = self.record(i);
+        let (start, len) = r.name;
+        self.names[start as usize..(start + len) as usize] != entry.name[..]
+            || r.attributes != entry.attributes
+            || r.size != entry.size
+            || r.modified_ms != to_unix_ms(entry.modified)
+            || (entry.file_id != 0 && r.file_id != entry.file_id)
+    }
+
+    /// Writes `entry` over record `i`; the view, the counts and the name index are the
+    /// caller's to keep up.
+    fn set_fields(&mut self, i: u32, entry: &RawEntry) {
+        let (start, len) = self.record(i).name;
+        let is_same_name = self.names[start as usize..(start + len) as usize] == entry.name[..];
+        let names = (!is_same_name).then(|| self.store_name(&entry.name));
+        let r = &mut self.records[i as usize];
+        if let Some((name, key)) = names {
+            r.name = name;
+            r.key = key;
+        }
+        r.attributes = entry.attributes;
+        r.size = entry.size;
+        r.modified_ms = to_unix_ms(entry.modified);
+        // A single lookup reports no file id; the one from the folder read stays.
+        if entry.file_id != 0 {
+            r.file_id = entry.file_id;
+        }
+    }
+
+    /// Adds record `i` to the counts, or takes it out.
+    fn tally(&mut self, i: u32, is_adding: bool) {
+        let r = self.record(i);
+        let (is_dir, size) = (r.is_dir(), r.size);
+        if is_adding {
+            if is_dir {
+                self.folders += 1;
+            } else {
+                self.files += 1;
+                self.bytes += size;
+            }
+        } else if is_dir {
+            self.folders = self.folders.saturating_sub(1);
+        } else {
+            self.files = self.files.saturating_sub(1);
+            self.bytes = self.bytes.saturating_sub(size);
+        }
+    }
+
+    fn recount(&mut self) {
+        (self.folders, self.files, self.bytes) = (0, 0, 0);
+        let live: Vec<u32> = self.live().collect();
+        for i in live {
+            self.tally(i, true);
+        }
+    }
+
+    fn index_names(&mut self) {
+        if self.by_name.is_some() {
+            return;
+        }
+        let by_name = self
+            .live()
+            .map(|i| (self.name_of(i).to_lowercase(), i))
+            .collect();
+        self.by_name = Some(by_name);
+    }
+
+    fn find(&self, name: &[u16]) -> Option<u32> {
+        self.by_name.as_ref()?.get(&lower(name)).copied()
+    }
+
+    fn live(&self) -> impl Iterator<Item = u32> + '_ {
+        (0..self.records.len())
+            .map(index)
+            .filter(|&i| !self.record(i).is_gone)
+    }
+
+    /// Takes record `i` out of the view; it must still have the fields it was sorted by.
+    fn view_remove(&mut self, i: u32) {
+        if let Ok(at) = self.view.binary_search_by(|&j| self.compare(j, i)) {
+            self.view.remove(at);
+        }
+    }
+
+    fn view_insert(&mut self, i: u32) {
+        if !self.passes(i) {
+            return;
+        }
+        let at = self
+            .view
+            .partition_point(|&j| self.compare(j, i) == Ordering::Less);
+        self.view.insert(at, i);
     }
 
     fn rebuild_view(&mut self) {
-        let mut view: Vec<u32> = (0..self.records.len())
-            .map(index)
-            .filter(|&i| self.passes(i))
-            .collect();
+        let mut view: Vec<u32> = self.live().filter(|&i| self.passes(i)).collect();
         view.sort_unstable_by(|&a, &b| self.compare(a, b));
         self.view = view;
         self.version += 1;
     }
 
     fn passes(&self, i: u32) -> bool {
-        self.filter_lower.is_empty() || self.name_of(i).to_lowercase().contains(&self.filter_lower)
+        let r = self.record(i);
+        let is_hidden = r.attributes & files_win::FILE_ATTRIBUTE_HIDDEN != 0
+            || self.names.get(r.name.0 as usize) == Some(&u16::from(b'.'));
+        let is_system = r.attributes & files_win::FILE_ATTRIBUTE_SYSTEM != 0;
+        (self.show_hidden || !is_hidden)
+            && (self.show_system || !is_system)
+            && (self.filter_lower.is_empty()
+                || self.name_of(i).to_lowercase().contains(&self.filter_lower))
     }
 
     /// Folders first when asked (in both directions), then the sort field, then the
@@ -296,6 +593,8 @@ impl Listing {
             size: r.size(),
             modified_ms: r.modified_ms,
             attributes: r.attributes,
+            type_name: String::new(),
+            drive: None,
         }
     }
 }
@@ -303,6 +602,16 @@ impl Listing {
 /// Listings hold far fewer than 2^32 entries, names and key bytes.
 fn index(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+/// A FILETIME as milliseconds since 1970.
+fn to_unix_ms(filetime: i64) -> i64 {
+    (filetime - UNIX_EPOCH_FILETIME) / 10_000
+}
+
+/// The key names are matched by: Windows names ignore case.
+fn lower(name: &[u16]) -> String {
+    String::from_utf16_lossy(name).to_lowercase()
 }
 
 #[cfg(test)]
@@ -462,6 +771,172 @@ mod tests {
         l.set_filter("a");
         assert_eq!(l.first_version(), 7);
         assert!(l.version() > 7);
+    }
+
+    fn w(s: &str) -> Vec<u16> {
+        s.encode_utf16().collect()
+    }
+
+    fn with_id(mut e: RawEntry, file_id: u128) -> RawEntry {
+        e.file_id = file_id;
+        e
+    }
+
+    fn id_of(l: &Listing, name: &str) -> EntryId {
+        l.window(0, usize::MAX)
+            .into_iter()
+            .find(|r| r.name == name)
+            .unwrap()
+            .id
+    }
+
+    #[test]
+    fn a_created_file_joins_the_view_in_order_and_the_counts() {
+        let mut l = Listing::new(SortSpec::default());
+        l.push_batch(&[raw("a", false, 1, 0), raw("c", false, 2, 0)]);
+        let before = l.version();
+        assert!(l.apply(Change::Upsert(raw("b", false, 4, 0))));
+        assert_eq!(names(&l), ["a", "b", "c"]);
+        assert_eq!((l.total(), l.counts()), (3, (0, 3, 7)));
+        assert!(l.version() > before);
+    }
+
+    #[test]
+    fn a_removed_file_leaves_and_the_others_keep_their_ids() {
+        let mut l = Listing::new(SortSpec::default());
+        l.push_batch(&[raw("a", false, 1, 0), raw("b", false, 2, 0)]);
+        let (a, b) = (id_of(&l, "a"), id_of(&l, "b"));
+        assert!(l.apply(Change::Removed(w("A"))));
+        assert_eq!(names(&l), ["b"]);
+        assert_eq!(id_of(&l, "b"), b);
+        assert_eq!((l.total(), l.counts()), (1, (0, 1, 2)));
+        assert!(l.entry(a).is_none());
+        let version = l.version();
+        assert!(!l.apply(Change::Removed(w("missing"))));
+        assert_eq!(l.version(), version, "nothing changed, so no new version");
+    }
+
+    #[test]
+    fn a_changed_file_keeps_its_id_and_moves_to_its_new_place() {
+        let mut l = Listing::new(SortSpec {
+            field: SortField::Size,
+            descending: false,
+            folders_first: true,
+        });
+        l.push_batch(&[raw("a", false, 1, 0), raw("b", false, 5, 0)]);
+        let a = id_of(&l, "a");
+        assert!(l.apply(Change::Upsert(raw("A", false, 9, 0))));
+        assert_eq!(names(&l), ["b", "A"]);
+        assert_eq!(id_of(&l, "A"), a);
+        assert_eq!(l.counts(), (0, 2, 14));
+        assert!(!l.apply(Change::Upsert(raw("A", false, 9, 0))));
+    }
+
+    #[test]
+    fn a_renamed_file_keeps_its_id() {
+        let mut l = Listing::new(SortSpec::default());
+        l.push_batch(&[raw("a", false, 1, 0), raw("m", false, 1, 0)]);
+        let a = id_of(&l, "a");
+        let renamed = Change::Renamed {
+            from: w("a"),
+            to: raw("z", false, 1, 0),
+        };
+        assert!(l.apply(renamed));
+        assert_eq!(names(&l), ["m", "z"]);
+        assert_eq!(id_of(&l, "z"), a);
+    }
+
+    #[test]
+    fn renaming_over_another_file_replaces_it() {
+        let mut l = Listing::new(SortSpec::default());
+        l.push_batch(&[raw("a", false, 1, 0), raw("b", false, 2, 0)]);
+        l.apply(Change::Renamed {
+            from: w("a"),
+            to: raw("b", false, 1, 0),
+        });
+        assert_eq!(names(&l), ["b"]);
+        assert_eq!((l.total(), l.counts()), (1, (0, 1, 1)));
+    }
+
+    #[test]
+    fn live_changes_respect_the_filter() {
+        let mut l = Listing::new(SortSpec::default());
+        l.push_batch(&[raw("report", false, 1, 0)]);
+        l.set_filter("rep");
+        l.apply(Change::Upsert(raw("notes", false, 1, 0)));
+        assert_eq!(names(&l), ["report"]);
+        assert_eq!(l.total(), 2);
+        l.apply(Change::Renamed {
+            from: w("notes"),
+            to: raw("report2", false, 1, 0),
+        });
+        assert_eq!(names(&l), ["report", "report2"]);
+    }
+
+    #[test]
+    fn replace_all_diffs_by_file_id_and_keeps_ids() {
+        let mut l = Listing::new(SortSpec::default());
+        l.push_batch(&[
+            with_id(raw("a", false, 1, 0), 1),
+            with_id(raw("b", false, 1, 0), 2),
+            with_id(raw("c", false, 1, 0), 3),
+        ]);
+        let (a, c) = (id_of(&l, "a"), id_of(&l, "c"));
+        // b was deleted, c renamed to d, e created, a left alone.
+        let disk = vec![
+            with_id(raw("a", false, 1, 0), 1),
+            with_id(raw("d", false, 1, 0), 3),
+            with_id(raw("e", false, 1, 0), 5),
+        ];
+        assert!(l.replace_all(disk.clone()));
+        assert_eq!(names(&l), ["a", "d", "e"]);
+        assert_eq!((id_of(&l, "a"), id_of(&l, "d")), (a, c));
+        assert_eq!((l.total(), l.counts()), (3, (0, 3, 3)));
+        assert!(
+            !l.replace_all(disk),
+            "the same folder again changes nothing"
+        );
+    }
+
+    #[test]
+    fn replace_all_matches_by_name_where_the_drive_has_no_file_ids() {
+        let mut l = Listing::new(SortSpec::default());
+        l.push_batch(&[raw("a", false, 1, 0), raw("b", false, 1, 0)]);
+        let a = id_of(&l, "a");
+        assert!(l.replace_all(vec![raw("a", false, 2, 0), raw("c", false, 1, 0)]));
+        assert_eq!(names(&l), ["a", "c"]);
+        assert_eq!(id_of(&l, "a"), a);
+        assert_eq!(l.counts(), (0, 2, 3));
+    }
+
+    #[test]
+    fn hidden_and_system_entries_leave_the_view_but_not_the_counts() {
+        let mut l = Listing::new(SortSpec::default());
+        let mut secret = raw("secret", false, 1, 0);
+        secret.attributes |= files_win::FILE_ATTRIBUTE_HIDDEN;
+        let mut ini = raw("desktop.ini", false, 1, 0);
+        ini.attributes |= files_win::FILE_ATTRIBUTE_SYSTEM;
+        l.push_batch(&[
+            raw("a.txt", false, 1, 0),
+            secret,
+            raw(".git", true, 0, 0),
+            ini,
+        ]);
+        assert_eq!(names(&l).len(), 4, "a new listing shows everything");
+        l.set_visibility(false, true);
+        assert_eq!(names(&l), ["a.txt", "desktop.ini"]);
+        l.set_visibility(true, false);
+        assert_eq!(names(&l), [".git", "a.txt", "secret"]);
+        l.set_visibility(false, false);
+        assert_eq!(names(&l), ["a.txt"]);
+        assert_eq!((l.total(), l.counts()), (4, (1, 3, 3)));
+        assert_eq!(l.visibility(), (false, false));
+        l.apply(Change::Upsert(raw(".env", false, 1, 0)));
+        assert_eq!(
+            names(&l),
+            ["a.txt"],
+            "a hidden file made later stays hidden"
+        );
     }
 
     #[test]
