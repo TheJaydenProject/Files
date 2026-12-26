@@ -4,6 +4,7 @@
 mod caption;
 mod dir;
 mod fs;
+mod seek;
 mod shell;
 mod shell_icon;
 mod sort;
@@ -19,6 +20,7 @@ pub use dir::{
     read_dir_batches, stat_entry,
 };
 pub use fs::replace_file;
+pub use seek::seek_penalty;
 pub use shell::shell_open;
 pub use shell_icon::{ComApartment, ShellIcon, pump_messages, shell_icon_png, shell_type_name};
 pub use sort::sort_key;

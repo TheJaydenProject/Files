@@ -974,6 +974,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "files-jobs"
+version = "0.1.0"
+dependencies = [
+ "files-core",
+ "serde",
+ "specta",
+]
+
+[[package]]
 name = "files-settings"
 version = "0.1.0"
 dependencies = [
