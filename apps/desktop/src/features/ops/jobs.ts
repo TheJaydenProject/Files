@@ -58,3 +58,14 @@ export function cancelJob(job: JobId): void {
 export function useJobs(): ReadonlyMap<JobId, JobProgress> {
   return useSyncExternalStore(subscribe, snapshot);
 }
+
+/**
+ * Undoes the newest operation, or the newest rename; a job the undo needs streams into
+ * the store. Undo's words, or why it couldn't.
+ */
+export async function undoLast(onlyRename: boolean): Promise<string> {
+  const channel = new Channel<JobProgress>();
+  channel.onmessage = receive;
+  const result = await commands.opsUndo({ onlyRename }, channel);
+  return result.status === "ok" ? result.data.message : result.error.message;
+}

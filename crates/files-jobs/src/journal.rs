@@ -1,0 +1,186 @@
+//! The undo journal and the finished jobs (DESIGN 8.5: `journal.db`, SQLite in WAL mode):
+//! an `ops` row per finished operation and an `undo` row saying how to reverse it.
+
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use files_core::{ErrorCode, IpcError};
+use rusqlite::{Connection, OptionalExtension, params};
+
+use crate::undo::UndoStep;
+
+const DAY_MS: i64 = 86_400_000;
+
+/// Milliseconds since 1970, as the journal keeps times.
+pub fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS ops (
+    id INTEGER PRIMARY KEY,
+    started_at INTEGER NOT NULL,
+    finished_at INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    state TEXT NOT NULL,
+    items INTEGER NOT NULL,
+    done INTEGER NOT NULL,
+    skipped INTEGER NOT NULL,
+    failed TEXT,
+    summary TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ops_newest ON ops (finished_at DESC);
+CREATE TABLE IF NOT EXISTS undo (
+    id INTEGER PRIMARY KEY,
+    op_id INTEGER NOT NULL REFERENCES ops (id),
+    at INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    undone INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS undo_newest ON undo (at DESC) WHERE undone = 0;
+";
+
+/// One finished operation, as the Finished jobs dialog (`ops.finished`) lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpRecord {
+    pub kind: String,
+    pub state: String,
+    pub started_ms: i64,
+    pub finished_ms: i64,
+    pub items: u64,
+    pub done: u64,
+    pub skipped: u64,
+    /// The failure's words, for a job that failed.
+    pub failed: Option<String>,
+    pub summary: String,
+}
+
+pub struct Journal {
+    db: Mutex<Connection>,
+}
+
+impl Journal {
+    pub fn open(path: &Path) -> Result<Self, IpcError> {
+        let db = Connection::open(path).map_err(db_error)?;
+        // WAL lets the Finished jobs dialog read while a job writes (DESIGN 8.5).
+        db.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))
+            .map_err(db_error)?;
+        Self::with(db)
+    }
+
+    /// A journal for this run only, for when journal.db can't be opened: undo still works
+    /// until Files closes.
+    pub fn in_memory() -> Result<Self, IpcError> {
+        Self::with(Connection::open_in_memory().map_err(db_error)?)
+    }
+
+    fn with(db: Connection) -> Result<Self, IpcError> {
+        db.execute_batch(SCHEMA).map_err(db_error)?;
+        Ok(Self { db: Mutex::new(db) })
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Connection> {
+        self.db.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Records a finished operation and the steps that reverse it, together or not at all.
+    pub fn record(&self, op: &OpRecord, steps: &[UndoStep]) -> Result<(), IpcError> {
+        let mut db = self.lock();
+        let tx = db.transaction().map_err(db_error)?;
+        tx.execute(
+            "INSERT INTO ops (started_at, finished_at, kind, state, items, done, skipped, failed, summary)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                op.started_ms,
+                op.finished_ms,
+                op.kind,
+                op.state,
+                count(op.items),
+                count(op.done),
+                count(op.skipped),
+                op.failed,
+                op.summary
+            ],
+        )
+        .map_err(db_error)?;
+        let op_id = tx.last_insert_rowid();
+        for step in steps {
+            let payload = serde_json::to_string(step).map_err(|e| {
+                IpcError::new(ErrorCode::Internal, "Something unexpected went wrong.")
+                    .with_detail(e.to_string())
+            })?;
+            tx.execute(
+                "INSERT INTO undo (op_id, at, kind, payload) VALUES (?1, ?2, ?3, ?4)",
+                params![op_id, op.finished_ms, step.kind_name(), payload],
+            )
+            .map_err(db_error)?;
+        }
+        tx.commit().map_err(db_error)
+    }
+
+    /// The newest step not undone yet, which Ctrl+Z takes.
+    pub fn newest_undoable(&self) -> Result<Option<(i64, UndoStep)>, IpcError> {
+        self.newest(None)
+    }
+
+    /// The newest rename not undone yet, which "Undo rename" takes.
+    pub fn newest_undoable_rename(&self) -> Result<Option<(i64, UndoStep)>, IpcError> {
+        self.newest(Some("rename"))
+    }
+
+    fn newest(&self, kind: Option<&str>) -> Result<Option<(i64, UndoStep)>, IpcError> {
+        let db = self.lock();
+        let row = db
+            .query_row(
+                "SELECT id, payload FROM undo WHERE undone = 0 AND (?1 IS NULL OR kind = ?1)
+                 ORDER BY at DESC, id DESC LIMIT 1",
+                params![kind],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()
+            .map_err(db_error)?;
+        let Some((id, payload)) = row else {
+            return Ok(None);
+        };
+        let step = serde_json::from_str(&payload).map_err(|e| {
+            IpcError::new(ErrorCode::Internal, "An undo step couldn't be read.")
+                .with_detail(e.to_string())
+        })?;
+        Ok(Some((id, step)))
+    }
+
+    pub fn mark_undone(&self, id: i64) -> Result<(), IpcError> {
+        self.lock()
+            .execute("UPDATE undo SET undone = 1 WHERE id = ?1", params![id])
+            .map(drop)
+            .map_err(db_error)
+    }
+
+    /// Forgets undo steps older than `keep_days`, then all but the newest `max_ops`
+    /// (DESIGN 8.2: `undo.keep_days`, `undo.max_ops`).
+    pub fn prune(&self, keep_days: u32, max_ops: u32, now_ms: i64) -> Result<(), IpcError> {
+        let db = self.lock();
+        let cutoff = now_ms - i64::from(keep_days) * DAY_MS;
+        db.execute("DELETE FROM undo WHERE at < ?1", params![cutoff])
+            .map_err(db_error)?;
+        db.execute(
+            "DELETE FROM undo WHERE id NOT IN (SELECT id FROM undo ORDER BY at DESC, id DESC LIMIT ?1)",
+            params![max_ops],
+        )
+        .map_err(db_error)?;
+        Ok(())
+    }
+}
+
+/// SQLite keeps integers signed; no count of items comes near the limit.
+fn count(n: u64) -> i64 {
+    i64::try_from(n).unwrap_or(i64::MAX)
+}
+
+fn db_error(e: rusqlite::Error) -> IpcError {
+    IpcError::new(ErrorCode::Internal, "The undo journal couldn't be used.")
+        .with_detail(e.to_string())
+}

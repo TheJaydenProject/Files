@@ -15,6 +15,7 @@ const controls: OpsControls = {
   newNamed: () => calls.push("newNamed"),
   rename: () => calls.push("rename"),
   duplicate: () => calls.push("duplicate"),
+  undo: (onlyRename) => calls.push(onlyRename ? "undoRename" : "undo"),
 };
 
 beforeEach(() => {
@@ -85,4 +86,14 @@ test("each runs its own control", async () => {
     "rename",
     "duplicate",
   ]);
+});
+
+test("Ctrl+Z undoes the newest operation, and Undo rename stays in the main menu", async () => {
+  expect(command("ops.undo").keys).toEqual(["Ctrl+Z"]);
+  const undoRename = command("ops.undo-rename");
+  expect(undoRename.title).toBe("Undo rename");
+  expect(undoRename.menus?.some((m) => m.area === "main")).toBe(true);
+  await command("ops.undo").run(CTX);
+  await undoRename.run(CTX);
+  expect(calls).toEqual(["undo", "undoRename"]);
 });

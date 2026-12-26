@@ -38,6 +38,8 @@ pub struct AppState {
     pub max_buttons: commands::window::MaxButtons,
     /// Every file operation, one job at a time per hard disk (DESIGN D-33).
     pub jobs: files_jobs::Queue,
+    /// journal.db: finished jobs and how to undo them (DESIGN 8.5, B-8).
+    pub journal: Arc<files_jobs::Journal>,
 }
 
 /// Keeps the `config.toml` watch running for as long as the app does.
@@ -53,6 +55,7 @@ pub fn run() {
         data = %dir.root().display(),
         "Files is starting"
     );
+    let journal_path = dir.root().join("journal.db");
     let settings = Arc::new(Settings::load(dir));
     for problem in settings.problems() {
         tracing::warn!(%problem, "settings file has a problem; using defaults");
@@ -60,6 +63,14 @@ pub fn run() {
     let (saved, problem) = State::load(settings.dir());
     if let Some(problem) = problem {
         tracing::warn!(%problem, "state.toml can't be read; opening the default window");
+    }
+    let journal = Arc::new(files_jobs::Journal::open(&journal_path).unwrap_or_else(|e| {
+        tracing::warn!(problem = %e.detail.as_deref().unwrap_or(&e.message), "journal.db can't be opened; undo lasts this run only");
+        files_jobs::Journal::in_memory().expect("an in-memory journal opens")
+    }));
+    let undo = &settings.config().undo;
+    if let Err(e) = journal.prune(undo.keep_days, undo.max_ops, files_jobs::now_ms()) {
+        tracing::warn!(problem = %e.message, "the undo journal couldn't be trimmed");
     }
     let panes = commands::listing::Panes::default();
     let folders = settings.config().folders.clone();
@@ -94,6 +105,7 @@ pub fn run() {
             palette: Mutex::new(saved.palette.commands.clone()),
             max_buttons: commands::window::MaxButtons::default(),
             jobs: commands::ops::new_queue(),
+            journal,
         })
         .on_window_event(|window, event| match event {
             // Closed by the user; Exit closes windows without asking, and keeps them all.

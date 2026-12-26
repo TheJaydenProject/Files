@@ -12,6 +12,7 @@ pub struct Config {
     pub window: WindowConfig,
     pub tree: TreeConfig,
     pub new_menu: NewMenuConfig,
+    pub undo: UndoConfig,
     /// `[[favourite]]` entries, in the order shown.
     #[serde(rename = "favourite")]
     pub favourites: Vec<Favourite>,
@@ -28,8 +29,28 @@ impl Default for Config {
             window: WindowConfig::default(),
             tree: TreeConfig::default(),
             new_menu: NewMenuConfig::default(),
+            undo: UndoConfig::default(),
             favourites: Vec::new(),
             keys: IndexMap::new(),
+        }
+    }
+}
+
+/// `[undo]`: how much the undo journal keeps (DESIGN 8.2, B-8).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct UndoConfig {
+    /// Undo steps older than this many days are forgotten.
+    pub keep_days: u32,
+    /// At most this many operations can be undone.
+    pub max_ops: u32,
+}
+
+impl Default for UndoConfig {
+    fn default() -> Self {
+        Self {
+            keep_days: 30,
+            max_ops: 1000,
         }
     }
 }
@@ -183,5 +204,13 @@ mod tests {
         let config: Config = toml::from_str("[new_menu]\nhidden = [\".bmp\"]\n").unwrap();
         assert_eq!(config.new_menu.hidden, [".bmp"]);
         assert!(Config::default().new_menu.hidden.is_empty());
+    }
+
+    #[test]
+    fn undo_keeps_thirty_days_and_a_thousand_operations_unless_told() {
+        let undo = Config::default().undo;
+        assert_eq!((undo.keep_days, undo.max_ops), (30, 1000));
+        let config: Config = toml::from_str("[undo]\nkeep_days = 7\n").unwrap();
+        assert_eq!((config.undo.keep_days, config.undo.max_ops), (7, 1000));
     }
 }

@@ -98,6 +98,11 @@ export const commands = {
 	opsRename: (request: RenameRequest, options?: InvokeOptions) => typedError<string, IpcError_Serialize>(__TAURI_INVOKE("ops_rename", { request }, options)),
 	/** The New submenu: the shell's "New" types, less those `[new_menu] hidden` names. */
 	shellnewList: (options?: InvokeOptions) => typedError<ShellNewItemDto[], IpcError_Serialize>(__TAURI_INVOKE("shellnew_list", undefined, options)),
+	/**
+	 * Undoes the newest operation (DESIGN B-8). What goes to the bin, or moves back across
+	 * volumes, runs as a job on `channel`; the step counts as undone once that job is done.
+	 */
+	opsUndo: (request: UndoRequest, channel: Channel<JobProgress_Serialize>, options?: InvokeOptions) => typedError<UndoOutcome_Serialize, IpcError_Serialize>(__TAURI_INVOKE("ops_undo", { request, channel }, options)),
 };
 
 /** Events */
@@ -169,6 +174,7 @@ export type Config_Deserialize = {
 	window?: WindowConfig_Deserialize,
 	tree?: TreeConfig_Deserialize,
 	new_menu?: NewMenuConfig_Deserialize,
+	undo?: UndoConfig_Deserialize,
 	/**  `[[favourite]]` entries, in the order shown. */
 	favourite?: Favourite[],
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
@@ -186,6 +192,7 @@ export type Config_Serialize = {
 	window: WindowConfig_Serialize,
 	tree: TreeConfig_Serialize,
 	new_menu: NewMenuConfig_Serialize,
+	undo: UndoConfig_Serialize,
 	/**  `[[favourite]]` entries, in the order shown. */
 	favourite: Favourite[],
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
@@ -985,6 +992,45 @@ export type TreeConfig_Deserialize = {
 export type TreeConfig_Serialize = {
 	/**  The folder tree opens to the active pane's folder as it changes. */
 	follow: boolean,
+};
+
+/**  `[undo]`: how much the undo journal keeps (DESIGN 8.2, B-8). */
+export type UndoConfig = UndoConfig_Serialize | UndoConfig_Deserialize;
+
+/**  `[undo]`: how much the undo journal keeps (DESIGN 8.2, B-8). */
+export type UndoConfig_Deserialize = {
+	/**  Undo steps older than this many days are forgotten. */
+	keep_days?: number,
+	/**  At most this many operations can be undone. */
+	max_ops?: number,
+};
+
+/**  `[undo]`: how much the undo journal keeps (DESIGN 8.2, B-8). */
+export type UndoConfig_Serialize = {
+	/**  Undo steps older than this many days are forgotten. */
+	keep_days: number,
+	/**  At most this many operations can be undone. */
+	max_ops: number,
+};
+
+/**  What undo did, in words, and the job finishing it when it needs one. */
+export type UndoOutcome = UndoOutcome_Serialize | UndoOutcome_Deserialize;
+
+/**  What undo did, in words, and the job finishing it when it needs one. */
+export type UndoOutcome_Deserialize = {
+	message: string,
+	job?: JobId | null,
+};
+
+/**  What undo did, in words, and the job finishing it when it needs one. */
+export type UndoOutcome_Serialize = {
+	message: string,
+	job: JobId | null,
+};
+
+export type UndoRequest = {
+	/**  "Undo rename": the newest rename only; otherwise the newest of anything (Ctrl+Z). */
+	onlyRename: boolean,
 };
 
 /**  The listing's version after a sort or filter change. */

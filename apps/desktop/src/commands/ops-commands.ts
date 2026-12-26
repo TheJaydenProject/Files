@@ -14,6 +14,8 @@ export interface OpsControls {
   rename(): void;
   /** Copies the row under the cursor beside itself, "a - Copy.txt". */
   duplicate(): void;
+  /** Undoes the newest operation, or with `onlyRename` the newest rename (DESIGN B-8). */
+  undo(onlyRename: boolean): void;
 }
 
 /**
@@ -74,5 +76,22 @@ export function registerOpsCommands(ops: OpsControls): void {
     menus: main(114),
     enabled: () => ops.hasRow(),
     run: () => ops.duplicate(),
+  });
+  registerCommand({
+    id: "ops.undo",
+    on: "window",
+    areas: ["main"],
+    title: "Undo",
+    keys: ["Ctrl+Z"],
+    run: () => ops.undo(false),
+  });
+  // Part II's main menu has only "Undo rename"; it stays, beside Ctrl+Z undoing anything.
+  registerCommand({
+    id: "ops.undo-rename",
+    on: "window",
+    areas: ["main"],
+    title: "Undo rename",
+    menus: main(115),
+    run: () => ops.undo(true),
   });
 }

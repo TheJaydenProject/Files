@@ -10,8 +10,10 @@ mod clash;
 mod copy;
 mod create;
 mod delete;
+mod journal;
 mod queue;
 mod rename;
+mod undo;
 
 use files_core::IpcError;
 use serde::{Deserialize, Serialize};
@@ -19,8 +21,10 @@ use serde::{Deserialize, Serialize};
 pub use copy::{CopyEnv, CopyJob, CopyMode};
 pub use create::{NewContent, NewFile, new_file, new_folder};
 pub use delete::{DeleteEnv, DeleteJob, NoBinReason, bin_refusal};
+pub use journal::{Journal, OpRecord, now_ms};
 pub use queue::{JobCtx, Queue};
 pub use rename::rename;
+pub use undo::{BinItemRecord, Created, Moved, UndoPlan, UndoStep, undo};
 
 /// One job, unique for the life of the queue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]

@@ -4,10 +4,12 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use files_core::{ErrorCode, IpcError};
 use files_jobs::{
-    AnswerDto, CopyJob, CopyMode, DeleteJob, JobId, JobProgress, JobWork, NewContent, NewFile,
+    AnswerDto, CopyJob, CopyMode, Created, DeleteJob, JobId, JobProgress, JobState, JobWork,
+    Journal, NewContent, NewFile, OpRecord, UndoPlan, UndoStep,
 };
 use files_shell::ShellNewItem;
 use files_win::ShellNewKind;
@@ -49,13 +51,25 @@ pub struct ShellNewItemDto {
 
 /// Makes "New folder", or the lowest free "New folder (N)", in `folder`; its name.
 #[tauri::command(async)]
-pub fn ops_new_folder(request: FolderRequest) -> Result<String, IpcError> {
-    files_jobs::new_folder(&full_path(&request.folder)?)
+pub fn ops_new_folder(
+    state: tauri::State<'_, AppState>,
+    request: FolderRequest,
+) -> Result<String, IpcError> {
+    let folder = full_path(&request.folder)?;
+    let name = files_jobs::new_folder(&folder)?;
+    let step = UndoStep::MakeFolder {
+        path: folder.join(&name),
+    };
+    record_now(&state.journal, "new folder", step, &name);
+    Ok(name)
 }
 
 /// Makes a new file in `folder`; its name.
 #[tauri::command(async)]
-pub fn ops_new_file(request: NewFileRequest) -> Result<String, IpcError> {
+pub fn ops_new_file(
+    state: tauri::State<'_, AppState>,
+    request: NewFileRequest,
+) -> Result<String, IpcError> {
     let folder = full_path(&request.folder)?;
     let file = match (request.name, request.extension) {
         (Some(name), None) => NewFile::named(name, NewContent::Empty),
@@ -80,14 +94,164 @@ pub fn ops_new_file(request: NewFileRequest) -> Result<String, IpcError> {
             ));
         }
     };
-    files_jobs::new_file(&folder, &file)
+    let name = files_jobs::new_file(&folder, &file)?;
+    if let Ok(created) = Created::of(&folder.join(&name)) {
+        let step = UndoStep::Copy {
+            created: vec![created],
+        };
+        record_now(&state.journal, "new file", step, &name);
+    }
+    Ok(name)
 }
 
 /// Renames `path` in its folder; the new path.
 #[tauri::command(async)]
-pub fn ops_rename(request: RenameRequest) -> Result<String, IpcError> {
-    let to = files_jobs::rename(&full_path(&request.path)?, &request.name)?;
-    Ok(to.display().to_string())
+pub fn ops_rename(
+    state: tauri::State<'_, AppState>,
+    request: RenameRequest,
+) -> Result<String, IpcError> {
+    let from = full_path(&request.path)?;
+    let to = files_jobs::rename(&from, &request.name)?;
+    let shown = to.display().to_string();
+    record_now(
+        &state.journal,
+        "rename",
+        UndoStep::Rename { from, to },
+        &request.name,
+    );
+    Ok(shown)
+}
+
+#[derive(Debug, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UndoRequest {
+    /// "Undo rename": the newest rename only; otherwise the newest of anything (Ctrl+Z).
+    pub only_rename: bool,
+}
+
+/// What undo did, in words, and the job finishing it when it needs one.
+#[derive(Debug, Serialize, specta::Type)]
+pub struct UndoOutcome {
+    pub message: String,
+    pub job: Option<JobId>,
+}
+
+/// Undoes the newest operation (DESIGN B-8). What goes to the bin, or moves back across
+/// volumes, runs as a job on `channel`; the step counts as undone once that job is done.
+#[tauri::command(async)]
+pub fn ops_undo(
+    state: tauri::State<'_, AppState>,
+    request: UndoRequest,
+    channel: Channel<JobProgress>,
+) -> Result<UndoOutcome, IpcError> {
+    let journal = &state.journal;
+    let newest = if request.only_rename {
+        journal.newest_undoable_rename()?
+    } else {
+        journal.newest_undoable()?
+    };
+    let Some((id, step)) = newest else {
+        let message = if request.only_rename {
+            "No rename to undo."
+        } else {
+            "Nothing to undo."
+        };
+        return Ok(UndoOutcome {
+            message: message.to_owned(),
+            job: None,
+        });
+    };
+    let what = describe(&step);
+    let works: Vec<Box<dyn JobWork>> = match files_jobs::undo(&step)? {
+        UndoPlan::Done => Vec::new(),
+        UndoPlan::ToBin(paths) if paths.is_empty() => Vec::new(),
+        UndoPlan::ToBin(paths) => vec![Box::new(DeleteJob::to_bin(paths))],
+        UndoPlan::MoveBack(groups) => groups
+            .into_iter()
+            .map(|(items, into)| {
+                Box::new(CopyJob::new(items, into, CopyMode::Move)) as Box<dyn JobWork>
+            })
+            .collect(),
+    };
+    if works.is_empty() {
+        journal.mark_undone(id)?;
+        return Ok(UndoOutcome {
+            message: format!("Undid {what}."),
+            job: None,
+        });
+    }
+    // Undone once every job the step needs is done.
+    let left = Arc::new(AtomicUsize::new(works.len()));
+    let mut first = None;
+    for work in works {
+        let (journal, left, channel) = (Arc::clone(journal), Arc::clone(&left), channel.clone());
+        let sink = Arc::new(move |progress: JobProgress| {
+            if progress.state == JobState::Done
+                && left.fetch_sub(1, Ordering::SeqCst) == 1
+                && let Err(e) = journal.mark_undone(id)
+            {
+                tracing::warn!(problem = %e.message, "an undo finished but couldn't be marked");
+            }
+            let _ = channel.send(progress);
+        });
+        first.get_or_insert(state.jobs.start(work, sink));
+    }
+    Ok(UndoOutcome {
+        message: format!("Undoing {what}."),
+        job: first,
+    })
+}
+
+/// What a step undoes, in words: "the rename of “a.txt” to “b.txt”".
+fn describe(step: &UndoStep) -> String {
+    let name = |p: &Path| {
+        p.file_name().map_or_else(
+            || p.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        )
+    };
+    let things = |paths: Vec<&Path>| match paths.as_slice() {
+        [one] => format!("“{}”", name(one)),
+        many => format!("{} items", many.len()),
+    };
+    match step {
+        UndoStep::Rename { from, to } => {
+            format!("the rename of “{}” to “{}”", name(from), name(to))
+        }
+        UndoStep::Move { moved } => format!(
+            "the move of {}",
+            things(moved.iter().map(|m| m.to.as_path()).collect())
+        ),
+        UndoStep::Copy { created } => format!(
+            "making {}",
+            things(created.iter().map(|c| c.path.as_path()).collect())
+        ),
+        UndoStep::MakeFolder { path } => format!("making the folder “{}”", name(path)),
+        UndoStep::Bin { items } => format!(
+            "the delete of {}",
+            things(items.iter().map(|i| i.original.as_path()).collect())
+        ),
+    }
+}
+
+/// Records an operation done at once with the step undoing it; a journal that can't be
+/// written costs undo, not the operation.
+fn record_now(journal: &Journal, kind: &str, step: UndoStep, name: &str) {
+    let now = files_jobs::now_ms();
+    let op = OpRecord {
+        kind: kind.to_owned(),
+        state: "done".to_owned(),
+        started_ms: now,
+        finished_ms: now,
+        items: 1,
+        done: 1,
+        skipped: 0,
+        failed: None,
+        summary: format!("“{name}”"),
+    };
+    if let Err(e) = journal.record(&op, &[step]) {
+        tracing::warn!(problem = %e.message, "the undo journal missed a {kind}");
+    }
 }
 
 /// The New submenu: the shell's "New" types, less those `[new_menu] hidden` names.
@@ -175,7 +339,7 @@ pub fn ops_start(
     request: OpsStartRequest,
     channel: Channel<JobProgress>,
 ) -> Result<JobId, IpcError> {
-    let work = job_of(request.spec)?;
+    let work = job_of(request.spec, Some(Arc::clone(&state.journal)))?;
     // A window that closed takes its channel with it; the job still finishes.
     let sink = Arc::new(move |progress: JobProgress| {
         let _ = channel.send(progress);
@@ -217,7 +381,7 @@ pub fn new_queue() -> files_jobs::Queue {
 }
 
 /// The job a request asks for; paths from the window must be full ones.
-fn job_of(spec: OpSpec) -> Result<Box<dyn JobWork>, IpcError> {
+fn job_of(spec: OpSpec, journal: Option<Arc<Journal>>) -> Result<Box<dyn JobWork>, IpcError> {
     match spec {
         OpSpec::Copy {
             sources,
@@ -231,7 +395,11 @@ fn job_of(spec: OpSpec) -> Result<Box<dyn JobWork>, IpcError> {
                 .iter()
                 .map(|s| full_path(s))
                 .collect::<Result<Vec<_>, _>>()?;
-            Ok(Box::new(CopyJob::new(sources, full_path(&target)?, mode)))
+            let job = CopyJob::new(sources, full_path(&target)?, mode);
+            Ok(Box::new(match journal {
+                Some(journal) => job.journal(journal),
+                None => job,
+            }))
         }
         OpSpec::Delete { paths, permanently } => {
             if paths.is_empty() {
@@ -241,10 +409,14 @@ fn job_of(spec: OpSpec) -> Result<Box<dyn JobWork>, IpcError> {
                 .iter()
                 .map(|p| full_path(p))
                 .collect::<Result<Vec<_>, _>>()?;
-            Ok(Box::new(if permanently {
+            let job = if permanently {
                 DeleteJob::permanently(paths)
             } else {
                 DeleteJob::to_bin(paths)
+            };
+            Ok(Box::new(match journal {
+                Some(journal) => job.journal(journal),
+                None => job,
             }))
         }
     }
@@ -275,12 +447,12 @@ mod tests {
     }
 
     fn refused(spec: OpSpec) -> Option<ErrorCode> {
-        job_of(spec).err().map(|e| e.code)
+        job_of(spec, None).err().map(|e| e.code)
     }
 
     #[test]
     fn a_copy_takes_full_paths_and_something_to_copy() {
-        assert!(job_of(copy(&[r"C:\a.txt"], r"D:\")).is_ok());
+        assert!(job_of(copy(&[r"C:\a.txt"], r"D:\"), None).is_ok());
         assert_eq!(refused(copy(&["a.txt"], r"D:\")), Some(ErrorCode::Invalid));
         assert_eq!(
             refused(copy(&[r"C:\a.txt"], "out")),
@@ -333,13 +505,47 @@ mod tests {
     }
 
     #[test]
+    fn undo_says_what_it_undoes() {
+        let at = |name: &str| std::path::PathBuf::from(format!(r"C:\work\{name}"));
+        let made = |name: &str| files_jobs::Created {
+            path: at(name),
+            size: Some(1),
+            modified_ms: 0,
+        };
+        assert_eq!(
+            describe(&UndoStep::Rename {
+                from: at("a.txt"),
+                to: at("b.txt")
+            }),
+            "the rename of “a.txt” to “b.txt”"
+        );
+        assert_eq!(
+            describe(&UndoStep::Copy {
+                created: vec![made("a - Copy.txt")]
+            }),
+            "making “a - Copy.txt”"
+        );
+        assert_eq!(
+            describe(&UndoStep::Copy {
+                created: vec![made("a"), made("b"), made("c")]
+            }),
+            "making 3 items"
+        );
+        assert_eq!(
+            describe(&UndoStep::MakeFolder {
+                path: at("New folder")
+            }),
+            "making the folder “New folder”"
+        );
+    }
+    #[test]
     fn a_delete_takes_full_paths_and_something_to_delete() {
         let delete = |paths: &[&str], permanently| OpSpec::Delete {
             paths: paths.iter().map(|s| (*s).to_owned()).collect(),
             permanently,
         };
-        assert!(job_of(delete(&[r"C:\a.txt"], false)).is_ok());
-        assert!(job_of(delete(&[r"C:\a.txt"], true)).is_ok());
+        assert!(job_of(delete(&[r"C:\a.txt"], false), None).is_ok());
+        assert!(job_of(delete(&[r"C:\a.txt"], true), None).is_ok());
         assert_eq!(refused(delete(&["a.txt"], false)), Some(ErrorCode::Invalid));
         assert_eq!(refused(delete(&[], true)), Some(ErrorCode::Invalid));
     }

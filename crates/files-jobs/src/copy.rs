@@ -8,6 +8,7 @@ use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader};
 use std::os::windows::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use files_core::{ErrorCode, IpcError, format_size, name_problem};
 use files_win::{CopyControl, copy_file, copy_link, move_path, move_replacing};
@@ -15,7 +16,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::ask::{Asked, ClashKind, ForAll, attempt};
 use crate::clash::{copy_name, item_info, keep_both_name};
+use crate::journal::{Journal, OpRecord, now_ms};
 use crate::queue::cancelled_error;
+use crate::undo::{Created, Moved, UndoStep};
 use crate::{Answer, DiskId, JobCtx, JobState, JobSummary, JobWork, Question};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -52,6 +55,7 @@ pub struct CopyJob {
     mode: CopyMode,
     verify_bytes: bool,
     env: CopyEnv,
+    journal: Option<Arc<Journal>>,
 }
 
 impl CopyJob {
@@ -62,7 +66,14 @@ impl CopyJob {
             mode,
             verify_bytes: false,
             env: CopyEnv::default(),
+            journal: None,
         }
+    }
+
+    /// Records the finished job, and how to undo it, in `journal` (DESIGN B-8).
+    pub fn journal(mut self, journal: Arc<Journal>) -> Self {
+        self.journal = Some(journal);
+        self
     }
 
     /// Compares each copy's bytes with its source's, not only the sizes (DESIGN D-16: the
@@ -100,36 +111,14 @@ impl CopyJob {
 
 impl JobWork for CopyJob {
     fn run(&mut self, ctx: &mut JobCtx) -> Result<JobSummary, IpcError> {
-        ctx.set_state(JobState::Counting);
+        let started_ms = now_ms();
         let mut run = Run::new(self);
-        run.refuse_into_itself()?;
-        let items = run.plan(ctx)?;
-        let bytes = items
-            .iter()
-            .map(|i| {
-                if let Kind::File(size) = i.kind {
-                    size
-                } else {
-                    0
-                }
-            })
-            .sum();
-        run.check_space(bytes)?;
-        ctx.set_totals(items.len() as u64, bytes);
-        ctx.set_state(JobState::Running);
-
-        let worked = run.work(&items, ctx);
-        if self.mode == CopyMode::Move {
-            remove_emptied_folders(&items, &run.made);
+        let result = run.whole(ctx);
+        if let Some(journal) = &self.journal {
+            record(journal, self, &run, &result, started_ms);
         }
-        worked?;
-        Ok(JobSummary {
-            items_done: run.tally.done,
-            items_skipped: run.tally.skipped,
-            bytes_done: run.tally.bytes,
-        })
+        result
     }
-
     fn disks(&self) -> Vec<DiskId> {
         let mut folders: Vec<&Path> = self.sources.iter().filter_map(|s| s.parent()).collect();
         folders.push(&self.target_dir);
@@ -150,6 +139,8 @@ struct Item {
     /// The item's path from its selected source's folder, for messages: `tree\a.txt`.
     label: String,
     kind: Kind,
+    /// The first item of a selected source: what undo puts back or takes away.
+    top: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -194,6 +185,9 @@ struct Run<'a> {
     /// Target folders that took another name, planned and real, in the order taken.
     renamed: Vec<(PathBuf, PathBuf)>,
     for_all: ForAll,
+    /// Selected sources placed fresh, and where: what undo reverses.
+    placed_top: Vec<(PathBuf, PathBuf)>,
+    items_total: u64,
 }
 
 impl<'a> Run<'a> {
@@ -205,7 +199,41 @@ impl<'a> Run<'a> {
             skipped: Vec::new(),
             renamed: Vec::new(),
             for_all: ForAll::new(),
+            placed_top: Vec::new(),
+            items_total: 0,
         }
+    }
+
+    /// The whole job: counting, the checks before the first byte moves, then the work.
+    fn whole(&mut self, ctx: &mut JobCtx) -> Result<JobSummary, IpcError> {
+        ctx.set_state(JobState::Counting);
+        self.refuse_into_itself()?;
+        let items = self.plan(ctx)?;
+        let bytes = items
+            .iter()
+            .map(|i| {
+                if let Kind::File(size) = i.kind {
+                    size
+                } else {
+                    0
+                }
+            })
+            .sum();
+        self.check_space(bytes)?;
+        self.items_total = items.len() as u64;
+        ctx.set_totals(self.items_total, bytes);
+        ctx.set_state(JobState::Running);
+
+        let worked = self.work(&items, ctx);
+        if self.job.mode == CopyMode::Move {
+            remove_emptied_folders(&items, &self.made);
+        }
+        worked?;
+        Ok(JobSummary {
+            items_done: self.tally.done,
+            items_skipped: self.tally.skipped,
+            bytes_done: self.tally.bytes,
+        })
     }
 
     /// A folder can't go into itself, or into a folder inside it.
@@ -256,9 +284,14 @@ impl<'a> Run<'a> {
                     dst,
                     label,
                     kind: Kind::Rename,
+                    top: true,
                 });
             } else {
+                let first = items.len();
                 self.walk(src, dst, label, ctx, &mut items)?;
+                if let Some(root) = items.get_mut(first) {
+                    root.top = true;
+                }
             }
         }
         Ok(items)
@@ -285,6 +318,7 @@ impl<'a> Run<'a> {
                     dst,
                     label,
                     kind,
+                    top: false,
                 });
                 continue;
             }
@@ -305,6 +339,7 @@ impl<'a> Run<'a> {
                 dst,
                 label,
                 kind,
+                top: false,
             });
         }
         Ok(())
@@ -452,7 +487,7 @@ impl<'a> Run<'a> {
                 return Ok(false);
             }
         };
-        match item.kind {
+        let worked = match item.kind {
             Kind::Folder => {
                 // SIMPLIFICATION: a copied folder gets new attributes and times, while its
                 // files keep theirs (CopyFile2). Upgrade path: copy the folder's attributes
@@ -466,12 +501,17 @@ impl<'a> Run<'a> {
                 } else {
                     self.skipped.push(item.src.clone());
                 }
-                Ok(made)
+                made
             }
-            Kind::File(size) => self.file(item, &dst, replace, size, ctx),
-            Kind::Link => self.link(item, &dst, replace, ctx),
+            Kind::File(size) => self.file(item, &dst, replace, size, ctx)?,
+            Kind::Link => self.link(item, &dst, replace, ctx)?,
             Kind::Rename => unreachable!("a rename is never walked"),
+        };
+        // A replaced target can't come back, so a replace isn't undone.
+        if worked && item.top && !replace {
+            self.placed_top.push((item.src.clone(), dst));
         }
+        Ok(worked)
     }
 
     /// Copies one file through its partial file; a move then deletes the original.
@@ -578,8 +618,12 @@ impl<'a> Run<'a> {
         };
         let moved = attempt(&mut self.for_all, ctx, &item.label, |_| {
             Ok(move_path(&item.src, &to)?)
-        })?;
-        Ok(moved.is_some())
+        })?
+        .is_some();
+        if moved && item.top {
+            self.placed_top.push((item.src.clone(), to));
+        }
+        Ok(moved)
     }
 
     /// Moves what the folder `item.src` holds into the folder already at `item.dst`,
@@ -595,6 +639,7 @@ impl<'a> Run<'a> {
                 dst: item.dst.join(&name),
                 label: format!("{}\\{}", item.label, name.to_string_lossy()),
                 kind: Kind::Rename,
+                top: false,
             };
             self.rename(&child, ctx)?;
         }
@@ -603,6 +648,84 @@ impl<'a> Run<'a> {
     }
 }
 
+/// Writes the finished job to the journal: its `ops` row, and the step undoing what it
+/// placed fresh. A journal that can't be written costs undo, not the job.
+fn record(
+    journal: &Journal,
+    job: &CopyJob,
+    run: &Run<'_>,
+    result: &Result<JobSummary, IpcError>,
+    started_ms: i64,
+) {
+    let steps = if run.placed_top.is_empty() {
+        Vec::new()
+    } else {
+        vec![match job.mode {
+            CopyMode::Copy => UndoStep::Copy {
+                created: run
+                    .placed_top
+                    .iter()
+                    .filter_map(|(_, dst)| Created::of(dst).ok())
+                    .collect(),
+            },
+            CopyMode::Move => UndoStep::Move {
+                moved: run
+                    .placed_top
+                    .iter()
+                    .map(|(src, dst)| Moved {
+                        from: src.clone(),
+                        to: dst.clone(),
+                    })
+                    .collect(),
+            },
+        }]
+    };
+    let op = OpRecord {
+        kind: job.verb().to_owned(),
+        state: state_of(result).to_owned(),
+        started_ms,
+        finished_ms: now_ms(),
+        items: run.items_total,
+        done: run.tally.done,
+        skipped: run.tally.skipped,
+        failed: failure_of(result),
+        summary: summary_of(&job.sources),
+    };
+    if let Err(e) = journal.record(&op, &steps) {
+        tracing::warn!(
+            "the undo journal missed a {}: {}",
+            job.verb(),
+            e.detail.unwrap_or(e.message)
+        );
+    }
+}
+
+/// The `ops.state` a job ended in.
+pub(crate) fn state_of(result: &Result<JobSummary, IpcError>) -> &'static str {
+    match result {
+        Ok(_) => "done",
+        Err(e) if e.code == ErrorCode::Cancelled => "cancelled",
+        Err(_) => "failed",
+    }
+}
+
+pub(crate) fn failure_of(result: &Result<JobSummary, IpcError>) -> Option<String> {
+    match result {
+        Err(e) if e.code != ErrorCode::Cancelled => Some(e.message.clone()),
+        _ => None,
+    }
+}
+
+/// "“a.txt”", or "“a.txt” and 2 more", as the Finished jobs list shows a job.
+pub(crate) fn summary_of(paths: &[PathBuf]) -> String {
+    let Some(first) = paths.first() else {
+        return String::new();
+    };
+    match paths.len() - 1 {
+        0 => format!("“{}”", label_of(first)),
+        more => format!("“{}” and {more} more", label_of(first)),
+    }
+}
 /// What `src` is, asking when it can't be read; `None` when skipped.
 fn kind_of(
     for_all: &mut ForAll,

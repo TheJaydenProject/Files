@@ -4,11 +4,15 @@
 
 use std::io;
 use std::path::{Component, Path, PathBuf, Prefix};
+use std::sync::Arc;
 
 use files_core::{ErrorCode, IpcError, NameProblem, name_problem};
 use files_win::{ComApartment, DriveKind, Recycled};
 
 use crate::ask::{ForAll, attempt};
+use crate::copy::{failure_of, state_of, summary_of};
+use crate::journal::{Journal, OpRecord, now_ms};
+use crate::undo::{BinItemRecord, UndoStep};
 use crate::{DiskId, JobCtx, JobState, JobSummary, JobWork};
 
 /// The longest path the Recycle Bin takes: MAX_PATH without its NUL.
@@ -94,6 +98,7 @@ pub struct DeleteJob {
     paths: Vec<PathBuf>,
     permanently: bool,
     env: DeleteEnv,
+    journal: Option<Arc<Journal>>,
 }
 
 impl DeleteJob {
@@ -102,6 +107,7 @@ impl DeleteJob {
             paths,
             permanently: false,
             env: DeleteEnv::default(),
+            journal: None,
         }
     }
 
@@ -110,6 +116,7 @@ impl DeleteJob {
             paths,
             permanently: true,
             env: DeleteEnv::default(),
+            journal: None,
         }
     }
 
@@ -118,15 +125,21 @@ impl DeleteJob {
         self
     }
 
-    /// Sends one item to the bin; `Ok(false)` when it stays (skipped, or the shell's
-    /// warning answered no).
+    /// Records the finished job, and how to undo a delete to the bin, in `journal`.
+    pub fn journal(mut self, journal: Arc<Journal>) -> Self {
+        self.journal = Some(journal);
+        self
+    }
+
+    /// Sends one item to the bin: where it went, or `None` when it stays (skipped, or the
+    /// shell's warning answered no).
     fn to_the_bin(
         &self,
         path: &Path,
         label: &str,
         for_all: &mut ForAll,
         ctx: &mut JobCtx,
-    ) -> Result<bool, IpcError> {
+    ) -> Result<Option<Recycled>, IpcError> {
         let env = self.env;
         let landed = attempt(for_all, ctx, label, |_| {
             if let Some(reason) = bin_refusal(path, (env.drive_kind)(path)) {
@@ -140,18 +153,38 @@ impl DeleteJob {
             }
             Ok((env.recycle)(path)?)
         })?;
-        // SIMPLIFICATION: where the item landed matters to undo, which records it (Task 3.6).
-        Ok(matches!(landed, Some(Recycled::Bin(_) | Recycled::Deleted)))
+        Ok(landed.filter(|r| *r != Recycled::Kept))
     }
 }
 
 impl JobWork for DeleteJob {
     fn run(&mut self, ctx: &mut JobCtx) -> Result<JobSummary, IpcError> {
+        let started_ms = now_ms();
+        let mut binned = Vec::new();
+        let mut summary = JobSummary::default();
+        let result = self.delete_all(ctx, &mut binned, &mut summary);
+        if let Some(journal) = &self.journal {
+            self.record(journal, &binned, &summary, &result, started_ms);
+        }
+        result
+    }
+
+    fn disks(&self) -> Vec<DiskId> {
+        self.disks_of_parents()
+    }
+}
+
+impl DeleteJob {
+    fn delete_all(
+        &self,
+        ctx: &mut JobCtx,
+        binned: &mut Vec<BinItemRecord>,
+        summary: &mut JobSummary,
+    ) -> Result<JobSummary, IpcError> {
         ctx.set_totals(self.paths.len() as u64, 0);
         ctx.set_state(JobState::Running);
         // The shell's file operation runs in this thread's COM apartment.
         let _com = (!self.permanently).then(ComApartment::enter);
-        let mut summary = JobSummary::default();
         let mut for_all = ForAll::new();
         for path in &self.paths {
             ctx.checkpoint()?;
@@ -167,7 +200,17 @@ impl JobWork for DeleteJob {
                 })?
                 .is_some()
             } else {
-                self.to_the_bin(path, &label, &mut for_all, ctx)?
+                match self.to_the_bin(path, &label, &mut for_all, ctx)? {
+                    Some(Recycled::Bin(item)) => {
+                        binned.push(BinItemRecord {
+                            original: item.original,
+                            in_bin: item.in_bin,
+                        });
+                        true
+                    }
+                    Some(_) => true,
+                    None => false,
+                }
             };
             if gone {
                 summary.items_done += 1;
@@ -175,10 +218,50 @@ impl JobWork for DeleteJob {
                 summary.items_skipped += 1;
             }
         }
-        Ok(summary)
+        Ok(summary.clone())
     }
 
-    fn disks(&self) -> Vec<DiskId> {
+    /// Writes the finished job to the journal, with how to put back what went to the bin.
+    fn record(
+        &self,
+        journal: &Journal,
+        binned: &[BinItemRecord],
+        summary: &JobSummary,
+        result: &Result<JobSummary, IpcError>,
+        started_ms: i64,
+    ) {
+        let steps = if binned.is_empty() {
+            Vec::new()
+        } else {
+            vec![UndoStep::Bin {
+                items: binned.to_vec(),
+            }]
+        };
+        let op = OpRecord {
+            kind: if self.permanently {
+                "delete permanently"
+            } else {
+                "delete"
+            }
+            .to_owned(),
+            state: state_of(result).to_owned(),
+            started_ms,
+            finished_ms: now_ms(),
+            items: self.paths.len() as u64,
+            done: summary.items_done,
+            skipped: summary.items_skipped,
+            failed: failure_of(result),
+            summary: summary_of(&self.paths),
+        };
+        if let Err(e) = journal.record(&op, &steps) {
+            tracing::warn!(
+                "the undo journal missed a delete: {}",
+                e.detail.unwrap_or(e.message)
+            );
+        }
+    }
+
+    fn disks_of_parents(&self) -> Vec<DiskId> {
         let mut folders: Vec<&Path> = self.paths.iter().filter_map(|p| p.parent()).collect();
         folders.sort();
         folders.dedup();

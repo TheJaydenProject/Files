@@ -5,7 +5,7 @@ import { commands, type IpcError_Serialize } from "../../bindings";
 import type { OpsControls } from "../../commands/ops-commands";
 import { setOverlay } from "../../overlay";
 import { activePane } from "../panes/active-pane";
-import { startJob } from "./jobs";
+import { startJob, undoLast } from "./jobs";
 
 type Made =
   | { status: "ok"; data: string }
@@ -54,6 +54,10 @@ export const opsControls: OpsControls = {
       mode: "copy",
     });
   },
+  // SIMPLIFICATION: undo's words go to the pane's notice line until notifications arrive
+  // (Task 3.13).
+  undo: (onlyRename) =>
+    void undoLast(onlyRename).then((message) => activePane()?.notice(message)),
 };
 
 /** Makes the file New… named in the source pane; the error's words when it fails. */
