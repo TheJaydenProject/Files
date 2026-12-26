@@ -12,6 +12,6 @@ pub use files_core::SortField;
 pub use listing::{Change, DriveColumns, EntryId, Listing, Row, SortSpec};
 pub use local::{ListingEvent, read_local};
 pub use pane::PaneSession;
-pub use pc::{drive_label, kind_name, pc_entries, percent_full};
+pub use pc::{drive_label, kind_name, pc_entries, pc_name_key, percent_full};
 pub use tree::subfolders;
 pub use watch::read_and_watch;

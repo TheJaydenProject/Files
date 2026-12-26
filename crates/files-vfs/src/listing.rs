@@ -132,6 +132,9 @@ pub struct Listing {
     /// Live records by lower-cased name; built when the first change arrives, so a folder
     /// that never changes doesn't pay for it.
     by_name: Option<HashMap<String, u32>>,
+    /// Turns a name into the key it sorts by: Windows' own order, unless the listing
+    /// says otherwise (This PC sorts drives by letter).
+    name_key: fn(&[u16]) -> Vec<u8>,
 }
 
 impl Listing {
@@ -159,7 +162,14 @@ impl Listing {
             show_hidden: true,
             show_system: true,
             by_name: None,
+            name_key: sort_key,
         }
+    }
+
+    /// Sorts names by `key` instead of Windows' order. Set before any entry arrives:
+    /// the keys of entries already here stay as they were.
+    pub fn set_name_key(&mut self, key: fn(&[u16]) -> Vec<u8>) {
+        self.name_key = key;
     }
 
     /// Sorts the batch on its own and merges it into the view in one linear pass, so a
@@ -384,7 +394,7 @@ impl Listing {
     fn store_name(&mut self, name: &[u16]) -> ((u32, u32), (u32, u32)) {
         let at = (index(self.names.len()), index(name.len()));
         self.names.extend_from_slice(name);
-        let key_bytes = sort_key(name);
+        let key_bytes = (self.name_key)(name);
         let key = (index(self.keys.len()), index(key_bytes.len()));
         self.keys.extend_from_slice(&key_bytes);
         (at, key)

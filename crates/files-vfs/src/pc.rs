@@ -35,6 +35,21 @@ pub fn drive_label(drive: &DriveInfo) -> String {
     format!("{name} ({}:)", drive.letter)
 }
 
+/// This PC's sort key for a row: its drive letter, from the "(X:)" its name ends with, so
+/// drives sort by letter as in Explorer (a name without one sorts as usual).
+pub fn pc_name_key(name: &[u16]) -> Vec<u8> {
+    match name {
+        [.., open, letter, colon, close]
+            if *open == u16::from(b'(')
+                && *colon == u16::from(b':')
+                && *close == u16::from(b')') =>
+        {
+            files_win::sort_key(&[*letter, *colon])
+        }
+        _ => files_win::sort_key(name),
+    }
+}
+
 /// The drives as a listing's entries: folders named by their labels, each sized as the
 /// drive's total, so sorting by size orders them by capacity.
 pub fn pc_entries(drives: &[DriveInfo]) -> Vec<RawEntry> {
@@ -57,6 +72,7 @@ mod tests {
     use files_win::{DriveInfo, DriveKind};
 
     use super::*;
+    use crate::{Listing, SortSpec};
 
     fn drive(letter: char, label: &str, kind: DriveKind) -> DriveInfo {
         DriveInfo {
@@ -92,6 +108,25 @@ mod tests {
             "USB Drive (E:)"
         );
         assert_eq!(kind_name(DriveKind::Network), "Network Drive");
+    }
+
+    /// Final review M-19: Explorer lists drives by letter, whatever their labels say.
+    #[test]
+    fn this_pc_lists_drives_by_letter_whatever_their_labels() {
+        let drives = [
+            drive('E', "Backup", DriveKind::Fixed),
+            drive('C', "", DriveKind::Fixed),
+            drive('D', "Data", DriveKind::Fixed),
+        ];
+        let mut listing = Listing::new(SortSpec::default());
+        listing.set_name_key(pc_name_key);
+        listing.push_batch(&pc_entries(&drives));
+        let names: Vec<String> = listing
+            .window(0, usize::MAX)
+            .into_iter()
+            .map(|r| r.name)
+            .collect();
+        assert_eq!(names, ["Local Disk (C:)", "Data (D:)", "Backup (E:)"]);
     }
 
     #[test]

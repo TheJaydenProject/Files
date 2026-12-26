@@ -515,6 +515,8 @@ fn read_pc(shared: &Mutex<PaneEntry>, cancel: &AtomicBool) {
         .into_iter()
         .map(|d| (files_vfs::drive_label(&d), d))
         .collect();
+    // By letter, as Explorer lists drives, whatever their labels (final review M-19).
+    entry.session.listing.set_name_key(files_vfs::pc_name_key);
     entry.session.listing.push_batch(&entries);
     entry.is_done = true;
     (entry.sink)(delta_of(&entry, false));
