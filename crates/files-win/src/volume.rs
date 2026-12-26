@@ -1,8 +1,9 @@
 //! The drives under This PC: letter, label, file system, kind and space (DESIGN Part
 //! II: the tree's per-drive free space; This PC's columns).
 
+use std::collections::HashMap;
 use std::path::Path;
-use std::sync::mpsc;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -47,45 +48,118 @@ pub struct DriveInfo {
 /// can take many seconds, and an empty card reader can be slow too.
 const ANSWER_WITHIN: Duration = Duration::from_millis(1500);
 
+/// One drive being asked: its answer, once it comes.
+#[derive(Default)]
+struct Probe {
+    answer: Mutex<Option<DriveInfo>>,
+    answered: Condvar,
+}
+
+/// The drives being asked now, by letter.
+type Probing = Arc<Mutex<HashMap<char, Arc<Probe>>>>;
+
 /// Every drive letter in use, A to Z. A drive that doesn't answer in time is still
 /// listed, with its kind but no label or sizes.
 pub fn drives() -> Vec<DriveInfo> {
+    static PROBING: OnceLock<Probing> = OnceLock::new();
     // SAFETY: no arguments; returns a bit mask of the drive letters in use.
     let mask = unsafe { GetLogicalDrives() };
     let letters: Vec<char> = (0..26u8)
         .filter(|i| mask & (1 << i) != 0)
         .map(|i| char::from(b'A' + i))
         .collect();
-    let (tx, rx) = mpsc::channel();
-    for &letter in &letters {
-        let tx = tx.clone();
-        thread::spawn(move || {
-            let _ = tx.send(drive(letter));
-        });
+    drives_from(
+        &letters,
+        PROBING.get_or_init(Probing::default),
+        ANSWER_WITHIN,
+        drive,
+        |letter| unanswered(letter, kind_of(&root_of(letter))),
+    )
+}
+
+/// What is known of a drive that didn't answer in time: its letter and kind.
+fn unanswered(letter: char, kind: DriveKind) -> DriveInfo {
+    DriveInfo {
+        letter,
+        label: String::new(),
+        filesystem: String::new(),
+        kind,
+        total: 0,
+        free: 0,
     }
-    drop(tx);
-    let deadline = Instant::now() + ANSWER_WITHIN;
-    let mut found: Vec<DriveInfo> = Vec::new();
-    while found.len() < letters.len() {
-        match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-            Ok(info) => found.push(info),
-            Err(_) => break,
-        }
-    }
-    for &letter in &letters {
-        if !found.iter().any(|d| d.letter == letter) {
-            found.push(DriveInfo {
-                letter,
-                label: String::new(),
-                filesystem: String::new(),
-                kind: kind_of(&root_of(letter)),
-                total: 0,
-                free: 0,
-            });
-        }
-    }
+}
+
+/// Asks every drive in `letters` at once with `probe`, each on its own thread, and waits
+/// up to `within` for the answers; a drive that doesn't answer gets `unanswered`. A
+/// drive already being asked (by an earlier call, or one running now) isn't asked again:
+/// this call waits for that answer, so a drive that hangs (a network drive whose server
+/// went away) holds one thread, not one per call (final review M-17).
+fn drives_from(
+    letters: &[char],
+    probing: &Probing,
+    within: Duration,
+    probe: fn(char) -> DriveInfo,
+    unanswered: impl Fn(char) -> DriveInfo,
+) -> Vec<DriveInfo> {
+    let deadline = Instant::now() + within;
+    let asked: Vec<(char, Arc<Probe>)> = letters
+        .iter()
+        .map(|&letter| (letter, probe_of(letter, probing, probe)))
+        .collect();
+    let mut found: Vec<DriveInfo> = asked
+        .iter()
+        .map(|(letter, p)| answer_by(p, deadline).unwrap_or_else(|| unanswered(*letter)))
+        .collect();
     found.sort_by_key(|d| d.letter);
     found
+}
+
+/// The probe asking `letter`: the one already out, or a new one on its own thread.
+fn probe_of(letter: char, probing: &Probing, probe: fn(char) -> DriveInfo) -> Arc<Probe> {
+    let mut asking = lock(probing);
+    if let Some(out) = asking.get(&letter) {
+        return out.clone();
+    }
+    let new = Arc::new(Probe::default());
+    asking.insert(letter, new.clone());
+    drop(asking);
+    let (probing, mine) = (probing.clone(), new.clone());
+    thread::spawn(move || {
+        // A probe that panics gives no answer, but is still taken off the list below, so
+        // the next call asks that drive again.
+        if let Ok(info) = std::panic::catch_unwind(|| probe(letter)) {
+            *lock(&mine.answer) = Some(info);
+            mine.answered.notify_all();
+        }
+        let mut asking = lock(&probing);
+        if asking.get(&letter).is_some_and(|p| Arc::ptr_eq(p, &mine)) {
+            asking.remove(&letter);
+        }
+    });
+    new
+}
+
+/// The probe's answer, if it comes before `deadline`.
+fn answer_by(p: &Probe, deadline: Instant) -> Option<DriveInfo> {
+    let mut answer = lock(&p.answer);
+    loop {
+        if let Some(info) = answer.as_ref() {
+            return Some(info.clone());
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return None;
+        }
+        answer = p
+            .answered
+            .wait_timeout(answer, left)
+            .unwrap_or_else(PoisonError::into_inner)
+            .0;
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// `X:\`, NUL-terminated.
@@ -259,6 +333,63 @@ mod tests {
         let started = Instant::now();
         assert!(!can_be_ejected(Path::new(r"\\?\UNC\192.0.2.1\share\x")));
         assert!(started.elapsed() < Duration::from_millis(100));
+    }
+
+    /// Final review M-17: a network drive that stops answering keeps its probe thread
+    /// blocked; listing the drives again must not start another for it each time.
+    #[test]
+    fn a_drive_that_hangs_costs_one_probe_not_one_per_listing() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static STARTED: AtomicU32 = AtomicU32::new(0);
+        static RELEASE: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+        fn hangs(letter: char) -> DriveInfo {
+            STARTED.fetch_add(1, Ordering::SeqCst);
+            let (gate, opened) = &RELEASE;
+            let mut is_open = gate.lock().unwrap();
+            while !*is_open {
+                is_open = opened.wait(is_open).unwrap();
+            }
+            unanswered(letter, DriveKind::Network)
+        }
+        let probing = Probing::default();
+        let quick = Duration::from_millis(50);
+        let none = |letter| unanswered(letter, DriveKind::Unknown);
+        let first = drives_from(&['Z'], &probing, quick, hangs, none);
+        let second = drives_from(&['Z'], &probing, quick, hangs, none);
+        assert_eq!((first.len(), second.len()), (1, 1), "still listed");
+        let started = STARTED.load(Ordering::SeqCst);
+        let (gate, opened) = &RELEASE;
+        *gate.lock().unwrap() = true;
+        opened.notify_all();
+        assert_eq!(started, 1, "the second listing started another probe");
+    }
+
+    /// Two listings at once (the tree and This PC) share each drive's probe, and both
+    /// get its answer rather than one of them a drive with no label or sizes.
+    #[test]
+    fn listings_at_once_share_each_probe_and_its_answer() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static ASKED: AtomicU32 = AtomicU32::new(0);
+        fn slow(letter: char) -> DriveInfo {
+            ASKED.fetch_add(1, Ordering::SeqCst);
+            thread::sleep(Duration::from_millis(150));
+            DriveInfo {
+                label: "Data".into(),
+                ..unanswered(letter, DriveKind::Fixed)
+            }
+        }
+        let probing = Probing::default();
+        let list = |probing: Probing| {
+            thread::spawn(move || {
+                drives_from(&['Y'], &probing, Duration::from_secs(5), slow, |l| {
+                    unanswered(l, DriveKind::Unknown)
+                })
+            })
+        };
+        let (a, b) = (list(probing.clone()), list(probing.clone()));
+        let labels = [a.join().unwrap(), b.join().unwrap()].map(|d| d[0].label.clone());
+        assert_eq!(labels, ["Data", "Data"]);
+        assert_eq!(ASKED.load(Ordering::SeqCst), 1);
     }
 
     #[test]
