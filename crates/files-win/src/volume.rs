@@ -2,22 +2,28 @@
 //! II: the tree's per-drive free space; This PC's columns).
 
 use std::collections::HashMap;
+use std::ffi::OsString;
+use std::fs::{File, OpenOptions};
+use std::os::windows::ffi::OsStringExt;
+use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::CloseHandle;
+use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Storage::FileSystem::{
-    BusType1394, BusTypeMmc, BusTypeSd, BusTypeUsb, CreateFileW, FILE_FLAGS_AND_ATTRIBUTES,
-    FILE_SHARE_READ, FILE_SHARE_WRITE, GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives,
-    GetVolumeInformationW, GetVolumeNameForVolumeMountPointW, GetVolumePathNameW, OPEN_EXISTING,
+    BusType1394, BusTypeMmc, BusTypeSd, BusTypeUsb, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
+    GetVolumeNameForVolumeMountPointW, GetVolumePathNameW,
 };
 use windows::Win32::System::Diagnostics::Debug::{SEM_FAILCRITICALERRORS, SetThreadErrorMode};
 use windows::Win32::System::IO::DeviceIoControl;
 use windows::Win32::System::Ioctl::{
-    IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery, STORAGE_DEVICE_DESCRIPTOR,
-    STORAGE_PROPERTY_ID, STORAGE_PROPERTY_QUERY, StorageDeviceProperty,
+    IOCTL_STORAGE_GET_DEVICE_NUMBER, IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery,
+    STORAGE_DEVICE_DESCRIPTOR, STORAGE_DEVICE_NUMBER, STORAGE_PROPERTY_ID, STORAGE_PROPERTY_QUERY,
+    StorageDeviceProperty,
 };
 use windows::core::PCWSTR;
 
@@ -272,7 +278,8 @@ pub(crate) fn local_volume_root(dir: &Path) -> Option<[u16; 1024]> {
 /// Whether the volume mounted at `mount` (NUL-terminated, ending in a backslash) sits on
 /// a bus whose disks can be unplugged.
 fn is_on_hotplug_bus(mount: &[u16]) -> bool {
-    storage_query::<STORAGE_DEVICE_DESCRIPTOR>(mount)
+    Device::of_volume(mount)
+        .and_then(|d| d.query::<STORAGE_DEVICE_DESCRIPTOR>())
         .is_some_and(|d| [BusTypeUsb, BusTypeSd, BusTypeMmc, BusType1394].contains(&d.BusType))
 }
 
@@ -285,56 +292,85 @@ impl StorageQuery for STORAGE_DEVICE_DESCRIPTOR {
     const PROPERTY: STORAGE_PROPERTY_ID = StorageDeviceProperty;
 }
 
-/// Asks the driver under the volume mounted at `mount` (NUL-terminated, ending in a
-/// backslash) for one descriptor; `None` when it can't say.
-pub(crate) fn storage_query<T: StorageQuery>(mount: &[u16]) -> Option<T> {
-    let mut volume = [0u16; 64];
-    // SAFETY: `mount` is NUL-terminated and ends in a backslash; `volume` has its length.
-    unsafe { GetVolumeNameForVolumeMountPointW(PCWSTR(mount.as_ptr()), &mut volume) }.ok()?;
-    // "\\?\Volume{...}\" names the volume's root; without the last backslash, the device.
-    let len = volume.iter().position(|&c| c == 0).unwrap_or(volume.len());
-    if len == 0 {
-        return None;
+/// A volume or disk opened asking for no access, only to ask its driver about it; closed
+/// when dropped.
+pub(crate) struct Device(File);
+
+impl Device {
+    /// `name` is a device path: `\\.\PhysicalDrive0`, or `\\?\Volume{…}` without the
+    /// last backslash.
+    pub(crate) fn open(name: &Path) -> Option<Device> {
+        OpenOptions::new()
+            .access_mode(0)
+            .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
+            .open(name)
+            .ok()
+            .map(Device)
     }
-    volume[len - 1] = 0;
-    // SAFETY: opens the volume device asking for no access, only to ask about it.
-    let handle = unsafe {
-        CreateFileW(
-            PCWSTR(volume.as_ptr()),
-            0,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
-            None,
-            OPEN_EXISTING,
-            FILE_FLAGS_AND_ATTRIBUTES(0),
-            None,
-        )
+
+    /// The device of the volume mounted at `mount` (NUL-terminated, ending in a backslash).
+    pub(crate) fn of_volume(mount: &[u16]) -> Option<Device> {
+        let mut volume = [0u16; 64];
+        // SAFETY: `mount` is NUL-terminated and ends in a backslash; `volume` has its length.
+        unsafe { GetVolumeNameForVolumeMountPointW(PCWSTR(mount.as_ptr()), &mut volume) }.ok()?;
+        // "\\?\Volume{...}\" names the volume's root; without the last backslash, the device.
+        let len = volume.iter().position(|&c| c == 0)?.checked_sub(1)?;
+        Device::open(Path::new(&OsString::from_wide(&volume[..len])))
     }
-    .ok()?;
-    let query = STORAGE_PROPERTY_QUERY {
-        PropertyId: T::PROPERTY,
-        QueryType: PropertyStandardQuery,
-        AdditionalParameters: [0],
-    };
-    let mut answer = T::default();
-    let mut returned = 0u32;
-    // SAFETY: both buffers are locals passed with their sizes, and `answer` has the
-    // descriptor type `T::PROPERTY` names (each StorageQuery impl pairs the two); no
-    // OVERLAPPED, so the call completes before it returns.
-    let asked = unsafe {
-        DeviceIoControl(
-            handle,
-            IOCTL_STORAGE_QUERY_PROPERTY,
-            Some((&raw const query).cast()),
-            size_of::<STORAGE_PROPERTY_QUERY>() as u32,
-            Some((&raw mut answer).cast()),
-            size_of::<T>() as u32,
-            Some(&raw mut returned),
-            None,
-        )
-    };
-    // SAFETY: the handle came from CreateFileW above and is used no more.
-    let _ = unsafe { CloseHandle(handle) };
-    asked.ok().map(|()| answer)
+
+    /// One descriptor from the driver; `None` when it can't say.
+    pub(crate) fn query<T: StorageQuery>(&self) -> Option<T> {
+        let query = STORAGE_PROPERTY_QUERY {
+            PropertyId: T::PROPERTY,
+            QueryType: PropertyStandardQuery,
+            AdditionalParameters: [0],
+        };
+        let mut answer = T::default();
+        let mut returned = 0u32;
+        // SAFETY: the handle is open for as long as `self`; both buffers are locals passed
+        // with their sizes, and `answer` has the descriptor type `T::PROPERTY` names (each
+        // StorageQuery impl pairs the two); no OVERLAPPED, so the call completes first.
+        unsafe {
+            DeviceIoControl(
+                self.handle(),
+                IOCTL_STORAGE_QUERY_PROPERTY,
+                Some((&raw const query).cast()),
+                size_of::<STORAGE_PROPERTY_QUERY>() as u32,
+                Some((&raw mut answer).cast()),
+                size_of::<T>() as u32,
+                Some(&raw mut returned),
+                None,
+            )
+        }
+        .ok()?;
+        Some(answer)
+    }
+
+    /// The number of the physical disk under a volume; `None` for one spanning disks.
+    pub(crate) fn disk_number(&self) -> Option<u32> {
+        let mut number = STORAGE_DEVICE_NUMBER::default();
+        let mut returned = 0u32;
+        // SAFETY: the handle is open for as long as `self`; `number` is a local passed with
+        // its size; no OVERLAPPED, so the call completes before it returns.
+        unsafe {
+            DeviceIoControl(
+                self.handle(),
+                IOCTL_STORAGE_GET_DEVICE_NUMBER,
+                None,
+                0,
+                Some((&raw mut number).cast()),
+                size_of::<STORAGE_DEVICE_NUMBER>() as u32,
+                Some(&raw mut returned),
+                None,
+            )
+        }
+        .ok()?;
+        Some(number.DeviceNumber)
+    }
+
+    fn handle(&self) -> HANDLE {
+        HANDLE(self.0.as_raw_handle())
+    }
 }
 
 #[cfg(test)]

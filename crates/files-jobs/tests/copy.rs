@@ -1,0 +1,422 @@
+//! Copy and move (Task 3.2, DESIGN D-16): through partial files, with free space and
+//! Windows' name rules checked before the first byte moves; links are copied as links and
+//! never followed.
+
+mod common;
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use common::{Recorder, ended};
+use files_core::ErrorCode;
+use files_jobs::{
+    Answer, AnswerDto, CopyEnv, CopyJob, CopyMode, JobProgress, JobState, Question, Queue,
+};
+
+fn write(path: &Path, text: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+/// Everything under `dir`, relative and sorted: files with their text, folders ending in
+/// a backslash, links with their target.
+fn tree(dir: &Path) -> Vec<(String, String)> {
+    fn walk(root: &Path, dir: &Path, out: &mut Vec<(String, String)>) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            let rel = path
+                .strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            let kind = fs::symlink_metadata(&path).unwrap().file_type();
+            if kind.is_symlink() {
+                let target = fs::read_link(&path).unwrap();
+                out.push((rel, format!("-> {}", target.display())));
+            } else if kind.is_dir() {
+                out.push((format!("{rel}\\"), String::new()));
+                walk(root, &path, out);
+            } else {
+                out.push((rel, fs::read_to_string(&path).unwrap()));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, dir, &mut out);
+    out.sort();
+    out
+}
+
+fn is_empty(dir: &Path) -> bool {
+    fs::read_dir(dir).unwrap().next().is_none()
+}
+
+fn junction(link: &Path, target: &Path) {
+    // cmd reads a forward slash as the start of a switch.
+    let backslashed = |p: &Path| p.to_string_lossy().replace('/', "\\");
+    let made = Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(backslashed(link))
+        .arg(backslashed(target))
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+}
+
+/// Runs `job` to its end, answering each question with `answer`: its last progress and
+/// every question it asked.
+fn finish(job: CopyJob, answer: Option<Answer>) -> (JobProgress, Vec<Question>) {
+    let queue = Queue::new(|_| false);
+    let rec = Recorder::new();
+    let id = queue.start(Box::new(job), rec.sink());
+    let mut asked = Vec::new();
+    let mut seq = 0;
+    loop {
+        let p = rec.wait_after(id, seq, |p| {
+            p.state == JobState::WaitingForAnswer || ended(p.state)
+        });
+        if ended(p.state) {
+            return (p, asked);
+        }
+        seq = p.seq;
+        let question = p.question.expect("a waiting job has a question");
+        let Some(answer) = answer else {
+            panic!("the job asked {question:?}");
+        };
+        asked.push(question);
+        queue.answer(
+            id,
+            AnswerDto {
+                answer,
+                for_all: false,
+            },
+        );
+    }
+}
+
+/// A move that copies and deletes, as across volumes.
+fn across_volumes() -> CopyEnv {
+    CopyEnv {
+        same_volume: |_, _| false,
+        ..CopyEnv::default()
+    }
+}
+
+#[test]
+fn copies_a_tree_through_partial_files() {
+    let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    write(&src.path().join("tree/a.txt"), "alpha");
+    write(&src.path().join("tree/sub/b.txt"), "beta");
+    fs::create_dir_all(src.path().join("tree/empty")).unwrap();
+    write(&src.path().join("c.txt"), "gamma");
+
+    let job = CopyJob::new(
+        vec![src.path().join("tree"), src.path().join("c.txt")],
+        dst.path().to_path_buf(),
+        CopyMode::Copy,
+    );
+    let (last, _) = finish(job, None);
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    assert_eq!(tree(dst.path()), tree(src.path()));
+    assert!(
+        !tree(dst.path())
+            .iter()
+            .any(|(name, _)| name.contains(".files-partial"))
+    );
+    let summary = last.summary.unwrap();
+    assert_eq!((summary.items_done, summary.items_skipped), (6, 0));
+}
+
+#[test]
+fn same_volume_move_is_a_rename() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("from/a.txt");
+    let folder = root.path().join("from/sub");
+    write(&file, "alpha");
+    write(&folder.join("b.txt"), "beta");
+    let to = root.path().join("to");
+    fs::create_dir(&to).unwrap();
+    let ids = (
+        files_win::file_id(&file).unwrap(),
+        files_win::file_id(&folder).unwrap(),
+    );
+
+    let job = CopyJob::new(
+        vec![file.clone(), folder.clone()],
+        to.clone(),
+        CopyMode::Move,
+    );
+    let (last, _) = finish(job, None);
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    assert!(!file.exists() && !folder.exists());
+    let moved = (
+        files_win::file_id(&to.join("a.txt")).unwrap(),
+        files_win::file_id(&to.join("sub")).unwrap(),
+    );
+    assert_eq!(moved, ids, "a move within one volume is a rename");
+}
+
+#[test]
+fn cross_volume_move_deletes_source_only_after_verify() {
+    let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let file = src.path().join("a.txt");
+    write(&file, "alpha");
+    let env = CopyEnv {
+        verify: |_, _, _| Err(io::Error::other("the copy reads differently")),
+        ..across_volumes()
+    };
+
+    let job =
+        CopyJob::new(vec![file.clone()], dst.path().to_path_buf(), CopyMode::Move).with_env(env);
+    let (last, asked) = finish(job, Some(Answer::Skip));
+    assert_eq!(last.state, JobState::Done);
+    match asked.as_slice() {
+        [Question::Failed { item, error }] => {
+            assert_eq!(item, "a.txt");
+            assert!(error.message.contains("didn't match"), "{}", error.message);
+        }
+        other => panic!("asked {other:?}"),
+    }
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        "alpha",
+        "the source stays"
+    );
+    assert!(is_empty(dst.path()), "the failed copy doesn't stay");
+}
+
+#[test]
+fn cross_volume_move_deletes_the_source_after_a_good_copy() {
+    let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    write(&src.path().join("tree/a.txt"), "alpha");
+    write(&src.path().join("tree/sub/b.txt"), "beta");
+
+    let job = CopyJob::new(
+        vec![src.path().join("tree")],
+        dst.path().to_path_buf(),
+        CopyMode::Move,
+    )
+    .verify(true)
+    .with_env(across_volumes());
+    let (last, _) = finish(job, None);
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    assert!(is_empty(src.path()), "{:?}", tree(src.path()));
+    assert_eq!(
+        tree(dst.path()),
+        [
+            ("tree\\".to_owned(), String::new()),
+            ("tree\\a.txt".to_owned(), "alpha".to_owned()),
+            ("tree\\sub\\".to_owned(), String::new()),
+            ("tree\\sub\\b.txt".to_owned(), "beta".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn a_name_windows_forbids_stops_the_job_before_any_byte_moves() {
+    let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    write(&src.path().join("fine.txt"), "fine");
+    // Only a verbatim path can make a name ending in a dot.
+    let bad = PathBuf::from(format!(r"\\?\{}\x.", src.path().display()));
+    fs::write(&bad, "bad").unwrap();
+
+    let job = CopyJob::new(
+        vec![src.path().join("fine.txt"), bad.clone()],
+        dst.path().to_path_buf(),
+        CopyMode::Copy,
+    );
+    let (last, _) = finish(job, None);
+    assert_eq!(last.state, JobState::Failed);
+    let error = last.error.unwrap();
+    assert_eq!(error.code, ErrorCode::Invalid);
+    assert!(
+        error.message.contains("“x.” ends with a dot"),
+        "{}",
+        error.message
+    );
+    assert!(is_empty(dst.path()), "bytes moved before the check");
+    fs::remove_file(&bad).unwrap();
+}
+
+#[test]
+fn not_enough_space_fails_before_copying() {
+    let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    write(&src.path().join("a.txt"), "alpha");
+    let env = CopyEnv {
+        free_space: |_| Ok(1),
+        ..CopyEnv::default()
+    };
+
+    let job = CopyJob::new(
+        vec![src.path().join("a.txt")],
+        dst.path().to_path_buf(),
+        CopyMode::Copy,
+    )
+    .with_env(env);
+    let (last, _) = finish(job, None);
+    assert_eq!(last.state, JobState::Failed);
+    let message = last.error.unwrap().message;
+    let drive = &dst.path().to_string_lossy()[..2];
+    assert_eq!(
+        message,
+        format!("Not enough space on {drive} (needs 5 bytes, 1 byte free).")
+    );
+    assert!(is_empty(dst.path()));
+}
+
+#[test]
+fn vanished_source_is_reported_and_job_continues() {
+    let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    for (name, text) in [("a.txt", "alpha"), ("b.txt", "beta"), ("c.txt", "gamma")] {
+        write(&src.path().join(name), text);
+    }
+    let doomed = src.path().join("b.txt");
+    let counted = AtomicBool::new(false);
+    let job = CopyJob::new(
+        ["a.txt", "b.txt", "c.txt"]
+            .map(|n| src.path().join(n))
+            .to_vec(),
+        dst.path().to_path_buf(),
+        CopyMode::Copy,
+    );
+
+    let queue = Queue::new(|_| false);
+    let rec = Recorder::new();
+    // Once counting is over, and before the first byte moves, b.txt goes.
+    let id = queue.start(
+        Box::new(job),
+        rec.sink_with(move |p| {
+            if p.state == JobState::Counting {
+                counted.store(true, Ordering::SeqCst);
+            } else if p.state == JobState::Running && counted.load(Ordering::SeqCst) {
+                let _ = fs::remove_file(&doomed);
+            }
+        }),
+    );
+    let asked = rec.wait_state(id, JobState::WaitingForAnswer);
+    match asked.question {
+        Some(Question::Failed { item, error }) => {
+            assert_eq!(item, "b.txt");
+            assert_eq!(error.code, ErrorCode::NotFound);
+        }
+        other => panic!("asked {other:?}"),
+    }
+    queue.answer(
+        id,
+        AnswerDto {
+            answer: Answer::Skip,
+            for_all: false,
+        },
+    );
+    let last = rec.wait_end(id);
+    assert_eq!(last.state, JobState::Done);
+    assert_eq!(
+        tree(dst.path()),
+        [
+            ("a.txt".to_owned(), "alpha".to_owned()),
+            ("c.txt".to_owned(), "gamma".to_owned())
+        ]
+    );
+    assert_eq!(last.summary.unwrap().items_skipped, 1);
+}
+
+#[test]
+fn long_paths_copy() {
+    let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let deep = |root: &Path| {
+        (0..5).fold(root.to_path_buf(), |p, i| {
+            p.join(format!("{i}-{}", "long".repeat(15)))
+        })
+    };
+    let from = deep(src.path()).join("a.txt");
+    write(&from, "alpha");
+    let into = deep(dst.path());
+    fs::create_dir_all(&into).unwrap();
+    assert!(from.as_os_str().len() > 300 && into.as_os_str().len() > 300);
+
+    let job = CopyJob::new(vec![from], into.clone(), CopyMode::Copy);
+    let (last, _) = finish(job, None);
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    assert_eq!(fs::read_to_string(into.join("a.txt")).unwrap(), "alpha");
+}
+
+#[test]
+fn a_junction_is_copied_as_a_link_not_followed() {
+    let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    write(&src.path().join("tree/a.txt"), "alpha");
+    // A loop: following it would never end.
+    let link = src.path().join("tree/loop");
+    junction(&link, &src.path().join("tree"));
+
+    let job = CopyJob::new(
+        vec![src.path().join("tree")],
+        dst.path().to_path_buf(),
+        CopyMode::Copy,
+    );
+    let (last, _) = finish(job, None);
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    let copied = dst.path().join("tree/loop");
+    assert!(
+        fs::symlink_metadata(&copied)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(
+        fs::read_link(&copied).unwrap(),
+        fs::read_link(&link).unwrap()
+    );
+}
+
+#[test]
+fn moving_across_volumes_deletes_a_link_not_its_folder() {
+    let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    write(&src.path().join("tree/a.txt"), "alpha");
+    let kept = src.path().join("kept");
+    write(&kept.join("k.txt"), "keep me");
+    junction(&src.path().join("tree/link"), &kept);
+
+    let job = CopyJob::new(
+        vec![src.path().join("tree")],
+        dst.path().to_path_buf(),
+        CopyMode::Move,
+    )
+    .with_env(across_volumes());
+    let (last, _) = finish(job, None);
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    assert!(!src.path().join("tree").exists());
+    assert_eq!(fs::read_to_string(kept.join("k.txt")).unwrap(), "keep me");
+    let moved = dst.path().join("tree/link");
+    assert!(
+        fs::symlink_metadata(&moved)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+}
+
+#[test]
+fn copying_a_folder_into_itself_is_refused() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("tree");
+    write(&folder.join("sub/a.txt"), "alpha");
+
+    for mode in [CopyMode::Copy, CopyMode::Move] {
+        let job = CopyJob::new(vec![folder.clone()], folder.join("sub"), mode);
+        let (last, _) = finish(job, None);
+        assert_eq!(last.state, JobState::Failed, "{mode:?}");
+        let error = last.error.unwrap();
+        assert_eq!(error.code, ErrorCode::Invalid);
+        assert!(error.message.contains("into itself"), "{}", error.message);
+        assert_eq!(
+            tree(&folder),
+            [
+                ("sub\\".to_owned(), String::new()),
+                ("sub\\a.txt".to_owned(), "alpha".to_owned())
+            ]
+        );
+    }
+}

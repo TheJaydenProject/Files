@@ -8,5 +8,9 @@ rust-version.workspace = true
 
 [dependencies]
 files-core.workspace = true
+files-win.workspace = true
 serde.workspace = true
 specta.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

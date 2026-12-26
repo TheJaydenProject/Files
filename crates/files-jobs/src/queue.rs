@@ -386,7 +386,7 @@ impl JobCtx {
     }
 }
 
-fn cancelled_error() -> IpcError {
+pub(crate) fn cancelled_error() -> IpcError {
     IpcError::new(ErrorCode::Cancelled, "Cancelled.")
 }
 

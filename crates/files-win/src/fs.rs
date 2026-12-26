@@ -1,8 +1,14 @@
+use std::fs::OpenOptions;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::AsRawHandle;
 use std::path::{Component, Path, Prefix};
 
+use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Storage::FileSystem::{
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
+    FILE_SHARE_READ, FILE_SHARE_WRITE, FileIdInfo, GetFileInformationByHandleEx,
     MOVEFILE_WRITE_THROUGH, MoveFileExW, REPLACEFILE_IGNORE_MERGE_ERRORS, ReplaceFileW,
 };
 use windows::core::PCWSTR;
@@ -44,6 +50,30 @@ pub fn replace_file(tmp: &Path, target: &Path, backup: &Path) -> io::Result<()> 
     // windows-result unwraps HRESULT_FROM_WIN32, so kind() still sees NotFound,
     // PermissionDenied and the sharing violations IpcError calls "in use".
     result.map_err(io::Error::from)
+}
+
+/// The file's id on its volume (`GetFileInformationByHandleEx` with `FileIdInfo`): the
+/// same through renames and moves within the volume, unlike every other file's there.
+/// Works for folders too.
+pub fn file_id(path: &Path) -> io::Result<u128> {
+    let file = OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES.0)
+        .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0 | FILE_SHARE_DELETE.0)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+        .open(path)?;
+    let mut info = FILE_ID_INFO::default();
+    // SAFETY: `file` stays open through the call; `info` is a local of the type FileIdInfo
+    // names, passed with its size.
+    unsafe {
+        GetFileInformationByHandleEx(
+            HANDLE(file.as_raw_handle()),
+            FileIdInfo,
+            (&raw mut info).cast(),
+            size_of::<FILE_ID_INFO>() as u32,
+        )
+    }
+    .map_err(io::Error::from)?;
+    Ok(u128::from_le_bytes(info.FileId.Identifier))
 }
 
 /// NUL-terminated UTF-16 in `\\?\` form, which lifts the 260-character MAX_PATH limit
@@ -163,6 +193,18 @@ mod tests {
             String::from_utf16(&w[..w.len() - 1]).unwrap(),
             r"\\?\UNC\server\share\files\config.toml"
         );
+    }
+
+    #[test]
+    fn a_file_keeps_its_id_when_renamed_and_another_file_has_another() {
+        let d = tempfile::tempdir().unwrap();
+        let (a, b, c) = (d.path().join("a"), d.path().join("b"), d.path().join("c"));
+        std::fs::write(&a, "a").unwrap();
+        std::fs::write(&b, "b").unwrap();
+        let id = file_id(&a).unwrap();
+        assert_ne!(id, file_id(&b).unwrap());
+        std::fs::rename(&a, &c).unwrap();
+        assert_eq!(file_id(&c).unwrap(), id);
     }
 
     #[test]

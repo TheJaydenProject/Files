@@ -978,8 +978,10 @@ name = "files-jobs"
 version = "0.1.0"
 dependencies = [
  "files-core",
+ "files-win",
  "serde",
  "specta",
+ "tempfile",
 ]
 
 [[package]]

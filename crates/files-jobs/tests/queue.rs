@@ -1,107 +1,18 @@
 //! The job queue (Task 3.1, DESIGN D-33): one job at a time per hard disk, side by side on
 //! SSDs, and pause, resume, cancel and questions reaching a running job.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, mpsc};
-use std::thread;
-use std::time::{Duration, Instant};
+mod common;
 
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread;
+use std::time::Duration;
+
+use common::{QUIET, Recorder, WAIT, eventually};
 use files_core::{ErrorCode, IpcError};
 use files_jobs::{
-    Answer, AnswerDto, DiskId, ItemInfo, JobCtx, JobId, JobProgress, JobState, JobSummary, JobWork,
-    Question, Queue,
+    Answer, AnswerDto, DiskId, ItemInfo, JobCtx, JobState, JobSummary, JobWork, Question, Queue,
 };
-
-/// Long enough for any step on a busy machine; a test that waits this long has failed.
-const WAIT: Duration = Duration::from_secs(10);
-/// How long "this does not happen" is watched for.
-const QUIET: Duration = Duration::from_millis(200);
-
-/// Every progress the queue sent, in order.
-#[derive(Default)]
-struct Recorder {
-    events: Mutex<Vec<JobProgress>>,
-    changed: Condvar,
-}
-
-impl Recorder {
-    fn new() -> Arc<Self> {
-        Arc::new(Self::default())
-    }
-
-    fn sink(self: &Arc<Self>) -> Arc<dyn Fn(JobProgress) + Send + Sync> {
-        let me = Arc::clone(self);
-        Arc::new(move |p| {
-            me.events.lock().unwrap().push(p);
-            me.changed.notify_all();
-        })
-    }
-
-    /// The job's first progress in `state`, waiting for it; fails the test after WAIT.
-    fn wait_state(&self, job: JobId, state: JobState) -> JobProgress {
-        let events = self.events.lock().unwrap();
-        let (events, waited) = self
-            .changed
-            .wait_timeout_while(events, WAIT, |e| {
-                !e.iter().any(|p| p.job == job && p.state == state)
-            })
-            .unwrap();
-        assert!(
-            !waited.timed_out(),
-            "job {job:?} never reached {state:?}; it went {:?}",
-            states(&events, job)
-        );
-        events
-            .iter()
-            .find(|p| p.job == job && p.state == state)
-            .cloned()
-            .unwrap()
-    }
-
-    fn last_state(&self, job: JobId) -> Option<JobState> {
-        let events = self.events.lock().unwrap();
-        events.iter().rev().find(|p| p.job == job).map(|p| p.state)
-    }
-
-    /// Where the job's first progress in `state` sits among everything sent.
-    fn position(&self, job: JobId, state: JobState) -> usize {
-        let events = self.events.lock().unwrap();
-        events
-            .iter()
-            .position(|p| p.job == job && p.state == state)
-            .unwrap()
-    }
-
-    fn states(&self, job: JobId) -> Vec<JobState> {
-        states(&self.events.lock().unwrap(), job)
-    }
-
-    fn seqs(&self, job: JobId) -> Vec<u64> {
-        let events = self.events.lock().unwrap();
-        events
-            .iter()
-            .filter(|p| p.job == job)
-            .map(|p| p.seq)
-            .collect()
-    }
-}
-
-fn states(events: &[JobProgress], job: JobId) -> Vec<JobState> {
-    events
-        .iter()
-        .filter(|p| p.job == job)
-        .map(|p| p.state)
-        .collect()
-}
-
-/// Waits until `f` holds; fails the test after WAIT.
-fn eventually(what: &str, f: impl Fn() -> bool) {
-    let start = Instant::now();
-    while !f() {
-        assert!(start.elapsed() < WAIT, "this never happened: {what}");
-        thread::sleep(Duration::from_millis(1));
-    }
-}
 
 /// Holds its disk until the test lets it go.
 struct Gated {

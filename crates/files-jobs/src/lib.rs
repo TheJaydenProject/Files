@@ -5,11 +5,13 @@
 //! 64-bit counts carry `#[specta(type = u32)]` only so TypeScript sees a number, as the
 //! app's listing DTOs do; JavaScript holds them exactly up to 2^53.
 
+mod copy;
 mod queue;
 
 use files_core::IpcError;
 use serde::{Deserialize, Serialize};
 
+pub use copy::{CopyEnv, CopyJob, CopyMode};
 pub use queue::{JobCtx, Queue};
 
 /// One job, unique for the life of the queue.
