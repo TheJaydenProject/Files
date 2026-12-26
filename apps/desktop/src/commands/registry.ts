@@ -20,6 +20,8 @@ export type MenuArea =
   | "pane"
   | "row"
   | "tab"
+  /** A window tab in the titlebar. */
+  | "windowTab"
   | "crumb"
   | "archive"
   | "folder"

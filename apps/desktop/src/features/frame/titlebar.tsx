@@ -1,4 +1,10 @@
-import { type MouseEvent, useEffect, useRef, useState } from "react";
+import {
+  type MouseEvent,
+  type ReactNode,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { commands, events, type MaxButtonLook } from "../../bindings";
 import { openMenu } from "../../menu";
 import "./titlebar.css";
@@ -16,9 +22,9 @@ const GLYPHS = {
  * The window's own titlebar, since Windows' is turned off (DESIGN Part II, "Panes,
  * tabs, views"): press and drag to move the window, double-click to maximize or
  * restore, and the three window buttons. Keyboard users have Windows' own keys
- * (Win+Up, Win+Down, Alt+F4).
+ * (Win+Up, Win+Down, Alt+F4). `children` sit after the title: the window tabs.
  */
-export function Titlebar() {
+export function Titlebar({ children }: { children?: ReactNode }) {
   const [isMaximized, setIsMaximized] = useState(false);
   /** The maximize button's look; Windows owns the mouse there (Snap Layouts). */
   const [maxLook, setMaxLook] = useState<MaxButtonLook>("normal");
@@ -71,17 +77,35 @@ export function Titlebar() {
 
   const onBarMouseDown = (e: MouseEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
-    if (e.target instanceof Element && e.target.closest("button")) return;
+    // Buttons and window tabs (with their ×) take their own presses.
+    if (e.target instanceof Element && e.target.closest("button, .tab")) return;
     e.preventDefault();
     // The second press of a double-click arrives here too; a drag would swallow it.
     if (e.detail === 2) void commands.windowToggleMaximize();
     else void commands.windowStartDrag();
   };
 
+  // A right-click opens the window menu, as on Windows' own titlebar; a window tab
+  // opens its own menu instead.
+  const onBarContextMenu = (e: MouseEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    if (e.target instanceof Element && e.target.closest(".tab")) return;
+    void commands.windowShowMenu().then((result) => {
+      if (result.status === "error") {
+        console.error(`The window menu didn't open: ${result.error.message}`);
+      }
+    });
+  };
+
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: a drag handle for the mouse, as Windows' own titlebar is; keyboard users move windows with Win+arrows.
-    <div className="titlebar" onMouseDown={onBarMouseDown}>
+    <div
+      className="titlebar"
+      onMouseDown={onBarMouseDown}
+      onContextMenu={onBarContextMenu}
+    >
       <span className="titlebar-title">Files</span>
+      {children}
       <div className="titlebar-buttons">
         {/* The main menu (DESIGN Part II, "main (three-bars button)"). */}
         <button

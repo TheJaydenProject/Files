@@ -21,6 +21,9 @@ import { ContextMenu } from "./components/context-menu";
 import { Frame } from "./features/frame/frame";
 import { tabTitle } from "./features/frame/tabs-model";
 import { Titlebar } from "./features/frame/titlebar";
+import { useWindowTabs } from "./features/frame/use-window-tabs";
+import { WindowTabsBar } from "./features/frame/window-tab-strip";
+import { changeLayout } from "./features/frame/window-tabs-model";
 import { Palette } from "./features/palette/palette";
 import type { PaletteItem } from "./features/palette/palette-model";
 import { activePane } from "./features/panes/active-pane";
@@ -92,6 +95,7 @@ function commandTitle(id: string): string {
 const MENU_LABELS: Partial<Record<MenuArea, string>> = {
   main: "Main menu",
   tab: "Tab menu",
+  windowTab: "Window tab menu",
   crumb: "Breadcrumb menu",
   tree: "Folder tree menu",
   pane: "Pane menu",
@@ -111,6 +115,7 @@ export function App() {
   const [settings, setSettings] = useState<SettingsDto_Serialize | null>(null);
   const [recent, setRecent] = useState<string[]>([]);
   const [home, setHome] = useState<string | null>(null);
+  const { windowTabs, update: updateWindowTabs } = useWindowTabs(home);
   const overlay = useSyncExternalStore(subscribeOverlay, getOverlay);
   const menu = useSyncExternalStore(subscribeMenu, getMenu);
 
@@ -215,7 +220,11 @@ export function App() {
 
   return (
     <div className="window">
-      <Titlebar />
+      <Titlebar>
+        {windowTabs !== null && (
+          <WindowTabsBar windowTabs={windowTabs} update={updateWindowTabs} />
+        )}
+      </Titlebar>
       <main className="app">
         {problems.map((p) => (
           <p
@@ -242,14 +251,21 @@ export function App() {
             onOpen={(place) => activePane()?.openPlace(place)}
           />
         )}
-        {home !== null && (
-          <Frame
-            home={home}
-            favourites={favourites}
-            treeFollows={settings?.config.tree.follow ?? true}
-            treeFilter={`${settings?.config.folders.hidden ?? false}:${settings?.config.folders.system ?? false}`}
-          />
-        )}
+        {home !== null &&
+          windowTabs?.tabs.map((tab, index) => (
+            <Frame
+              key={tab.key}
+              layout={tab.layout}
+              onChange={(change) =>
+                updateWindowTabs((s) => changeLayout(s, tab.key, change))
+              }
+              isShown={index === windowTabs.active}
+              home={home}
+              favourites={favourites}
+              treeFollows={settings?.config.tree.follow ?? true}
+              treeFilter={`${settings?.config.folders.hidden ?? false}:${settings?.config.folders.system ?? false}`}
+            />
+          ))}
       </main>
       {overlay === "palette" && (
         <Palette

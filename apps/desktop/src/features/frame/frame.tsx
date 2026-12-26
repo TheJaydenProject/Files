@@ -19,25 +19,23 @@ import { Tree } from "../tree/tree";
 import { setFrameControls } from "./active-frame";
 import {
   clampSplit,
-  defaultLayout,
   type Layout,
   type LayoutAction,
-  layoutFromDto,
   layoutReducer,
-  layoutToDto,
   SPLIT_MAX,
   SPLIT_MIN,
 } from "./layout-model";
 import type { Point } from "./tab-drag";
 import { TabStrip } from "./tab-strip";
-import { newTab, nextTabKey, type TabAction } from "./tabs-model";
+import { newTab, nextTabKey, type TabAction, tabLayout } from "./tabs-model";
 import "./frame.css";
 
 type Update = (change: (l: Layout) => Layout) => void;
 
 /**
  * Opens a tab in a new window (DESIGN B-13), under `screen` when it was dragged there,
- * and takes it out of this window only once the new one is open.
+ * and takes it out of this window only once the new one is open. It keeps its view and
+ * sort there, in the left pane; the right pane opens at home.
  */
 async function openTabInNewWindow(
   layout: Layout | null,
@@ -49,7 +47,13 @@ async function openTabInNewWindow(
   if (tab === undefined) return;
   const physical = (v: number) => Math.round(v * window.devicePixelRatio);
   const result = await commands.windowNewWithTab({
-    place: tab.place,
+    layout: {
+      frame: { source: 0, split: 0.5, tree: true },
+      panes: [
+        { tab: [tabLayout(tab)], active: 0 },
+        { tab: [], active: 0 },
+      ],
+    },
     x: screen === undefined ? null : physical(screen.x),
     y: screen === undefined ? null : physical(screen.y),
   });
@@ -140,25 +144,34 @@ function tabChange(
 }
 
 /**
- * The folder tree, the two panes, their tabs and the split (DESIGN Part II, "Panes,
- * tabs, views"). Every mounted tab's pane is one child of the grid, placed in its
- * pane's column, so swapping the panes or moving a tab across keeps its listing and
- * history. `treeFollows` is `[tree] follow`; `treeFilter` names what `[folders]` shows,
- * so the tree reads its folders again when that changes.
+ * One window tab: the folder tree, the two panes, their tabs and the split (DESIGN Part
+ * II, "Panes, tabs, views"). Every mounted tab's pane is one child of the grid, placed in
+ * its pane's column, so swapping the panes or moving a tab across keeps its listing and
+ * history. A window tab that isn't shown stays mounted but hidden, so its panes keep
+ * their folders, cursors and live listings. `treeFollows` is `[tree] follow`;
+ * `treeFilter` names what `[folders]` shows, so the tree reads its folders again when
+ * that changes.
  */
 export function Frame({
+  layout,
+  onChange,
+  isShown,
   home,
   favourites,
   treeFollows,
   treeFilter,
 }: {
+  layout: Layout;
+  /** Changes this window tab's layout; the window keeps it with its other tabs. */
+  onChange(change: (l: Layout) => Layout): void;
+  /** Whether this is the window tab shown; only that one gets the keys. */
+  isShown: boolean;
   home: string;
   /** `[[favourite]]`, shown in the tree. */
   favourites: readonly Favourite[];
   treeFollows: boolean;
   treeFilter: string;
 }) {
-  const [layout, setLayout] = useState<Layout | null>(null);
   /** Tabs shown at least once: only these have a pane, so only these read a folder. */
   const [mountedKeys, setMountedKeys] = useState<ReadonlySet<number>>(
     () => new Set(),
@@ -169,47 +182,22 @@ export function Frame({
   const dragRef = useRef<number | null>(null);
   const frameRef = useRef<HTMLDivElement>(null);
   const rowRef = useRef<HTMLDivElement>(null);
-  /** The layout last loaded or sent to Rust, so the same one isn't saved twice. */
-  const savedRef = useRef<Layout | null>(null);
   /** The latest layout, for commands that only read it. */
-  const layoutRef = useRef<Layout | null>(null);
+  const layoutRef = useRef<Layout>(layout);
+  /** The latest onChange, for the commands registered once below. */
+  const onChangeRef = useRef(onChange);
+  const update: Update = (change) => onChangeRef.current(change);
 
   const dispatch = (action: LayoutAction) =>
-    setLayout((l) => (l === null ? l : layoutReducer(l, action)));
+    update((l) => layoutReducer(l, action));
 
   useEffect(() => {
     layoutRef.current = layout;
+    onChangeRef.current = onChange;
   });
-
-  useEffect(() => {
-    let isDisposed = false;
-    void commands.layoutGet().then((result) => {
-      if (isDisposed) return;
-      if (result.status === "error") {
-        console.error(`The saved layout didn't load: ${result.error.message}`);
-      }
-      const loaded =
-        result.status === "ok"
-          ? layoutFromDto(result.data, home)
-          : defaultLayout(home);
-      savedRef.current = loaded;
-      setLayout(loaded);
-    });
-    return () => {
-      isDisposed = true;
-    };
-  }, [home]);
-
-  // Rust writes state.toml at most twice a second however often this runs.
-  useEffect(() => {
-    if (layout === null || layout === savedRef.current) return;
-    savedRef.current = layout;
-    void commands.layoutSave({ layout: layoutToDto(layout) });
-  }, [layout]);
 
   // A shown tab gets a pane for good; a tab that left the window stops its listing.
   useEffect(() => {
-    if (layout === null) return;
     const live = new Set(layout.panes.flatMap((p) => p.tabs.map((t) => t.key)));
     const gone = [...mountedKeys].filter((k) => !live.has(k));
     const added = shownKeys(layout).filter((k) => !mountedKeys.has(k));
@@ -220,9 +208,11 @@ export function Frame({
     );
   }, [layout, mountedKeys]);
 
+  // Only the window tab shown answers the frame's keys. React runs every cleanup before
+  // any setup, so switching window tabs never leaves the old one's controls set.
   useEffect(() => {
-    const update = (change: (l: Layout) => Layout) =>
-      setLayout((l) => (l === null ? l : change(l)));
+    if (!isShown) return;
+    const update: Update = (change) => onChangeRef.current(change);
     const sourceTab = (l: Layout): TabTarget => ({
       pane: l.frame.source,
       index: l.panes[l.frame.source]?.active ?? 0,
@@ -238,14 +228,7 @@ export function Frame({
       tabs: (command, target) => {
         if (command === "moveToNewWindow") {
           const l = layoutRef.current;
-          if (l !== null) {
-            void openTabInNewWindow(
-              l,
-              target ?? sourceTab(l),
-              undefined,
-              update,
-            );
-          }
+          void openTabInNewWindow(l, target ?? sourceTab(l), undefined, update);
           return;
         }
         const key = nextTabKey();
@@ -263,13 +246,11 @@ export function Frame({
         ),
       canReopenTab: () => {
         const l = layoutRef.current;
-        if (l === null) return false;
         return (l.panes[l.frame.source]?.closed.length ?? 0) > 0;
       },
       swapPanes: () => update((l) => layoutReducer(l, { type: "swapPanes" })),
       showFolderIn: (where) => {
         const l = layoutRef.current;
-        if (l === null) return;
         const source = l.frame.source;
         const target =
           where === "other" ? 1 - source : where === "left" ? 0 : 1;
@@ -283,7 +264,6 @@ export function Frame({
       },
       toggleTree: () => {
         const l = layoutRef.current;
-        if (l === null) return;
         // Hiding the tree that holds the focus hands it to the source pane.
         if (l.frame.tree && focusedArea() === "tree") {
           const key = sourceTabKey(l);
@@ -293,7 +273,6 @@ export function Frame({
       },
       moveArea: (by) => {
         const l = layoutRef.current;
-        if (l === null) return;
         const areas = [...(l.frame.tree ? ["tree"] : []), "pane-0", "pane-1"];
         const here = areas.indexOf(focusedArea() ?? `pane-${l.frame.source}`);
         const next = areas[(here + by + areas.length) % areas.length];
@@ -311,8 +290,8 @@ export function Frame({
           p.tabs.some((t) => t.key === fromTab);
         if (where === "otherPane") {
           const l = layoutRef.current;
-          const pane = l?.panes.findIndex(holds) ?? -1;
-          const other = l?.panes[1 - pane];
+          const pane = l.panes.findIndex(holds);
+          const other = l.panes[1 - pane];
           const shown = other?.tabs[other.active];
           if (pane >= 0 && shown !== undefined) {
             paneOfTab(shown.key)?.openPlace(place);
@@ -339,9 +318,8 @@ export function Frame({
       },
     });
     return () => setFrameControls(null);
-  }, []);
+  }, [isShown]);
 
-  if (layout === null) return null;
   const split = dragSplit ?? layout.frame.split;
 
   const splitAt = (clientX: number): number => {
@@ -383,9 +361,9 @@ export function Frame({
 
   const mounted = layout.panes.flatMap((pane, paneIndex) =>
     pane.tabs.flatMap((tab, index) => {
-      const isShown = index === pane.active;
-      return isShown || mountedKeys.has(tab.key)
-        ? [{ tab, paneIndex, isShown }]
+      const isTabShown = index === pane.active;
+      return isTabShown || mountedKeys.has(tab.key)
+        ? [{ tab, paneIndex, isTabShown }]
         : [];
     }),
   );
@@ -394,7 +372,7 @@ export function Frame({
   const sourceTab = source?.tabs[source.active];
 
   return (
-    <div ref={rowRef} className="frame-row">
+    <div ref={rowRef} className="frame-row" hidden={!isShown}>
       {layout.frame.tree && (
         <Tree
           home={home}
@@ -470,7 +448,7 @@ export function Frame({
                     layout,
                     { pane: paneIndex, index },
                     screen,
-                    (change) => setLayout((l) => (l === null ? l : change(l))),
+                    update,
                   );
                   return;
                 }
@@ -525,18 +503,20 @@ export function Frame({
           onDoubleClick={() => dispatch({ type: "split", value: 0.5 })}
           onKeyDown={onSplitterKeyDown}
         />
-        {mounted.map(({ tab, paneIndex, isShown }) => (
+        {mounted.map(({ tab, paneIndex, isTabShown }) => (
           <div
             key={tab.key}
             className="frame-pane"
             data-area={`pane-${paneIndex}`}
             style={{ gridColumn: COLUMNS[paneIndex] }}
-            hidden={!isShown}
+            hidden={!isTabShown}
           >
             <Pane
               tab={tab.key}
               startAddress={tab.place}
-              isActive={isShown && paneIndex === layout.frame.source}
+              isActive={
+                isShown && isTabShown && paneIndex === layout.frame.source
+              }
               onActivate={() =>
                 dispatch({ type: "focusPane", pane: paneIndex })
               }

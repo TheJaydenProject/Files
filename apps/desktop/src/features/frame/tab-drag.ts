@@ -15,6 +15,38 @@ export interface TabStripRect {
 
 export type DropTarget = { pane: number; index: number } | "tear-off";
 
+/** Tells the click a drag ends with from a click of its own. */
+export interface ClickGuard {
+  /** A drag just ended with a drop. */
+  arm(): void;
+  /** True for the click that drag ended with; that click is then used up. */
+  takes(): boolean;
+}
+
+/**
+ * The browser sends a drag's click in the same task as the release, so the guard lets
+ * go once that task ends: a tab dropped on another strip has left the page by then and
+ * gets no click, and the next click is a real one (final review M-13).
+ */
+export function createClickGuard(
+  afterThisTask: (fn: () => void) => void = (fn) => setTimeout(fn, 0),
+): ClickGuard {
+  let isArmed = false;
+  return {
+    arm: () => {
+      isArmed = true;
+      afterThisTask(() => {
+        isArmed = false;
+      });
+    },
+    takes: () => {
+      const was = isArmed;
+      isArmed = false;
+      return was;
+    },
+  };
+}
+
 /** How far from every strip a dragged tab must go to open in a new window. */
 export const TEAR_OFF_DISTANCE = 40;
 

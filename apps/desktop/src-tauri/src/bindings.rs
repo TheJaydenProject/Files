@@ -28,6 +28,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             window::window_toggle_maximize,
             window::window_close,
             window::window_start_drag,
+            window::window_show_menu,
             window::window_place_max_button,
             window::window_new_with_tab,
             tree::drives_list,

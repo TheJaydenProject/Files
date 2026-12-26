@@ -1,10 +1,11 @@
-//! The window layout (DESIGN 8.3): the panes, their tabs and the split, kept in
-//! `state.toml`. The UI owns the layout; Rust loads it once and saves what it is sent.
+//! The window layout (DESIGN 8.3): each window's tabs, every window tab with its panes,
+//! their tabs and the split, kept in `state.toml`. The UI owns the layout; Rust gives
+//! each window its own when the page loads and saves what it is sent.
 
 use std::time::Duration;
 
 use files_core::IpcError;
-use files_settings::{FrameState, PaneState, State};
+use files_settings::{FrameState, PaneState, WindowTabState};
 use serde::{Deserialize, Serialize};
 
 use crate::AppState;
@@ -13,56 +14,63 @@ use crate::AppState;
 /// written at most once per this long.
 pub const SAVE_EVERY: Duration = Duration::from_millis(500);
 
+/// One window tab: its frame and its two panes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 pub struct LayoutDto {
     pub frame: FrameState,
-    /// Empty when no layout was saved yet: the UI opens two panes at home.
+    /// Empty when nothing was saved: the UI opens two panes at home.
     pub panes: Vec<PaneState>,
+}
+
+/// A window's tabs (the titlebar's window tabs) and the one shown.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, specta::Type)]
+pub struct WindowLayoutDto {
+    /// Empty when nothing was saved: the UI opens one window tab at home.
+    pub tabs: Vec<LayoutDto>,
+    /// The window tab shown, as an index into `tabs`.
+    pub active: u32,
+}
+
+impl From<WindowTabState> for LayoutDto {
+    fn from(tab: WindowTabState) -> Self {
+        LayoutDto {
+            frame: tab.frame,
+            panes: tab.panes,
+        }
+    }
+}
+
+impl From<&LayoutDto> for WindowTabState {
+    fn from(layout: &LayoutDto) -> Self {
+        WindowTabState {
+            frame: layout.frame,
+            panes: layout.panes.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, specta::Type)]
 pub struct LayoutSaveRequest {
-    pub layout: LayoutDto,
+    pub layout: WindowLayoutDto,
 }
 
-// async: off the window's main thread, which only dispatches (DESIGN 6.1); this reads disk.
-/// The main window gets the layout state.toml keeps; a window torn off later opens on
-/// its tab's folder (the other pane at home, which an empty place means).
-#[tauri::command(async)]
+/// The window's tabs: what state.toml kept for it, what a torn-off tab opened it with,
+/// or what its page sent last (a reload gets its own layout back).
+#[tauri::command]
 pub fn layout_get(
     window: tauri::Window,
     state: tauri::State<'_, AppState>,
-) -> Result<LayoutDto, IpcError> {
-    if window.label() != "main" {
-        let panes = state
-            .window_start(window.label())
-            .map(|place| vec![PaneState::at(place), PaneState::at("")])
-            .unwrap_or_default();
-        return Ok(LayoutDto {
-            frame: FrameState::default(),
-            panes,
-        });
-    }
-    let (saved, problem) = State::load(state.settings.dir());
-    if let Some(problem) = problem {
-        tracing::warn!(%problem, "state.toml can't be read; opening the default layout");
-    }
-    Ok(LayoutDto {
-        frame: saved.frame,
-        panes: saved.panes,
-    })
+) -> Result<WindowLayoutDto, IpcError> {
+    Ok(state.windows.layout(window.label()))
 }
 
-/// Only the main window's layout is kept: state.toml has one [frame] and [[pane]] set,
-/// and how more windows are kept waits on the window-tabs decision.
-#[tauri::command(async)]
+/// Keeps the window's tabs; state.toml gets every window's at most twice a second.
+#[tauri::command]
 pub fn layout_save(
     window: tauri::Window,
     state: tauri::State<'_, AppState>,
     request: LayoutSaveRequest,
 ) -> Result<(), IpcError> {
-    if window.label() == "main" {
-        state.layout.save(request.layout);
-    }
+    state.windows.set_layout(window.label(), request.layout);
     Ok(())
 }

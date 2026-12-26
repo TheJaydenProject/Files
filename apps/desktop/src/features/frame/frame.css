@@ -6,6 +6,11 @@
   min-height: 0;
 }
 
+/* A window tab that isn't shown; the display above would beat hidden's own. */
+.frame-row[hidden] {
+  display: none;
+}
+
 /* The two panes side by side: tab strips on the first row, panes on the second.
    frame.tsx sets the column widths from the split and puts each pane in its column. */
 .frame {

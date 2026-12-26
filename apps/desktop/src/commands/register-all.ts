@@ -8,6 +8,10 @@ import {
 } from "./pane-commands";
 import { type PlacesControls, registerPlacesCommands } from "./places-commands";
 import { registerTabCommands } from "./tab-commands";
+import {
+  registerWindowTabCommands,
+  type WindowTabControls,
+} from "./window-tab-commands";
 
 /** What every command group acts on; main.tsx gives the real ones. */
 export interface AllControls {
@@ -17,6 +21,7 @@ export interface AllControls {
   paneView: PaneViewControls;
   view: ViewControls;
   places: PlacesControls;
+  windowTabs: WindowTabControls;
 }
 
 /** The main window's whole registry, as the app and the parity suite build it. */
@@ -25,6 +30,7 @@ export function registerAllCommands(controls: AllControls): void {
   registerNavCommands(controls.pane);
   registerFrameCommands(controls.frame);
   registerTabCommands(controls.frame);
+  registerWindowTabCommands(controls.windowTabs);
   registerPaneCommands(controls.paneView, controls.view);
   registerPlacesCommands(controls.places);
 }

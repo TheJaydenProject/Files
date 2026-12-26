@@ -9,14 +9,6 @@ use tauri::utils::config::{Color, WindowEffectsConfig};
 use tauri::window::{Effect, EffectsBuilder};
 use tauri::{Manager, PhysicalPosition, PhysicalSize};
 
-pub fn build_main(
-    app: &tauri::App,
-    look: &LookConfig,
-    saved: Option<&WindowGeometry>,
-) -> Result<(), Box<dyn std::error::Error>> {
-    build_window(app.handle(), "main", look, saved)
-}
-
 /// A window like the main one, named `label`, opened at `place` when given.
 pub fn build_window(
     handle: &tauri::AppHandle,

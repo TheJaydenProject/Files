@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use tauri_specta::Event;
 
 use crate::AppState;
+use crate::commands::layout::{LayoutDto, WindowLayoutDto};
 
 /// Sent to a window when it is maximized or restored, so its titlebar shows the right
 /// button.
@@ -69,11 +70,23 @@ pub fn window_start_drag(window: tauri::Window) -> Result<(), IpcError> {
     window.start_dragging().map_err(failed)
 }
 
+/// Opens the window menu (Restore, Move, Size, Minimize, Maximize, Close) under the
+/// mouse, as a right-click on a native titlebar does (final review M-19).
+#[tauri::command]
+pub fn window_show_menu(window: tauri::Window) -> Result<(), IpcError> {
+    let hwnd = window.hwnd().map_err(failed)?.0 as isize;
+    files_win::show_window_menu(hwnd).map_err(|e| {
+        IpcError::new(ErrorCode::Internal, "The window menu didn't open.")
+            .with_detail(e.to_string())
+    })
+}
+
 #[derive(Debug, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct WindowNewRequest {
-    /// The folder the new window's first tab shows.
-    pub place: String,
+    /// The new window's one window tab: a pane tab torn off sits in its left pane, a
+    /// window tab torn off comes whole.
+    pub layout: LayoutDto,
     /// Where the tab was dropped, in physical screen pixels; the window opens under it.
     pub x: Option<i32>,
     pub y: Option<i32>,
@@ -82,9 +95,9 @@ pub struct WindowNewRequest {
 /// Where the pointer sits in a torn-off window: over its titlebar, near the left.
 const GRAB: (i32, i32) = (120, 16);
 
-/// Opens a new window whose first pane shows `place`: a tab torn off its strip, or
-/// "Open the tab in a new window" (DESIGN B-13). Async: building a window from the
-/// main thread's own command could deadlock.
+/// Opens a new window with one window tab: a tab torn off its strip, or "Open the tab
+/// in a new window" (DESIGN B-13). Async: building a window from the main thread's own
+/// command could deadlock.
 #[tauri::command(async)]
 pub fn window_new_with_tab(
     app: tauri::AppHandle,
@@ -101,9 +114,14 @@ pub fn window_new_with_tab(
         monitor: String::new(),
         maximized: false,
     });
-    let label = state.new_window(request.place);
+    let layout = WindowLayoutDto {
+        tabs: vec![request.layout],
+        active: 0,
+    };
+    let label = state.windows.open(layout, place.clone());
     crate::window::build_window(&app, &label, &state.settings.config().look, place.as_ref())
         .map_err(|e| {
+            state.windows.forget(&label);
             IpcError::new(ErrorCode::Internal, "The new window didn't open.")
                 .with_detail(e.to_string())
         })

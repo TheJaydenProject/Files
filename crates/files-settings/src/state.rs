@@ -5,22 +5,48 @@ use toml::value::Datetime;
 use crate::paths::DataDir;
 use crate::store::{EditError, SettingsProblem, TomlStore};
 
+/// The shape `state.toml` is written in; version 1 had one window and one layout.
+pub const STATE_VERSION: u32 = 2;
+
 /// `state.toml`: session state Files writes itself; never a preference (DESIGN 8.3, B-6).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(default)]
 pub struct State {
     pub version: u32,
-    pub window: WindowState,
-    pub frame: FrameState,
-    /// Empty until a layout is saved; the UI then opens its own.
-    #[serde(rename = "pane")]
-    pub panes: Vec<PaneState>,
+    /// `[[window]]`: the windows open when Files last saved, the main one first. Empty
+    /// until one is saved; one window then opens with the UI's own layout.
+    #[serde(rename = "window")]
+    #[specta(skip)]
+    pub windows: Vec<SavedWindow>,
     /// The window reads these through their own commands, with times as numbers.
     #[specta(skip)]
     pub recent: RecentState,
     #[specta(skip)]
     pub palette: PaletteState,
     pub flags: Flags,
+}
+
+/// One window: where it was, which window tab it showed and its window tabs.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedWindow {
+    #[serde(flatten)]
+    pub geometry: WindowGeometry,
+    /// The window tab shown, as an index into `tabs`.
+    pub active: u32,
+    #[serde(rename = "tab")]
+    pub tabs: Vec<WindowTabState>,
+}
+
+/// One window tab: a frame and its panes, each with its own tabs.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WindowTabState {
+    #[serde(flatten)]
+    pub frame: FrameState,
+    /// Empty when nothing was saved: the UI opens two panes at home.
+    #[serde(rename = "pane")]
+    pub panes: Vec<PaneState>,
 }
 
 /// `[recent]`: the folders visited, ranked by visits that fade with time (capped at 200).
@@ -48,10 +74,8 @@ pub struct PaletteState {
 impl Default for State {
     fn default() -> Self {
         Self {
-            version: 1,
-            window: WindowState::default(),
-            frame: FrameState::default(),
-            panes: Vec::new(),
+            version: STATE_VERSION,
+            windows: Vec::new(),
             recent: RecentState::default(),
             palette: PaletteState::default(),
             flags: Flags::default(),
@@ -81,10 +105,11 @@ impl State {
                 .get("version")
                 .and_then(toml::Value::as_integer)
                 .and_then(|n| u32::try_from(n).ok())
-                .unwrap_or(1),
-            window: section(&table, "window", &mut bad),
-            frame: section(&table, "frame", &mut bad),
-            panes: section(&table, "pane", &mut bad),
+                .unwrap_or(STATE_VERSION),
+            windows: match table.get("window") {
+                Some(toml::Value::Array(_)) => section(&table, "window", &mut bad),
+                _ => windows_of_version_1(&table, &mut bad),
+            },
             recent: section(&table, "recent", &mut bad),
             palette: section(&table, "palette", &mut bad),
             flags: section(&table, "flags", &mut bad),
@@ -100,6 +125,33 @@ impl State {
         });
         (state, problem)
     }
+}
+
+/// Version 1 kept one window: `[window]` with its geometry as the first `[[window.tab]]`,
+/// and one layout in `[frame]` and `[[pane]]`. They become one window with one window
+/// tab; the next save writes them in the new shape and drops the old keys.
+fn windows_of_version_1(table: &toml::Table, bad: &mut Vec<String>) -> Vec<SavedWindow> {
+    #[derive(Default, Deserialize)]
+    #[serde(default)]
+    struct OldWindow {
+        #[serde(rename = "tab")]
+        geometry: Vec<WindowGeometry>,
+    }
+    if !["window", "frame", "pane"]
+        .iter()
+        .any(|k| table.contains_key(*k))
+    {
+        return Vec::new();
+    }
+    let old: OldWindow = section(table, "window", bad);
+    vec![SavedWindow {
+        geometry: old.geometry.into_iter().next().unwrap_or_default(),
+        active: 0,
+        tabs: vec![WindowTabState {
+            frame: section(table, "frame", bad),
+            panes: section(table, "pane", bad),
+        }],
+    }]
 }
 
 /// Section `key`, or its default when it's missing or can't be read; one that can't is
@@ -119,25 +171,6 @@ fn section<T: serde::de::DeserializeOwned + Default>(
             bad.push(format!("[{key}] {}", e.message().trim()));
             T::default()
         })
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
-#[serde(default)]
-pub struct WindowState {
-    /// Window tabs share one window's titlebar.
-    pub tabbed: bool,
-    /// One per window tab.
-    #[serde(rename = "tab")]
-    pub tabs: Vec<WindowGeometry>,
-}
-
-impl Default for WindowState {
-    fn default() -> Self {
-        Self {
-            tabbed: true,
-            tabs: Vec::new(),
-        }
-    }
 }
 
 /// Where a window was: its outer edges in physical pixels, the monitor it was on (its
@@ -247,20 +280,21 @@ pub struct Flags {
     pub tray_told: bool,
 }
 
-/// Saves the window layout (`[frame]` and `[[pane]]`) and leaves the rest of
+/// Saves every window and its window tabs (`[[window]]`) and leaves the rest of
 /// `state.toml` as it is, so sections this version doesn't know survive.
-pub fn save_layout(
-    dir: &DataDir,
-    frame: &FrameState,
-    panes: &[PaneState],
-) -> Result<(), EditError> {
+pub fn save_windows(dir: &DataDir, windows: &[SavedWindow]) -> Result<(), EditError> {
     #[derive(Serialize)]
-    struct Layout<'a> {
-        frame: &'a FrameState,
-        #[serde(rename = "pane")]
-        panes: &'a [PaneState],
+    struct Windows<'a> {
+        version: u32,
+        #[serde(rename = "window")]
+        windows: &'a [SavedWindow],
     }
-    save_keys(dir, &Layout { frame, panes }, &["frame", "pane"])
+    let value = Windows {
+        version: STATE_VERSION,
+        windows,
+    };
+    // Version 1's [frame] and [[pane]] aren't in `value`, so they go.
+    save_keys(dir, &value, &["version", "window", "frame", "pane"])
 }
 
 /// Saves `[recent]` and keeps the rest of `state.toml`.
@@ -279,15 +313,6 @@ pub fn save_palette(dir: &DataDir, palette: &PaletteState) -> Result<(), EditErr
         palette: &'a PaletteState,
     }
     save_keys(dir, &Palette { palette }, &["palette"])
-}
-
-/// Saves where the windows are (`[window]`) and keeps the rest of `state.toml`.
-pub fn save_window(dir: &DataDir, window: &WindowState) -> Result<(), EditError> {
-    #[derive(Serialize)]
-    struct Window<'a> {
-        window: &'a WindowState,
-    }
-    save_keys(dir, &Window { window }, &["window"])
 }
 
 /// Writes `keys`, taken from `value` serialized as a TOML document, into `state.toml`
@@ -322,15 +347,23 @@ mod tests {
     #[test]
     fn state_layout_uses_design_key_names() {
         let state = State {
-            panes: vec![PaneState::at(r"C:\Users\u")],
+            windows: vec![SavedWindow {
+                tabs: vec![WindowTabState {
+                    frame: FrameState::default(),
+                    panes: vec![PaneState::at(r"C:\Users\u")],
+                }],
+                ..Default::default()
+            }],
             ..Default::default()
         };
         let text = toml::to_string(&state).unwrap();
         for k in [
-            "[frame]",
+            "[[window]]",
+            "maximized =",
+            "[[window.tab]]",
             "split =",
-            "[[pane]]",
-            "[[pane.tab]]",
+            "[[window.tab.pane]]",
+            "[[window.tab.pane.tab]]",
             "place =",
             "folders_first =",
         ] {

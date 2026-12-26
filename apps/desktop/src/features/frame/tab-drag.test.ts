@@ -1,5 +1,33 @@
 import { expect, test } from "bun:test";
-import { dropTarget, type TabStripRect } from "./tab-drag";
+import { createClickGuard, dropTarget, type TabStripRect } from "./tab-drag";
+
+/** A click guard whose end-of-task callbacks run when the test says the task ended. */
+function guardWithTasks() {
+  const pending: (() => void)[] = [];
+  const guard = createClickGuard((fn) => pending.push(fn));
+  const endTask = () => {
+    for (const fn of pending.splice(0)) fn();
+  };
+  return { guard, endTask };
+}
+
+test("the click a drag ends with is ignored, and only that one", () => {
+  const { guard, endTask } = guardWithTasks();
+  guard.arm();
+  expect(guard.takes()).toBe(true);
+  expect(guard.takes()).toBe(false);
+  endTask();
+  expect(guard.takes()).toBe(false);
+});
+
+// Final review M-13: a tab dropped on the other pane leaves its strip before the click
+// comes, so that click never arrives; the next real click must still count.
+test("a drag whose click never comes doesn't swallow the next click", () => {
+  const { guard, endTask } = guardWithTasks();
+  guard.arm();
+  endTask();
+  expect(guard.takes()).toBe(false);
+});
 
 /** Two strips side by side, each with three 100 px tabs, 32 px tall. */
 const left: TabStripRect = {

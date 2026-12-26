@@ -11,6 +11,7 @@ mod theme;
 mod volume;
 mod watch;
 mod window;
+mod window_menu;
 
 pub use caption::{ButtonState, MaxButtonSink, SinkKind};
 pub use dir::{
@@ -25,3 +26,4 @@ pub use theme::apps_use_light_theme;
 pub use volume::{DriveInfo, DriveKind, can_be_ejected, drive_info, drives};
 pub use watch::{WatchEvent, WatchHandle, watch_dir};
 pub use window::{Rect, visible_rect};
+pub use window_menu::show_window_menu;

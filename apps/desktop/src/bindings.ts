@@ -15,14 +15,11 @@ export const commands = {
 	/** The folder a new pane starts in: your profile folder, as in Explorer. */
 	appHome: (options?: InvokeOptions) => typedError<string, IpcError_Serialize>(__TAURI_INVOKE("app_home", undefined, options)),
 	/**
-	 * The main window gets the layout state.toml keeps; a window torn off later opens on
-	 * its tab's folder (the other pane at home, which an empty place means).
+	 * The window's tabs: what state.toml kept for it, what a torn-off tab opened it with,
+	 * or what its page sent last (a reload gets its own layout back).
 	 */
-	layoutGet: (options?: InvokeOptions) => typedError<LayoutDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("layout_get", undefined, options)),
-	/**
-	 * Only the main window's layout is kept: state.toml has one [frame] and [[pane]] set,
-	 * and how more windows are kept waits on the window-tabs decision.
-	 */
+	layoutGet: (options?: InvokeOptions) => typedError<WindowLayoutDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("layout_get", undefined, options)),
+	/** Keeps the window's tabs; state.toml gets every window's at most twice a second. */
 	layoutSave: (request: LayoutSaveRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("layout_save", { request }, options)),
 	listingOpen: (request: ListingOpenRequest_Deserialize, channel: Channel<ListingDelta_Serialize>, options?: InvokeOptions) => typedError<PaneView_Serialize, IpcError_Serialize>(__TAURI_INVOKE("listing_open", { request, channel }, options)),
 	/** The tab closed: its read stops and its listing is dropped. */
@@ -46,15 +43,20 @@ export const commands = {
 	 */
 	windowStartDrag: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("window_start_drag", undefined, options)),
 	/**
+	 * Opens the window menu (Restore, Move, Size, Minimize, Maximize, Close) under the
+	 * mouse, as a right-click on a native titlebar does (final review M-19).
+	 */
+	windowShowMenu: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("window_show_menu", undefined, options)),
+	/**
 	 * Covers the page's maximize button with the window that makes Windows 11 show Snap
 	 * Layouts there (files-win's caption.rs), creating it the first time. Not async: it
 	 * must run on the window's own thread.
 	 */
 	windowPlaceMaxButton: (request: MaxButtonPlaceRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("window_place_max_button", { request }, options)),
 	/**
-	 * Opens a new window whose first pane shows `place`: a tab torn off its strip, or
-	 * "Open the tab in a new window" (DESIGN B-13). Async: building a window from the
-	 * main thread's own command could deadlock.
+	 * Opens a new window with one window tab: a tab torn off its strip, or "Open the tab
+	 * in a new window" (DESIGN B-13). Async: building a window from the main thread's own
+	 * command could deadlock.
 	 */
 	windowNewWithTab: (request: WindowNewRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("window_new_with_tab", { request }, options)),
 	drivesList: (options?: InvokeOptions) => typedError<DriveDto[], IpcError_Serialize>(__TAURI_INVOKE("drives_list", undefined, options)),
@@ -332,28 +334,31 @@ export type KeyBinding = string | string[];
  */
 export type KeyBindingDto = { kind: "add"; keys: string } | { kind: "replace"; keys: string[] } | { kind: "reset" };
 
+/**  One window tab: its frame and its two panes. */
 export type LayoutDto = LayoutDto_Serialize | LayoutDto_Deserialize;
 
+/**  One window tab: its frame and its two panes. */
 export type LayoutDto_Deserialize = {
 	frame: FrameState_Deserialize,
-	/**  Empty when no layout was saved yet: the UI opens two panes at home. */
+	/**  Empty when nothing was saved: the UI opens two panes at home. */
 	panes: PaneState_Deserialize[],
 };
 
+/**  One window tab: its frame and its two panes. */
 export type LayoutDto_Serialize = {
 	frame: FrameState_Serialize,
-	/**  Empty when no layout was saved yet: the UI opens two panes at home. */
+	/**  Empty when nothing was saved: the UI opens two panes at home. */
 	panes: PaneState_Serialize[],
 };
 
 export type LayoutSaveRequest = LayoutSaveRequest_Serialize | LayoutSaveRequest_Deserialize;
 
 export type LayoutSaveRequest_Deserialize = {
-	layout: LayoutDto_Deserialize,
+	layout: WindowLayoutDto_Deserialize,
 };
 
 export type LayoutSaveRequest_Serialize = {
-	layout: LayoutDto_Serialize,
+	layout: WindowLayoutDto_Serialize,
 };
 
 /**
@@ -826,19 +831,44 @@ export type WindowDto_Serialize = {
 	followRow: number | null,
 };
 
+/**  A window's tabs (the titlebar's window tabs) and the one shown. */
+export type WindowLayoutDto = WindowLayoutDto_Serialize | WindowLayoutDto_Deserialize;
+
+/**  A window's tabs (the titlebar's window tabs) and the one shown. */
+export type WindowLayoutDto_Deserialize = {
+	/**  Empty when nothing was saved: the UI opens one window tab at home. */
+	tabs: LayoutDto_Deserialize[],
+	/**  The window tab shown, as an index into `tabs`. */
+	active: number,
+};
+
+/**  A window's tabs (the titlebar's window tabs) and the one shown. */
+export type WindowLayoutDto_Serialize = {
+	/**  Empty when nothing was saved: the UI opens one window tab at home. */
+	tabs: LayoutDto_Serialize[],
+	/**  The window tab shown, as an index into `tabs`. */
+	active: number,
+};
+
 export type WindowNewRequest = WindowNewRequest_Serialize | WindowNewRequest_Deserialize;
 
 export type WindowNewRequest_Deserialize = {
-	/**  The folder the new window's first tab shows. */
-	place: string,
+	/**
+	 *  The new window's one window tab: a pane tab torn off sits in its left pane, a
+	 *  window tab torn off comes whole.
+	 */
+	layout: LayoutDto_Deserialize,
 	/**  Where the tab was dropped, in physical screen pixels; the window opens under it. */
 	x?: number | null,
 	y?: number | null,
 };
 
 export type WindowNewRequest_Serialize = {
-	/**  The folder the new window's first tab shows. */
-	place: string,
+	/**
+	 *  The new window's one window tab: a pane tab torn off sits in its left pane, a
+	 *  window tab torn off comes whole.
+	 */
+	layout: LayoutDto_Serialize,
 	/**  Where the tab was dropped, in physical screen pixels; the window opens under it. */
 	x: number | null,
 	y: number | null,
