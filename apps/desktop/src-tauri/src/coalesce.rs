@@ -52,27 +52,32 @@ impl<T: Send + 'static> Coalescer<T> {
         let shared = self.shared.clone();
         std::thread::spawn(move || {
             std::thread::sleep(shared.interval);
+            // Taken under the write lock, so a flush waits for this write to finish
+            // rather than finding nothing pending while it is still going (M-4).
+            let mut written = lock(&shared.written);
             let next = {
                 let mut pending = lock(&shared.pending);
                 pending.is_timing = false;
                 pending.value.take()
             };
-            shared.write_newer(next);
+            shared.write_newer(&mut written, next);
         });
     }
 
+    /// Writes what is pending, after any write already under way; when it returns,
+    /// everything saved before it is on disk.
     pub fn flush(&self) {
+        let mut written = lock(&self.shared.written);
         let next = lock(&self.shared.pending).value.take();
-        self.shared.write_newer(next);
+        self.shared.write_newer(&mut written, next);
     }
 }
 
 impl<T> Shared<T> {
-    fn write_newer(&self, next: Option<(u64, T)>) {
+    fn write_newer(&self, written: &mut u64, next: Option<(u64, T)>) {
         let Some((number, value)) = next else {
             return;
         };
-        let mut written = lock(&self.written);
         if number > *written {
             (self.write)(&value);
             *written = number;
@@ -117,6 +122,26 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(*written.lock().unwrap(), [0.5]);
+    }
+
+    /// Final review M-4: Files exits right after flush returns, so a write the timer
+    /// already started must be finished by then, or the last change is lost.
+    #[test]
+    fn flush_waits_for_a_write_in_progress() {
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let sink = written.clone();
+        let c = Coalescer::new(Duration::from_millis(5), move |v: &f64| {
+            let _ = started_tx.send(());
+            std::thread::sleep(Duration::from_millis(300));
+            sink.lock().unwrap().push(*v);
+        });
+        c.save(0.7);
+        started_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the timer starts writing");
+        c.flush();
+        assert_eq!(*written.lock().unwrap(), [0.7]);
     }
 
     #[test]
