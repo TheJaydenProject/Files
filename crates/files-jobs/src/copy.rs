@@ -717,8 +717,11 @@ fn children(
     })
 }
 
+/// Makes a free name from a taken one, told which names are taken.
+type Naming = fn(&str, &dyn Fn(&str) -> bool) -> String;
+
 /// `dst`'s folder, with a free name `naming` makes from `dst`'s.
-fn beside(dst: &Path, naming: fn(&str, &dyn Fn(&str) -> bool) -> String) -> PathBuf {
+fn beside(dst: &Path, naming: Naming) -> PathBuf {
     let folder = dst.parent().unwrap_or(dst);
     let name = label_of(dst);
     folder.join(naming(&name, &|n| {

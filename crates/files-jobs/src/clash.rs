@@ -56,7 +56,7 @@ pub(crate) fn item_info(path: &Path) -> io::Result<ItemInfo> {
             .file_name()
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
         is_dir,
-        size: (!is_dir).then(|| meta.len()),
+        size: (!is_dir).then_some(meta.len()),
         modified_ms,
     })
 }
