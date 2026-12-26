@@ -1,0 +1,147 @@
+import { type KeyboardEvent, useRef, useState } from "react";
+import type {
+  Answer,
+  JobId,
+  Question_Serialize as Question,
+} from "../../bindings";
+import { useModalDialog } from "../../components/use-modal-dialog";
+import { useNow } from "../../lib/use-now";
+import { answerJob, cancelJob, useJobs } from "./jobs";
+import {
+  ANSWERS,
+  answersFor,
+  clashKey,
+  defaultAnswer,
+  describeSide,
+} from "./ops-model";
+import "./ops.css";
+
+/** The question of the oldest job waiting for an answer, if any. */
+export function JobQuestion() {
+  const jobs = useJobs();
+  const waiting = [...jobs.values()].find(
+    (p) => p.state === "waitingForAnswer" && p.question !== null,
+  );
+  if (waiting === undefined || waiting.question === null) return null;
+  // A new question starts a new dialog, with "for all" unticked again.
+  return (
+    <QuestionDialog
+      key={`${waiting.job}:${waiting.seq}`}
+      job={waiting.job}
+      question={waiting.question}
+    />
+  );
+}
+
+interface QuestionDialogProps {
+  job: JobId;
+  question: Question;
+}
+
+/**
+ * A clash or a failure during a copy or move (DESIGN Part II `ops.ask:<job>`): the two
+ * sides or the failure's words, a button per answer that fits with its single-key
+ * accelerator, and "for all remaining". Enter takes the default answer; Esc cancels the
+ * job, as Cancel does in a Windows dialog.
+ */
+function QuestionDialog({ job, question }: QuestionDialogProps) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const defaultRef = useRef<HTMLButtonElement>(null);
+  const [forAll, setForAll] = useState(false);
+  const now = useNow();
+
+  useModalDialog(dialogRef, defaultRef);
+
+  const answers = answersFor(question);
+  const fallback = defaultAnswer(question);
+  const choose = (answer: Answer) => answerJob(job, answer, forAll);
+
+  const onKeyDown = (e: KeyboardEvent<HTMLDialogElement>) => {
+    // The dialog is modal: the window's own keys and quick filter wait for it.
+    e.stopPropagation();
+    if (e.ctrlKey || e.altKey || e.metaKey || e.nativeEvent.isComposing) return;
+    const answer = clashKey(e.key);
+    if (answer !== null && answers.includes(answer)) {
+      e.preventDefault();
+      choose(answer);
+    }
+  };
+
+  const titleId = `job-question-${job}`;
+  return (
+    <dialog
+      ref={dialogRef}
+      className="job-question"
+      aria-labelledby={titleId}
+      onKeyDown={onKeyDown}
+      onCancel={(e) => {
+        e.preventDefault();
+        cancelJob(job);
+      }}
+    >
+      <h2 id={titleId} className="job-question-title">
+        {question.kind === "clash"
+          ? `“${question.source.name}” is already there`
+          : `There's a problem with “${question.item}”`}
+      </h2>
+      {question.kind === "clash" ? (
+        <dl className="job-question-sides">
+          <dt>Coming in</dt>
+          <dd>{describeSide(question.source, now)}</dd>
+          <dt>Already there</dt>
+          <dd>{describeSide(question.target, now)}</dd>
+        </dl>
+      ) : (
+        <p className="job-question-message">{question.error.message}</p>
+      )}
+      <label className="job-question-all">
+        <input
+          type="checkbox"
+          checked={forAll}
+          onChange={(e) => setForAll(e.target.checked)}
+        />
+        {question.kind === "clash"
+          ? "For all remaining clashes"
+          : "For all remaining problems"}
+      </label>
+      <div className="job-question-buttons">
+        {ANSWERS.filter((a) => answers.includes(a.answer)).map(
+          ({ answer, label, key }) => (
+            <button
+              key={answer}
+              ref={answer === fallback ? defaultRef : undefined}
+              type="button"
+              className="button"
+              data-default={answer === fallback || undefined}
+              aria-keyshortcuts={key}
+              onClick={() => choose(answer)}
+            >
+              <Accelerated label={label} letter={key} />
+            </button>
+          ),
+        )}
+        <button
+          type="button"
+          className="button"
+          aria-keyshortcuts="Escape"
+          onClick={() => cancelJob(job)}
+        >
+          Cancel job
+        </button>
+      </div>
+    </dialog>
+  );
+}
+
+/** The label with its accelerator letter underlined, as Windows marks access keys. */
+function Accelerated({ label, letter }: { label: string; letter: string }) {
+  const at = label.toUpperCase().indexOf(letter);
+  if (at < 0) return label;
+  return (
+    <>
+      {label.slice(0, at)}
+      <u>{label[at]}</u>
+      {label.slice(at + 1)}
+    </>
+  );
+}

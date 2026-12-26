@@ -24,6 +24,7 @@ import { Titlebar } from "./features/frame/titlebar";
 import { useWindowTabs } from "./features/frame/use-window-tabs";
 import { WindowTabsBar } from "./features/frame/window-tab-strip";
 import { changeLayout } from "./features/frame/window-tabs-model";
+import { JobQuestion } from "./features/ops/clash-dialog";
 import { Palette } from "./features/palette/palette";
 import type { PaletteItem } from "./features/palette/palette-model";
 import { activePane } from "./features/panes/active-pane";
@@ -345,6 +346,7 @@ export function App() {
           onClose={() => setOverlay(null)}
         />
       )}
+      <JobQuestion />
     </div>
   );
 }

@@ -954,6 +954,7 @@ name = "files-desktop"
 version = "0.1.0"
 dependencies = [
  "files-core",
+ "files-jobs",
  "files-settings",
  "files-shell",
  "files-vfs",

@@ -1,21 +1,30 @@
 //! Copying and moving files and folders (DESIGN D-16): through `.files-partial` files,
 //! with free space and Windows' name rules checked before the first byte moves. A link is
 //! copied as a link and never followed, and a move deletes a link itself, never what it
-//! points at.
+//! points at. A taken name asks Replace, Skip, Keep both or Merge (Part II `ops.ask:<job>`).
 
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader};
 use std::os::windows::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use files_core::{ErrorCode, IpcError, format_size, name_problem};
-use files_win::{CopyControl, copy_file, copy_link, move_path};
+use files_win::{CopyControl, copy_file, copy_link, move_path, move_replacing};
+use serde::{Deserialize, Serialize};
 
+use crate::clash::{copy_name, item_info, keep_both_name};
 use crate::queue::cancelled_error;
 use crate::{Answer, DiskId, JobCtx, JobState, JobSummary, JobWork, Question};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// How long Wait pauses between tries.
+const WAIT_BETWEEN_TRIES: Duration = Duration::from_secs(1);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
 pub enum CopyMode {
     Copy,
     Move,
@@ -79,11 +88,69 @@ impl CopyJob {
             CopyMode::Move => "move",
         }
     }
+
+    fn mismatch(&self, label: &str, why: &io::Error) -> IpcError {
+        let stays = match self.mode {
+            CopyMode::Copy => "",
+            CopyMode::Move => ", so the original stays where it was",
+        };
+        IpcError::new(
+            ErrorCode::Internal,
+            format!("The copy of “{label}” didn't match the original{stays}."),
+        )
+        .with_detail(why.to_string())
+        .retryable()
+    }
+}
+
+impl JobWork for CopyJob {
+    fn run(&mut self, ctx: &mut JobCtx) -> Result<JobSummary, IpcError> {
+        ctx.set_state(JobState::Counting);
+        let mut run = Run::new(self);
+        run.refuse_into_itself()?;
+        let items = run.plan(ctx)?;
+        let bytes = items
+            .iter()
+            .map(|i| {
+                if let Kind::File(size) = i.kind {
+                    size
+                } else {
+                    0
+                }
+            })
+            .sum();
+        run.check_space(bytes)?;
+        ctx.set_totals(items.len() as u64, bytes);
+        ctx.set_state(JobState::Running);
+
+        let worked = run.work(&items, ctx);
+        if self.mode == CopyMode::Move {
+            remove_emptied_folders(&items, &run.made);
+        }
+        worked?;
+        Ok(JobSummary {
+            items_done: run.tally.done,
+            items_skipped: run.tally.skipped,
+            bytes_done: run.tally.bytes,
+        })
+    }
+
+    fn disks(&self) -> Vec<DiskId> {
+        let mut folders: Vec<&Path> = self.sources.iter().filter_map(|s| s.parent()).collect();
+        folders.push(&self.target_dir);
+        folders.sort();
+        folders.dedup();
+        folders
+            .into_iter()
+            .map(|f| DiskId(files_win::disk_of(f).unwrap_or_else(|| f.display().to_string())))
+            .collect()
+    }
 }
 
 /// One step of the job; folders come before what they hold.
 struct Item {
     src: PathBuf,
+    /// Where the walk planned it; a folder that took another name moves what it holds.
     dst: PathBuf,
     /// The item's path from its selected source's folder, for messages: `tree\a.txt`.
     label: String,
@@ -106,66 +173,81 @@ struct Tally {
     bytes: u64,
 }
 
-impl JobWork for CopyJob {
-    fn run(&mut self, ctx: &mut JobCtx) -> Result<JobSummary, IpcError> {
-        ctx.set_state(JobState::Counting);
-        self.refuse_into_itself()?;
-        let items = self.plan(ctx)?;
-        let bytes = items
-            .iter()
-            .map(|i| {
-                if let Kind::File(size) = i.kind {
-                    size
-                } else {
-                    0
-                }
-            })
-            .sum();
-        self.check_space(bytes)?;
-        ctx.set_totals(items.len() as u64, bytes);
-        ctx.set_state(JobState::Running);
-
-        let mut tally = Tally::default();
-        let mut made = Vec::new();
-        let worked = self.work(&items, ctx, &mut tally, &mut made);
-        if self.mode == CopyMode::Move {
-            remove_emptied_folders(&items, &made);
-        }
-        worked?;
-        Ok(JobSummary {
-            items_done: tally.done,
-            items_skipped: tally.skipped,
-            bytes_done: tally.bytes,
-        })
-    }
-
-    fn disks(&self) -> Vec<DiskId> {
-        let mut folders: Vec<&Path> = self.sources.iter().filter_map(|s| s.parent()).collect();
-        folders.push(&self.target_dir);
-        folders.sort();
-        folders.dedup();
-        folders
-            .into_iter()
-            .map(|f| DiskId(files_win::disk_of(f).unwrap_or_else(|| f.display().to_string())))
-            .collect()
-    }
+/// Which "for all remaining" answer a question takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Asked {
+    Clash(ClashKind),
+    Failed,
 }
 
-impl CopyJob {
+/// A clash's two sides: two files, two folders, or one of each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum ClashKind {
+    Files,
+    Folders,
+    Mixed,
+}
+
+type ForAll = HashMap<Asked, Answer>;
+
+/// How a taken name was settled.
+enum Settled {
+    /// The name was free after all.
+    Free,
+    Skip,
+    /// Into another name: Keep both, or a copy beside the original.
+    Renamed(PathBuf),
+    Replace,
+    /// Into the folder already there.
+    Merge,
+    /// A move onto itself: nothing to do.
+    AlreadyThere,
+}
+
+/// What the job keeps track of as it works.
+struct Run<'a> {
+    job: &'a CopyJob,
+    tally: Tally,
+    /// Folders made, or merged into, at the target, by item: a move removes their emptied
+    /// sources.
+    made: Vec<usize>,
+    /// Source folders skipped: everything inside them is skipped too.
+    skipped: Vec<PathBuf>,
+    /// Target folders that took another name, planned and real, in the order taken.
+    renamed: Vec<(PathBuf, PathBuf)>,
+    for_all: ForAll,
+}
+
+impl<'a> Run<'a> {
+    fn new(job: &'a CopyJob) -> Self {
+        Self {
+            job,
+            tally: Tally::default(),
+            made: Vec::new(),
+            skipped: Vec::new(),
+            renamed: Vec::new(),
+            for_all: ForAll::new(),
+        }
+    }
+
     /// A folder can't go into itself, or into a folder inside it.
     fn refuse_into_itself(&self) -> Result<(), IpcError> {
         // A target that doesn't resolve fails later, in its own words.
-        let Ok(target) = fs::canonicalize(&self.target_dir) else {
+        let Ok(target) = fs::canonicalize(&self.job.target_dir) else {
             return Ok(());
         };
-        for src in &self.sources {
+        for src in &self.job.sources {
             let Ok(source) = fs::canonicalize(src) else {
                 continue;
             };
             if is_within(&target, &source) {
                 return Err(IpcError::new(
                     ErrorCode::Invalid,
-                    format!("You can't {} “{}” into itself.", self.verb(), label_of(src)),
+                    format!(
+                        "You can't {} “{}” into itself.",
+                        self.job.verb(),
+                        label_of(src)
+                    ),
                 ));
             }
         }
@@ -173,23 +255,24 @@ impl CopyJob {
     }
 
     /// Counts the job: every item in order, every name checked before anything moves.
-    fn plan(&self, ctx: &mut JobCtx) -> Result<Vec<Item>, IpcError> {
+    fn plan(&mut self, ctx: &mut JobCtx) -> Result<Vec<Item>, IpcError> {
+        let job = self.job;
         let mut items = Vec::new();
-        for src in &self.sources {
+        for src in &job.sources {
             let Some(name) = src.file_name() else {
                 return Err(IpcError::new(
                     ErrorCode::Invalid,
                     format!(
                         "“{}” has no name to {} it under.",
                         src.display(),
-                        self.verb()
+                        job.verb()
                     ),
                 ));
             };
             let label = label_of(src);
             self.check_name(&label, &label)?;
-            let dst = self.target_dir.join(name);
-            if self.mode == CopyMode::Move && (self.env.same_volume)(src, &self.target_dir) {
+            let dst = job.target_dir.join(name);
+            if job.mode == CopyMode::Move && (job.env.same_volume)(src, &job.target_dir) {
                 items.push(Item {
                     src: src.clone(),
                     dst,
@@ -205,7 +288,7 @@ impl CopyJob {
 
     /// Adds `root` and everything under it, without following links.
     fn walk(
-        &self,
+        &mut self,
         root: &Path,
         root_dst: PathBuf,
         root_label: String,
@@ -215,7 +298,7 @@ impl CopyJob {
         let mut stack = vec![(root.to_path_buf(), root_dst, root_label)];
         while let Some((src, dst, label)) = stack.pop() {
             ctx.checkpoint()?;
-            let Some(kind) = kind_of(&src, &label, ctx)? else {
+            let Some(kind) = kind_of(&mut self.for_all, &src, &label, ctx)? else {
                 continue;
             };
             if kind != Kind::Folder {
@@ -229,7 +312,7 @@ impl CopyJob {
             }
             ctx.progress(0, 0, Some(&label));
             // A folder that can't be read, and is skipped, goes with all it holds.
-            let Some(names) = children(&src, &label, ctx)? else {
+            let Some(names) = children(&mut self.for_all, &src, &label, ctx)? else {
                 continue;
             };
             for name in names.into_iter().rev() {
@@ -237,14 +320,14 @@ impl CopyJob {
                 self.check_name(&name.to_string_lossy(), &child_label)?;
                 stack.push((src.join(&name), dst.join(&name), child_label));
             }
+            // Its children are queued but none is taken yet, so the folder still comes
+            // first.
             items.push(Item {
                 src,
                 dst,
                 label,
                 kind,
             });
-            // Pushed after its children were queued but before any is taken off the
-            // stack, so the folder still comes first.
         }
         Ok(())
     }
@@ -257,7 +340,7 @@ impl CopyJob {
                 format!(
                     "{} Rename it at the source, then {} it.",
                     problem.explain(label),
-                    self.verb()
+                    self.job.verb()
                 ),
             )),
         }
@@ -270,14 +353,14 @@ impl CopyJob {
             return Ok(());
         }
         // Where Windows can't say how much is free, there's nothing to check up front.
-        let Ok(free) = (self.env.free_space)(&self.target_dir) else {
+        let Ok(free) = (self.job.env.free_space)(&self.job.target_dir) else {
             return Ok(());
         };
         if needed <= free {
             return Ok(());
         }
-        let place = files_win::volume_root(&self.target_dir)
-            .unwrap_or_else(|| self.target_dir.clone())
+        let place = files_win::volume_root(&self.job.target_dir)
+            .unwrap_or_else(|| self.job.target_dir.clone())
             .display()
             .to_string();
         Err(IpcError::new(
@@ -291,61 +374,141 @@ impl CopyJob {
         ))
     }
 
-    fn work(
-        &self,
-        items: &[Item],
-        ctx: &mut JobCtx,
-        tally: &mut Tally,
-        made: &mut Vec<usize>,
-    ) -> Result<(), IpcError> {
-        let mut skipped_folders: Vec<&Path> = Vec::new();
+    fn work(&mut self, items: &[Item], ctx: &mut JobCtx) -> Result<(), IpcError> {
         for (at, item) in items.iter().enumerate() {
             ctx.checkpoint()?;
-            if skipped_folders.iter().any(|f| item.src.starts_with(f)) {
-                tally.skipped += 1;
+            if self.skipped.iter().any(|f| item.src.starts_with(f)) {
+                self.tally.skipped += 1;
                 continue;
             }
-            ctx.progress(tally.done + tally.skipped, tally.bytes, Some(&item.label));
+            let processed = self.tally.done + self.tally.skipped;
+            ctx.progress(processed, self.tally.bytes, Some(&item.label));
             let worked = match item.kind {
-                Kind::Rename => {
-                    attempt(ctx, &item.label, |_| Ok(move_path(&item.src, &item.dst)?))?.is_some()
-                }
-                Kind::Folder => {
-                    // SIMPLIFICATION: a copied folder gets new attributes and times, while
-                    // its files keep theirs (CopyFile2). Upgrade path: copy the folder's
-                    // attributes and times once its contents are in.
-                    let made_it =
-                        attempt(ctx, &item.label, |_| Ok(fs::create_dir(&item.dst)?))?.is_some();
-                    if made_it {
-                        made.push(at);
-                    } else {
-                        skipped_folders.push(&item.src);
-                    }
-                    made_it
-                }
-                Kind::Link => self.link(item, ctx)?,
-                Kind::File(size) => self.file(item, size, ctx, tally)?,
+                Kind::Rename => self.rename(item, ctx)?,
+                _ => self.place(at, item, ctx)?,
             };
             if worked {
-                tally.done += 1;
+                self.tally.done += 1;
             } else {
-                tally.skipped += 1;
+                self.tally.skipped += 1;
             }
         }
         Ok(())
     }
 
+    /// Where an item really goes: under any folder of its path that took another name.
+    fn target_of(&self, planned: &Path) -> PathBuf {
+        for (from, to) in self.renamed.iter().rev() {
+            if let Ok(rest) = planned.strip_prefix(from) {
+                return if rest.as_os_str().is_empty() {
+                    to.clone()
+                } else {
+                    to.join(rest)
+                };
+            }
+        }
+        planned.to_path_buf()
+    }
+
+    /// What to do when `dst` is taken. A copy into its own folder lands beside the
+    /// original without asking; anything else asks, or takes a "for all remaining" answer.
+    fn settle(&mut self, item: &Item, dst: &Path, ctx: &mut JobCtx) -> Result<Settled, IpcError> {
+        if fs::symlink_metadata(dst).is_err() {
+            return Ok(Settled::Free);
+        }
+        if is_same_file(&item.src, dst) {
+            return Ok(match self.job.mode {
+                CopyMode::Copy => Settled::Renamed(beside(dst, copy_name)),
+                CopyMode::Move => Settled::AlreadyThere,
+            });
+        }
+        // A side that can't be read: go on, and let the step itself fail and be asked about.
+        let (Ok(source), Ok(target)) = (item_info(&item.src), item_info(dst)) else {
+            return Ok(Settled::Free);
+        };
+        let kind = match (source.is_dir, target.is_dir) {
+            (false, false) => ClashKind::Files,
+            (true, true) => ClashKind::Folders,
+            _ => ClashKind::Mixed,
+        };
+        let answer = match self.for_all.get(&Asked::Clash(kind)) {
+            Some(&answer) => answer,
+            None => {
+                let given = ctx.ask(Question::Clash { source, target })?;
+                if given.for_all {
+                    self.for_all.insert(Asked::Clash(kind), given.answer);
+                }
+                given.answer
+            }
+        };
+        // A link is never merged: its folder is never followed.
+        Ok(match (answer, kind) {
+            (Answer::Replace, ClashKind::Files) => Settled::Replace,
+            (Answer::Merge, ClashKind::Folders) if item.kind != Kind::Link => Settled::Merge,
+            (Answer::KeepBoth, _) => Settled::Renamed(beside(dst, keep_both_name)),
+            _ => Settled::Skip,
+        })
+    }
+
+    /// Puts one walked item at its target, settling a clash first.
+    fn place(&mut self, at: usize, item: &Item, ctx: &mut JobCtx) -> Result<bool, IpcError> {
+        let planned = self.target_of(&item.dst);
+        let (dst, replace) = match self.settle(item, &planned, ctx)? {
+            Settled::Free => (planned, false),
+            Settled::Replace => (planned, true),
+            Settled::Renamed(dst) => {
+                if item.kind == Kind::Folder {
+                    self.renamed.push((item.dst.clone(), dst.clone()));
+                }
+                (dst, false)
+            }
+            Settled::Merge => {
+                self.made.push(at);
+                return Ok(true);
+            }
+            Settled::AlreadyThere => return Ok(true),
+            Settled::Skip => {
+                if item.kind == Kind::Folder {
+                    self.skipped.push(item.src.clone());
+                }
+                return Ok(false);
+            }
+        };
+        match item.kind {
+            Kind::Folder => {
+                // SIMPLIFICATION: a copied folder gets new attributes and times, while its
+                // files keep theirs (CopyFile2). Upgrade path: copy the folder's attributes
+                // and times once its contents are in.
+                let made = attempt(&mut self.for_all, ctx, &item.label, |_| {
+                    Ok(fs::create_dir(&dst)?)
+                })?
+                .is_some();
+                if made {
+                    self.made.push(at);
+                } else {
+                    self.skipped.push(item.src.clone());
+                }
+                Ok(made)
+            }
+            Kind::File(size) => self.file(item, &dst, replace, size, ctx),
+            Kind::Link => self.link(item, &dst, replace, ctx),
+            Kind::Rename => unreachable!("a rename is never walked"),
+        }
+    }
+
     /// Copies one file through its partial file; a move then deletes the original.
     fn file(
-        &self,
+        &mut self,
         item: &Item,
+        dst: &Path,
+        replace: bool,
         size: u64,
         ctx: &mut JobCtx,
-        tally: &mut Tally,
     ) -> Result<bool, IpcError> {
-        let (items_before, bytes_before) = (tally.done + tally.skipped, tally.bytes);
-        let partial = partial_path(&item.dst);
-        let copied = attempt(ctx, &item.label, |ctx| {
+        let job = self.job;
+        let (items_before, bytes_before) = (self.tally.done + self.tally.skipped, self.tally.bytes);
+        let partial = partial_path(dst);
+        let copied = attempt(&mut self.for_all, ctx, &item.label, |ctx| {
             let result = copy_file(&item.src, &partial, &mut |done, _| {
                 ctx.progress(items_before, bytes_before + done, Some(&item.label));
                 if ctx.checkpoint().is_ok() {
@@ -362,11 +525,16 @@ impl CopyJob {
                     e.into()
                 });
             }
-            if let Err(e) = (self.env.verify)(&item.src, &partial, self.verify_bytes) {
+            if let Err(e) = (job.env.verify)(&item.src, &partial, job.verify_bytes) {
                 let _ = fs::remove_file(&partial);
-                return Err(self.mismatch(&item.label, &e));
+                return Err(job.mismatch(&item.label, &e));
             }
-            if let Err(e) = move_path(&partial, &item.dst) {
+            let named = if replace {
+                move_replacing(&partial, dst)
+            } else {
+                move_path(&partial, dst)
+            };
+            if let Err(e) = named {
                 let _ = fs::remove_file(&partial);
                 return Err(e.into());
             }
@@ -375,67 +543,153 @@ impl CopyJob {
         if copied.is_none() {
             return Ok(false);
         }
-        tally.bytes += size;
-        if self.mode == CopyMode::Move {
+        self.tally.bytes += size;
+        if job.mode == CopyMode::Move {
             // The copy is safe under its real name, so the original may go. Skipping
             // leaves both: nothing is lost.
-            attempt(ctx, &item.label, |_| Ok(fs::remove_file(&item.src)?))?;
+            attempt(&mut self.for_all, ctx, &item.label, |_| {
+                Ok(fs::remove_file(&item.src)?)
+            })?;
         }
         Ok(true)
     }
 
     /// Copies a link as a link; a move then deletes the link itself, never its target.
-    fn link(&self, item: &Item, ctx: &mut JobCtx) -> Result<bool, IpcError> {
-        if attempt(ctx, &item.label, |_| Ok(copy_link(&item.src, &item.dst)?))?.is_none() {
+    fn link(
+        &mut self,
+        item: &Item,
+        dst: &Path,
+        replace: bool,
+        ctx: &mut JobCtx,
+    ) -> Result<bool, IpcError> {
+        let made = attempt(&mut self.for_all, ctx, &item.label, |_| {
+            if replace {
+                remove_link(dst)?;
+            }
+            Ok(copy_link(&item.src, dst)?)
+        })?;
+        if made.is_none() {
             return Ok(false);
         }
-        if self.mode == CopyMode::Move {
-            attempt(ctx, &item.label, |_| Ok(remove_link(&item.src)?))?;
+        if self.job.mode == CopyMode::Move {
+            attempt(&mut self.for_all, ctx, &item.label, |_| {
+                Ok(remove_link(&item.src)?)
+            })?;
         }
         Ok(true)
     }
 
-    fn mismatch(&self, label: &str, why: &io::Error) -> IpcError {
-        let stays = match self.mode {
-            CopyMode::Copy => "",
-            CopyMode::Move => ", so the original stays where it was",
+    /// A selected file or folder moved within its volume: one rename, unless its name is
+    /// taken there.
+    fn rename(&mut self, item: &Item, ctx: &mut JobCtx) -> Result<bool, IpcError> {
+        let to = match self.settle(item, &item.dst, ctx)? {
+            Settled::Free => item.dst.clone(),
+            Settled::Renamed(dst) => dst,
+            Settled::Replace => {
+                let moved = attempt(&mut self.for_all, ctx, &item.label, |_| {
+                    Ok(move_replacing(&item.src, &item.dst)?)
+                })?;
+                return Ok(moved.is_some());
+            }
+            Settled::Merge => {
+                self.merge_move(item, ctx)?;
+                return Ok(true);
+            }
+            Settled::AlreadyThere => return Ok(true),
+            Settled::Skip => return Ok(false),
         };
-        IpcError::new(
-            ErrorCode::Internal,
-            format!("The copy of “{label}” didn't match the original{stays}."),
-        )
-        .with_detail(why.to_string())
-        .retryable()
+        let moved = attempt(&mut self.for_all, ctx, &item.label, |_| {
+            Ok(move_path(&item.src, &to)?)
+        })?;
+        Ok(moved.is_some())
+    }
+
+    /// Moves what the folder `item.src` holds into the folder already at `item.dst`,
+    /// settling each clash, then removes `item.src` if that left it empty.
+    fn merge_move(&mut self, item: &Item, ctx: &mut JobCtx) -> Result<(), IpcError> {
+        let Some(names) = children(&mut self.for_all, &item.src, &item.label, ctx)? else {
+            return Ok(());
+        };
+        for name in names {
+            ctx.checkpoint()?;
+            let child = Item {
+                src: item.src.join(&name),
+                dst: item.dst.join(&name),
+                label: format!("{}\\{}", item.label, name.to_string_lossy()),
+                kind: Kind::Rename,
+            };
+            self.rename(&child, ctx)?;
+        }
+        let _ = fs::remove_dir(&item.src);
+        Ok(())
     }
 }
 
-/// Runs `op` until it works, asking what to do each time it fails. Retry runs it again,
-/// and so, until admin mode arrives (Task 3.12), does Retry as admin; any other answer
-/// skips the item. `None` when skipped.
+/// Runs `op` until it works, asking what to do each time it fails, or taking a "for all
+/// remaining" answer. Retry runs it again, and so, until admin mode arrives (Task 3.12),
+/// does Retry as admin; Wait tries again by itself every second while the failure is one
+/// that may pass; any other answer skips the item. `None` when skipped.
 fn attempt<T>(
+    for_all: &mut ForAll,
     ctx: &mut JobCtx,
     label: &str,
     mut op: impl FnMut(&mut JobCtx) -> Result<T, IpcError>,
 ) -> Result<Option<T>, IpcError> {
+    let mut waiting = false;
     loop {
         let error = match op(ctx) {
             Ok(value) => return Ok(Some(value)),
             Err(e) if e.code == ErrorCode::Cancelled || ctx.is_cancelled() => return Err(e),
             Err(e) => e,
         };
-        let answer = ctx.ask(Question::Failed {
-            item: label.to_owned(),
-            error,
-        })?;
-        if !matches!(answer.answer, Answer::Retry | Answer::RetryAsAdmin) {
-            return Ok(None);
+        let may_pass = error.retryable;
+        if waiting && may_pass {
+            pause_a_moment(ctx)?;
+            continue;
+        }
+        let answer = match for_all.get(&Asked::Failed) {
+            Some(&answer) if answer != Answer::Wait || may_pass => answer,
+            _ => {
+                let given = ctx.ask(Question::Failed {
+                    item: label.to_owned(),
+                    error,
+                })?;
+                // Retry for all would try a lasting failure forever.
+                if given.for_all && !matches!(given.answer, Answer::Retry | Answer::RetryAsAdmin) {
+                    for_all.insert(Asked::Failed, given.answer);
+                }
+                given.answer
+            }
+        };
+        match answer {
+            Answer::Retry | Answer::RetryAsAdmin => {}
+            Answer::Wait if may_pass => {
+                waiting = true;
+                pause_a_moment(ctx)?;
+            }
+            _ => return Ok(None),
         }
     }
 }
 
+/// Waits before Wait tries again, still answering pause and cancel.
+fn pause_a_moment(ctx: &mut JobCtx) -> Result<(), IpcError> {
+    let until = Instant::now() + WAIT_BETWEEN_TRIES;
+    while Instant::now() < until {
+        ctx.checkpoint()?;
+        thread::sleep(Duration::from_millis(50));
+    }
+    Ok(())
+}
+
 /// What `src` is, asking when it can't be read; `None` when skipped.
-fn kind_of(src: &Path, label: &str, ctx: &mut JobCtx) -> Result<Option<Kind>, IpcError> {
-    attempt(ctx, label, |_| {
+fn kind_of(
+    for_all: &mut ForAll,
+    src: &Path,
+    label: &str,
+    ctx: &mut JobCtx,
+) -> Result<Option<Kind>, IpcError> {
+    attempt(for_all, ctx, label, |_| {
         let meta = fs::symlink_metadata(src)?;
         let kind = meta.file_type();
         Ok(if kind.is_symlink() {
@@ -449,8 +703,13 @@ fn kind_of(src: &Path, label: &str, ctx: &mut JobCtx) -> Result<Option<Kind>, Ip
 }
 
 /// The names in `dir`, asking when it can't be read; `None` when skipped.
-fn children(dir: &Path, label: &str, ctx: &mut JobCtx) -> Result<Option<Vec<OsString>>, IpcError> {
-    attempt(ctx, label, |_| {
+fn children(
+    for_all: &mut ForAll,
+    dir: &Path,
+    label: &str,
+    ctx: &mut JobCtx,
+) -> Result<Option<Vec<OsString>>, IpcError> {
+    attempt(for_all, ctx, label, |_| {
         let names = fs::read_dir(dir)?
             .map(|entry| entry.map(|e| e.file_name()))
             .collect::<io::Result<Vec<_>>>()?;
@@ -458,9 +717,18 @@ fn children(dir: &Path, label: &str, ctx: &mut JobCtx) -> Result<Option<Vec<OsSt
     })
 }
 
+/// `dst`'s folder, with a free name `naming` makes from `dst`'s.
+fn beside(dst: &Path, naming: fn(&str, &dyn Fn(&str) -> bool) -> String) -> PathBuf {
+    let folder = dst.parent().unwrap_or(dst);
+    let name = label_of(dst);
+    folder.join(naming(&name, &|n| {
+        fs::symlink_metadata(folder.join(n)).is_ok()
+    }))
+}
+
 /// After a move, the source folders whose contents all went go too: deepest first, and
-/// only those made at the target, so a folder never reached, or one still holding a
-/// skipped item, stays.
+/// only those made or merged into at the target, so a folder never reached, or one still
+/// holding a skipped item, stays.
 // SIMPLIFICATION: a source folder Windows won't remove (another program's current folder,
 // say) stays without a word; its contents have moved.
 fn remove_emptied_folders(items: &[Item], made: &[usize]) {
@@ -469,6 +737,7 @@ fn remove_emptied_folders(items: &[Item], made: &[usize]) {
     }
 }
 
+/// Removes a link itself, or the file a Replace puts a link in place of.
 fn remove_link(path: &Path) -> io::Result<()> {
     if fs::symlink_metadata(path)?.file_type().is_symlink_dir() {
         fs::remove_dir(path)
@@ -537,6 +806,11 @@ fn label_of(path: &Path) -> String {
         || path.display().to_string(),
         |n| n.to_string_lossy().into_owned(),
     )
+}
+
+/// Whether two paths name one file or folder.
+fn is_same_file(a: &Path, b: &Path) -> bool {
+    matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(a), Ok(b)) if is_within(&a, &b) && is_within(&b, &a))
 }
 
 /// Whether `inner` is `outer` or inside it, as Windows compares names: ignoring case.

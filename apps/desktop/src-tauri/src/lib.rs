@@ -36,6 +36,8 @@ pub struct AppState {
     /// `[palette] commands`, newest first.
     pub palette: Mutex<Vec<String>>,
     pub max_buttons: commands::window::MaxButtons,
+    /// Every file operation, one job at a time per hard disk (DESIGN D-33).
+    pub jobs: files_jobs::Queue,
 }
 
 /// Keeps the `config.toml` watch running for as long as the app does.
@@ -91,6 +93,7 @@ pub fn run() {
             recents_saver,
             palette: Mutex::new(saved.palette.commands.clone()),
             max_buttons: commands::window::MaxButtons::default(),
+            jobs: commands::ops::new_queue(),
         })
         .on_window_event(|window, event| match event {
             // Closed by the user; Exit closes windows without asking, and keeps them all.

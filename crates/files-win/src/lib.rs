@@ -18,7 +18,7 @@ mod window;
 mod window_menu;
 
 pub use caption::{ButtonState, MaxButtonSink, SinkKind};
-pub use copy::{CopyControl, copy_file, move_path};
+pub use copy::{CopyControl, copy_file, move_path, move_replacing};
 pub use dir::{
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM, RawEntry,
     read_dir_batches, stat_entry,

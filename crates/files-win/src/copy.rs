@@ -9,7 +9,8 @@ use std::path::Path;
 use windows::Win32::Storage::FileSystem::{
     COPY_FILE_NO_BUFFERING, COPYFILE2_CALLBACK_CHUNK_FINISHED, COPYFILE2_EXTENDED_PARAMETERS,
     COPYFILE2_MESSAGE, COPYFILE2_MESSAGE_ACTION, COPYFILE2_PROGRESS_CANCEL,
-    COPYFILE2_PROGRESS_CONTINUE, CopyFile2, MOVE_FILE_FLAGS, MoveFileExW,
+    COPYFILE2_PROGRESS_CONTINUE, CopyFile2, MOVE_FILE_FLAGS, MOVEFILE_REPLACE_EXISTING,
+    MoveFileExW,
 };
 use windows::core::PCWSTR;
 
@@ -109,16 +110,20 @@ unsafe extern "system" fn progress(
 /// Moves a file or folder within one volume in one step. It never overwrites: an existing
 /// `dst` fails with `AlreadyExists`, and another volume with ERROR_NOT_SAME_DEVICE.
 pub fn move_path(src: &Path, dst: &Path) -> io::Result<()> {
+    move_with(src, dst, MOVE_FILE_FLAGS(0))
+}
+
+/// Moves a file within one volume onto `dst` in one step, replacing a file already there
+/// (the clash answer Replace).
+pub fn move_replacing(src: &Path, dst: &Path) -> io::Result<()> {
+    move_with(src, dst, MOVEFILE_REPLACE_EXISTING)
+}
+
+fn move_with(src: &Path, dst: &Path, flags: MOVE_FILE_FLAGS) -> io::Result<()> {
     let (src_w, dst_w) = (wide(src)?, wide(dst)?);
     // SAFETY: both buffers are NUL-terminated UTF-16 that live until the call returns.
-    unsafe {
-        MoveFileExW(
-            PCWSTR(src_w.as_ptr()),
-            PCWSTR(dst_w.as_ptr()),
-            MOVE_FILE_FLAGS(0),
-        )
-    }
-    .map_err(io::Error::from)
+    unsafe { MoveFileExW(PCWSTR(src_w.as_ptr()), PCWSTR(dst_w.as_ptr()), flags) }
+        .map_err(io::Error::from)
 }
 
 #[cfg(test)]
@@ -155,6 +160,23 @@ mod tests {
         let e = copy_file(&src, &dst, &mut |_, _| CopyControl::Cancel).unwrap_err();
         assert_eq!(e.kind(), io::ErrorKind::Interrupted);
         assert!(!dst.exists());
+    }
+
+    #[test]
+    fn move_replacing_puts_a_file_in_place_of_another() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b, c) = (
+            dir.path().join("a.txt"),
+            dir.path().join("b.txt"),
+            dir.path().join("c.txt"),
+        );
+        fs::write(&a, "new").unwrap();
+        fs::write(&b, "old").unwrap();
+        move_replacing(&a, &b).unwrap();
+        assert!(!a.exists());
+        assert_eq!(fs::read_to_string(&b).unwrap(), "new");
+        move_replacing(&b, &c).unwrap();
+        assert_eq!(fs::read_to_string(&c).unwrap(), "new");
     }
 
     #[test]

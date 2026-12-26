@@ -84,6 +84,12 @@ export const commands = {
 	 * hears of the change and rebuilds its keymap from it.
 	 */
 	settingsSetKey: (request: SettingsSetKeyRequest, options?: InvokeOptions) => typedError<SettingsDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("settings_set_key", { request }, options)),
+	/** Queues a job; its progress, questions included, arrives on `channel`. */
+	opsStart: (request: OpsStartRequest, channel: Channel<JobProgress_Serialize>, options?: InvokeOptions) => typedError<JobId, IpcError_Serialize>(__TAURI_INVOKE("ops_start", { request, channel }, options)),
+	opsAnswer: (request: OpsAnswerRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("ops_answer", { request }, options)),
+	opsPause: (request: JobRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("ops_pause", { request }, options)),
+	opsResume: (request: JobRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("ops_resume", { request }, options)),
+	opsCancel: (request: JobRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("ops_cancel", { request }, options)),
 };
 
 /** Events */
@@ -130,6 +136,14 @@ export const tauriEvents = {
 };
 
 /* Types */
+export type Answer = "replace" | "skip" | "keepBoth" | "merge" | "retry" | "retryAsAdmin" | "wait";
+
+export type AnswerDto = {
+	answer: Answer,
+	/**  The same answer for every remaining question of this kind in this job. */
+	forAll: boolean,
+};
+
 /**
  *  `config.toml`: your preferences (DESIGN 8.2). Every field has a default, so a
  *  missing key or section never fails; later slices add their sections here.
@@ -167,6 +181,8 @@ export type Config_Serialize = {
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
 	keys: { [key in string]: KeyBinding },
 };
+
+export type CopyMode = "copy" | "move";
 
 export type DateStyle = 
 /**  Today, Yesterday, a weekday, then the date. */
@@ -320,6 +336,95 @@ export type IpcError_Serialize = {
 	retryable: boolean,
 	/**  Shows "Retry as admin". */
 	adminWouldHelp: boolean,
+};
+
+/**  One side of a clash, as the dialog shows it. */
+export type ItemInfo = ItemInfo_Serialize | ItemInfo_Deserialize;
+
+/**  One side of a clash, as the dialog shows it. */
+export type ItemInfo_Deserialize = {
+	name: string,
+	isDir: boolean,
+	size?: number | null,
+	modifiedMs: number,
+};
+
+/**  One side of a clash, as the dialog shows it. */
+export type ItemInfo_Serialize = {
+	name: string,
+	isDir: boolean,
+	size: number | null,
+	modifiedMs: number,
+};
+
+/**  One job, unique for the life of the queue. */
+export type JobId = number;
+
+/**
+ *  Where a job is: sent on every change of state, and at most every 100 ms while only
+ *  its counts move.
+ */
+export type JobProgress = JobProgress_Serialize | JobProgress_Deserialize;
+
+/**
+ *  Where a job is: sent on every change of state, and at most every 100 ms while only
+ *  its counts move.
+ */
+export type JobProgress_Deserialize = {
+	job: JobId,
+	/**  Rises with every progress of this job, so the UI can drop one that arrives late. */
+	seq: number,
+	state: JobState,
+	itemsDone: number,
+	itemsTotal: number,
+	bytesDone: number,
+	bytesTotal: number,
+	/**  The item being worked on. */
+	current?: string | null,
+	/**  Set while `state` is `WaitingForAnswer`. */
+	question?: Question_Deserialize | null,
+	/**  Why the job failed, once `state` is `Failed`. */
+	error?: IpcError_Deserialize | null,
+	/**  How it went, once `state` is `Done`. */
+	summary?: JobSummary | null,
+};
+
+/**
+ *  Where a job is: sent on every change of state, and at most every 100 ms while only
+ *  its counts move.
+ */
+export type JobProgress_Serialize = {
+	job: JobId,
+	/**  Rises with every progress of this job, so the UI can drop one that arrives late. */
+	seq: number,
+	state: JobState,
+	itemsDone: number,
+	itemsTotal: number,
+	bytesDone: number,
+	bytesTotal: number,
+	/**  The item being worked on. */
+	current: string | null,
+	/**  Set while `state` is `WaitingForAnswer`. */
+	question: Question_Serialize | null,
+	/**  Why the job failed, once `state` is `Failed`. */
+	error: IpcError_Serialize | null,
+	/**  How it went, once `state` is `Done`. */
+	summary: JobSummary | null,
+};
+
+export type JobRequest = {
+	job: JobId,
+};
+
+export type JobState = 
+/**  Queued: not started yet, or waiting for a hard disk another job holds. */
+"starting" | "counting" | "running" | "waitingForAnswer" | "paused" | "done" | "failed" | "cancelled";
+
+/**  How a finished job went: "N items, done, skipped". */
+export type JobSummary = {
+	itemsDone: number,
+	itemsSkipped: number,
+	bytesDone: number,
 };
 
 /**
@@ -522,11 +627,25 @@ export type MaxButtonPlaceRequest = {
 	height: number | null,
 };
 
+/**  What a job is to do. */
+export type OpSpec = 
+/**  Copies or moves files and folders into the folder `target`. */
+{ kind: "copy"; sources: string[]; target: string; mode: CopyMode };
+
 export type OpenOutcome = OpenOutcome_Serialize | OpenOutcome_Deserialize;
 
 export type OpenOutcome_Deserialize = { kind: "navigated"; view: PaneView_Deserialize } | { kind: "launched" };
 
 export type OpenOutcome_Serialize = { kind: "navigated"; view: PaneView_Serialize } | { kind: "launched" };
+
+export type OpsAnswerRequest = {
+	job: JobId,
+	answer: AnswerDto,
+};
+
+export type OpsStartRequest = {
+	spec: OpSpec,
+};
 
 export type PaletteCommandsRequest = {
 	/**  Newest first. */
@@ -576,6 +695,23 @@ export type PaneView_Serialize = {
 	/**  The quick filter as typed; F5 keeps it, and so does a step that went nowhere. */
 	filter: string,
 };
+
+/**  What a job asks before it goes on. */
+export type Question = Question_Serialize | Question_Deserialize;
+
+/**  What a job asks before it goes on. */
+export type Question_Deserialize = 
+/**  The target's name is taken. */
+{ kind: "clash"; source: ItemInfo_Deserialize; target: ItemInfo_Deserialize } | 
+/**  One item failed; `error.adminWouldHelp` offers "Retry as admin". */
+{ kind: "failed"; item: string; error: IpcError_Deserialize };
+
+/**  What a job asks before it goes on. */
+export type Question_Serialize = 
+/**  The target's name is taken. */
+{ kind: "clash"; source: ItemInfo_Serialize; target: ItemInfo_Serialize } | 
+/**  One item failed; `error.adminWouldHelp` offers "Retry as admin". */
+{ kind: "failed"; item: string; error: IpcError_Serialize };
 
 /**  One recent folder; the window ranks them. */
 export type RecentFolderDto = {
