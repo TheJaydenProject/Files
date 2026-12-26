@@ -3,25 +3,20 @@
 //! copied as a link and never followed, and a move deletes a link itself, never what it
 //! points at. A taken name asks Replace, Skip, Keep both or Merge (Part II `ops.ask:<job>`).
 
-use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader};
 use std::os::windows::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
-use std::thread;
-use std::time::{Duration, Instant};
 
 use files_core::{ErrorCode, IpcError, format_size, name_problem};
 use files_win::{CopyControl, copy_file, copy_link, move_path, move_replacing};
 use serde::{Deserialize, Serialize};
 
+use crate::ask::{Asked, ClashKind, ForAll, attempt};
 use crate::clash::{copy_name, item_info, keep_both_name};
 use crate::queue::cancelled_error;
 use crate::{Answer, DiskId, JobCtx, JobState, JobSummary, JobWork, Question};
-
-/// How long Wait pauses between tries.
-const WAIT_BETWEEN_TRIES: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -172,23 +167,6 @@ struct Tally {
     skipped: u64,
     bytes: u64,
 }
-
-/// Which "for all remaining" answer a question takes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum Asked {
-    Clash(ClashKind),
-    Failed,
-}
-
-/// A clash's two sides: two files, two folders, or one of each.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum ClashKind {
-    Files,
-    Folders,
-    Mixed,
-}
-
-type ForAll = HashMap<Asked, Answer>;
 
 /// How a taken name was settled.
 enum Settled {
@@ -623,63 +601,6 @@ impl<'a> Run<'a> {
         let _ = fs::remove_dir(&item.src);
         Ok(())
     }
-}
-
-/// Runs `op` until it works, asking what to do each time it fails, or taking a "for all
-/// remaining" answer. Retry runs it again, and so, until admin mode arrives (Task 3.12),
-/// does Retry as admin; Wait tries again by itself every second while the failure is one
-/// that may pass; any other answer skips the item. `None` when skipped.
-fn attempt<T>(
-    for_all: &mut ForAll,
-    ctx: &mut JobCtx,
-    label: &str,
-    mut op: impl FnMut(&mut JobCtx) -> Result<T, IpcError>,
-) -> Result<Option<T>, IpcError> {
-    let mut waiting = false;
-    loop {
-        let error = match op(ctx) {
-            Ok(value) => return Ok(Some(value)),
-            Err(e) if e.code == ErrorCode::Cancelled || ctx.is_cancelled() => return Err(e),
-            Err(e) => e,
-        };
-        let may_pass = error.retryable;
-        if waiting && may_pass {
-            pause_a_moment(ctx)?;
-            continue;
-        }
-        let answer = match for_all.get(&Asked::Failed) {
-            Some(&answer) if answer != Answer::Wait || may_pass => answer,
-            _ => {
-                let given = ctx.ask(Question::Failed {
-                    item: label.to_owned(),
-                    error,
-                })?;
-                // Retry for all would try a lasting failure forever.
-                if given.for_all && !matches!(given.answer, Answer::Retry | Answer::RetryAsAdmin) {
-                    for_all.insert(Asked::Failed, given.answer);
-                }
-                given.answer
-            }
-        };
-        match answer {
-            Answer::Retry | Answer::RetryAsAdmin => {}
-            Answer::Wait if may_pass => {
-                waiting = true;
-                pause_a_moment(ctx)?;
-            }
-            _ => return Ok(None),
-        }
-    }
-}
-
-/// Waits before Wait tries again, still answering pause and cancel.
-fn pause_a_moment(ctx: &mut JobCtx) -> Result<(), IpcError> {
-    let until = Instant::now() + WAIT_BETWEEN_TRIES;
-    while Instant::now() < until {
-        ctx.checkpoint()?;
-        thread::sleep(Duration::from_millis(50));
-    }
-    Ok(())
 }
 
 /// What `src` is, asking when it can't be read; `None` when skipped.

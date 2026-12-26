@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use files_core::{ErrorCode, IpcError};
-use files_jobs::{AnswerDto, CopyJob, CopyMode, JobId, JobProgress, JobWork};
+use files_jobs::{AnswerDto, CopyJob, CopyMode, DeleteJob, JobId, JobProgress, JobWork};
 use serde::Deserialize;
 use tauri::ipc::Channel;
 
@@ -20,6 +20,11 @@ pub enum OpSpec {
         sources: Vec<String>,
         target: String,
         mode: CopyMode,
+    },
+    /// Deletes files and folders: to the Recycle Bin, or permanently.
+    Delete {
+        paths: Vec<String>,
+        permanently: bool,
     },
 }
 
@@ -104,6 +109,20 @@ fn job_of(spec: OpSpec) -> Result<Box<dyn JobWork>, IpcError> {
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(Box::new(CopyJob::new(sources, full_path(&target)?, mode)))
         }
+        OpSpec::Delete { paths, permanently } => {
+            if paths.is_empty() {
+                return Err(IpcError::new(ErrorCode::Invalid, "Nothing was picked."));
+            }
+            let paths = paths
+                .iter()
+                .map(|p| full_path(p))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(Box::new(if permanently {
+                DeleteJob::permanently(paths)
+            } else {
+                DeleteJob::to_bin(paths)
+            }))
+        }
     }
 }
 
@@ -148,5 +167,17 @@ mod tests {
             refused(copy(&[r"\\.\PhysicalDrive0"], r"D:\")),
             Some(ErrorCode::Invalid)
         );
+    }
+
+    #[test]
+    fn a_delete_takes_full_paths_and_something_to_delete() {
+        let delete = |paths: &[&str], permanently| OpSpec::Delete {
+            paths: paths.iter().map(|s| (*s).to_owned()).collect(),
+            permanently,
+        };
+        assert!(job_of(delete(&[r"C:\a.txt"], false)).is_ok());
+        assert!(job_of(delete(&[r"C:\a.txt"], true)).is_ok());
+        assert_eq!(refused(delete(&["a.txt"], false)), Some(ErrorCode::Invalid));
+        assert_eq!(refused(delete(&[], true)), Some(ErrorCode::Invalid));
     }
 }

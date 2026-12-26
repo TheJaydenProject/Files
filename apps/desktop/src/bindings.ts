@@ -630,7 +630,9 @@ export type MaxButtonPlaceRequest = {
 /**  What a job is to do. */
 export type OpSpec = 
 /**  Copies or moves files and folders into the folder `target`. */
-{ kind: "copy"; sources: string[]; target: string; mode: CopyMode };
+{ kind: "copy"; sources: string[]; target: string; mode: CopyMode } | 
+/**  Deletes files and folders: to the Recycle Bin, or permanently. */
+{ kind: "delete"; paths: string[]; permanently: boolean };
 
 export type OpenOutcome = OpenOutcome_Serialize | OpenOutcome_Deserialize;
 

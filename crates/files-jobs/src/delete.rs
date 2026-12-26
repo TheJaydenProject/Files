@@ -1,0 +1,236 @@
+//! Deleting (DESIGN D-16; Part II "Delete-to-bin is checked per location and says why
+//! when it cannot"): to the Recycle Bin, never deleting for good what the bin can't take,
+//! or permanently, never following a link.
+
+use std::io;
+use std::path::{Component, Path, PathBuf, Prefix};
+
+use files_core::{ErrorCode, IpcError, NameProblem, name_problem};
+use files_win::{ComApartment, DriveKind, Recycled};
+
+use crate::ask::{ForAll, attempt};
+use crate::{DiskId, JobCtx, JobState, JobSummary, JobWork};
+
+/// The longest path the Recycle Bin takes: MAX_PATH without its NUL.
+const BIN_PATH_MAX: usize = 259;
+
+/// Why the Recycle Bin can't take an item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoBinReason {
+    /// Removable, optical and RAM drives have no bin.
+    NotFixedDrive,
+    PathTooLong,
+    /// A path with neither a drive letter nor a share name.
+    NoDriveOrShare,
+    /// A device name or a trailing dot or space, which the bin would change.
+    NameBinWouldMangle,
+    /// Network places have no bin.
+    Remote,
+}
+
+impl NoBinReason {
+    /// The reason in words, for the question about an item.
+    pub fn explain(self) -> &'static str {
+        match self {
+            Self::NotFixedDrive => "only fixed drives have a recycle bin",
+            Self::PathTooLong => "its path is longer than the recycle bin takes",
+            Self::NoDriveOrShare => "it isn't on a drive letter or a share",
+            Self::NameBinWouldMangle => "the recycle bin would change its name",
+            Self::Remote => "network places have no recycle bin",
+        }
+    }
+}
+
+/// Why the bin can't take `path`, on a drive of `kind`; `None` when it can.
+pub fn bin_refusal(path: &Path, kind: DriveKind) -> Option<NoBinReason> {
+    match path.components().next() {
+        Some(Component::Prefix(p))
+            if matches!(p.kind(), Prefix::UNC(..) | Prefix::VerbatimUNC(..)) =>
+        {
+            return Some(NoBinReason::Remote);
+        }
+        Some(Component::Prefix(p))
+            if matches!(p.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)) => {}
+        _ => return Some(NoBinReason::NoDriveOrShare),
+    }
+    if kind == DriveKind::Network {
+        return Some(NoBinReason::Remote);
+    }
+    if kind != DriveKind::Fixed {
+        return Some(NoBinReason::NotFixedDrive);
+    }
+    let text = path.as_os_str().to_string_lossy();
+    let plain = text.strip_prefix(r"\\?\").unwrap_or(&text);
+    if plain.encode_utf16().count() > BIN_PATH_MAX {
+        return Some(NoBinReason::PathTooLong);
+    }
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    match name_problem(&name) {
+        Some(NameProblem::ReservedDevice | NameProblem::TrailingDotOrSpace) => {
+            Some(NoBinReason::NameBinWouldMangle)
+        }
+        _ => None,
+    }
+}
+
+/// What a delete asks of Windows; tests put in answers of their own.
+#[derive(Clone, Copy)]
+pub struct DeleteEnv {
+    pub drive_kind: fn(&Path) -> DriveKind,
+    pub recycle: fn(&Path) -> io::Result<Recycled>,
+}
+
+impl Default for DeleteEnv {
+    fn default() -> Self {
+        Self {
+            drive_kind: files_win::drive_kind,
+            recycle: files_win::recycle,
+        }
+    }
+}
+
+/// Deletes `paths`: to the Recycle Bin, or permanently.
+pub struct DeleteJob {
+    paths: Vec<PathBuf>,
+    permanently: bool,
+    env: DeleteEnv,
+}
+
+impl DeleteJob {
+    pub fn to_bin(paths: Vec<PathBuf>) -> Self {
+        Self {
+            paths,
+            permanently: false,
+            env: DeleteEnv::default(),
+        }
+    }
+
+    pub fn permanently(paths: Vec<PathBuf>) -> Self {
+        Self {
+            paths,
+            permanently: true,
+            env: DeleteEnv::default(),
+        }
+    }
+
+    pub fn with_env(mut self, env: DeleteEnv) -> Self {
+        self.env = env;
+        self
+    }
+
+    /// Sends one item to the bin; `Ok(false)` when it stays (skipped, or the shell's
+    /// warning answered no).
+    fn to_the_bin(
+        &self,
+        path: &Path,
+        label: &str,
+        for_all: &mut ForAll,
+        ctx: &mut JobCtx,
+    ) -> Result<bool, IpcError> {
+        let env = self.env;
+        let landed = attempt(for_all, ctx, label, |_| {
+            if let Some(reason) = bin_refusal(path, (env.drive_kind)(path)) {
+                return Err(IpcError::new(
+                    ErrorCode::Unsupported,
+                    format!(
+                        "“{label}” can't go to the recycle bin: {}.",
+                        reason.explain()
+                    ),
+                ));
+            }
+            Ok((env.recycle)(path)?)
+        })?;
+        // SIMPLIFICATION: where the item landed matters to undo, which records it (Task 3.6).
+        Ok(matches!(landed, Some(Recycled::Bin(_) | Recycled::Deleted)))
+    }
+}
+
+impl JobWork for DeleteJob {
+    fn run(&mut self, ctx: &mut JobCtx) -> Result<JobSummary, IpcError> {
+        ctx.set_totals(self.paths.len() as u64, 0);
+        ctx.set_state(JobState::Running);
+        // The shell's file operation runs in this thread's COM apartment.
+        let _com = (!self.permanently).then(ComApartment::enter);
+        let mut summary = JobSummary::default();
+        let mut for_all = ForAll::new();
+        for path in &self.paths {
+            ctx.checkpoint()?;
+            let label = path.file_name().map_or_else(
+                || path.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            );
+            let processed = summary.items_done + summary.items_skipped;
+            ctx.progress(processed, 0, Some(&label));
+            let gone = if self.permanently {
+                attempt(&mut for_all, ctx, &label, |_| {
+                    Ok(files_win::delete_permanently(path)?)
+                })?
+                .is_some()
+            } else {
+                self.to_the_bin(path, &label, &mut for_all, ctx)?
+            };
+            if gone {
+                summary.items_done += 1;
+            } else {
+                summary.items_skipped += 1;
+            }
+        }
+        Ok(summary)
+    }
+
+    fn disks(&self) -> Vec<DiskId> {
+        let mut folders: Vec<&Path> = self.paths.iter().filter_map(|p| p.parent()).collect();
+        folders.sort();
+        folders.dedup();
+        folders
+            .into_iter()
+            .map(|f| DiskId(files_win::disk_of(f).unwrap_or_else(|| f.display().to_string())))
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use files_win::DriveKind;
+
+    use super::*;
+
+    #[test]
+    fn bin_refuses_usb_and_long_paths() {
+        assert_eq!(bin_refusal(Path::new(r"C:\a.txt"), DriveKind::Fixed), None);
+        assert_eq!(
+            bin_refusal(Path::new(r"E:\a.txt"), DriveKind::Removable),
+            Some(NoBinReason::NotFixedDrive)
+        );
+        let long = PathBuf::from(format!(r"C:\{}\a.txt", "x".repeat(300)));
+        assert_eq!(
+            bin_refusal(&long, DriveKind::Fixed),
+            Some(NoBinReason::PathTooLong)
+        );
+        assert_eq!(
+            bin_refusal(Path::new(r"\\server\share\a.txt"), DriveKind::Network),
+            Some(NoBinReason::Remote)
+        );
+        assert_eq!(
+            bin_refusal(
+                Path::new(r"\\?\Volume{0e6c0b29-1b6c-4a1e-9c3a-9b9d1f0e2a11}\a.txt"),
+                DriveKind::Fixed
+            ),
+            Some(NoBinReason::NoDriveOrShare)
+        );
+    }
+
+    #[test]
+    fn device_names_cannot_go_to_the_bin() {
+        for name in ["con.txt", "nul", "x.", "x "] {
+            let path = Path::new(r"C:\folder").join(name);
+            assert_eq!(
+                bin_refusal(&path, DriveKind::Fixed),
+                Some(NoBinReason::NameBinWouldMangle),
+                "{name}"
+            );
+        }
+    }
+}

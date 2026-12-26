@@ -216,6 +216,27 @@ fn cross_volume_move_deletes_the_source_after_a_good_copy() {
 }
 
 #[test]
+fn moving_a_read_only_file_across_volumes_deletes_the_original() {
+    let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let file = src.path().join("a.txt");
+    write(&file, "alpha");
+    let mut permissions = fs::metadata(&file).unwrap().permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(&file, permissions).unwrap();
+
+    let job = CopyJob::new(vec![file.clone()], dst.path().to_path_buf(), CopyMode::Move)
+        .with_env(across_volumes());
+    let (last, asked) = finish(job, None);
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    assert!(asked.is_empty(), "asked {asked:?}");
+    assert!(!file.exists());
+    assert_eq!(
+        fs::read_to_string(dst.path().join("a.txt")).unwrap(),
+        "alpha"
+    );
+}
+
+#[test]
 fn a_name_windows_forbids_stops_the_job_before_any_byte_moves() {
     let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     write(&src.path().join("fine.txt"), "fine");

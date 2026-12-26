@@ -223,6 +223,16 @@ fn drive(letter: char) -> DriveInfo {
     }
 }
 
+/// The kind of drive holding `path`. A network path answers at once, unasked, so a server
+/// that doesn't answer can't stall this.
+pub fn drive_kind(path: &Path) -> DriveKind {
+    let text = path.as_os_str().to_string_lossy();
+    if text.starts_with(r"\\?\UNC\") || (text.starts_with(r"\\") && !text.starts_with(r"\\?\")) {
+        return DriveKind::Network;
+    }
+    local_volume_root(path).map_or(DriveKind::Unknown, |mount| kind_of(&mount))
+}
+
 fn kind_of(root: &[u16]) -> DriveKind {
     // SAFETY: `root` is NUL-terminated; the call reads no device, only the drive's type.
     match unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) } {
@@ -376,6 +386,16 @@ impl Device {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_on_the_system_drive_is_on_a_fixed_drive() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(drive_kind(dir.path()), DriveKind::Fixed);
+        assert_eq!(
+            drive_kind(Path::new(r"\\server\share\x")),
+            DriveKind::Network
+        );
+    }
 
     #[test]
     fn lists_the_system_drive() {

@@ -27,6 +27,7 @@ windows = { workspace = true, features = [
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
+windows-core.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
