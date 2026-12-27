@@ -6,6 +6,7 @@
 mod clipboard;
 mod dragdrop;
 mod icons;
+mod properties;
 mod shellnew;
 mod sta;
 mod types;
@@ -17,6 +18,7 @@ pub use clipboard::{
 };
 pub use dragdrop::{create_shortcuts, default_effect};
 pub use icons::{IconSpec, icon_png};
+pub use properties::{CAPS, Caps, Contents, count};
 pub use shellnew::{ShellNewItem, shellnew_items, template_path};
 pub use sta::StaPool;
 pub use types::{type_name, type_name_of};

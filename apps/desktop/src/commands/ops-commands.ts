@@ -30,6 +30,10 @@ export interface OpsControls {
   copyFolderPath(target?: TabTarget): void;
   /** What the clipboard holds, as last asked: the Paste item's wording. */
   clipboardHolds(): "files" | "picture" | "nothing";
+  /** Files' own Properties for what is selected. */
+  properties(): void;
+  /** Windows' Open with dialog for the selected file. */
+  openWith(): void;
   /** Undoes the newest operation, or with `onlyRename` the newest rename (DESIGN B-8). */
   undo(onlyRename: boolean): void;
 }
@@ -153,6 +157,24 @@ export function registerOpsCommands(ops: OpsControls): void {
     title: "Copy folder path",
     menus: [{ area: "tab", group: "tab", order: 75 }],
     run: (_ctx, args) => ops.copyFolderPath(tabTarget(args)),
+  });
+  registerCommand({
+    id: "ops.properties",
+    on: "tab",
+    areas: ["main"],
+    title: "Properties",
+    keys: ["Alt+Enter"],
+    enabled: () => ops.hasRow(),
+    run: () => ops.properties(),
+  });
+  registerCommand({
+    id: "ops.open-with",
+    on: "tab",
+    areas: ["main"],
+    title: "Open with…",
+    keys: ["Ctrl+Shift+O"],
+    enabled: () => ops.hasRow(),
+    run: () => ops.openWith(),
   });
   registerCommand({
     id: "ops.delete",

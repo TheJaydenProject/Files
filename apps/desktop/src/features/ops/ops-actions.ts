@@ -82,6 +82,8 @@ export const opsControls: OpsControls = {
     void withChosen((items) => commands.clipboardCopyPaths({ items })),
   copyFolderPath: (target) => void copyFolderPath(target),
   clipboardHolds: () => holds,
+  properties: () => setOverlay("properties"),
+  openWith: () => void withChosen((items) => commands.opsOpenWith({ items })),
   // SIMPLIFICATION: undo's words go to the pane's notice line until notifications arrive
   // (Task 3.13).
   undo: (onlyRename) =>

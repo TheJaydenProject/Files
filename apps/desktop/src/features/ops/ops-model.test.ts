@@ -10,6 +10,8 @@ import {
   defaultAnswer,
   deleteQuestion,
   describeSide,
+  propertiesRows,
+  propertiesTitle,
 } from "./ops-model";
 
 const now = Date.UTC(2026, 11, 23, 12, 0); // Wed 23 Dec 2026
@@ -131,4 +133,53 @@ test("where the place has no bin, Del offers a permanent delete and says why", (
   expect(deleteQuestion(1, "a.txt", false, why).message).toBe(
     `“a.txt” can't go to the recycle bin: ${why}. Delete it permanently?`,
   );
+});
+
+test("Properties says where an item is, its size in bytes, what it holds and its dates", () => {
+  const folder = {
+    count: 1,
+    name: "docs",
+    isDir: true,
+    inFolder: String.raw`C:\work`,
+    address: String.raw`C:\work\docs`,
+    bytes: 209920,
+    folders: 3,
+    files: 23,
+    createdMs: Date.UTC(2026, 11, 14, 9, 31),
+    modifiedMs: Date.UTC(2026, 11, 20, 18, 5),
+    accessedMs: null,
+    stopped: null,
+  };
+  expect(propertiesTitle(folder)).toBe("docs");
+  expect(propertiesRows(folder, "UTC")).toEqual([
+    ["In", String.raw`C:\work`],
+    ["Address", String.raw`C:\work\docs`],
+    ["Size", "205 KB (209,920 bytes)"],
+    ["Contains", "3 folders, 23 files"],
+    ["Created", "2026-12-14 09:31"],
+    ["Modified", "2026-12-20 18:05"],
+  ]);
+});
+
+test("several items are counted together, and a small size is said once", () => {
+  const several = {
+    count: 2,
+    name: null,
+    isDir: false,
+    inFolder: String.raw`C:\work`,
+    address: null,
+    bytes: 7,
+    folders: 1,
+    files: 2,
+    createdMs: null,
+    modifiedMs: null,
+    accessedMs: null,
+    stopped: "Stopped at 16 levels deep",
+  };
+  expect(propertiesTitle(several)).toBe("2 items");
+  expect(propertiesRows(several, "UTC")).toEqual([
+    ["In", String.raw`C:\work`],
+    ["Size", "7 bytes"],
+    ["Contains", "1 folder, 2 files"],
+  ]);
 });

@@ -135,6 +135,12 @@ export const commands = {
 	 * names. Ctrl+Z takes them back.
 	 */
 	opsShortcuts: (request: ShortcutsRequest, options?: InvokeOptions) => typedError<string[], IpcError_Serialize>(__TAURI_INVOKE("ops_shortcuts", { request }, options)),
+	/** What is selected, counted: off the window's thread, as a big folder takes a while. */
+	propertiesGet: (request: ItemsRequest_Deserialize, options?: InvokeOptions) => typedError<PropertiesDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("properties_get", { request }, options)),
+	/** Windows' own property sheet for what is selected. */
+	propertiesWindows: (request: ItemsRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("properties_windows", { request }, options)),
+	/** Open with… (Ctrl+Shift+O): Windows' dialog for the file under the cursor or chosen. */
+	opsOpenWith: (request: ItemsRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("ops_open_with", { request }, options)),
 };
 
 /** Events */
@@ -986,6 +992,51 @@ export type PastedPicturesConfig_Serialize = {
 
 /**  What a pasted picture is written as. */
 export type PictureType = "png" | "jpg";
+
+/**  What Properties shows. The 64-bit counts are typed as numbers, as Row's are. */
+export type PropertiesDto = PropertiesDto_Serialize | PropertiesDto_Deserialize;
+
+/**  What Properties shows. The 64-bit counts are typed as numbers, as Row's are. */
+export type PropertiesDto_Deserialize = {
+	/**  How many items were chosen; one has a name, an address and dates of its own. */
+	count: number,
+	name?: string | null,
+	isDir: boolean,
+	/**  The folder they are in. */
+	inFolder: string,
+	address?: string | null,
+	/**  The bytes of every file counted. */
+	bytes: number,
+	/**  The chosen files and what the chosen folders hold. */
+	folders: number,
+	files: number,
+	createdMs?: number | null,
+	modifiedMs?: number | null,
+	accessedMs?: number | null,
+	/**  Why counting stopped short ("Stopped at 16 levels deep"). */
+	stopped?: string | null,
+};
+
+/**  What Properties shows. The 64-bit counts are typed as numbers, as Row's are. */
+export type PropertiesDto_Serialize = {
+	/**  How many items were chosen; one has a name, an address and dates of its own. */
+	count: number,
+	name: string | null,
+	isDir: boolean,
+	/**  The folder they are in. */
+	inFolder: string,
+	address: string | null,
+	/**  The bytes of every file counted. */
+	bytes: number,
+	/**  The chosen files and what the chosen folders hold. */
+	folders: number,
+	files: number,
+	createdMs: number | null,
+	modifiedMs: number | null,
+	accessedMs: number | null,
+	/**  Why counting stopped short ("Stopped at 16 levels deep"). */
+	stopped: string | null,
+};
 
 /**  What a job asks before it goes on. */
 export type Question = Question_Serialize | Question_Deserialize;

@@ -1,9 +1,10 @@
-// The questions a job asks (DESIGN Part II `ops.ask:<job>`): which answers fit, their
-// single-key accelerators, the default one, and how each side of a clash reads.
+// The words of file operations: the questions a job asks (DESIGN Part II
+// `ops.ask:<job>`), Del's question, and Properties' rows.
 
 import type {
   Answer,
   ItemInfo_Serialize as ItemInfo,
+  PropertiesDto_Serialize as PropertiesDto,
   Question_Serialize as Question,
 } from "../../bindings";
 import { formatDate } from "../../lib/format-date";
@@ -116,4 +117,45 @@ export function deleteQuestion(
     message: `${subject} can't go to the recycle bin: ${noBin}. Delete ${isOne ? "it" : "them"} permanently?`,
     ...forGood,
   };
+}
+
+function counted(n: number, one: string, many: string): string {
+  return `${grouped.format(n)} ${n === 1 ? one : many}`;
+}
+
+/** Properties' title: the item's name, or how many items. */
+export function propertiesTitle(p: PropertiesDto): string {
+  return p.name ?? `${grouped.format(p.count)} items`;
+}
+
+/**
+ * Properties' rows (DESIGN Part II `shell.props`): In, Address, Size as "X (N bytes)",
+ * Contains for folders and several items, and one item's dates.
+ */
+export function propertiesRows(
+  p: PropertiesDto,
+  timeZone?: string,
+): [label: string, value: string][] {
+  const rows: [string, string][] = [["In", p.inFolder]];
+  if (p.address !== null) rows.push(["Address", p.address]);
+  const size = formatSize(p.bytes, 1024);
+  rows.push([
+    "Size",
+    p.bytes < 1024 ? size : `${size} (${grouped.format(p.bytes)} bytes)`,
+  ]);
+  if (p.isDir || p.count > 1) {
+    rows.push([
+      "Contains",
+      `${counted(p.folders, "folder", "folders")}, ${counted(p.files, "file", "files")}`,
+    ]);
+  }
+  const dates = [
+    ["Created", p.createdMs],
+    ["Modified", p.modifiedMs],
+    ["Accessed", p.accessedMs],
+  ] as const;
+  for (const [label, ms] of dates) {
+    if (ms !== null) rows.push([label, formatDate(ms, 0, "date", timeZone)]);
+  }
+  return rows;
 }

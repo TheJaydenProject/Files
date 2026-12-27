@@ -14,6 +14,8 @@ export type Overlay =
   | "newFile"
   /** A yes-or-no question before an operation, Del's (ops.confirm). */
   | "confirm"
+  /** Files' Properties for what is selected (shell.props). */
+  | "properties"
   | null;
 
 /** Whether the overlay is the Settings window, whose keys are the "settings" area's. */

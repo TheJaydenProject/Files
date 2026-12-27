@@ -1,7 +1,8 @@
 use tauri_specta::{ErrorHandlingMode, collect_commands, collect_events};
 
 use crate::commands::{
-    app, clipboard, dragdrop, keys, layout, listing, ops, places, settings, tree, window,
+    app, clipboard, dragdrop, keys, layout, listing, ops, places, properties, settings, tree,
+    window,
 };
 
 /// Every command and event the UI may use; `bindings.ts` is generated from this list.
@@ -65,6 +66,9 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             dragdrop::drop_zones_set,
             dragdrop::drag_start,
             dragdrop::ops_shortcuts,
+            properties::properties_get,
+            properties::properties_windows,
+            properties::ops_open_with,
         ])
         .events(collect_events![
             settings::SettingsChanged,

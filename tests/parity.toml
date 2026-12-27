@@ -1855,6 +1855,7 @@ slice = 6
 
 [[dialog]]
 dialog = "shell.props"
+command = "ops.properties"
 slice = 3
 
 [[dialog]]

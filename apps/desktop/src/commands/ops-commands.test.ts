@@ -26,6 +26,8 @@ const controls: OpsControls = {
   copyFolderPath: (target) =>
     calls.push(`copyFolderPath ${target?.pane}:${target?.index}`),
   clipboardHolds: () => holds,
+  properties: () => calls.push("properties"),
+  openWith: () => calls.push("openWith"),
 };
 
 beforeEach(() => {
@@ -174,4 +176,14 @@ test("Cut and Copy show with something to act on; the two path copies have their
   expect(folderPath.menus?.some((m) => m.area === "tab")).toBe(true);
   await folderPath.run(CTX, { pane: 1, index: 2 });
   expect(calls).toEqual(["copyFolderPath 1:2"]);
+});
+
+test("Alt+Enter shows Properties and Ctrl+Shift+O Open with", async () => {
+  expect(command("ops.properties").keys).toEqual(["Alt+Enter"]);
+  expect(command("ops.properties").title).toBe("Properties");
+  expect(command("ops.open-with").keys).toEqual(["Ctrl+Shift+O"]);
+  expect(command("ops.open-with").title).toBe("Open with…");
+  await command("ops.properties").run(CTX);
+  await command("ops.open-with").run(CTX);
+  expect(calls).toEqual(["properties", "openWith"]);
 });

@@ -31,6 +31,7 @@ import {
   refreshClipboard,
   setConfirmsDeletes,
 } from "./features/ops/ops-actions";
+import { PropertiesDialog } from "./features/ops/properties-dialog";
 import { Palette } from "./features/palette/palette";
 import type { PaletteItem } from "./features/palette/palette-model";
 import { activePane } from "./features/panes/active-pane";
@@ -322,6 +323,9 @@ export function App() {
           onGo={goToPlace}
           onClose={() => setOverlay(null)}
         />
+      )}
+      {overlay === "properties" && (
+        <PropertiesDialog onClose={() => setOverlay(null)} />
       )}
       {overlay === "newFile" && (
         <NewFileDialog onClose={() => setOverlay(null)} />

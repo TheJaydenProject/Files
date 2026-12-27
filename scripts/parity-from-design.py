@@ -180,6 +180,7 @@ DIALOG_COMMANDS: dict[str, str] = {
     "goto.dialog": "places.go-to",
     "tree.recent": "places.recent",
     "ops.confirm": "ops.delete",
+    "shell.props": "ops.properties",
 }
 
 MODIFIERS = {"Ctrl", "Alt", "Shift", "Win"}
