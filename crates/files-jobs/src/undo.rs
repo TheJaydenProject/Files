@@ -60,15 +60,68 @@ pub struct Created {
     /// None for a folder.
     pub size: Option<u64>,
     pub modified_ms: i64,
+    /// A folder's contents, summed: None for a file, and in records from before.
+    #[serde(default)]
+    pub contents: Option<Contents>,
+}
+
+/// What a folder holds, in sum: enough to tell an edit, an addition or a removal
+/// anywhere inside since (a folder's own time says nothing of a change deep in it).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Contents {
+    pub files: u64,
+    pub bytes: u64,
+    pub newest_ms: i64,
+}
+
+/// The walk caps (DESIGN Part II `shell.props`): 16 levels, 100,000 entries.
+const MAX_DEPTH: usize = 16;
+const MAX_ENTRIES: usize = 100_000;
+
+/// Sums what `dir` holds; links count as themselves and are never followed.
+fn contents_of(dir: &Path) -> Contents {
+    let mut sum = Contents {
+        files: 0,
+        bytes: 0,
+        newest_ms: 0,
+    };
+    let mut seen = 0usize;
+    let mut folders = vec![(dir.to_path_buf(), 0usize)];
+    while let Some((folder, depth)) = folders.pop() {
+        let Ok(entries) = fs::read_dir(&folder) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            seen += 1;
+            if seen > MAX_ENTRIES {
+                return sum;
+            }
+            let Ok(meta) = fs::symlink_metadata(entry.path()) else {
+                continue;
+            };
+            sum.newest_ms = sum.newest_ms.max(modified_ms(&meta));
+            if meta.is_dir() && !meta.file_type().is_symlink() {
+                if depth < MAX_DEPTH {
+                    folders.push((entry.path(), depth + 1));
+                }
+            } else {
+                sum.files += 1;
+                sum.bytes += meta.len();
+            }
+        }
+    }
+    sum
 }
 
 impl Created {
     pub fn of(path: &Path) -> io::Result<Self> {
         let meta = fs::symlink_metadata(path)?;
+        let is_folder = meta.is_dir() && !meta.file_type().is_symlink();
         Ok(Self {
             path: path.to_path_buf(),
             size: (!meta.is_dir()).then_some(meta.len()),
             modified_ms: modified_ms(&meta),
+            contents: is_folder.then(|| contents_of(path)),
         })
     }
 }
@@ -106,11 +159,13 @@ pub fn undo(step: &UndoStep) -> Result<UndoPlan, IpcError> {
                 let Ok(now) = Created::of(&item.path) else {
                     continue;
                 };
-                // A folder's time moves with whatever happens inside it; its files were
-                // checked as they were made, and the bin gives back what goes there.
-                if item.size.is_some()
-                    && (now.size != item.size || now.modified_ms != item.modified_ms)
-                {
+                // A file by its size and time; a folder by what it holds, since its own
+                // time moves with whatever happens inside it.
+                let changed = match item.size {
+                    Some(_) => now.size != item.size || now.modified_ms != item.modified_ms,
+                    None => item.contents.is_some() && now.contents != item.contents,
+                };
+                if changed {
                     return Err(refuse(format!(
                         "“{}” changed since it was made, so undo leaves it.",
                         name_of(&item.path)

@@ -354,3 +354,43 @@ fn finished_jobs_come_newest_first_with_how_they_went() {
     assert!(listed[0].0 > listed[1].0, "ids rise with each job");
     assert_eq!(journal.finished(1).unwrap().len(), 1);
 }
+
+#[test]
+fn undo_of_a_copied_folder_refuses_when_a_file_inside_changed() {
+    // Final review I10: the folder's own time says nothing of an edit deep inside.
+    let dir = tempfile::tempdir().unwrap();
+    let copied = dir.path().join("proj");
+    write(&copied.join("deep").join("notes.txt"), "as copied");
+    let made = Created::of(&copied).unwrap();
+    write(
+        &copied.join("deep").join("notes.txt"),
+        "edited since, by you",
+    );
+
+    let refused = record_reopen_undo(
+        dir.path(),
+        UndoStep::Copy {
+            created: vec![made],
+        },
+    );
+    let refusal = refused.expect_err("an edited copy isn't taken back");
+    assert!(refusal.message.contains("“proj”"), "{}", refusal.message);
+    assert!(copied.join("deep").join("notes.txt").exists());
+}
+
+#[test]
+fn undo_of_a_copied_folder_left_alone_takes_it_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let copied = dir.path().join("proj");
+    write(&copied.join("deep").join("notes.txt"), "as copied");
+    let made = Created::of(&copied).unwrap();
+
+    let plan = record_reopen_undo(
+        dir.path(),
+        UndoStep::Copy {
+            created: vec![made],
+        },
+    )
+    .unwrap();
+    assert_eq!(plan, UndoPlan::ToBin(vec![copied]));
+}
