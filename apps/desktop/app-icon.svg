@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <title>Files</title>
+  <!-- The source of the app icon. To remake the files in src-tauri/icons, run
+       `bun tauri icon app-icon.svg -o <a scratch folder>` here and copy back only
+       icon.ico, icon.png, 32x32.png, 128x128.png and 128x128@2x.png (the tool also
+       writes files for other platforms that Files doesn't use).
+       Edges sit on a 16-unit grid so the 16, 32, 48 and 64 px sizes stay sharp. -->
+  <defs>
+    <linearGradient id="front" x1="0" y1="96" x2="0" y2="224" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFCD3F"/>
+      <stop offset="1" stop-color="#F5B024"/>
+    </linearGradient>
+  </defs>
+  <path fill="#DE9410" d="M16 48Q16 32 32 32H88Q94 32 98 36L122 60Q126 64 132 64H224Q240 64 240 80V208Q240 224 224 224H32Q16 224 16 208Z"/>
+  <path fill="#FFE38C" d="M16 112Q16 96 32 96H224Q240 96 240 112V208Q240 224 224 224H32Q16 224 16 208Z"/>
+  <path fill="url(#front)" d="M16 116Q16 100 32 100H224Q240 100 240 116V208Q240 224 224 224H32Q16 224 16 208Z"/>
+</svg>
