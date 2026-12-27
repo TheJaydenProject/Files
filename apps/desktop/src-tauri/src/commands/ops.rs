@@ -353,8 +353,9 @@ pub struct JobRequest {
     pub job: JobId,
 }
 
-/// Queues a job; its progress, questions included, arrives on `channel`.
-#[tauri::command]
+/// Queues a job; its progress, questions included, arrives on `channel`. Off the main
+/// thread: the target's check touches the disk, and a network folder can be slow.
+#[tauri::command(async)]
 pub fn ops_start(
     window: tauri::Window,
     state: tauri::State<'_, AppState>,
@@ -457,7 +458,15 @@ fn job_of(
             mode,
         } => {
             let sources = paths_of(items, chosen)?;
-            let job = CopyJob::new(sources, full_path(&target)?, mode);
+            let target = full_path(&target)?;
+            // A typed folder that isn't there is said at once, not as a job that fails.
+            if !target.is_dir() {
+                return Err(IpcError::new(
+                    ErrorCode::NotFound,
+                    format!("There's no folder at “{}”.", target.display()),
+                ));
+            }
+            let job = CopyJob::new(sources, target, mode);
             Ok(Box::new(match journal {
                 Some(journal) => job.journal(journal),
                 None => job,
@@ -622,7 +631,9 @@ mod tests {
 
     #[test]
     fn a_copy_takes_full_paths_and_something_to_copy() {
-        assert!(job_of(copy(&[r"C:\a.txt"], r"D:\"), &no_tabs, None).is_ok());
+        let folder = std::env::temp_dir();
+        let folder = folder.to_string_lossy();
+        assert!(job_of(copy(&[r"C:\a.txt"], &folder), &no_tabs, None).is_ok());
         assert_eq!(refused(copy(&["a.txt"], r"D:\")), Some(ErrorCode::Invalid));
         assert_eq!(
             refused(copy(&[r"C:\a.txt"], "out")),
@@ -633,6 +644,22 @@ mod tests {
             refused(copy(&[r"\\.\PhysicalDrive0"], r"D:\")),
             Some(ErrorCode::Invalid)
         );
+    }
+
+    #[test]
+    fn a_copy_into_a_folder_that_isnt_there_is_refused() {
+        let place = tempfile::tempdir().unwrap();
+        let file = place.path().join("a.txt");
+        std::fs::write(&file, "a").unwrap();
+        let gone = place.path().join("gone");
+        for target in [&gone, &file] {
+            assert_eq!(
+                refused(copy(&[r"C:\a.txt"], &target.to_string_lossy())),
+                Some(ErrorCode::NotFound),
+                "{}",
+                target.display()
+            );
+        }
     }
 
     fn shell_type(kind: ShellNewKind) -> ShellNewItem {
