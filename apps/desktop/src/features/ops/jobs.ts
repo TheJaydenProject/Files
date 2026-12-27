@@ -1,14 +1,17 @@
-// The jobs this window started and the latest progress of each (DESIGN Part II
-// `ops.details`). It lives outside React so the commands can start jobs.
+// Every job and the latest progress of each (DESIGN Part II `ops.details`): the ones this
+// window started, and every other window's too, so a job whose window closed or reloaded
+// still has a card and an answer. It lives outside React so the commands can start jobs.
 
 import { Channel } from "@tauri-apps/api/core";
 import { useSyncExternalStore } from "react";
 import {
   type Answer,
   commands,
+  events,
   type JobId,
   type JobProgress_Serialize as JobProgress,
   type OpSpec,
+  type RunningJob_Serialize as RunningJob,
 } from "../../bindings";
 import { notify } from "../notifications/notes";
 import { jobEndText } from "./ops-model";
@@ -17,9 +20,23 @@ let jobs: ReadonlyMap<JobId, JobProgress> = new Map();
 /** What each job does, for its card and its note: Copy, Move, Delete, Paste, Undo. */
 const words = new Map<JobId, string>();
 const listeners = new Set<() => void>();
+let isListening = false;
+
+function hear(job: RunningJob): void {
+  words.set(job.progress.job, job.word);
+  receive(job.progress);
+}
 
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
+  if (!isListening) {
+    isListening = true;
+    void events.jobChanged.listen((e) => hear(e.payload.job));
+    // The jobs already running when this window opened or reloaded.
+    void commands.jobsRunning().then((running) => {
+      for (const job of running) hear(job);
+    });
+  }
   return () => {
     listeners.delete(listener);
   };

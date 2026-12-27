@@ -48,6 +48,8 @@ pub struct AppState {
     pub slow_pinned: Mutex<files_shell::SlowEntries>,
     /// The elevated helper: Retry as admin, and admin mode (DESIGN §7.4).
     pub admin: Arc<files_jobs::AdminHelper>,
+    /// Every job's latest progress while it runs, for any window.
+    pub running_jobs: commands::ops::RunningJobs,
 }
 
 /// Keeps the `config.toml` watch running for as long as the app does.
@@ -122,6 +124,7 @@ pub fn run() {
             drop_zones: Mutex::default(),
             slow_pinned: Mutex::default(),
             admin,
+            running_jobs: commands::ops::RunningJobs::default(),
         })
         .on_window_event(|window, event| match event {
             // Closed by the user; Exit closes windows without asking, and keeps them all.

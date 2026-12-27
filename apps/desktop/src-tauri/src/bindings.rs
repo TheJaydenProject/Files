@@ -59,6 +59,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             ops::ops_bin_refusal,
             ops::ops_describe,
             ops::jobs_finished,
+            ops::jobs_running,
             clipboard::clipboard_copy,
             clipboard::clipboard_copy_paths,
             clipboard::clipboard_copy_picture,
@@ -82,7 +83,8 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             window::WindowStateChanged,
             window::WindowButtonState,
             dragdrop::DragOverWindow,
-            admin::AdminChanged
+            admin::AdminChanged,
+            ops::JobChanged
         ])
         // Commands resolve to { status: "ok", data } or { status: "error", error: IpcError },
         // so the UI sees typed errors (DESIGN 7.2) instead of a thrown unknown.

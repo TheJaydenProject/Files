@@ -116,6 +116,8 @@ export const commands = {
 	opsDescribe: (request: ItemsRequest_Deserialize, options?: InvokeOptions) => typedError<ItemsSummary_Serialize, IpcError_Serialize>(__TAURI_INVOKE("ops_describe", { request }, options)),
 	/** Finished jobs…: the newest 200, newest first, from journal.db. */
 	jobsFinished: (options?: InvokeOptions) => typedError<FinishedJob_Serialize[], IpcError_Serialize>(__TAURI_INVOKE("jobs_finished", undefined, options)),
+	/** The jobs still running, for a window that opens or reloads. */
+	jobsRunning: (options?: InvokeOptions) => __TAURI_INVOKE<RunningJob_Serialize[]>("jobs_running", undefined, options),
 	/** Ctrl+C and Ctrl+X: the items as files on the clipboard, copied or moved where pasted. */
 	clipboardCopy: (request: ClipboardCopyRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("clipboard_copy", { request }, options)),
 	/** Copy path (Ctrl+Shift+C) and Copy folder path: the paths as text, one per line. */
@@ -178,6 +180,7 @@ export const commands = {
 export const events = {
 	adminChanged: makeEvent<AdminChanged_Serialize, AdminChanged_Deserialize>("admin-changed"),
 	dragOverWindow: makeEvent<DragOverWindow, DragOverWindow>("drag-over-window"),
+	jobChanged: makeEvent<JobChanged_Serialize, JobChanged_Deserialize>("job-changed"),
 	settingsChanged: makeEvent<SettingsChanged_Serialize, SettingsChanged_Deserialize>("settings-changed"),
 	windowButtonState: makeEvent<WindowButtonState, WindowButtonState>("window-button-state"),
 	windowStateChanged: makeEvent<WindowStateChanged, WindowStateChanged>("window-state-changed"),
@@ -684,6 +687,19 @@ export type Items_Serialize =
  *  every row).
  */
 { kind: "chosen"; tab: TabId; generation: number; cursor: EntryId | null };
+
+/**  Sent to every window with each progress of every job. */
+export type JobChanged = JobChanged_Serialize | JobChanged_Deserialize;
+
+/**  Sent to every window with each progress of every job. */
+export type JobChanged_Deserialize = {
+	job: RunningJob_Deserialize,
+};
+
+/**  Sent to every window with each progress of every job. */
+export type JobChanged_Serialize = {
+	job: RunningJob_Serialize,
+};
 
 /**  One job, unique for the life of the queue. */
 export type JobId = number;
@@ -1313,6 +1329,21 @@ export type Row_Serialize = {
 	 *  follows the cursor, which only the window knows.
 	 */
 	selected: boolean,
+};
+
+/**  What a job does, in a word, and its latest progress: its card, in any window. */
+export type RunningJob = RunningJob_Serialize | RunningJob_Deserialize;
+
+/**  What a job does, in a word, and its latest progress: its card, in any window. */
+export type RunningJob_Deserialize = {
+	word: string,
+	progress: JobProgress_Deserialize,
+};
+
+/**  What a job does, in a word, and its latest progress: its card, in any window. */
+export type RunningJob_Serialize = {
+	word: string,
+	progress: JobProgress_Serialize,
 };
 
 /**  A change to a tab's selection; rows are view rows of the listing shown now. */

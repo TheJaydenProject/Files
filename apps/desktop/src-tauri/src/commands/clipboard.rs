@@ -110,16 +110,14 @@ pub fn clipboard_copy_picture(
 /// as a file named by `[pasted_pictures]`, which Ctrl+Z takes back.
 #[tauri::command(async)]
 pub fn clipboard_paste(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     request: PasteRequest,
     channel: Channel<JobProgress>,
 ) -> Result<PasteOutcome, IpcError> {
     let folder = full_path(&request.folder)?;
     let pictures = state.settings.config().pasted_pictures.clone();
-    // A window that closed takes its channel with it; the job still finishes.
-    let sink = Arc::new(move |progress: JobProgress| {
-        let _ = channel.send(progress);
-    });
+    let sink = crate::commands::ops::job_sink(&app, "Paste", channel, |_| {});
     let journal = Arc::clone(&state.journal);
     let outcome = paste_into(
         &SystemClipboard,

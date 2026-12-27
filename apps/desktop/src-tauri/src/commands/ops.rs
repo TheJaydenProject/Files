@@ -2,9 +2,10 @@
 //! jobs, started here, answered, paused, resumed or cancelled, their progress streaming
 //! over the job's channel; a new folder or file and a rename are done at once.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use files_core::{ErrorCode, IpcError};
@@ -19,6 +20,7 @@ use files_win::ShellNewKind;
 use serde::{Deserialize, Serialize};
 use tauri::Manager;
 use tauri::ipc::Channel;
+use tauri_specta::Event;
 
 use crate::AppState;
 use crate::commands::listing::{TabId, TabKey};
@@ -145,6 +147,7 @@ pub struct UndoOutcome {
 /// volumes, runs as a job on `channel`; the step counts as undone once that job is done.
 #[tauri::command(async)]
 pub fn ops_undo(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     request: UndoRequest,
     channel: Channel<JobProgress>,
@@ -190,14 +193,13 @@ pub fn ops_undo(
     let mut first = None;
     for work in works {
         let (journal, left, channel) = (Arc::clone(journal), Arc::clone(&left), channel.clone());
-        let sink = Arc::new(move |progress: JobProgress| {
+        let sink = job_sink(&app, "Undo", channel, move |progress: &JobProgress| {
             if progress.state == JobState::Done
                 && left.fetch_sub(1, Ordering::SeqCst) == 1
                 && let Err(e) = journal.mark_undone(id)
             {
                 tracing::warn!(problem = %e.message, "an undo finished but couldn't be marked");
             }
-            let _ = channel.send(progress);
         });
         first.get_or_insert(state.jobs.start(work, sink));
     }
@@ -378,20 +380,106 @@ pub fn ops_start(
     let work = job_of(request.spec, &chosen, Some(Arc::clone(&state.journal)))?;
     let started = Instant::now();
     let app = window.app_handle().clone();
-    // A window that closed takes its channel with it; the job still finishes.
-    let sink = Arc::new(move |progress: JobProgress| {
+    let focus = app.clone();
+    let sink = job_sink(&app, word, channel, move |progress: &JobProgress| {
         if started.elapsed() > LONG_JOB
-            && let Some(lines) = toast_lines(word, &progress)
-            && !app
+            && let Some(lines) = toast_lines(word, progress)
+            && !focus
                 .webview_windows()
                 .values()
                 .any(|w| w.is_focused().unwrap_or(false))
         {
             toast_job_end(lines);
         }
-        let _ = channel.send(progress);
     });
     Ok(state.jobs.start(work, sink))
+}
+
+/// What a job does, in a word, and its latest progress: its card, in any window.
+#[derive(Debug, Clone, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RunningJob {
+    pub word: String,
+    pub progress: JobProgress,
+}
+
+/// Every job's latest progress while it runs, so any window, one that opens or reloads
+/// included, shows its card and can answer its question (final review I7).
+#[derive(Default)]
+pub struct RunningJobs {
+    latest: Mutex<HashMap<JobId, RunningJob>>,
+}
+
+impl RunningJobs {
+    /// Keeps `progress` unless a newer one of that job is kept; an ended job leaves.
+    pub fn update(&self, word: &str, progress: &JobProgress) {
+        let mut latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
+        if matches!(
+            progress.state,
+            JobState::Done | JobState::Failed | JobState::Cancelled
+        ) {
+            latest.remove(&progress.job);
+            return;
+        }
+        let is_newer = latest
+            .get(&progress.job)
+            .is_none_or(|kept| kept.progress.seq < progress.seq);
+        if is_newer {
+            latest.insert(
+                progress.job,
+                RunningJob {
+                    word: word.to_owned(),
+                    progress: progress.clone(),
+                },
+            );
+        }
+    }
+
+    /// The jobs still running, oldest first.
+    pub fn list(&self) -> Vec<RunningJob> {
+        let latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut listed: Vec<RunningJob> = latest.values().cloned().collect();
+        listed.sort_by_key(|r| r.progress.job.0);
+        listed
+    }
+}
+
+/// Sent to every window with each progress of every job.
+#[derive(Debug, Clone, Serialize, specta::Type, tauri_specta::Event)]
+pub struct JobChanged {
+    pub job: RunningJob,
+}
+
+/// A job's progress: to `channel` (the window that started it, at once), to every window
+/// as JobChanged, and to the running list; `also` first sees each one.
+pub(crate) fn job_sink(
+    app: &tauri::AppHandle,
+    word: &'static str,
+    channel: Channel<JobProgress>,
+    also: impl Fn(&JobProgress) + Send + Sync + 'static,
+) -> Arc<dyn Fn(JobProgress) + Send + Sync> {
+    let app = app.clone();
+    Arc::new(move |progress: JobProgress| {
+        also(&progress);
+        app.state::<AppState>().running_jobs.update(word, &progress);
+        let changed = JobChanged {
+            job: RunningJob {
+                word: word.to_owned(),
+                progress: progress.clone(),
+            },
+        };
+        if let Err(e) = changed.emit(&app) {
+            tracing::warn!(error = %e, "a job's progress didn't reach the windows");
+        }
+        // A window that closed takes its channel with it; the job still finishes.
+        let _ = channel.send(progress);
+    })
+}
+
+/// The jobs still running, for a window that opens or reloads.
+#[tauri::command]
+pub fn jobs_running(state: tauri::State<'_, AppState>) -> Vec<RunningJob> {
+    state.running_jobs.list()
 }
 
 /// A job longer than this that ends while no Files window has the focus gets a Windows
@@ -695,6 +783,36 @@ pub(crate) fn full_path(text: &str) -> Result<PathBuf, IpcError> {
 mod tests {
     use super::*;
 
+    fn at(job: u64, seq: u64, state: JobState) -> JobProgress {
+        let mut progress: JobProgress = serde_json::from_value(serde_json::json!({
+            "job": job, "seq": seq, "state": "running", "itemsDone": 0, "itemsTotal": 0,
+            "bytesDone": 0, "bytesTotal": 0, "current": null, "question": null, "error": null,
+            "summary": null, "listed": [], "listedMore": 0
+        }))
+        .unwrap();
+        progress.state = state;
+        progress
+    }
+
+    #[test]
+    fn every_window_can_list_the_jobs_still_running() {
+        let running = RunningJobs::default();
+        running.update("Copy", &at(1, 2, JobState::Running));
+        // A progress that arrives late changes nothing.
+        running.update("Copy", &at(1, 1, JobState::Starting));
+        running.update("Move", &at(2, 1, JobState::WaitingForAnswer));
+        let listed: Vec<(String, u64, u64)> = running
+            .list()
+            .into_iter()
+            .map(|r| (r.word, r.progress.job.0, r.progress.seq))
+            .collect();
+        assert_eq!(
+            listed,
+            [("Copy".to_owned(), 1, 2), ("Move".to_owned(), 2, 1)]
+        );
+        running.update("Copy", &at(1, 3, JobState::Done));
+        assert_eq!(running.list().len(), 1, "an ended job leaves the list");
+    }
     fn ended(state: JobState, done: u64, skipped: u64) -> JobProgress {
         let mut progress: JobProgress = serde_json::from_value(serde_json::json!({
             "job": 1, "seq": 9, "state": "running", "itemsDone": 0, "itemsTotal": 0,
