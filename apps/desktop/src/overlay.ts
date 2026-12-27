@@ -16,6 +16,8 @@ export type Overlay =
   | "confirm"
   /** Files' Properties for what is selected (shell.props). */
   | "properties"
+  /** Copy to folder… or Move to folder… (ops.target). */
+  | "target"
   | null;
 
 /** Whether the overlay is the Settings window, whose keys are the "settings" area's. */

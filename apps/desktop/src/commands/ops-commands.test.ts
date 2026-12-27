@@ -42,6 +42,8 @@ const controls: OpsControls = {
   filesMenu: () => calls.push("filesMenu"),
   windowsMenu: () => calls.push("windowsMenu"),
   runPinned: (verb) => calls.push(`pinned ${verb}`),
+  toOtherPane: (mode) => calls.push(`other ${mode}`),
+  toFolder: (mode) => calls.push(`folder ${mode}`),
 };
 
 beforeEach(() => {
@@ -251,4 +253,31 @@ test("pinned Windows menu entries join the row menu, and a new list replaces the
   expect(calls).toEqual(["pinned scan"]);
   registerPinnedCommands(controls, [{ verb: "edit", title: "Edit" }]);
   expect(titles()).toEqual(["Edit"]);
+});
+
+test("F7 copies and F8 moves to the other pane; Copy and Move to folder ask where", async () => {
+  expect([
+    command("ops.copy-to-other").keys,
+    command("ops.copy-to-other").title,
+  ]).toEqual([["F7"], "Copy Files"]);
+  expect([
+    command("ops.move-to-other").keys,
+    command("ops.move-to-other").title,
+  ]).toEqual([["F8"], "Move"]);
+  expect(command("ops.copy-to-folder").title).toBe("Copy to folder…");
+  expect(command("ops.move-to-folder").title).toBe("Move to folder…");
+  for (const id of [
+    "ops.copy-to-other",
+    "ops.move-to-other",
+    "ops.copy-to-folder",
+    "ops.move-to-folder",
+  ]) {
+    await command(id).run(CTX);
+  }
+  expect(calls).toEqual([
+    "other copy",
+    "other move",
+    "folder copy",
+    "folder move",
+  ]);
 });

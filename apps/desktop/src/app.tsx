@@ -23,6 +23,7 @@ import { ContextMenu } from "./components/context-menu";
 import { Frame } from "./features/frame/frame";
 import { tabTitle } from "./features/frame/tabs-model";
 import { Titlebar } from "./features/frame/titlebar";
+import { Toolbar } from "./features/frame/toolbar";
 import { useWindowTabs } from "./features/frame/use-window-tabs";
 import { WindowTabsBar } from "./features/frame/window-tab-strip";
 import { changeLayout } from "./features/frame/window-tabs-model";
@@ -33,8 +34,10 @@ import {
   opsControls,
   refreshClipboard,
   setConfirmsDeletes,
+  targetModeNow,
 } from "./features/ops/ops-actions";
 import { PropertiesDialog } from "./features/ops/properties-dialog";
+import { TargetDialog } from "./features/ops/target-dialog";
 import { Palette } from "./features/palette/palette";
 import type { PaletteItem } from "./features/palette/palette-model";
 import { activePane } from "./features/panes/active-pane";
@@ -254,6 +257,10 @@ export function App() {
         {windowTabs !== null && (
           <WindowTabsBar windowTabs={windowTabs} update={updateWindowTabs} />
         )}
+        <Toolbar
+          showsFileButtons={settings?.config.window.buttons ?? true}
+          keysFor={(id) => keymap.keysFor(id)}
+        />
       </Titlebar>
       <main className="app">
         {problems.map((p) => (
@@ -330,6 +337,9 @@ export function App() {
           onGo={goToPlace}
           onClose={() => setOverlay(null)}
         />
+      )}
+      {overlay === "target" && (
+        <TargetDialog mode={targetModeNow()} onClose={() => setOverlay(null)} />
       )}
       {overlay === "properties" && (
         <PropertiesDialog onClose={() => setOverlay(null)} />

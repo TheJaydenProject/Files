@@ -38,6 +38,13 @@ export function canMakeIn(address: string): boolean {
   return /^[A-Za-z]:\\/.test(address) || address.startsWith("\\\\");
 }
 
+/** Copy to folder… or Move to folder…: which one the open target dialog does. */
+let targetMode: "copy" | "move" = "copy";
+
+export function targetModeNow(): "copy" | "move" {
+  return targetMode;
+}
+
 /** `[deleting] confirm`: whether Del asks before the recycle bin; the app sets it. */
 let confirmsDeletes = true;
 
@@ -87,6 +94,11 @@ export const opsControls: OpsControls = {
   filesMenu: () => activePane()?.openFilesMenu(),
   windowsMenu: (at) => void showWindowsMenu(at),
   runPinned: (verb, title) => void runPinned(verb, title),
+  toOtherPane: (mode) => void toOtherPane(mode),
+  toFolder: (mode) => {
+    targetMode = mode;
+    setOverlay("target");
+  },
   // SIMPLIFICATION: undo's words go to the pane's notice line until notifications arrive
   // (Task 3.13).
   undo: (onlyRename) =>
@@ -142,6 +154,21 @@ async function runPinned(verb: string, title: string): Promise<void> {
   // SIMPLIFICATION: on the pane's notice line until notifications arrive (Task 3.13).
   if (result.status === "error") pane.notice(result.error.message);
   else if (result.data !== null) pane.notice(result.data);
+}
+
+/** F7 and F8: what is selected copied or moved into the other pane's folder. */
+async function toOtherPane(mode: "copy" | "move"): Promise<void> {
+  const pane = activePane();
+  if (pane === null) return;
+  const target = frameControls.otherPlace();
+  if (target === null || !canMakeIn(target)) {
+    pane.notice(`The other pane shows no folder to ${mode} into.`);
+    return;
+  }
+  await pane.whenSelected();
+  const items = pane.chosenItems();
+  if (items === null) return;
+  await startJob({ kind: "copy", items, target, mode }, pane.notice);
 }
 
 /** Rows dragged out of the source pane: Windows' drag of what is selected. */

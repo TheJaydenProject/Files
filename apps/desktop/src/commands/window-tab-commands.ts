@@ -37,7 +37,7 @@ export function registerWindowTabCommands(w: WindowTabControls): void {
     keys: ["Ctrl+Alt+T"],
     menus: [
       { area: "windowTab", group: "new", order: 10 },
-      { area: "main", group: "palette", order: 42 },
+      { area: "main", group: "palette", order: 122 },
     ],
     run: () => w.newTab(),
   });

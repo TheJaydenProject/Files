@@ -1,0 +1,57 @@
+import { expect, test } from "bun:test";
+import { menuEntries } from "./menus";
+import { type AllControls, registerAllCommands } from "./register-all";
+import { listCommands, resetRegistryForTests } from "./registry";
+
+/** Controls that do nothing, at any depth: the registry only needs them to exist. */
+const inert: unknown = new Proxy(() => null, {
+  get: () => inert,
+  apply: () => null,
+});
+
+test("menu_items_follow_registry_order: the main menu in Part II's order and groups", () => {
+  resetRegistryForTests();
+  registerAllCommands(inert as AllControls);
+  const items = menuEntries(
+    listCommands(),
+    "main",
+    { area: "main" },
+    () => [],
+  ).map((e) => (e.kind === "item" ? e.title : "|"));
+  expect(items).toEqual([
+    "Settings",
+    "Keyboard shortcuts",
+    "Open the settings folder",
+    "Keys in this window",
+    "|",
+    "Exit Files",
+    "|",
+    "Go to folder…",
+    "Recent folders…",
+    "|",
+    "Copy Files",
+    "Move",
+    "Copy to folder…",
+    "Move to folder…",
+    "Rename",
+    "New Folder",
+    "New…",
+    "New text file",
+    "Duplicate",
+    "Delete",
+    "Delete permanently…",
+    "|",
+    "Command palette",
+    "New window",
+    "New window tab",
+    "|",
+    "Cut",
+    "Copy",
+    "Paste",
+    "|",
+    "Undo rename",
+    "|",
+    "Zoom the whole window in",
+    "Zoom the whole window out",
+  ]);
+});

@@ -36,6 +36,10 @@ export interface OpsControls {
   openWith(): void;
   /** Undoes the newest operation, or with `onlyRename` the newest rename (DESIGN B-8). */
   undo(onlyRename: boolean): void;
+  /** Copies (F7) or moves (F8) what is selected into the other pane's folder. */
+  toOtherPane(mode: "copy" | "move"): void;
+  /** Copy to folder… and Move to folder…: asks which folder, then copies or moves. */
+  toFolder(mode: "copy" | "move"): void;
   /** Files' own menu for the row under the cursor (the ContextMenu key). */
   filesMenu(): void;
   /** The Windows menu for what is selected, at `at` (viewport pixels) or the cursor's row. */
@@ -84,17 +88,61 @@ export function registerPinnedCommands(
 // F2 renames the row under the cursor, in place; Duplicate and Delete act on what is
 // selected, which is that row until rows are chosen (Task 3.7).
 export function registerOpsCommands(ops: OpsControls): void {
-  const main = (order: number) => [
-    { area: "main" as const, group: "files", order },
+  const main = (order: number, group = "files") => [
+    { area: "main" as const, group, order },
   ];
+  // F7 and F8: Norton Commander's keys, deliberately (Part II).
+  registerCommand({
+    id: "ops.copy-to-other",
+    on: "tab",
+    areas: ["main"],
+    title: "Copy Files",
+    keys: ["F7"],
+    menus: main(100),
+    bar: 10,
+    icon: "copy",
+    enabled: () => ops.hasRow(),
+    run: () => ops.toOtherPane("copy"),
+  });
+  registerCommand({
+    id: "ops.move-to-other",
+    on: "tab",
+    areas: ["main"],
+    title: "Move",
+    keys: ["F8"],
+    menus: main(101),
+    bar: 20,
+    icon: "move",
+    enabled: () => ops.hasRow(),
+    run: () => ops.toOtherPane("move"),
+  });
+  registerCommand({
+    id: "ops.copy-to-folder",
+    on: "tab",
+    areas: ["main"],
+    title: "Copy to folder…",
+    menus: main(102),
+    enabled: () => ops.hasRow(),
+    run: () => ops.toFolder("copy"),
+  });
+  registerCommand({
+    id: "ops.move-to-folder",
+    on: "tab",
+    areas: ["main"],
+    title: "Move to folder…",
+    menus: main(103),
+    enabled: () => ops.hasRow(),
+    run: () => ops.toFolder("move"),
+  });
   registerCommand({
     id: "ops.rename",
     on: "tab",
     areas: ["main"],
     title: "Rename",
     keys: ["F2"],
-    menus: [...main(110), row("files", 30)],
+    menus: [...main(104), row("files", 30)],
     bar: 30,
+    icon: "rename",
     enabled: () => ops.hasRow(),
     run: () => ops.rename(),
   });
@@ -104,8 +152,9 @@ export function registerOpsCommands(ops: OpsControls): void {
     areas: ["main"],
     title: "New Folder",
     keys: ["Ctrl+N", "Ctrl+Shift+N"],
-    menus: main(111),
+    menus: main(105),
     bar: 40,
+    icon: "newFolder",
     enabled: () => ops.canMake(),
     run: () => ops.newFolder(),
   });
@@ -114,7 +163,7 @@ export function registerOpsCommands(ops: OpsControls): void {
     on: "tab",
     areas: ["main"],
     title: "New…",
-    menus: main(112),
+    menus: main(106),
     enabled: () => ops.canMake(),
     run: () => ops.newNamed(),
   });
@@ -123,7 +172,7 @@ export function registerOpsCommands(ops: OpsControls): void {
     on: "tab",
     areas: ["main"],
     title: "New text file",
-    menus: main(113),
+    menus: main(107),
     enabled: () => ops.canMake(),
     run: () => ops.newTextFile(),
   });
@@ -132,7 +181,7 @@ export function registerOpsCommands(ops: OpsControls): void {
     on: "tab",
     areas: ["main"],
     title: "Duplicate",
-    menus: [...main(114), row("files", 31)],
+    menus: [...main(108), row("files", 31)],
     enabled: () => ops.hasRow(),
     run: () => ops.duplicate(),
   });
@@ -144,7 +193,7 @@ export function registerOpsCommands(ops: OpsControls): void {
     areas: ["main"],
     title: "Cut",
     keys: ["Ctrl+X"],
-    menus: [...main(105), row("clipboard", 20)],
+    menus: [...main(130, "clipboard"), row("clipboard", 20)],
     when: () => ops.hasRow(),
     run: () => ops.copy(true),
   });
@@ -154,7 +203,7 @@ export function registerOpsCommands(ops: OpsControls): void {
     areas: ["main"],
     title: "Copy",
     keys: ["Ctrl+C"],
-    menus: [...main(106), row("clipboard", 21)],
+    menus: [...main(131, "clipboard"), row("clipboard", 21)],
     when: () => ops.hasRow(),
     run: () => ops.copy(false),
   });
@@ -164,7 +213,7 @@ export function registerOpsCommands(ops: OpsControls): void {
     areas: ["main"],
     title: "Paste",
     keys: ["Ctrl+V"],
-    menus: main(107),
+    menus: main(132, "clipboard"),
     menuText: () =>
       ops.clipboardHolds() === "picture" ? "Paste picture" : "Paste",
     enabled: () => ops.canMake() && ops.clipboardHolds() !== "nothing",
@@ -208,6 +257,8 @@ export function registerOpsCommands(ops: OpsControls): void {
     title: "Properties",
     keys: ["Alt+Enter"],
     menus: [row("system", 61)],
+    bar: 60,
+    icon: "properties",
     enabled: () => ops.hasRow(),
     run: () => ops.properties(),
   });
@@ -248,7 +299,9 @@ export function registerOpsCommands(ops: OpsControls): void {
     areas: ["main"],
     title: "Delete",
     keys: ["Del"],
-    menus: [row("delete", 40)],
+    menus: [...main(109), row("delete", 40)],
+    bar: 50,
+    icon: "delete",
     enabled: () => ops.hasRow(),
     run: () => ops.delete(false),
   });
@@ -258,7 +311,7 @@ export function registerOpsCommands(ops: OpsControls): void {
     areas: ["main"],
     title: "Delete permanently…",
     keys: ["Shift+Del"],
-    menus: [row("delete", 41)],
+    menus: [...main(110), row("delete", 41)],
     enabled: () => ops.hasRow(),
     run: () => ops.delete(true),
   });
@@ -276,7 +329,7 @@ export function registerOpsCommands(ops: OpsControls): void {
     on: "window",
     areas: ["main"],
     title: "Undo rename",
-    menus: main(115),
+    menus: main(140, "rename"),
     run: () => ops.undo(true),
   });
 }

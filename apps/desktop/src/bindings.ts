@@ -85,7 +85,10 @@ export const commands = {
 	 * hears of the change and rebuilds its keymap from it.
 	 */
 	settingsSetKey: (request: SettingsSetKeyRequest, options?: InvokeOptions) => typedError<SettingsDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("settings_set_key", { request }, options)),
-	/** Queues a job; its progress, questions included, arrives on `channel`. */
+	/**
+	 * Queues a job; its progress, questions included, arrives on `channel`. Off the main
+	 * thread: the target's check touches the disk, and a network folder can be slow.
+	 */
 	opsStart: (request: OpsStartRequest_Deserialize, channel: Channel<JobProgress_Serialize>, options?: InvokeOptions) => typedError<JobId, IpcError_Serialize>(__TAURI_INVOKE("ops_start", { request, channel }, options)),
 	opsAnswer: (request: OpsAnswerRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("ops_answer", { request }, options)),
 	opsPause: (request: JobRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("ops_pause", { request }, options)),

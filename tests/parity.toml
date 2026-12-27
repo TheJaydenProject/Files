@@ -1839,6 +1839,7 @@ slice = 3
 
 [[dialog]]
 dialog = "ops.target"
+command = "ops.copy-to-folder"
 slice = 3
 
 [[dialog]]

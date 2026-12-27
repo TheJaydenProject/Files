@@ -91,7 +91,7 @@ test("New window is in the main menu, beside the command palette", async () => {
   const command = getCommand("window.new");
   expect(command?.title).toBe("New window");
   expect(command?.menus).toEqual([
-    { area: "main", group: "palette", order: 41 },
+    { area: "main", group: "palette", order: 121 },
   ]);
   await command?.run({ area: "main" });
   expect(opened).toEqual(["newWindow"]);
