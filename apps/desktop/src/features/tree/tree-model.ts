@@ -192,3 +192,30 @@ export function treeModel(input: TreeInput): TreeNode[] {
   }
   return rows;
 }
+
+/** The keys that move the tree's cursor, open its row, or expand and collapse it. */
+const TREE_KEYS = new Set([
+  "ArrowDown",
+  "ArrowUp",
+  "PageDown",
+  "PageUp",
+  "Home",
+  "End",
+  "ArrowRight",
+  "ArrowLeft",
+  "Enter",
+]);
+
+/**
+ * Whether the tree keeps a key: its moves, Enter and a letter to jump by. Held with Ctrl
+ * or Alt they are the window's commands instead (Alt+Enter is Properties, not Enter).
+ */
+export function isTreeKey(e: {
+  key: string;
+  ctrlKey: boolean;
+  altKey: boolean;
+  metaKey: boolean;
+}): boolean {
+  if (e.ctrlKey || e.altKey || e.metaKey) return false;
+  return TREE_KEYS.has(e.key) || e.key.length === 1;
+}
