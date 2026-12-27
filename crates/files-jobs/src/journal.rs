@@ -1,7 +1,7 @@
 //! The undo journal and the finished jobs (DESIGN 8.5: `journal.db`, SQLite in WAL mode):
 //! an `ops` row per finished operation and an `undo` row saying how to reverse it.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use files_core::{ErrorCode, IpcError};
@@ -41,6 +41,11 @@ CREATE TABLE IF NOT EXISTS undo (
     undone INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS undo_newest ON undo (at DESC) WHERE undone = 0;
+CREATE TABLE IF NOT EXISTS copying (
+    id INTEGER PRIMARY KEY,
+    target TEXT NOT NULL,
+    started_at INTEGER NOT NULL
+);
 ";
 
 /// One finished operation, as the Finished jobs dialog (`ops.finished`) lists it.
@@ -124,6 +129,48 @@ impl Journal {
     /// The newest step not undone yet, which Ctrl+Z takes.
     pub fn newest_undoable(&self) -> Result<Option<(i64, UndoStep)>, IpcError> {
         self.newest(None)
+    }
+
+    /// A copy into `target` starts: kept until it ends, so a copy Files never finished
+    /// (it was killed) leaves its target known to the next start. Its token.
+    pub fn begin_copy(&self, target: &Path) -> Result<i64, IpcError> {
+        let db = self.lock();
+        db.execute(
+            "INSERT INTO copying (target, started_at) VALUES (?1, ?2)",
+            rusqlite::params![target.to_string_lossy(), now_ms()],
+        )
+        .map_err(db_error)?;
+        Ok(db.last_insert_rowid())
+    }
+
+    /// The copy `token` names ended, however it ended.
+    pub fn end_copy(&self, token: i64) -> Result<(), IpcError> {
+        self.lock()
+            .execute("DELETE FROM copying WHERE id = ?1", [token])
+            .map_err(db_error)?;
+        Ok(())
+    }
+
+    /// Where copies that never ended were going, oldest first.
+    pub fn copies_left(&self) -> Result<Vec<PathBuf>, IpcError> {
+        let db = self.lock();
+        let mut query = db
+            .prepare("SELECT target FROM copying GROUP BY target ORDER BY MIN(id)")
+            .map_err(db_error)?;
+        let targets = query
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(db_error)?;
+        targets
+            .map(|t| t.map(PathBuf::from).map_err(db_error))
+            .collect()
+    }
+
+    /// Forgets the copies that never ended, once the next start has looked at them.
+    pub fn forget_copies_left(&self) -> Result<(), IpcError> {
+        self.lock()
+            .execute("DELETE FROM copying", [])
+            .map_err(db_error)?;
+        Ok(())
     }
 
     /// The newest `limit` finished jobs, newest first, each with its id (Finished jobs).

@@ -3,6 +3,7 @@ import {
   commands,
   events,
   type Favourite,
+  type LeftPartial,
   type PinnedEntry,
   type SettingsDto_Serialize,
   type Theme,
@@ -30,6 +31,7 @@ import { changeLayout } from "./features/frame/window-tabs-model";
 import { setNoticeSeconds } from "./features/notifications/notes";
 import { NotesList, PoppedNote } from "./features/notifications/notes-view";
 import { JobQuestion } from "./features/ops/clash-dialog";
+import { askToConfirm } from "./features/ops/confirm";
 import { ConfirmDialog } from "./features/ops/confirm-dialog";
 import { FinishedJobsDialog } from "./features/ops/finished-jobs";
 import { HeldDialog } from "./features/ops/held-dialog";
@@ -41,6 +43,8 @@ import {
   setConfirmsDeletes,
   targetModeNow,
 } from "./features/ops/ops-actions";
+import { quitQuestion } from "./features/ops/ops-model";
+import { PartialsDialog } from "./features/ops/partials-dialog";
 import { PropertiesDialog } from "./features/ops/properties-dialog";
 import { TargetDialog } from "./features/ops/target-dialog";
 import { Palette } from "./features/palette/palette";
@@ -254,6 +258,24 @@ export function App() {
   const conflicts = [
     ...new Set(keymap.conflicts.map((c) => describeConflict(c, commandTitle))),
   ];
+  // Partial files from copies Files never finished, listed once when it starts; and,
+  // with jobs still running, a question before quitting (final review I8).
+  const [leftPartials, setLeftPartials] = useState<LeftPartial[]>([]);
+  useEffect(() => {
+    void commands.partialsLeft().then((found) => {
+      if (found.length === 0) return;
+      setLeftPartials(found);
+      setOverlay("partials");
+    });
+    const asked = events.quitAsked.listen((e) => {
+      void askToConfirm(quitQuestion(e.payload.jobs)).then((isWanted) => {
+        if (isWanted) void commands.appQuitAnyway();
+      });
+    });
+    return () => {
+      void asked.then((stop) => stop());
+    };
+  }, []);
   const noticeSeconds = settings?.config.window.notice_seconds;
   useEffect(() => setNoticeSeconds(noticeSeconds), [noticeSeconds]);
   const problems = settings?.problems ?? [];
@@ -347,6 +369,9 @@ export function App() {
       )}
       {overlay === "held" && <HeldDialog onClose={() => setOverlay(null)} />}
       {overlay === "notes" && <NotesList onClose={() => setOverlay(null)} />}
+      {overlay === "partials" && (
+        <PartialsDialog found={leftPartials} onClose={() => setOverlay(null)} />
+      )}
       {overlay === "finished" && (
         <FinishedJobsDialog onClose={() => setOverlay(null)} />
       )}

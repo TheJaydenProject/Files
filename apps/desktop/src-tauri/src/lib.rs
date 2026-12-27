@@ -50,6 +50,11 @@ pub struct AppState {
     pub admin: Arc<files_jobs::AdminHelper>,
     /// Every job's latest progress while it runs, for any window.
     pub running_jobs: commands::ops::RunningJobs,
+    /// Quit anyway was chosen: closing the last window no longer asks.
+    pub quit_anyway: std::sync::atomic::AtomicBool,
+    /// Where copies that never ended were going, from journal.db at the start: looked
+    /// through for partial files once, when the window asks.
+    pub leftovers: Mutex<Vec<std::path::PathBuf>>,
 }
 
 /// Keeps the `config.toml` watch running for as long as the app does.
@@ -83,6 +88,11 @@ pub fn run() {
     let undo = &settings.config().undo;
     if let Err(e) = journal.prune(undo.keep_days, undo.max_ops, files_jobs::now_ms()) {
         tracing::warn!(problem = %e.message, "the undo journal couldn't be trimmed");
+    }
+    // Copies that never ended (Files was killed): their targets, looked through once.
+    let leftovers = journal.copies_left().unwrap_or_default();
+    if let Err(e) = journal.forget_copies_left() {
+        tracing::warn!(problem = %e.message, "the unfinished copies couldn't be forgotten");
     }
     let panes = commands::listing::Panes::default();
     let folders = settings.config().folders.clone();
@@ -125,11 +135,23 @@ pub fn run() {
             slow_pinned: Mutex::default(),
             admin,
             running_jobs: commands::ops::RunningJobs::default(),
+            quit_anyway: std::sync::atomic::AtomicBool::new(false),
+            leftovers: Mutex::new(leftovers),
         })
         .on_window_event(|window, event| match event {
             // Closed by the user; Exit closes windows without asking, and keeps them all.
-            tauri::WindowEvent::CloseRequested { .. } => {
-                window.state::<AppState>().windows.close(window.label());
+            tauri::WindowEvent::CloseRequested { api, .. } => {
+                let state = window.state::<AppState>();
+                // The last window closing quits Files: with jobs running, it asks first.
+                let is_last = window.app_handle().webview_windows().len() <= 1;
+                let running = state.running_jobs.list().len();
+                let confirmed = state.quit_anyway.load(std::sync::atomic::Ordering::SeqCst);
+                if commands::app::asks_before_quitting(is_last, running, confirmed) {
+                    api.prevent_close();
+                    commands::app::ask_before_quitting(window, running);
+                } else {
+                    state.windows.close(window.label());
+                }
             }
             // A closed window's tabs stop reading and free their listings.
             tauri::WindowEvent::Destroyed => {

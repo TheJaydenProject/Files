@@ -137,10 +137,18 @@ impl CopyJob {
 impl JobWork for CopyJob {
     fn run(&mut self, ctx: &mut JobCtx) -> Result<JobSummary, IpcError> {
         let started_ms = now_ms();
+        // Known while it runs: should Files stop first, the next start looks here.
+        let running = self
+            .journal
+            .as_ref()
+            .and_then(|j| j.begin_copy(&self.target_dir).ok());
         let mut run = Run::new(self);
         let result = run.whole(ctx);
         if let Some(journal) = &self.journal {
             record(journal, self, &run, &result, started_ms);
+            if let Some(token) = running {
+                let _ = journal.end_copy(token);
+            }
         }
         result
     }
@@ -958,7 +966,7 @@ fn same_bytes(a: &Path, b: &Path) -> io::Result<bool> {
     }
 }
 
-const PARTIAL: &str = ".files-partial";
+pub(crate) const PARTIAL: &str = ".files-partial";
 
 /// Where a copy is written before it takes its real name (DESIGN D-16):
 /// `name.files-partial`, the name shortened when the whole would pass the 255 characters

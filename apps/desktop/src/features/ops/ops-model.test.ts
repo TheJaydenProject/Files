@@ -18,8 +18,10 @@ import {
   jobCardButtons,
   jobEndText,
   mayAnswer,
+  partialsQuestion,
   propertiesRows,
   propertiesTitle,
+  quitQuestion,
   rowPath,
 } from "./ops-model";
 
@@ -380,5 +382,34 @@ test("a row's path is its folder's and its name, the root and shares included", 
   expect(rowPath("C:\\", "setup.exe")).toBe(String.raw`C:\setup.exe`);
   expect(rowPath(String.raw`\\server\share`, "a.bat")).toBe(
     String.raw`\\server\share\a.bat`,
+  );
+});
+
+test("quitting with jobs running says how many stop", () => {
+  expect(quitQuestion(1)).toEqual({
+    message: "A job is still running. Quit anyway?",
+    detail:
+      "It stops where it is; an unfinished copy's partial file is listed when Files starts again.",
+    confirm: "Quit anyway",
+  });
+  expect(quitQuestion(3).message).toBe(
+    "3 jobs are still running. Quit anyway?",
+  );
+});
+
+test("partial files left from last time are counted, with their size", () => {
+  expect(
+    partialsQuestion([{ path: "C:\\t\\a.txt.files-partial", size: 1536 }])
+      .message,
+  ).toBe(
+    "A copy didn't finish last time: its partial file (1.50 KB) is still there.",
+  );
+  expect(
+    partialsQuestion([
+      { path: "a", size: 1024 },
+      { path: "b", size: 1024 },
+    ]).message,
+  ).toBe(
+    "2 copies didn't finish last time: their partial files (2.00 KB) are still there.",
   );
 });

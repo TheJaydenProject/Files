@@ -24,6 +24,8 @@ export type Overlay =
   | "notes"
   /** Finished jobs… (ops.finished). */
   | "finished"
+  /** Partial files copies left when Files last stopped first. */
+  | "partials"
   | null;
 
 /** Whether the overlay is the Settings window, whose keys are the "settings" area's. */

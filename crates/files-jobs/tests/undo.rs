@@ -2,6 +2,8 @@
 //! journal is opened again, as after a restart, and undo refuses to destroy a change made
 //! since.
 
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -393,4 +395,44 @@ fn undo_of_a_copied_folder_left_alone_takes_it_back() {
     )
     .unwrap();
     assert_eq!(plan, UndoPlan::ToBin(vec![copied]));
+}
+
+#[test]
+fn unfinished_copies_are_remembered_until_they_end() {
+    // Final review I8: a copy that never ended (Files was killed) leaves its target
+    // known, so the next start can look there for partial files.
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("journal.db");
+    let journal = Journal::open(&db).unwrap();
+    let first = journal.begin_copy(Path::new(r"D:\target")).unwrap();
+    let second = journal.begin_copy(Path::new(r"E:\other")).unwrap();
+    journal.end_copy(first).unwrap();
+    drop(journal);
+
+    let journal = Journal::open(&db).unwrap();
+    assert_eq!(
+        journal.copies_left().unwrap(),
+        vec![PathBuf::from(r"E:\other")]
+    );
+    let _ = second;
+    journal.forget_copies_left().unwrap();
+    assert!(journal.copies_left().unwrap().is_empty());
+}
+
+#[test]
+fn a_finished_copy_leaves_no_record_of_running() {
+    let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    write(&src.path().join("a.txt"), "a");
+    let journal = Arc::new(Journal::in_memory().unwrap());
+    let job = CopyJob::new(
+        vec![src.path().join("a.txt")],
+        dst.path().to_path_buf(),
+        CopyMode::Copy,
+    )
+    .journal(Arc::clone(&journal));
+    let queue = Queue::new(|_| false);
+    let rec = common::Recorder::new();
+    let id = queue.start(Box::new(job), rec.sink());
+    assert_eq!(rec.wait_end(id).state, JobState::Done);
+    assert!(journal.copies_left().unwrap().is_empty());
 }

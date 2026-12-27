@@ -476,6 +476,59 @@ pub(crate) fn job_sink(
     })
 }
 
+/// A partial file a copy left when Files last stopped before it ended.
+#[derive(Debug, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LeftPartial {
+    pub path: String,
+    #[specta(type = u32)]
+    pub size: u64,
+}
+
+/// The partial files copies left when Files last stopped before they ended (DESIGN
+/// 9.2), listed once a start. Off the window's thread: it walks the copies' targets.
+#[tauri::command(async)]
+pub fn partials_left(state: tauri::State<'_, AppState>) -> Vec<LeftPartial> {
+    let targets = std::mem::take(
+        &mut *state
+            .leftovers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner),
+    );
+    files_jobs::partials_in(&targets)
+        .into_iter()
+        .map(|(path, size)| LeftPartial {
+            path: path.to_string_lossy().into_owned(),
+            size,
+        })
+        .collect()
+}
+
+/// A file named `….files-partial`: what Delete takes from the leftovers, and nothing else.
+fn is_partial_file(path: &Path) -> bool {
+    path.to_string_lossy().ends_with(".files-partial")
+        && std::fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
+}
+
+#[derive(Debug, Deserialize, specta::Type)]
+pub struct PartialsRequest {
+    pub paths: Vec<String>,
+}
+
+/// Delete: the listed partial files go for good (they're unfinished copies, not your
+/// originals); anything else listed is left. How many went.
+#[tauri::command(async)]
+pub fn partials_delete(request: PartialsRequest) -> Result<u32, IpcError> {
+    let mut gone = 0u32;
+    for text in &request.paths {
+        let path = full_path(text)?;
+        if is_partial_file(&path) && std::fs::remove_file(&path).is_ok() {
+            gone += 1;
+        }
+    }
+    Ok(gone)
+}
+
 /// The jobs still running, for a window that opens or reloads.
 #[tauri::command]
 pub fn jobs_running(state: tauri::State<'_, AppState>) -> Vec<RunningJob> {
@@ -783,6 +836,19 @@ pub(crate) fn full_path(text: &str) -> Result<PathBuf, IpcError> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn only_a_partial_file_is_deleted_as_one() {
+        let place = tempfile::tempdir().unwrap();
+        let partial = place.path().join("a.txt.files-partial");
+        std::fs::write(&partial, "a").unwrap();
+        let file = place.path().join("a.txt");
+        std::fs::write(&file, "a").unwrap();
+        let folder = place.path().join("x.files-partial");
+        std::fs::create_dir(&folder).unwrap();
+        assert!(is_partial_file(&partial));
+        assert!(!is_partial_file(&file));
+        assert!(!is_partial_file(&folder));
+    }
     fn at(job: u64, seq: u64, state: JobState) -> JobProgress {
         let mut progress: JobProgress = serde_json::from_value(serde_json::json!({
             "job": job, "seq": seq, "state": "running", "itemsDone": 0, "itemsTotal": 0,

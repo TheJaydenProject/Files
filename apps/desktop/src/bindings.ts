@@ -10,7 +10,7 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 export const commands = {
 	settingsGet: (options?: InvokeOptions) => typedError<SettingsDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("settings_get", undefined, options)),
 	settingsSet: (request: SettingsSetRequest, options?: InvokeOptions) => typedError<SettingsDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("settings_set", { request }, options)),
-	/** Quits Files (`app.exit`). */
+	/** Quits Files (`app.exit`); with jobs still running, the window asks first. */
 	appExit: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("app_exit", undefined, options)),
 	/** The folder a new pane starts in: your profile folder, as in Explorer. */
 	appHome: (options?: InvokeOptions) => typedError<string, IpcError_Serialize>(__TAURI_INVOKE("app_home", undefined, options)),
@@ -118,6 +118,18 @@ export const commands = {
 	jobsFinished: (options?: InvokeOptions) => typedError<FinishedJob_Serialize[], IpcError_Serialize>(__TAURI_INVOKE("jobs_finished", undefined, options)),
 	/** The jobs still running, for a window that opens or reloads. */
 	jobsRunning: (options?: InvokeOptions) => __TAURI_INVOKE<RunningJob_Serialize[]>("jobs_running", undefined, options),
+	/**
+	 * The partial files copies left when Files last stopped before they ended (DESIGN
+	 * 9.2), listed once a start. Off the window's thread: it walks the copies' targets.
+	 */
+	partialsLeft: (options?: InvokeOptions) => __TAURI_INVOKE<LeftPartial[]>("partials_left", undefined, options),
+	/**
+	 * Delete: the listed partial files go for good (they're unfinished copies, not your
+	 * originals); anything else listed is left. How many went.
+	 */
+	partialsDelete: (request: PartialsRequest, options?: InvokeOptions) => typedError<number, IpcError_Serialize>(__TAURI_INVOKE("partials_delete", { request }, options)),
+	/** Quit anyway: the running jobs stop where they are. */
+	appQuitAnyway: (options?: InvokeOptions) => __TAURI_INVOKE<void>("app_quit_anyway", undefined, options),
 	/** Ctrl+C and Ctrl+X: the items as files on the clipboard, copied or moved where pasted. */
 	clipboardCopy: (request: ClipboardCopyRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("clipboard_copy", { request }, options)),
 	/** Copy path (Ctrl+Shift+C) and Copy folder path: the paths as text, one per line. */
@@ -181,6 +193,7 @@ export const events = {
 	adminChanged: makeEvent<AdminChanged_Serialize, AdminChanged_Deserialize>("admin-changed"),
 	dragOverWindow: makeEvent<DragOverWindow, DragOverWindow>("drag-over-window"),
 	jobChanged: makeEvent<JobChanged_Serialize, JobChanged_Deserialize>("job-changed"),
+	quitAsked: makeEvent<QuitAsked, QuitAsked>("quit-asked"),
 	settingsChanged: makeEvent<SettingsChanged_Serialize, SettingsChanged_Deserialize>("settings-changed"),
 	windowButtonState: makeEvent<WindowButtonState, WindowButtonState>("window-button-state"),
 	windowStateChanged: makeEvent<WindowStateChanged, WindowStateChanged>("window-state-changed"),
@@ -818,6 +831,12 @@ export type LayoutSaveRequest_Serialize = {
 	layout: WindowLayoutDto_Serialize,
 };
 
+/**  A partial file a copy left when Files last stopped before it ended. */
+export type LeftPartial = {
+	path: string,
+	size: number,
+};
+
 /**
  *  What changed in a tab's listing; the UI fetches rows for the new version.
  * 
@@ -1133,6 +1152,10 @@ export type PaneView_Serialize = {
 	filter: string,
 };
 
+export type PartialsRequest = {
+	paths: string[],
+};
+
 /**  What a paste did. */
 export type PasteOutcome = 
 /**
@@ -1249,6 +1272,11 @@ export type Question_Serialize =
 { kind: "clash"; source: ItemInfo_Serialize; target: ItemInfo_Serialize } | 
 /**  One item failed; `error.adminWouldHelp` offers "Retry as admin". */
 { kind: "failed"; item: string; error: IpcError_Serialize };
+
+/**  Sent to a window when quitting would stop jobs still running: it asks first. */
+export type QuitAsked = {
+	jobs: number,
+};
 
 /**  One recent folder; the window ranks them. */
 export type RecentFolderDto = {

@@ -314,3 +314,38 @@ export function jobCardButtons(
 export function rowPath(folder: string, name: string): string {
   return folder.endsWith("\\") ? `${folder}${name}` : `${folder}\\${name}`;
 }
+
+/** Quitting with jobs running (final review I8): how many stop. */
+export function quitQuestion(count: number): {
+  message: string;
+  detail: string;
+  confirm: string;
+} {
+  return {
+    message:
+      count === 1
+        ? "A job is still running. Quit anyway?"
+        : `${grouped.format(count)} jobs are still running. Quit anyway?`,
+    detail:
+      "It stops where it is; an unfinished copy's partial file is listed when Files starts again.",
+    confirm: "Quit anyway",
+  };
+}
+
+/** The partial files copies left when Files last stopped first (DESIGN 9.2). */
+export function partialsQuestion(
+  found: readonly { path: string; size: number }[],
+): {
+  message: string;
+} {
+  const bytes = formatSize(
+    found.reduce((sum, p) => sum + p.size, 0),
+    1024,
+  );
+  return {
+    message:
+      found.length === 1
+        ? `A copy didn't finish last time: its partial file (${bytes}) is still there.`
+        : `${grouped.format(found.length)} copies didn't finish last time: their partial files (${bytes}) are still there.`,
+  };
+}
