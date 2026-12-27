@@ -89,6 +89,7 @@ fn finish(job: CopyJob, answer: Option<Answer>) -> (JobProgress, Vec<Question>) 
         asked.push(question);
         queue.answer(
             id,
+            seq,
             AnswerDto {
                 answer,
                 for_all: false,
@@ -327,6 +328,7 @@ fn vanished_source_is_reported_and_job_continues() {
     }
     queue.answer(
         id,
+        asked.seq,
         AnswerDto {
             answer: Answer::Skip,
             for_all: false,

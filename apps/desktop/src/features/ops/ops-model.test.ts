@@ -16,6 +16,7 @@ import {
   heldTitle,
   jobCard,
   jobEndText,
+  mayAnswer,
   propertiesRows,
   propertiesTitle,
 } from "./ops-model";
@@ -341,4 +342,12 @@ test("Finished jobs rows name what was done and how it went", () => {
     what: "Deleted permanently “a.txt” and 2 more",
     how: "cancelled job",
   });
+});
+
+test("a question takes one deliberate answer: no held key, no click from before it showed", () => {
+  const press = { isRepeat: false, shownMs: 400, isAnswered: false };
+  expect(mayAnswer(press)).toBe(true);
+  expect(mayAnswer({ ...press, isRepeat: true })).toBe(false);
+  expect(mayAnswer({ ...press, shownMs: 120 })).toBe(false);
+  expect(mayAnswer({ ...press, isAnswered: true })).toBe(false);
 });

@@ -318,7 +318,7 @@ fn a_question_waits_for_an_answer() {
         answer: Answer::KeepBoth,
         for_all: false,
     };
-    queue.answer(id, answer);
+    queue.answer(id, asked.seq, answer);
     let done = rec.wait_state(id, JobState::Done);
     assert_eq!(*got.lock().unwrap(), Some(answer));
     assert_eq!(done.question, None);

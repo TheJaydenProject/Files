@@ -71,7 +71,7 @@ fn finish(job: CopyJob, answers: &[AnswerDto]) -> (JobProgress, Vec<Question>) {
             panic!("the job asked one more question than expected: {question:?}");
         };
         asked.push(question);
-        queue.answer(id, *answer);
+        queue.answer(id, seq, *answer);
     }
 }
 
@@ -329,7 +329,7 @@ fn wait_tries_again_by_itself_until_the_file_is_free() {
         }
         other => panic!("asked {other:?}"),
     }
-    queue.answer(id, once(Answer::Wait));
+    queue.answer(id, asked.seq, once(Answer::Wait));
     thread::sleep(Duration::from_millis(300));
     drop(held);
 
@@ -346,4 +346,35 @@ fn wait_tries_again_by_itself_until_the_file_is_free() {
         fs::read_to_string(dst.path().join("a.txt")).unwrap(),
         "alpha"
     );
+}
+
+#[test]
+fn an_answer_meant_for_an_earlier_question_is_dropped() {
+    // Two files onto two older ones ask twice. A second Replace sent for the first
+    // question (a held key, a double click) must not answer the second, unseen.
+    let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    for name in ["a.txt", "b.txt"] {
+        write(&src.path().join(name), "new");
+        write(&dst.path().join(name), "old");
+    }
+    let job = CopyJob::new(
+        vec![src.path().join("a.txt"), src.path().join("b.txt")],
+        dst.path().to_path_buf(),
+        CopyMode::Copy,
+    );
+    let queue = Queue::new(|_| false);
+    let rec = Recorder::new();
+    let id = queue.start(Box::new(job), rec.sink());
+    let first = rec.wait_state(id, JobState::WaitingForAnswer);
+    queue.answer(id, first.seq, once(Answer::Replace));
+    let second = rec.wait_after(id, first.seq, |p| p.state == JobState::WaitingForAnswer);
+    queue.answer(id, first.seq, once(Answer::Replace));
+    thread::sleep(Duration::from_millis(200));
+    assert_eq!(rec.last_state(id), Some(JobState::WaitingForAnswer));
+
+    queue.answer(id, second.seq, once(Answer::Skip));
+    let last = rec.wait_end(id);
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    assert_eq!(fs::read_to_string(dst.path().join("a.txt")).unwrap(), "new");
+    assert_eq!(fs::read_to_string(dst.path().join("b.txt")).unwrap(), "old");
 }

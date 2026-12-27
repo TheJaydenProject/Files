@@ -283,3 +283,19 @@ export function finishedRow(job: FinishedJob): { what: string; how: string } {
     how: `${items(job.items)} · ${grouped.format(job.done)} done${skipped}`,
   };
 }
+
+/** How long a question shows before a click or key may answer it. */
+export const ANSWER_ARM_MS = 300;
+
+/**
+ * Whether a press may answer a question: not a held key's repeat, not a click that began
+ * before the question had been up a moment (the second click of a double click), and
+ * only once, so no question, Replace least of all, is answered unseen.
+ */
+export function mayAnswer(press: {
+  isRepeat: boolean;
+  shownMs: number;
+  isAnswered: boolean;
+}): boolean {
+  return !press.isRepeat && !press.isAnswered && press.shownMs >= ANSWER_ARM_MS;
+}

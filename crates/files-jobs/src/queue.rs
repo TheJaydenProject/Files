@@ -63,6 +63,8 @@ struct Order {
     paused: bool,
     cancelled: bool,
     asking: bool,
+    /// The seq of the progress that carried the open question: an answer must name it.
+    asking_seq: u64,
     answer: Option<AnswerDto>,
 }
 
@@ -110,10 +112,12 @@ impl Queue {
         id
     }
 
-    /// Answers the job's open question; ignored when it has none.
-    pub fn answer(&self, job: JobId, answer: AnswerDto) {
+    /// Answers the job's open question, the one its progress `seq` carried; ignored when
+    /// it has none, or when the answer was meant for an earlier question (a held key, a
+    /// double click), so no question is answered unseen.
+    pub fn answer(&self, job: JobId, seq: u64, answer: AnswerDto) {
         self.order(job, |o| {
-            if o.asking {
+            if o.asking && o.asking_seq == seq {
                 o.answer = Some(answer);
             }
         });
@@ -396,6 +400,8 @@ impl JobCtx {
                 return Err(cancelled_error());
             }
             order.asking = true;
+            // The question goes out on the next progress, which takes the next seq.
+            order.asking_seq = self.now.seq + 1;
             order.answer = None;
         }
         let was = self.now.state;

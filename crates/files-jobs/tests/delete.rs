@@ -46,6 +46,7 @@ fn finish(job: DeleteJob) -> (JobProgress, Vec<Question>) {
         asked.push(p.question.expect("a waiting job has a question"));
         queue.answer(
             id,
+            seq,
             AnswerDto {
                 answer: Answer::Skip,
                 for_all: false,

@@ -1,4 +1,4 @@
-import { type KeyboardEvent, useRef, useState } from "react";
+import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import type {
   Answer,
   JobId,
@@ -13,8 +13,14 @@ import {
   clashKey,
   defaultAnswer,
   describeSide,
+  mayAnswer,
 } from "./ops-model";
 import "./ops.css";
+
+/** The monotonic clock, read in effects and handlers only, never while rendering. */
+function clockMs(): number {
+  return performance.now();
+}
 
 /** The question of the oldest job waiting for an answer, if any. */
 export function JobQuestion() {
@@ -28,6 +34,7 @@ export function JobQuestion() {
     <QuestionDialog
       key={`${waiting.job}:${waiting.seq}`}
       job={waiting.job}
+      seq={waiting.seq}
       question={waiting.question}
     />
   );
@@ -35,6 +42,8 @@ export function JobQuestion() {
 
 interface QuestionDialogProps {
   job: JobId;
+  /** The progress that carried the question: the answer names it. */
+  seq: number;
   question: Question;
 }
 
@@ -44,7 +53,7 @@ interface QuestionDialogProps {
  * accelerator, and "for all remaining". Enter takes the default answer; Esc cancels the
  * job, as Cancel does in a Windows dialog.
  */
-function QuestionDialog({ job, question }: QuestionDialogProps) {
+function QuestionDialog({ job, seq, question }: QuestionDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const defaultRef = useRef<HTMLButtonElement>(null);
   const [forAll, setForAll] = useState(false);
@@ -54,7 +63,22 @@ function QuestionDialog({ job, question }: QuestionDialogProps) {
 
   const answers = answersFor(question);
   const fallback = defaultAnswer(question);
-  const choose = (answer: Answer) => answerJob(job, answer, forAll);
+  const [isAnswered, setIsAnswered] = useState(false);
+  // When it showed; a press from before then (or a moment after) answers nothing.
+  const shownAt = useRef(Number.POSITIVE_INFINITY);
+  useEffect(() => {
+    shownAt.current = clockMs();
+  }, []);
+  const choose = (answer: Answer, isRepeat: boolean) => {
+    const press = {
+      isRepeat,
+      shownMs: clockMs() - shownAt.current,
+      isAnswered,
+    };
+    if (!mayAnswer(press)) return;
+    setIsAnswered(true);
+    answerJob(job, seq, answer, forAll);
+  };
 
   const onKeyDown = (e: KeyboardEvent<HTMLDialogElement>) => {
     // The dialog is modal: the window's own keys and quick filter wait for it.
@@ -63,7 +87,7 @@ function QuestionDialog({ job, question }: QuestionDialogProps) {
     const answer = clashKey(e.key);
     if (answer !== null && answers.includes(answer)) {
       e.preventDefault();
-      choose(answer);
+      choose(answer, e.repeat);
     }
   };
 
@@ -114,7 +138,8 @@ function QuestionDialog({ job, question }: QuestionDialogProps) {
               className="button"
               data-default={answer === fallback || undefined}
               aria-keyshortcuts={key}
-              onClick={() => choose(answer)}
+              disabled={isAnswered}
+              onClick={() => choose(answer, false)}
             >
               <Accelerated label={label} letter={key} />
             </button>

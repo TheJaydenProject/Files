@@ -1053,6 +1053,8 @@ export type OpenOutcome_Serialize = { kind: "navigated"; view: PaneView_Serializ
 
 export type OpsAnswerRequest = {
 	job: JobId,
+	/**  The seq of the progress whose question this answers. */
+	seq: number,
 	answer: AnswerDto,
 };
 

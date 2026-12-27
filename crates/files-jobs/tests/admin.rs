@@ -75,6 +75,7 @@ fn finish(
         asked.push(question);
         queue.answer(
             id,
+            seq,
             AnswerDto {
                 answer,
                 for_all: false,

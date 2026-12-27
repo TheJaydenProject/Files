@@ -67,6 +67,7 @@ fn finish(job: Box<dyn JobWork>, answers: &[Answer]) -> (JobProgress, Vec<Questi
         asked.push(question);
         queue.answer(
             id,
+            seq,
             AnswerDto {
                 answer,
                 for_all: false,

@@ -80,8 +80,14 @@ export function activeJobs(): JobProgress[] {
   return [...jobs.values()].filter((p) => jobEndText(p, "") === null);
 }
 
-export function answerJob(job: JobId, answer: Answer, forAll: boolean): void {
-  void commands.opsAnswer({ job, answer: { answer, forAll } });
+/** Answers the question the job's progress `seq` carried. */
+export function answerJob(
+  job: JobId,
+  seq: number,
+  answer: Answer,
+  forAll: boolean,
+): void {
+  void commands.opsAnswer({ job, seq, answer: { answer, forAll } });
 }
 
 export function cancelJob(job: JobId): void {

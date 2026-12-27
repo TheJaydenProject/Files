@@ -347,6 +347,9 @@ pub struct OpsStartRequest {
 #[derive(Debug, Deserialize, specta::Type)]
 pub struct OpsAnswerRequest {
     pub job: JobId,
+    /// The seq of the progress whose question this answers.
+    #[specta(type = u32)]
+    pub seq: u64,
     pub answer: AnswerDto,
 }
 
@@ -507,7 +510,7 @@ pub fn ops_answer(
     state: tauri::State<'_, AppState>,
     request: OpsAnswerRequest,
 ) -> Result<(), IpcError> {
-    state.jobs.answer(request.job, request.answer);
+    state.jobs.answer(request.job, request.seq, request.answer);
     Ok(())
 }
 
