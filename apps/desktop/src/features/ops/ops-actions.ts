@@ -38,6 +38,18 @@ export function canMakeIn(address: string): boolean {
   return /^[A-Za-z]:\\/.test(address) || address.startsWith("\\\\");
 }
 
+/** What the open "What is holding this?" dialog asks about. */
+let heldItems: Items_Deserialize | null = null;
+
+export function heldItemsNow(): Items_Deserialize | null {
+  return heldItems;
+}
+
+/** A folder on this PC's own drives: Windows can tell who holds it. */
+export function isLocalFolder(address: string): boolean {
+  return /^[A-Za-z]:\\/.test(address);
+}
+
 /** Copy to folder… or Move to folder…: which one the open target dialog does. */
 let targetMode: "copy" | "move" = "copy";
 
@@ -99,6 +111,14 @@ export const opsControls: OpsControls = {
     targetMode = mode;
     setOverlay("target");
   },
+  showHolders: () => void showHolders(),
+  showFolderHolders: () => {
+    const address = activePane()?.address() ?? "";
+    if (!isLocalFolder(address)) return;
+    heldItems = { kind: "paths", paths: [address] };
+    setOverlay("held");
+  },
+  showsLocalFolder: () => isLocalFolder(activePane()?.address() ?? ""),
   // SIMPLIFICATION: undo's words go to the pane's notice line until notifications arrive
   // (Task 3.13).
   undo: (onlyRename) =>
@@ -154,6 +174,15 @@ async function runPinned(verb: string, title: string): Promise<void> {
   // SIMPLIFICATION: on the pane's notice line until notifications arrive (Task 3.13).
   if (result.status === "error") pane.notice(result.error.message);
   else if (result.data !== null) pane.notice(result.data);
+}
+
+/** What is holding this?: asks about the selection as it stands after every change. */
+async function showHolders(): Promise<void> {
+  const pane = activePane();
+  if (pane === null) return;
+  await pane.whenSelected();
+  heldItems = pane.chosenItems();
+  if (heldItems !== null) setOverlay("held");
 }
 
 /** F7 and F8: what is selected copied or moved into the other pane's folder. */

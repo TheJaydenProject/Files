@@ -10,6 +10,8 @@ import {
   defaultAnswer,
   deleteQuestion,
   describeSide,
+  heldAnswer,
+  heldTitle,
   propertiesRows,
   propertiesTitle,
 } from "./ops-model";
@@ -182,4 +184,36 @@ test("several items are counted together, and a small size is said once", () => 
     ["Size", "7 bytes"],
     ["Contains", "1 folder, 2 files"],
   ]);
+});
+
+test("What is holding this? names each program, or says how far the check went", () => {
+  expect(heldTitle(1, "a.txt")).toBe("What is holding “a.txt”?");
+  expect(heldTitle(1200, null)).toBe("What is holding 1,200 items?");
+  const held = (
+    checked: "files" | "folders" | "remote",
+    holders: { pid: number; name: string }[] = [],
+  ) => ({ checked, holders });
+  expect(
+    heldAnswer(held("files", [{ pid: 4120, name: "Excel" }]), 1, "a.txt"),
+  ).toEqual({
+    holders: ["Excel (PID 4120)"],
+    message: null,
+  });
+  const said = (
+    h: ReturnType<typeof held>,
+    count: number,
+    name: string | null,
+  ) => heldAnswer(h, count, name).message;
+  expect(said(held("files"), 1, "a.txt")).toBe("Nothing holds “a.txt”.");
+  expect(said(held("files"), 3, null)).toBe("Nothing holds these 3 items.");
+  expect(said(held("folders"), 1, "x")).toBe("No program found holding “x”.");
+  expect(said(held("folders"), 2, null)).toBe(
+    "No program found holding these 2 items.",
+  );
+  expect(said(held("remote"), 1, "x")).toBe(
+    "“x” is remote. Windows can't tell who holds it.",
+  );
+  expect(said(held("remote"), 2, null)).toBe(
+    "Some of these 2 items are remote. Windows can't tell who holds them.",
+  );
 });

@@ -8,6 +8,7 @@ rust-version.workspace = true
 
 [dependencies]
 windows = { workspace = true, features = [
+    "Wdk_System_SystemInformation",
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Graphics_Gdi",
@@ -24,6 +25,7 @@ windows = { workspace = true, features = [
     "Win32_System_Memory",
     "Win32_System_Ole",
     "Win32_System_Registry",
+    "Win32_System_RestartManager",
     "Win32_System_SystemInformation",
     "Win32_System_SystemServices",
     "Win32_System_Threading",

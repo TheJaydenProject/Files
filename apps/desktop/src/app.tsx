@@ -29,6 +29,7 @@ import { WindowTabsBar } from "./features/frame/window-tab-strip";
 import { changeLayout } from "./features/frame/window-tabs-model";
 import { JobQuestion } from "./features/ops/clash-dialog";
 import { ConfirmDialog } from "./features/ops/confirm-dialog";
+import { HeldDialog } from "./features/ops/held-dialog";
 import { NewFileDialog } from "./features/ops/new-file-dialog";
 import {
   opsControls,
@@ -338,6 +339,7 @@ export function App() {
           onClose={() => setOverlay(null)}
         />
       )}
+      {overlay === "held" && <HeldDialog onClose={() => setOverlay(null)} />}
       {overlay === "target" && (
         <TargetDialog mode={targetModeNow()} onClose={() => setOverlay(null)} />
       )}

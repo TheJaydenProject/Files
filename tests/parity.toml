@@ -1861,6 +1861,7 @@ slice = 3
 
 [[dialog]]
 dialog = "held.what"
+command = "held.what"
 slice = 3
 
 [[dialog]]

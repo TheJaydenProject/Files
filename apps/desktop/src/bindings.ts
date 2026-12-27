@@ -154,6 +154,11 @@ export const commands = {
 	 * `[context_menu] timeout_ms`, the words saying which and how long (B-9).
 	 */
 	shellPinnedRun: (request: PinnedRunRequest_Deserialize, options?: InvokeOptions) => typedError<string | null, IpcError_Serialize>(__TAURI_INVOKE("shell_pinned_run", { request }, options)),
+	/**
+	 * The programs holding what is chosen, or the folder shown. Off the window's thread: a
+	 * folder's check reads every handle open in the system.
+	 */
+	heldWhat: (request: ItemsRequest_Deserialize, options?: InvokeOptions) => typedError<Held, IpcError_Serialize>(__TAURI_INVOKE("held_what", { request }, options)),
 };
 
 /** Events */
@@ -208,6 +213,12 @@ export type AnswerDto = {
 	/**  The same answer for every remaining question of this kind in this job. */
 	forAll: boolean,
 };
+
+/**
+ *  How far an answer goes: files are checked fully; a folder's scan can't see programs
+ *  Files may not look into (elevated ones); Windows can't say who holds a network item.
+ */
+export type Checked = "files" | "folders" | "remote";
 
 export type ClipboardCopyRequest = ClipboardCopyRequest_Serialize | ClipboardCopyRequest_Deserialize;
 
@@ -470,6 +481,18 @@ export type FrameState_Serialize = {
 	split: number | null,
 	/**  Whether the folder tree is shown (F9). */
 	tree: boolean,
+};
+
+/**  What "What is holding this?" found. */
+export type Held = {
+	holders: HeldBy[],
+	checked: Checked,
+};
+
+/**  A program "What is holding this?" found. */
+export type HeldBy = {
+	pid: number,
+	name: string,
 };
 
 /**  The one shape every failure takes when it reaches the UI (DESIGN 7.2). */

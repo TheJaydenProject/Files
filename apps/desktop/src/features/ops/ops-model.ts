@@ -3,6 +3,7 @@
 
 import type {
   Answer,
+  Held,
   ItemInfo_Serialize as ItemInfo,
   PropertiesDto_Serialize as PropertiesDto,
   Question_Serialize as Question,
@@ -158,4 +159,39 @@ export function propertiesRows(
     if (ms !== null) rows.push([label, formatDate(ms, 0, "date", timeZone)]);
   }
   return rows;
+}
+
+/** "What is holding “a.txt”?" or "What is holding 3 items?" (Part II `held.what`). */
+export function heldTitle(count: number, name: string | null): string {
+  return count === 1 && name !== null
+    ? `What is holding “${name}”?`
+    : `What is holding ${grouped.format(count)} items?`;
+}
+
+/**
+ * What "What is holding this?" found: each program by name and PID, or, when it found
+ * none, how far the check went (Part II's answers).
+ */
+export function heldAnswer(
+  held: Held,
+  count: number,
+  name: string | null,
+): { holders: string[]; message: string | null } {
+  if (held.holders.length > 0) {
+    return {
+      holders: held.holders.map((h) => `${h.name} (PID ${h.pid})`),
+      message: null,
+    };
+  }
+  const isOne = count === 1 && name !== null;
+  const what = isOne ? `“${name}”` : `these ${grouped.format(count)} items`;
+  const message =
+    held.checked === "files"
+      ? `Nothing holds ${what}.`
+      : held.checked === "folders"
+        ? `No program found holding ${what}.`
+        : isOne
+          ? `${what} is remote. Windows can't tell who holds it.`
+          : `Some of ${what} are remote. Windows can't tell who holds them.`;
+  return { holders: [], message };
 }

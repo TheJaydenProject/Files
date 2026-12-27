@@ -18,6 +18,7 @@ let calls: string[] = [];
 let canMake = true;
 let hasRow = true;
 let holds: "files" | "picture" | "nothing" = "nothing";
+let isLocal = true;
 
 const controls: OpsControls = {
   canMake: () => canMake,
@@ -44,6 +45,9 @@ const controls: OpsControls = {
   runPinned: (verb) => calls.push(`pinned ${verb}`),
   toOtherPane: (mode) => calls.push(`other ${mode}`),
   toFolder: (mode) => calls.push(`folder ${mode}`),
+  showHolders: () => calls.push("holders"),
+  showFolderHolders: () => calls.push("folderHolders"),
+  showsLocalFolder: () => isLocal,
 };
 
 beforeEach(() => {
@@ -53,6 +57,7 @@ beforeEach(() => {
   canMake = true;
   hasRow = true;
   holds = "nothing";
+  isLocal = true;
 });
 
 const command = (id: string) => {
@@ -234,6 +239,8 @@ test("a row's menu holds the shared commands, in their groups", () => {
     "Delete",
     "Delete permanently…",
     "—",
+    "What is holding this?",
+    "—",
     "Windows menu…",
     "Properties",
   ]);
@@ -280,4 +287,22 @@ test("F7 copies and F8 moves to the other pane; Copy and Move to folder ask wher
     "folder copy",
     "folder move",
   ]);
+});
+
+test("What is holding this? asks about the selection; the folder's, about the folder shown", async () => {
+  expect(command("held.what").title).toBe("What is holding this?");
+  expect(command("held.what-folder").title).toBe(
+    "What is holding this folder?",
+  );
+  const areas = (id: string) => command(id).menus?.map((m) => m.area);
+  expect(areas("held.what")).toEqual(["main", "row"]);
+  // The folder area is the pane's: its menu is what a right-click on the pane opens.
+  expect(areas("held.what-folder")).toEqual(["folder", "pane"]);
+  await command("held.what").run(CTX);
+  await command("held.what-folder").run(CTX);
+  expect(calls).toEqual(["holders", "folderHolders"]);
+  hasRow = false;
+  isLocal = false;
+  expect(command("held.what").enabled?.(CTX)).toBe(false);
+  expect(command("held.what-folder").enabled?.(CTX)).toBe(false);
 });

@@ -29,6 +29,8 @@ test("menu_items_follow_registry_order: the main menu in Part II's order and gro
     "Go to folder…",
     "Recent folders…",
     "|",
+    "What is holding this?",
+    "|",
     "Copy Files",
     "Move",
     "Copy to folder…",

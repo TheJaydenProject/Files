@@ -9,6 +9,7 @@ mod dir;
 mod dragdrop;
 mod file_op;
 mod fs;
+mod held;
 mod link;
 mod picture;
 mod seek;
@@ -39,6 +40,7 @@ pub use dragdrop::{
 };
 pub use file_op::{BinItem, Recycled, recycle};
 pub use fs::{file_id, replace_file};
+pub use held::{Holder, folder_holders, holders};
 pub use link::copy_link;
 pub use picture::{PictureBytes, PictureFormat, encode_picture, picture_for_clipboard};
 pub use seek::{disk_of, seek_penalty};

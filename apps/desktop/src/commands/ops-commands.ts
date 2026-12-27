@@ -40,6 +40,12 @@ export interface OpsControls {
   toOtherPane(mode: "copy" | "move"): void;
   /** Copy to folder… and Move to folder…: asks which folder, then copies or moves. */
   toFolder(mode: "copy" | "move"): void;
+  /** What is holding this?: the programs holding what is selected (held.what). */
+  showHolders(): void;
+  /** What is holding this folder?: the programs holding the folder shown. */
+  showFolderHolders(): void;
+  /** The pane shows a folder on this PC's own drives: not a network place, not This PC. */
+  showsLocalFolder(): boolean;
   /** Files' own menu for the row under the cursor (the ContextMenu key). */
   filesMenu(): void;
   /** The Windows menu for what is selected, at `at` (viewport pixels) or the cursor's row. */
@@ -91,6 +97,28 @@ export function registerOpsCommands(ops: OpsControls): void {
   const main = (order: number, group = "files") => [
     { area: "main" as const, group, order },
   ];
+  registerCommand({
+    id: "held.what",
+    on: "tab",
+    areas: ["main"],
+    title: "What is holding this?",
+    menus: [{ area: "main", group: "held", order: 35 }, row("held", 50)],
+    enabled: () => ops.hasRow(),
+    run: () => ops.showHolders(),
+  });
+  // Only local folders: Windows can't say who holds a network folder (Part II).
+  registerCommand({
+    id: "held.what-folder",
+    on: "tab",
+    areas: ["main"],
+    title: "What is holding this folder?",
+    menus: [
+      { area: "folder", group: "held", order: 10 },
+      { area: "pane", group: "held", order: 90 },
+    ],
+    enabled: () => ops.showsLocalFolder(),
+    run: () => ops.showFolderHolders(),
+  });
   // F7 and F8: Norton Commander's keys, deliberately (Part II).
   registerCommand({
     id: "ops.copy-to-other",

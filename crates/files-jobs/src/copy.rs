@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ask::{Asked, ClashKind, ForAll, attempt};
 use crate::clash::{copy_name, item_info, keep_both_name};
+use crate::held::check_free;
 use crate::journal::{Journal, OpRecord, now_ms};
 use crate::queue::cancelled_error;
 use crate::undo::{Created, Moved, UndoStep};
@@ -527,6 +528,10 @@ impl<'a> Run<'a> {
         let (items_before, bytes_before) = (self.tally.done + self.tally.skipped, self.tally.bytes);
         let partial = partial_path(dst);
         let copied = attempt(&mut self.for_all, ctx, &item.label, |ctx| {
+            // A move asks about a held original before copying, not after.
+            if job.mode == CopyMode::Move {
+                check_free(&item.src, &item.label)?;
+            }
             let result = copy_file(&item.src, &partial, &mut |done, _| {
                 ctx.progress(items_before, bytes_before + done, Some(&item.label));
                 if ctx.checkpoint().is_ok() {
@@ -566,6 +571,7 @@ impl<'a> Run<'a> {
             // The copy is safe under its real name, so the original may go. Skipping
             // leaves both: nothing is lost.
             attempt(&mut self.for_all, ctx, &item.label, |_| {
+                check_free(&item.src, &item.label)?;
                 Ok(fs::remove_file(&item.src)?)
             })?;
         }
@@ -605,6 +611,7 @@ impl<'a> Run<'a> {
             Settled::Renamed(dst) => dst,
             Settled::Replace => {
                 let moved = attempt(&mut self.for_all, ctx, &item.label, |_| {
+                    check_free(&item.src, &item.label)?;
                     Ok(move_replacing(&item.src, &item.dst)?)
                 })?;
                 return Ok(moved.is_some());
@@ -617,6 +624,7 @@ impl<'a> Run<'a> {
             Settled::Skip => return Ok(false),
         };
         let moved = attempt(&mut self.for_all, ctx, &item.label, |_| {
+            check_free(&item.src, &item.label)?;
             Ok(move_path(&item.src, &to)?)
         })?
         .is_some();

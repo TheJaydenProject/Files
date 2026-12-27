@@ -11,6 +11,7 @@ use files_win::{ComApartment, DriveKind, Recycled};
 
 use crate::ask::{ForAll, attempt};
 use crate::copy::{failure_of, state_of, summary_of};
+use crate::held::check_free;
 use crate::journal::{Journal, OpRecord, now_ms};
 use crate::undo::{BinItemRecord, UndoStep};
 use crate::{DiskId, JobCtx, JobState, JobSummary, JobWork};
@@ -151,6 +152,7 @@ impl DeleteJob {
                     ),
                 ));
             }
+            check_free(path, label)?;
             Ok((env.recycle)(path)?)
         })?;
         Ok(landed.filter(|r| *r != Recycled::Kept))
@@ -196,6 +198,7 @@ impl DeleteJob {
             ctx.progress(processed, 0, Some(&label));
             let gone = if self.permanently {
                 attempt(&mut for_all, ctx, &label, |_| {
+                    check_free(path, &label)?;
                     Ok(files_win::delete_permanently(path)?)
                 })?
                 .is_some()

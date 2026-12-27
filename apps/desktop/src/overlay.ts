@@ -18,6 +18,8 @@ export type Overlay =
   | "properties"
   /** Copy to folder… or Move to folder… (ops.target). */
   | "target"
+  /** What is holding this? (held.what). */
+  | "held"
   | null;
 
 /** Whether the overlay is the Settings window, whose keys are the "settings" area's. */

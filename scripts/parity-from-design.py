@@ -183,6 +183,7 @@ DIALOG_COMMANDS: dict[str, str] = {
     "shell.props": "ops.properties",
     "palette.problem": "window.new",
     "ops.target": "ops.copy-to-folder",
+    "held.what": "held.what",
 }
 
 MODIFIERS = {"Ctrl", "Alt", "Shift", "Win"}
