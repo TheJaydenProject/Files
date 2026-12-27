@@ -17,10 +17,16 @@ pub fn run_admin_helper() -> i32 {
             .and_then(|at| args.get(at + 1))
     };
     let parent = value("--parent").and_then(|p| p.parse::<u32>().ok());
-    match (value("--pipe"), parent) {
-        (Some(pipe), Some(parent)) => serve_helper(pipe, parent),
-        _ => BAD_ARGUMENTS,
+    let (Some(pipe), Some(parent)) = (value("--pipe"), parent) else {
+        return BAD_ARGUMENTS;
+    };
+    // Before anything: junctions a program running as you planted aren't followed by an
+    // administrator's rights (DESIGN §7.4). A Windows without the policy keeps the path
+    // checks alone; one that fails to set it isn't trusted to go on.
+    if files_win::enforce_redirection_trust().is_err() {
+        return NOT_VERIFIED;
     }
+    serve_helper(pipe, parent)
 }
 
 /// Connects to `pipe`, checks its server is `parent` running this program, and answers it

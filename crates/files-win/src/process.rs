@@ -8,16 +8,22 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_INVALID_PARAMETER, HANDLE, HLOCAL, LocalFree, WAIT_OBJECT_0,
+};
 use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash};
 use windows::Win32::Security::{
     GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenUser,
 };
 use windows::Win32::Storage::FileSystem::{FILE_FLAGS_AND_ATTRIBUTES, SetFileAttributesW};
+use windows::Win32::System::SystemServices::{
+    PROCESS_MITIGATION_REDIRECTION_TRUST_POLICY, PROCESS_MITIGATION_REDIRECTION_TRUST_POLICY_0,
+};
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, GetExitCodeProcess, GetProcessId, OpenProcess, OpenProcessToken,
-    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    GetCurrentProcess, GetExitCodeProcess, GetProcessId, GetProcessMitigationPolicy, OpenProcess,
+    OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    ProcessRedirectionTrustPolicy, QueryFullProcessImageNameW, SetProcessMitigationPolicy,
     WaitForSingleObject,
 };
 use windows::Win32::UI::Shell::{
@@ -188,6 +194,50 @@ pub fn set_attributes(path: &Path, attributes: u32) -> io::Result<()> {
     // SAFETY: `name` is NUL-terminated and alive for the call.
     unsafe { SetFileAttributesW(PCWSTR(name.as_ptr()), FILE_FLAGS_AND_ATTRIBUTES(attributes)) }?;
     Ok(())
+}
+
+/// Makes this process refuse junctions and other redirections a non-administrator made
+/// (Windows' redirection trust policy): the elevated helper's guard against a program
+/// running as you swapping a folder for a junction while the UAC prompt waits. False on
+/// Windows that has no such policy.
+pub fn enforce_redirection_trust() -> io::Result<bool> {
+    let policy = PROCESS_MITIGATION_REDIRECTION_TRUST_POLICY {
+        Anonymous: PROCESS_MITIGATION_REDIRECTION_TRUST_POLICY_0 {
+            // EnforceRedirectionTrust, the first bit.
+            Flags: 1,
+        },
+    };
+    // SAFETY: `policy` is the structure this policy takes, passed with its size.
+    let set = unsafe {
+        SetProcessMitigationPolicy(
+            ProcessRedirectionTrustPolicy,
+            (&raw const policy).cast(),
+            size_of::<PROCESS_MITIGATION_REDIRECTION_TRUST_POLICY>(),
+        )
+    };
+    match set {
+        Ok(()) => Ok(true),
+        // Windows before the policy refuses a policy it doesn't know.
+        Err(e) if e.code() == ERROR_INVALID_PARAMETER.to_hresult() => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Whether this process refuses redirections a non-administrator made.
+pub fn enforces_redirection_trust() -> io::Result<bool> {
+    let mut policy = PROCESS_MITIGATION_REDIRECTION_TRUST_POLICY::default();
+    // SAFETY: `policy` is the structure this policy fills, passed with its size; the
+    // pseudo handle of this process needs no closing.
+    unsafe {
+        GetProcessMitigationPolicy(
+            GetCurrentProcess(),
+            ProcessRedirectionTrustPolicy,
+            (&raw mut policy).cast(),
+            size_of::<PROCESS_MITIGATION_REDIRECTION_TRUST_POLICY>(),
+        )
+    }?;
+    // SAFETY: every bit pattern of the union is a valid u32.
+    Ok(unsafe { policy.Anonymous.Flags } & 1 != 0)
 }
 
 /// Whether a program started through UAC shows a window: a program you chose does; the
