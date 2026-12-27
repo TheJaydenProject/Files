@@ -22,7 +22,7 @@ use files_core::IpcError;
 use serde::{Deserialize, Serialize};
 
 pub use admin::perform;
-pub use admin_client::{AdminHelper, Elevator, accept_helper};
+pub use admin_client::{AdminHelper, Elevator, LaunchedHelper, Launcher, accept_helper, launch};
 pub use copy::{CopyEnv, CopyFn, CopyJob, CopyMode};
 pub use create::{NewContent, NewFile, new_file, new_folder};
 pub use delete::{DeleteEnv, DeleteJob, NoBinReason, bin_refusal};
