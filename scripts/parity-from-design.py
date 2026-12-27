@@ -34,10 +34,11 @@ KEY_SECTIONS: dict[str, tuple[str, int]] = {
 
 # Keys in another slice than their section's: (area, key pattern, slice).
 KEY_SLICES: list[tuple[str, str, int]] = [
+    # A Details row has no left or right neighbour; the grid views give these a move,
+    # with Shift or Ctrl too.
+    ("main", r"((Shift|Ctrl)\+)?(Left|Right)", 5),
     # Moving with Shift or Ctrl changes or keeps a selection, which Slice 3 brings.
-    ("main", r"(Shift|Ctrl)\+(Up|Down|Left|Right|PageUp|PageDown|Home|End)", 3),
-    # A Details row has no left or right neighbour; the grid views give these a move.
-    ("main", r"Left|Right", 5),
+    ("main", r"(Shift|Ctrl)\+(Up|Down|PageUp|PageDown|Home|End)", 3),
     ("main", r"F12", 5),  # the preview panel
     ("main", r"Ctrl\+B", 10),  # Go to Books
     ("main", r"Ctrl\+I", 9),  # Go to Captures

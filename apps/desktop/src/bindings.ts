@@ -27,6 +27,7 @@ export const commands = {
 	listingWindow: (request: ListingWindowRequest_Deserialize, options?: InvokeOptions) => typedError<WindowDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("listing_window", { request }, options)),
 	listingSetSort: (request: ListingSortRequest, options?: InvokeOptions) => typedError<VersionDto, IpcError_Serialize>(__TAURI_INVOKE("listing_set_sort", { request }, options)),
 	listingSetFilter: (request: ListingFilterRequest, options?: InvokeOptions) => typedError<VersionDto, IpcError_Serialize>(__TAURI_INVOKE("listing_set_filter", { request }, options)),
+	listingSelect: (request: ListingSelectRequest_Deserialize, options?: InvokeOptions) => typedError<VersionDto, IpcError_Serialize>(__TAURI_INVOKE("listing_select", { request }, options)),
 	listingRefresh: (request: ListingRefreshRequest_Deserialize, options?: InvokeOptions) => typedError<PaneView_Serialize, IpcError_Serialize>(__TAURI_INVOKE("listing_refresh", { request }, options)),
 	entryOpen: (request: EntryOpenRequest, options?: InvokeOptions) => typedError<OpenOutcome_Serialize, IpcError_Serialize>(__TAURI_INVOKE("entry_open", { request }, options)),
 	entryPlace: (request: EntryOpenRequest, options?: InvokeOptions) => typedError<string | null, IpcError_Serialize>(__TAURI_INVOKE("entry_place", { request }, options)),
@@ -523,6 +524,11 @@ export type ListingDelta_Deserialize = {
 	 *  the entry it was on (final review I-4).
 	 */
 	live: boolean,
+	/**
+	 *  What is chosen among the rows shown; None while the selection follows the cursor,
+	 *  whose row the window counts (DESIGN Part II's status line).
+	 */
+	selected?: SelectedCounts | null,
 };
 
 /**
@@ -553,6 +559,11 @@ export type ListingDelta_Serialize = {
 	 *  the entry it was on (final review I-4).
 	 */
 	live: boolean,
+	/**
+	 *  What is chosen among the rows shown; None while the selection follows the cursor,
+	 *  whose row the window counts (DESIGN Part II's status line).
+	 */
+	selected: SelectedCounts | null,
 };
 
 export type ListingFilterRequest = {
@@ -596,6 +607,18 @@ export type ListingRefreshRequest_Serialize = {
 	tab: TabId,
 	/**  The row the cursor is on, to keep it there once the folder is read again. */
 	selectName: string | null,
+};
+
+export type ListingSelectRequest = ListingSelectRequest_Serialize | ListingSelectRequest_Deserialize;
+
+export type ListingSelectRequest_Deserialize = {
+	tab: TabId,
+	change: SelectChange_Deserialize,
+};
+
+export type ListingSelectRequest_Serialize = {
+	tab: TabId,
+	change: SelectChange_Serialize,
 };
 
 export type ListingSortRequest = {
@@ -825,6 +848,11 @@ export type Row_Deserialize = {
 	typeName: string,
 	/**  This PC's columns, on a drive's row only; the app fills them in. */
 	drive?: DriveColumns | null,
+	/**
+	 *  Chosen (Space, Ctrl+A, Shift+movement); false for every row while the selection
+	 *  follows the cursor, which only the window knows.
+	 */
+	selected: boolean,
 };
 
 /**
@@ -848,6 +876,61 @@ export type Row_Serialize = {
 	typeName: string,
 	/**  This PC's columns, on a drive's row only; the app fills them in. */
 	drive: DriveColumns | null,
+	/**
+	 *  Chosen (Space, Ctrl+A, Shift+movement); false for every row while the selection
+	 *  follows the cursor, which only the window knows.
+	 */
+	selected: boolean,
+};
+
+/**  A change to a tab's selection; rows are view rows of the listing shown now. */
+export type SelectChange = SelectChange_Serialize | SelectChange_Deserialize;
+
+/**  A change to a tab's selection; rows are view rows of the listing shown now. */
+export type SelectChange_Deserialize = 
+/**  Plain movement: the row under the cursor is the selection again. */
+{ kind: "followCursor" } | 
+/**  Ctrl+A: every row shown. */
+{ kind: "all" } | 
+/**  Ctrl+D: nothing. */
+{ kind: "clear" } | 
+/**  Ctrl+movement: the cursor's row stays chosen as the cursor leaves it. */
+{ kind: "keep"; cursor?: number | null } | 
+/**
+ *  Space, Ctrl+click: one row in or out; the cursor's row stays chosen when the
+ *  selection followed it.
+ */
+{ kind: "toggle"; row: number; cursor?: number | null } | 
+/**  Ctrl+Shift+I: the rows shown swap chosen and not chosen. */
+{ kind: "invert"; cursor?: number | null } | 
+/**  Shift+movement, Shift+click: exactly the rows from one to the other. */
+{ kind: "range"; from: number; to: number };
+
+/**  A change to a tab's selection; rows are view rows of the listing shown now. */
+export type SelectChange_Serialize = 
+/**  Plain movement: the row under the cursor is the selection again. */
+{ kind: "followCursor" } | 
+/**  Ctrl+A: every row shown. */
+{ kind: "all" } | 
+/**  Ctrl+D: nothing. */
+{ kind: "clear" } | 
+/**  Ctrl+movement: the cursor's row stays chosen as the cursor leaves it. */
+{ kind: "keep"; cursor: number | null } | 
+/**
+ *  Space, Ctrl+click: one row in or out; the cursor's row stays chosen when the
+ *  selection followed it.
+ */
+{ kind: "toggle"; row: number; cursor: number | null } | 
+/**  Ctrl+Shift+I: the rows shown swap chosen and not chosen. */
+{ kind: "invert"; cursor: number | null } | 
+/**  Shift+movement, Shift+click: exactly the rows from one to the other. */
+{ kind: "range"; from: number; to: number };
+
+/**  Folders, files and the bytes of the files chosen. */
+export type SelectedCounts = {
+	folders: number,
+	files: number,
+	bytes: number,
 };
 
 /**  One setting's new value, as the UI sends it. */

@@ -1,9 +1,10 @@
 import type { SortSpec } from "../../bindings";
 import type { PaneControls } from "../../commands/nav-commands";
 import type { PaneViewControls } from "../../commands/pane-commands";
+import type { SelectControls } from "../../commands/select-commands";
 
 /** What a mounted pane offers to keys and to the frame. */
-export interface ActivePane extends PaneControls {
+export interface ActivePane extends PaneControls, SelectControls {
   /** A key the dispatcher didn't use, for the quick filter; true when it was used. */
   filterKey(key: string): boolean;
   /** Opens a folder here, as typing it into the address box would. */
@@ -78,4 +79,13 @@ export const paneViewControls: PaneViewControls = {
   setSort: (sort) => active?.setSort(sort),
   zoom: () => active?.zoom() ?? null,
   setZoom: (zoom) => active?.setZoom(zoom),
+};
+
+/** The same, for the selecting keys. */
+export const selectControls: SelectControls = {
+  moveSelecting: (by, how) => active?.moveSelecting(by, how),
+  toggle: () => active?.toggle(),
+  all: () => active?.all(),
+  none: () => active?.none(),
+  invert: () => active?.invert(),
 };

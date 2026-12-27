@@ -8,6 +8,7 @@ import {
   type ViewControls,
 } from "./pane-commands";
 import { type PlacesControls, registerPlacesCommands } from "./places-commands";
+import { registerSelectCommands, type SelectControls } from "./select-commands";
 import { registerTabCommands } from "./tab-commands";
 import {
   registerWindowTabCommands,
@@ -18,6 +19,7 @@ import {
 export interface AllControls {
   app: AppOpeners;
   pane: PaneControls;
+  select: SelectControls;
   frame: FrameControls;
   paneView: PaneViewControls;
   view: ViewControls;
@@ -30,6 +32,7 @@ export interface AllControls {
 export function registerAllCommands(controls: AllControls): void {
   registerAppCommands(controls.app);
   registerNavCommands(controls.pane);
+  registerSelectCommands(controls.select);
   registerFrameCommands(controls.frame);
   registerTabCommands(controls.frame);
   registerWindowTabCommands(controls.windowTabs);

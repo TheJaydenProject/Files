@@ -10,6 +10,7 @@ import {
   activePane,
   paneControls,
   paneViewControls,
+  selectControls,
 } from "./features/panes/active-pane";
 import { scaleStep } from "./features/panes/zoom";
 import { placesControls } from "./features/places/favourites";
@@ -44,6 +45,7 @@ registerAllCommands({
     },
   },
   pane: paneControls,
+  select: selectControls,
   frame: frameControls,
   paneView: paneViewControls,
   // Rust saves both [folders] keys and tells every window, as after an edit on disk.

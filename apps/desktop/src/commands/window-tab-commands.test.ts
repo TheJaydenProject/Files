@@ -28,6 +28,7 @@ beforeEach(() => {
   registerAllCommands({
     app: inert,
     pane: inert,
+    select: inert,
     frame: inert,
     paneView: inert,
     view: inert,

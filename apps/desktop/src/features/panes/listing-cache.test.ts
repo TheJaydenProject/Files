@@ -12,6 +12,7 @@ function row(name: string): Row_Serialize {
     attributes: 0,
     typeName: "",
     drive: null,
+    selected: false,
   };
 }
 

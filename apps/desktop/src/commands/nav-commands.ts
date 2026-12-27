@@ -1,8 +1,11 @@
 import { registerCommand } from "./registry";
 
+/** How far a navigating key moves the cursor. */
+export type CursorStep = number | "home" | "end" | "pageUp" | "pageDown";
+
 /** What the navigating keys ask of the active pane. */
 export interface PaneControls {
-  moveCursor(by: number | "home" | "end" | "pageUp" | "pageDown"): void;
+  moveCursor(by: CursorStep): void;
   open(): void;
   back(): void;
   forward(): void;

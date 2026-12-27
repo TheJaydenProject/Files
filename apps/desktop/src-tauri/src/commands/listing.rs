@@ -67,6 +67,39 @@ pub struct ListingDelta {
     /// Made by a change on disk, not by the read or by Files: the UI keeps its cursor on
     /// the entry it was on (final review I-4).
     pub live: bool,
+    /// What is chosen among the rows shown; None while the selection follows the cursor,
+    /// whose row the window counts (DESIGN Part II's status line).
+    pub selected: Option<SelectedCounts>,
+}
+
+/// Folders, files and the bytes of the files chosen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
+pub struct SelectedCounts {
+    pub folders: u32,
+    pub files: u32,
+    #[specta(type = u32)]
+    pub bytes: u64,
+}
+
+/// A change to a tab's selection; rows are view rows of the listing shown now.
+#[derive(Debug, Clone, Copy, Deserialize, specta::Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum SelectChange {
+    /// Plain movement: the row under the cursor is the selection again.
+    FollowCursor,
+    /// Ctrl+A: every row shown.
+    All,
+    /// Ctrl+D: nothing.
+    Clear,
+    /// Ctrl+movement: the cursor's row stays chosen as the cursor leaves it.
+    Keep { cursor: Option<u32> },
+    /// Space, Ctrl+click: one row in or out; the cursor's row stays chosen when the
+    /// selection followed it.
+    Toggle { row: u32, cursor: Option<u32> },
+    /// Ctrl+Shift+I: the rows shown swap chosen and not chosen.
+    Invert { cursor: Option<u32> },
+    /// Shift+movement, Shift+click: exactly the rows from one to the other.
+    Range { from: u32, to: u32 },
 }
 
 #[derive(Debug, Serialize, specta::Type)]
@@ -154,6 +187,13 @@ pub struct EntryOpenRequest {
     /// The listing the row came from; ids mean nothing in another one.
     #[specta(type = u32)]
     pub generation: u64,
+}
+
+#[derive(Debug, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ListingSelectRequest {
+    pub tab: TabId,
+    pub change: SelectChange,
 }
 
 #[derive(Debug, Deserialize, specta::Type)]
@@ -317,6 +357,53 @@ impl Panes {
 
     pub fn set_filter(&self, key: &TabKey, text: &str) -> Result<u64, IpcError> {
         self.change(key, |listing| listing.set_filter(text))
+    }
+
+    pub fn select(&self, key: &TabKey, change: SelectChange) -> Result<u64, IpcError> {
+        let row = |r: u32| r as usize;
+        self.change(key, |listing| match change {
+            SelectChange::FollowCursor => listing.follow_cursor(),
+            SelectChange::All => listing.select_all(),
+            SelectChange::Clear => listing.select_none(),
+            SelectChange::Keep { cursor } => listing.keep_cursor(cursor.map(row)),
+            SelectChange::Toggle { row: at, cursor } => {
+                listing.toggle_row(row(at), cursor.map(row));
+            }
+            SelectChange::Invert { cursor } => listing.invert_selection(cursor.map(row)),
+            SelectChange::Range { from, to } => listing.select_rows(row(from), row(to)),
+        })
+    }
+
+    /// What an operation on the tab acts on, as full paths: the chosen rows shown, or the
+    /// entry under the cursor (`cursor`) while nothing is chosen. The id must come from
+    /// the listing shown now (`generation`); drives in This PC aren't acted on.
+    pub fn chosen(
+        &self,
+        key: &TabKey,
+        generation: u64,
+        cursor: Option<EntryId>,
+    ) -> Result<Vec<PathBuf>, IpcError> {
+        let shared = self.tab(key)?;
+        let entry = lock(&shared);
+        let listing = &entry.session.listing;
+        if listing.first_version() != generation {
+            return Err(IpcError::new(
+                ErrorCode::Busy,
+                "The list changed before that could start. Try again.",
+            )
+            .retryable());
+        }
+        if matches!(entry.session.address, Address::Pc) {
+            return Err(IpcError::new(
+                ErrorCode::Unsupported,
+                "Drives aren't copied, moved or deleted from This PC.",
+            ));
+        }
+        Ok(listing
+            .chosen_names(cursor)
+            .iter()
+            .map(|name| PathBuf::from(entry.session.address.join(name).display()))
+            .collect())
     }
 
     /// Reads the folder again with the same sort and filter; select_name, when given,
@@ -601,6 +688,13 @@ fn delta_of(entry: &PaneEntry, live: bool) -> ListingDelta {
             .and_then(|name| listing.find_row_by_name(name))
             .map(count),
         live,
+        selected: listing
+            .selected_counts()
+            .map(|(folders, files, bytes)| SelectedCounts {
+                folders,
+                files,
+                bytes,
+            }),
     }
 }
 
@@ -688,6 +782,17 @@ pub fn listing_set_filter(
 ) -> Result<VersionDto, IpcError> {
     let key = TabKey::of(&window, request.tab);
     let version = state.panes.set_filter(&key, &request.text)?;
+    Ok(VersionDto { version })
+}
+
+#[tauri::command(async)]
+pub fn listing_select(
+    window: tauri::Window,
+    state: tauri::State<'_, AppState>,
+    request: ListingSelectRequest,
+) -> Result<VersionDto, IpcError> {
+    let key = TabKey::of(&window, request.tab);
+    let version = state.panes.select(&key, request.change)?;
     Ok(VersionDto { version })
 }
 
@@ -1030,6 +1135,52 @@ mod tests {
         assert_eq!(w.follow_row, Some(2), "c.txt moved down a row");
         assert_eq!(panes.window(&tab(1), 0, 10).unwrap().follow_row, None);
         panes.close(&tab(1));
+    }
+    #[test]
+    fn chosen_rows_send_their_counts_and_name_what_an_operation_acts_on() {
+        let d = folder_with(&["a.txt", "b.txt", "c.txt"]);
+        let panes = Panes::default();
+        let rx = open(&panes, &tab(1), &d.path().display().to_string());
+        let done = last(&rx);
+        assert_eq!(
+            done.selected, None,
+            "the cursor's row until something is chosen"
+        );
+        panes
+            .select(&tab(1), SelectChange::Range { from: 0, to: 1 })
+            .unwrap();
+        let delta = rx.recv().unwrap();
+        assert_eq!(
+            delta.selected,
+            Some(SelectedCounts {
+                folders: 0,
+                files: 2,
+                bytes: 2
+            })
+        );
+        let rows = panes.window(&tab(1), 0, 3).unwrap().rows;
+        let selected: Vec<bool> = rows.iter().map(|r| r.selected).collect();
+        assert_eq!(selected, [true, true, false]);
+        let chosen = panes.chosen(&tab(1), done.generation, None).unwrap();
+        assert_eq!(chosen, [d.path().join("a.txt"), d.path().join("b.txt")]);
+        // Back to the cursor's row: the entry the window names by its id.
+        panes.select(&tab(1), SelectChange::FollowCursor).unwrap();
+        let at_cursor = panes
+            .chosen(&tab(1), done.generation, Some(rows[2].id))
+            .unwrap();
+        assert_eq!(at_cursor, [d.path().join("c.txt")]);
+        let stale = panes.chosen(&tab(1), done.generation + 99, Some(rows[2].id));
+        assert_eq!(stale.unwrap_err().code, ErrorCode::Busy);
+    }
+
+    #[test]
+    fn drives_in_this_pc_are_not_acted_on() {
+        let panes = Panes::default();
+        let rx = open(&panes, &tab(1), "pc://This PC");
+        let done = last(&rx);
+        panes.select(&tab(1), SelectChange::All).unwrap();
+        let e = panes.chosen(&tab(1), done.generation, None).unwrap_err();
+        assert_eq!(e.code, ErrorCode::Unsupported);
     }
     #[test]
     fn bad_address_is_invalid() {

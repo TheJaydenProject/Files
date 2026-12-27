@@ -80,7 +80,10 @@ interface VirtualListProps {
   /** False for a row kept on screen from before a change, which is asked for again. */
   isFresh(index: number): boolean;
   fetchRows(firstRow: number, count: number): void;
-  onPick(index: number): void;
+  /** Nothing chosen: the cursor's row is the selection, painted as such. */
+  isFollowing: boolean;
+  /** A row was clicked: plainly, with Shift (extend) or with Ctrl (toggle). */
+  onPick(index: number, how: "plain" | "extend" | "toggle"): void;
   onOpen(index: number): void;
   /** How many rows PageUp and PageDown move: one screen less a row of overlap. */
   onPageRows(rows: number): void;
@@ -114,6 +117,7 @@ export function VirtualList({
   rowAt,
   isFresh,
   fetchRows,
+  isFollowing,
   onPick,
   onOpen,
   onPageRows,
@@ -202,6 +206,7 @@ export function VirtualList({
       role="grid"
       aria-label="Files and folders"
       aria-rowcount={rows + 1}
+      aria-multiselectable="true"
       aria-activedescendant={rows > 0 ? `pane-row-${cursor}` : undefined}
       tabIndex={0}
       data-view={isPc ? "pc" : "details"}
@@ -283,6 +288,9 @@ export function VirtualList({
               index={i}
               row={rowAt(i)}
               isCursor={i === cursor}
+              isSelected={
+                isFollowing ? i === cursor : rowAt(i)?.selected === true
+              }
               nowMs={nowMs}
               folder={folder}
               iconSize={iconSize}

@@ -221,8 +221,18 @@
 }
 
 .pane-row[aria-selected="true"] {
+  background: var(--selected-row);
+  color: var(--selected-row-fg);
+}
+
+/* The cursor's row: filled while it is selected, outlined while it isn't. */
+.pane-row[data-cursor="true"][aria-selected="true"] {
   background: var(--cursor-row);
   color: var(--cursor-row-fg);
+}
+
+.pane-row[data-cursor="true"][aria-selected="false"] {
+  box-shadow: inset 0 0 0 2px var(--cursor-outline);
 }
 
 .pane-cell {

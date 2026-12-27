@@ -62,7 +62,7 @@ export async function bigFolder(s: Session): Promise<void> {
       "window.__filesTest.holdKey('ArrowDown', 5000, 33).then(done);",
   );
   const cursor = await s.execute<number>(
-    "const row = document.querySelector('.pane-row[aria-selected=true]');" +
+    "const row = document.querySelector('.pane-row[data-cursor=true]');" +
       "return row ? Number(row.id.replace('pane-row-', '')) : -1;",
   );
   const worst = Math.max(...frames);

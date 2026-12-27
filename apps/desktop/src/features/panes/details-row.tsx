@@ -21,6 +21,7 @@ interface DetailsRowProps {
   index: number;
   row: Row_Serialize | undefined;
   isCursor: boolean;
+  isSelected: boolean;
   nowMs: number;
   /** The folder the rows are in, for a program's own icon. */
   folder: string;
@@ -28,7 +29,7 @@ interface DetailsRowProps {
   iconSize: number;
   /** The row's height with the pane's zoom. */
   rowHeight: number;
-  onPick(index: number): void;
+  onPick(index: number, how: "plain" | "extend" | "toggle"): void;
   onOpen(index: number): void;
   /** Set while this row's name is being edited. */
   renaming: Renaming | null;
@@ -39,6 +40,7 @@ export function DetailsRow({
   index,
   row,
   isCursor,
+  isSelected,
   nowMs,
   folder,
   iconSize,
@@ -58,13 +60,18 @@ export function DetailsRow({
       id={`pane-row-${index}`}
       role="row"
       aria-rowindex={index + 2}
-      aria-selected={isCursor}
+      aria-selected={isSelected}
+      data-cursor={isCursor}
       className="pane-row"
       style={{
         height: rowHeight,
         transform: `translateY(${index * rowHeight}px)`,
       }}
-      onMouseDown={() => onPick(index)}
+      // The main button only: a right-click leaves the selection for the menu to act on.
+      onMouseDown={(e) => {
+        if (e.button !== 0) return;
+        onPick(index, e.shiftKey ? "extend" : e.ctrlKey ? "toggle" : "plain");
+      }}
       onDoubleClick={() => onOpen(index)}
     >
       {row === undefined ? (

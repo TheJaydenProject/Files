@@ -20,6 +20,7 @@ function delta(p: Partial<ListingDelta_Serialize>): ListingDelta_Serialize {
     error: null,
     selectRow: null,
     live: false,
+    selected: null,
     ...p,
   };
 }
@@ -201,4 +202,52 @@ test("a change on disk keeps the cursor on its entry, unless the cursor moved me
   expect(paneReducer(s, { type: "follow", from: 4, row: 5 }).cursor).toBe(5);
   expect(paneReducer(s, { type: "follow", from: 3, row: 5 }).cursor).toBe(4);
   expect(paneReducer(s, { type: "follow", from: 4, row: 40 }).cursor).toBe(9);
+});
+
+test("selecting keys queue their asks for Rust in order", () => {
+  const listed = paneReducer(initial, {
+    type: "delta",
+    delta: delta({ rowsInView: 10 }),
+  });
+  const once = paneReducer(listed, { type: "move", by: 1, how: "extend" });
+  const twice = paneReducer(once, { type: "move", by: 1, how: "extend" });
+  expect(twice.cursor).toBe(2);
+  expect(twice.asks).toEqual([
+    { kind: "range", from: 0, to: 1 },
+    { kind: "range", from: 0, to: 2 },
+  ]);
+  const flushed = paneReducer(twice, { type: "flushed", count: 1 });
+  expect(flushed.asks).toEqual([{ kind: "range", from: 0, to: 2 }]);
+});
+
+test("a new listing forgets the selection and the asks not yet sent", () => {
+  const listed = paneReducer(initial, {
+    type: "delta",
+    delta: delta({ rowsInView: 10 }),
+  });
+  const chosen = paneReducer(listed, { type: "select", what: "all" });
+  expect(chosen.selecting.isChosen).toBe(true);
+  expect(chosen.asks).toEqual([{ kind: "all" }]);
+  const next = paneReducer(chosen, {
+    type: "delta",
+    delta: delta({ generation: 2, version: 5, rowsInView: 3 }),
+  });
+  expect(next.selecting).toEqual({ anchor: 0, isChosen: false });
+  expect(next.asks).toEqual([]);
+});
+
+test("Ctrl+click toggles the row clicked and moves the cursor there", () => {
+  const listed = paneReducer(initial, {
+    type: "delta",
+    delta: delta({ rowsInView: 10 }),
+  });
+  const clicked = paneReducer(listed, { type: "cursor", to: 4, how: "toggle" });
+  expect(clicked.cursor).toBe(4);
+  expect(clicked.asks).toEqual([{ kind: "toggle", row: 4, cursor: 0 }]);
+  const extended = paneReducer(clicked, {
+    type: "cursor",
+    to: 6,
+    how: "extend",
+  });
+  expect(extended.asks.at(-1)).toEqual({ kind: "range", from: 4, to: 6 });
 });

@@ -6,6 +6,7 @@ import {
   type PaneView_Serialize,
   type SortSpec,
 } from "../../bindings";
+import type { CursorStep } from "../../commands/nav-commands";
 import { getCommand } from "../../commands/registry";
 import { openMenu } from "../../menu";
 import { frameControls } from "../frame/active-frame";
@@ -16,6 +17,7 @@ import { BAR_GLYPHS, BarButton } from "./breadcrumbs";
 import { PC_ADDRESS } from "./crumbs";
 import type { Renaming } from "./details-row";
 import { applyFilterKey } from "./quick-filter";
+import { selectedCounts } from "./selection-model";
 import { StatusLine } from "./status-line";
 import { usePane } from "./use-listing";
 import { VirtualList } from "./virtual-list";
@@ -169,21 +171,29 @@ export function Pane({
     });
   };
 
+  /** Moves the cursor plainly, extending the selection (Shift) or keeping it (Ctrl). */
+  const moveTo = (by: CursorStep, how: "plain" | "extend" | "keep") => {
+    switch (by) {
+      case "home":
+        return dispatch({ type: "cursor", to: 0, how });
+      case "end":
+        return dispatch({ type: "cursor", to: rows - 1, how });
+      case "pageUp":
+        return dispatch({ type: "move", by: -pageRows.current, how });
+      case "pageDown":
+        return dispatch({ type: "move", by: pageRows.current, how });
+      default:
+        return dispatch({ type: "move", by, how });
+    }
+  };
+
   const controls: ActivePane = {
-    moveCursor: (by) => {
-      switch (by) {
-        case "home":
-          return dispatch({ type: "cursor", to: 0 });
-        case "end":
-          return dispatch({ type: "cursor", to: rows - 1 });
-        case "pageUp":
-          return dispatch({ type: "move", by: -pageRows.current });
-        case "pageDown":
-          return dispatch({ type: "move", by: pageRows.current });
-        default:
-          return dispatch({ type: "move", by });
-      }
-    },
+    moveCursor: (by) => moveTo(by, "plain"),
+    moveSelecting: moveTo,
+    toggle: () => dispatch({ type: "select", what: "toggle" }),
+    all: () => dispatch({ type: "select", what: "all" }),
+    none: () => dispatch({ type: "select", what: "clear" }),
+    invert: () => dispatch({ type: "select", what: "invert" }),
     open: () => void openRow(state.cursor),
     openElsewhere: (where) => void openRowElsewhere(state.cursor, where),
     back: () => void go(() => commands.paneBack({ tab })),
@@ -428,7 +438,8 @@ export function Pane({
           rowAt={pane.rowAt}
           isFresh={pane.isFresh}
           fetchRows={(first, count) => void pane.fetchRows(first, count)}
-          onPick={(index) => dispatch({ type: "cursor", to: index })}
+          isFollowing={!state.selecting.isChosen}
+          onPick={(index, how) => dispatch({ type: "cursor", to: index, how })}
           onOpen={(index) => void openRow(index)}
           onPageRows={(n) => {
             pageRows.current = n;
@@ -462,6 +473,11 @@ export function Pane({
       )}
       <StatusLine
         delta={state.delta}
+        selected={selectedCounts(
+          state.selecting.isChosen,
+          rows > 0 ? pane.rowAt(state.cursor) : undefined,
+          state.delta?.selected ?? null,
+        )}
         filter={state.filter}
         isPc={state.address === PC_ADDRESS}
         drive={drive}
