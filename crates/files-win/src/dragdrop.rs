@@ -578,7 +578,15 @@ mod tests {
             std::fs::write(file, "x").unwrap();
         }
         let data = data_object(&files).unwrap();
-        assert_eq!(paths_in(&data), files);
+        // Compare the files, not their spellings: the shell gives back the long form of a
+        // path reached by its short 8.3 name (CI's temp folder is `C:\Users\RUNNER~1\…`).
+        let canonical = |paths: &[PathBuf]| -> Vec<PathBuf> {
+            paths
+                .iter()
+                .map(|p| std::fs::canonicalize(p).unwrap())
+                .collect()
+        };
+        assert_eq!(canonical(&paths_in(&data)), canonical(&files));
         let recorder = Rc::new(Recorder::default());
         let handler: Rc<dyn DropHandler> = recorder.clone();
         let target: IDropTarget = Target::new(HWND::default(), Rc::downgrade(&handler)).into();

@@ -157,7 +157,13 @@ mod tests {
         std::fs::create_dir(&into).unwrap();
         let made = create_shortcuts(std::slice::from_ref(&file), &into).unwrap();
         assert_eq!(made, [into.join("report.txt - Shortcut.lnk")]);
-        assert_eq!(files_win::shortcut_target(&made[0]).unwrap(), file);
+        // Compare the files, not their spellings: a shortcut stores the long form of a path
+        // reached by its short 8.3 name (CI's temp folder is `C:\Users\RUNNER~1\…`).
+        let target = files_win::shortcut_target(&made[0]).unwrap();
+        assert_eq!(
+            std::fs::canonicalize(target).unwrap(),
+            std::fs::canonicalize(&file).unwrap()
+        );
         let again = create_shortcuts(std::slice::from_ref(&file), &into).unwrap();
         assert_eq!(again, [into.join("report.txt - Shortcut (2).lnk")]);
     }
