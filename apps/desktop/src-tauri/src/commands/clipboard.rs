@@ -1,7 +1,7 @@
 //! The clipboard for the window (DESIGN Part II): copy, cut and paste files, paste a
 //! picture as a file, copy paths and pictures.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use files_core::{ErrorCode, IpcError};
@@ -13,8 +13,7 @@ use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
 
 use crate::AppState;
-use crate::commands::listing::TabKey;
-use crate::commands::ops::{Items, ItemsRequest, full_path, paths_of, record_now};
+use crate::commands::ops::{Items, ItemsRequest, full_path, record_now, resolve};
 
 #[derive(Debug, Deserialize, specta::Type)]
 pub struct ClipboardCopyRequest {
@@ -155,22 +154,6 @@ pub fn clipboard_holds() -> ClipboardHolds {
     } else {
         ClipboardHolds::Nothing
     }
-}
-
-/// The paths `items` names; a tab's chosen rows are resolved in this window's listing.
-fn resolve(
-    items: Items,
-    window: &tauri::Window,
-    state: &AppState,
-) -> Result<Vec<PathBuf>, IpcError> {
-    let chosen = |tab, generation, cursor| {
-        let key = TabKey {
-            window: window.label().to_owned(),
-            tab,
-        };
-        state.panes.chosen(&key, generation, cursor)
-    };
-    paths_of(items, &chosen)
 }
 
 /// A paste from `clipboard` into `folder`: files go to a copy or move job made by

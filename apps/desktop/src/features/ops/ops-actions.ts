@@ -105,6 +105,11 @@ async function withChosen(
   await refreshClipboard();
 }
 
+/** Rows dragged out of the source pane: Windows' drag of what is selected. */
+export function dragOut(): Promise<void> {
+  return withChosen((items) => commands.dragStart({ items }));
+}
+
 /** Copy folder path (the tab menu): the tab's folder as text; This PC has no path. */
 async function copyFolderPath(target?: TabTarget): Promise<void> {
   const place = frameControls.tabPlace(target);

@@ -6,6 +6,7 @@ mod clipboard;
 mod copy;
 mod delete;
 mod dir;
+mod dragdrop;
 mod file_op;
 mod fs;
 mod link;
@@ -30,6 +31,10 @@ pub use delete::delete_permanently;
 pub use dir::{
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM, RawEntry,
     read_dir_batches, stat_entry,
+};
+pub use dragdrop::{
+    DragKeys, DropEffect, DropHandler, DropRegistration, Effects, drag_out, make_shortcut,
+    register_drop_target, shortcut_target,
 };
 pub use file_op::{BinItem, Recycled, recycle};
 pub use fs::{file_id, replace_file};

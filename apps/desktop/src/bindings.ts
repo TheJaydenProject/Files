@@ -123,10 +123,23 @@ export const commands = {
 	 */
 	clipboardPaste: (request: PasteRequest, channel: Channel<JobProgress_Serialize>, options?: InvokeOptions) => typedError<PasteOutcome, IpcError_Serialize>(__TAURI_INVOKE("clipboard_paste", { request, channel }, options)),
 	clipboardHolds: (options?: InvokeOptions) => __TAURI_INVOKE<ClipboardHolds>("clipboard_holds", undefined, options),
+	/** Where the page's panes are, for the drag over the window now. */
+	dropZonesSet: (request: DropZonesRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("drop_zones_set", { request }, options)),
+	/**
+	 * Drags the selection out with Windows' drag image. The drag runs on the window's thread
+	 * until the drop; the page calls this while the mouse button is still down.
+	 */
+	dragStart: (request: ItemsRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("drag_start", { request }, options)),
+	/**
+	 * "Create shortcuts here" (an Alt drop): a shortcut in `folder` to each path; their
+	 * names. Ctrl+Z takes them back.
+	 */
+	opsShortcuts: (request: ShortcutsRequest, options?: InvokeOptions) => typedError<string[], IpcError_Serialize>(__TAURI_INVOKE("ops_shortcuts", { request }, options)),
 };
 
 /** Events */
 export const events = {
+	dragOverWindow: makeEvent<DragOverWindow, DragOverWindow>("drag-over-window"),
 	settingsChanged: makeEvent<SettingsChanged_Serialize, SettingsChanged_Deserialize>("settings-changed"),
 	windowButtonState: makeEvent<WindowButtonState, WindowButtonState>("window-button-state"),
 	windowStateChanged: makeEvent<WindowStateChanged, WindowStateChanged>("window-state-changed"),
@@ -264,6 +277,15 @@ export type DeletingConfig_Serialize = {
 	confirm: boolean,
 };
 
+/**  A drag of files over the window, told to its page. */
+export type DragOverWindow = 
+/**  Files came over the window: the page says where its panes are (drop_zones_set). */
+{ kind: "entered" } | 
+/**  The drag is at this point, in client pixels: the page marks the folder row there. */
+{ kind: "moved"; x: number; y: number } | { kind: "left" } | 
+/**  Dropped at this point: the page puts them in the folder row or pane there. */
+{ kind: "dropped"; paths: string[]; x: number; y: number; effect: DroppedAs };
+
 /**
  *  A drive's columns in This PC (DESIGN Part II): Free Space, Percent Full, Filesystem;
  *  its Size column is the total. The 64-bit sizes are typed as numbers, as Row's are.
@@ -298,6 +320,27 @@ export type DriveGetRequest = {
 };
 
 export type DriveKindDto = "fixed" | "removable" | "network" | "optical" | "ram" | "unknown";
+
+/**
+ *  A pane's list in the window's client pixels: a drop there lands in its folder, or in
+ *  the folder row under the point.
+ */
+export type DropZone = {
+	left: number | null,
+	top: number | null,
+	right: number | null,
+	bottom: number | null,
+	folder: string,
+};
+
+export type DropZonesRequest = {
+	zones: DropZone[],
+};
+
+/**  What a drop does in the page. */
+export type DroppedAs = "copy" | "move" | 
+/**  "Create shortcuts here". */
+"link";
 
 /**  An entry's place in its listing; stable while the listing lives. */
 export type EntryId = number;
@@ -1171,6 +1214,11 @@ export type ShellNewItemDto = {
 	label: string,
 	/**  Shown flagged: making one would run a program, which Files doesn't do. */
 	couldRunAProgram: boolean,
+};
+
+export type ShortcutsRequest = {
+	paths: string[],
+	folder: string,
 };
 
 /**

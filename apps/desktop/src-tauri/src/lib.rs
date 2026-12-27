@@ -11,7 +11,8 @@ mod protocols;
 mod tests;
 mod window;
 
-use std::sync::{Arc, Mutex};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use files_settings::{DataDir, SavedWindow, Settings, SettingsEvent, State, WatchGuard};
 use tauri::Manager;
@@ -40,6 +41,8 @@ pub struct AppState {
     pub jobs: files_jobs::Queue,
     /// journal.db: finished jobs and how to undo them (DESIGN 8.5, B-8).
     pub journal: Arc<files_jobs::Journal>,
+    /// Where each window's panes are, for the drag over it now (DESIGN Part II).
+    pub drop_zones: Mutex<HashMap<String, Vec<commands::dragdrop::DropZone>>>,
 }
 
 /// Keeps the `config.toml` watch running for as long as the app does.
@@ -106,6 +109,7 @@ pub fn run() {
             max_buttons: commands::window::MaxButtons::default(),
             jobs: commands::ops::new_queue(),
             journal,
+            drop_zones: Mutex::default(),
         })
         .on_window_event(|window, event| match event {
             // Closed by the user; Exit closes windows without asking, and keeps them all.
@@ -117,6 +121,10 @@ pub fn run() {
                 let state = window.state::<AppState>();
                 state.panes.close_window(window.label());
                 state.max_buttons.forget(window.label());
+                let mut zones = state.drop_zones.lock().unwrap_or_else(PoisonError::into_inner);
+                zones.remove(window.label());
+                drop(zones);
+                commands::dragdrop::forget(window.label());
             }
             tauri::WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 let state = window.state::<AppState>();

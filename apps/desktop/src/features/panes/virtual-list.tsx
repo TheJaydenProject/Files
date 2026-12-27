@@ -84,6 +84,8 @@ interface VirtualListProps {
   isFollowing: boolean;
   /** A row was clicked: plainly, with Shift (extend) or with Ctrl (toggle). */
   onPick(index: number, how: "plain" | "extend" | "toggle"): void;
+  /** Rows were dragged out of the list: Windows' drag of what is selected starts. */
+  onDragOut(): void;
   onOpen(index: number): void;
   /** How many rows PageUp and PageDown move: one screen less a row of overlap. */
   onPageRows(rows: number): void;
@@ -119,6 +121,7 @@ export function VirtualList({
   fetchRows,
   isFollowing,
   onPick,
+  onDragOut,
   onOpen,
   onPageRows,
   sort,
@@ -138,6 +141,15 @@ export function VirtualList({
   const listRef = useRef<HTMLDivElement>(null);
   const nowMs = useNow();
   const [scrollTop, setScrollTop] = useState(0);
+  // The main button's press on a row, until it is released or becomes a drag. A plain
+  // press on a chosen row picks it only on release, so the chosen rows can be dragged
+  // together, as in Explorer.
+  const press = useRef<{
+    x: number;
+    y: number;
+    index: number;
+    isDeferred: boolean;
+  } | null>(null);
   const [height, setHeight] = useState(0);
 
   useEffect(() => {
@@ -265,6 +277,24 @@ export function VirtualList({
         className="pane-list"
         role="rowgroup"
         onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
+        onMouseMove={(e) => {
+          const pressed = press.current;
+          if (pressed === null) return;
+          if ((e.buttons & 1) === 0) {
+            press.current = null;
+            return;
+          }
+          // A few pixels with the button down is a drag, not a shaky click.
+          if (Math.hypot(e.clientX - pressed.x, e.clientY - pressed.y) < 4)
+            return;
+          press.current = null;
+          onDragOut();
+        }}
+        onMouseUp={() => {
+          const pressed = press.current;
+          press.current = null;
+          if (pressed?.isDeferred) onPick(pressed.index, "plain");
+        }}
         // SIMPLIFICATION: a row's own menu comes with file operations (Slice 3); until
         // then a right-click anywhere in the list opens the pane menu.
         onContextMenu={(e) => {
@@ -295,7 +325,13 @@ export function VirtualList({
               folder={folder}
               iconSize={iconSize}
               rowHeight={rowHeight}
-              onPick={onPick}
+              onPress={(index, how, x, y) => {
+                const isChosenRow =
+                  !isFollowing && rowAt(index)?.selected === true;
+                const isDeferred = how === "plain" && isChosenRow;
+                press.current = { x, y, index, isDeferred };
+                if (!isDeferred) onPick(index, how);
+              }}
               onOpen={onOpen}
               renaming={renaming?.index === i ? renaming : null}
               onRenameDone={onRenameDone}

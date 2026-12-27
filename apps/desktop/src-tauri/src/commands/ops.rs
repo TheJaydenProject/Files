@@ -428,6 +428,22 @@ pub(crate) fn paths_of(items: Items, chosen: Chosen) -> Result<Vec<PathBuf>, Ipc
     Ok(paths)
 }
 
+/// The paths `items` names; a tab's chosen rows are resolved in `window`'s listing.
+pub(crate) fn resolve(
+    items: Items,
+    window: &tauri::Window,
+    state: &AppState,
+) -> Result<Vec<PathBuf>, IpcError> {
+    let chosen = |tab, generation, cursor| {
+        let key = TabKey {
+            window: window.label().to_owned(),
+            tab,
+        };
+        state.panes.chosen(&key, generation, cursor)
+    };
+    paths_of(items, &chosen)
+}
+
 /// The job a request asks for.
 fn job_of(
     spec: OpSpec,

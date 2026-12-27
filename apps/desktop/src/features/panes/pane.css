@@ -235,6 +235,11 @@
   box-shadow: inset 0 0 0 2px var(--cursor-outline);
 }
 
+/* The folder row a drag of files would land in, over the cursor's outline. */
+.pane .pane-row[data-drop-target="true"] {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
 .pane-cell {
   overflow: hidden;
   text-overflow: ellipsis;

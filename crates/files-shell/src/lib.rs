@@ -4,6 +4,7 @@
 //! themselves live in files-win.
 
 mod clipboard;
+mod dragdrop;
 mod icons;
 mod shellnew;
 mod sta;
@@ -14,6 +15,7 @@ pub use clipboard::{
     ClipPicture, Clipboard, Pasting, SystemClipboard, copy_files, copy_paths, copy_picture,
     pasted_name, what_to_paste,
 };
+pub use dragdrop::{create_shortcuts, default_effect};
 pub use icons::{IconSpec, icon_png};
 pub use shellnew::{ShellNewItem, shellnew_items, template_path};
 pub use sta::StaPool;

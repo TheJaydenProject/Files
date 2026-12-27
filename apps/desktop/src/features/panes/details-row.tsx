@@ -29,7 +29,13 @@ interface DetailsRowProps {
   iconSize: number;
   /** The row's height with the pane's zoom. */
   rowHeight: number;
-  onPick(index: number, how: "plain" | "extend" | "toggle"): void;
+  /** The main button went down on the row, at (x, y) on the page. */
+  onPress(
+    index: number,
+    how: "plain" | "extend" | "toggle",
+    x: number,
+    y: number,
+  ): void;
   onOpen(index: number): void;
   /** Set while this row's name is being edited. */
   renaming: Renaming | null;
@@ -45,7 +51,7 @@ export function DetailsRow({
   folder,
   iconSize,
   rowHeight,
-  onPick,
+  onPress,
   onOpen,
   renaming,
   onRenameDone,
@@ -62,6 +68,9 @@ export function DetailsRow({
       aria-rowindex={index + 2}
       aria-selected={isSelected}
       data-cursor={isCursor}
+      // Where a drop on the row lands: a folder row takes it (drag.ts).
+      data-name={row?.name}
+      data-dir={row?.isDir}
       className="pane-row"
       style={{
         height: rowHeight,
@@ -70,7 +79,8 @@ export function DetailsRow({
       // The main button only: a right-click leaves the selection for the menu to act on.
       onMouseDown={(e) => {
         if (e.button !== 0) return;
-        onPick(index, e.shiftKey ? "extend" : e.ctrlKey ? "toggle" : "plain");
+        const how = e.shiftKey ? "extend" : e.ctrlKey ? "toggle" : "plain";
+        onPress(index, how, e.clientX, e.clientY);
       }}
       onDoubleClick={() => onOpen(index)}
     >

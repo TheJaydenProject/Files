@@ -34,6 +34,7 @@ import {
 import { Palette } from "./features/palette/palette";
 import type { PaletteItem } from "./features/palette/palette-model";
 import { activePane } from "./features/panes/active-pane";
+import { listenForDrags } from "./features/panes/drag";
 import { setFavourites } from "./features/places/favourites";
 import { FavouritesBar } from "./features/places/favourites-bar";
 import { GoToDialog } from "./features/places/goto-dialog";
@@ -183,6 +184,9 @@ export function App() {
   useEffect(() => setWindowScale(scale), [scale]);
   const confirmsDeletes = settings?.config.deleting.confirm ?? true;
   useEffect(() => setConfirmsDeletes(confirmsDeletes), [confirmsDeletes]);
+
+  // Files' drop target (Rust) asks where the panes are and hands drops to them.
+  useEffect(() => listenForDrags(), []);
 
   // The clipboard changes while another program has the focus: asked again on coming
   // back, so the Paste item reads right.

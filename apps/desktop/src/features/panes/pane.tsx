@@ -10,7 +10,7 @@ import type { CursorStep } from "../../commands/nav-commands";
 import { getCommand } from "../../commands/registry";
 import { openMenu } from "../../menu";
 import { frameControls } from "../frame/active-frame";
-import { canMakeIn, joinPath } from "../ops/ops-actions";
+import { canMakeIn, dragOut, joinPath } from "../ops/ops-actions";
 import { type ActivePane, registerPane, setActivePane } from "./active-pane";
 import { AddressBar } from "./address-bar";
 import { BAR_GLYPHS, BarButton } from "./breadcrumbs";
@@ -364,6 +364,7 @@ export function Pane({
       ref={sectionRef}
       className="pane"
       aria-label={state.address}
+      data-tab={tab}
       data-active={isActive}
       onPointerDownCapture={onActivate}
       onFocusCapture={onActivate}
@@ -465,6 +466,7 @@ export function Pane({
           fetchRows={(first, count) => void pane.fetchRows(first, count)}
           isFollowing={!state.selecting.isChosen}
           onPick={(index, how) => dispatch({ type: "cursor", to: index, how })}
+          onDragOut={() => void dragOut()}
           onOpen={(index) => void openRow(index)}
           onPageRows={(n) => {
             pageRows.current = n;
