@@ -5,15 +5,17 @@
 mod common;
 
 use std::fs;
-use std::path::Path;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use common::{Recorder, ended};
 use files_core::{ErrorCode, IpcError};
 use files_ipc::{AdminDone, AdminRequest, admin_path};
 use files_jobs::{
-    Answer, AnswerDto, CopyJob, CopyMode, Elevator, JobProgress, JobState, Question, Queue,
+    Answer, AnswerDto, CopyEnv, CopyJob, CopyMode, Elevator, JobProgress, JobState, Question, Queue,
 };
+use files_win::CopyControl;
 
 /// Stands in for the helper: says whether admin mode is on, records each request and
 /// answers it as told.
@@ -84,31 +86,33 @@ fn finish(
     }
 }
 
-/// `a.txt` to copy, and a read-only `a.txt` where it goes: replacing it is refused.
-fn read_only_target(src: &Path, dst: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+/// `a.txt` to copy, and an older `a.txt` where it goes.
+fn existing_target(src: &Path, dst: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
     let (from, to) = (src.join("a.txt"), dst.join("a.txt"));
     fs::write(&from, "new").unwrap();
     fs::write(&to, "old").unwrap();
-    let mut read_only = fs::metadata(&to).unwrap().permissions();
-    read_only.set_readonly(true);
-    fs::set_permissions(&to, read_only).unwrap();
     (from, to)
 }
 
-fn writable_again(path: &Path) {
-    let mut writable = fs::metadata(path).unwrap().permissions();
-    #[allow(clippy::permissions_set_readonly_false)]
-    writable.set_readonly(false);
-    fs::set_permissions(path, writable).unwrap();
+/// The copy refused, as a folder only administrators may write refuses it.
+fn refused_copy(_: &Path, _: &Path, _: &mut dyn FnMut(u64, u64) -> CopyControl) -> io::Result<()> {
+    Err(io::Error::from_raw_os_error(5))
 }
 
+/// A copy of `from` into `dst` that Windows refuses for want of rights.
+fn denied_job(from: PathBuf, dst: &Path) -> CopyJob {
+    CopyJob::new(vec![from], dst.to_path_buf(), CopyMode::Copy).with_env(CopyEnv {
+        copy: refused_copy,
+        ..CopyEnv::default()
+    })
+}
 #[test]
 fn retry_as_admin_sends_the_failed_step_to_the_helper() {
     let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let (from, to) = read_only_target(src.path(), dst.path());
+    let (from, to) = existing_target(src.path(), dst.path());
     let helper = FakeHelper::new(false, Ok(AdminDone::default()));
 
-    let job = CopyJob::new(vec![from.clone()], dst.path().to_path_buf(), CopyMode::Copy);
+    let job = denied_job(from.clone(), dst.path());
     let (last, asked) = finish(
         job,
         helper.clone(),
@@ -132,28 +136,26 @@ fn retry_as_admin_sends_the_failed_step_to_the_helper() {
         }]
     );
     assert_eq!(last.summary.map(|s| s.items_done), Some(1));
-    writable_again(&to);
 }
 
 #[test]
 fn in_admin_mode_a_failure_goes_to_the_helper_without_asking() {
     let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let (from, to) = read_only_target(src.path(), dst.path());
+    let (from, _) = existing_target(src.path(), dst.path());
     let helper = FakeHelper::new(true, Ok(AdminDone::default()));
 
-    let job = CopyJob::new(vec![from], dst.path().to_path_buf(), CopyMode::Copy);
+    let job = denied_job(from, dst.path());
     let (last, asked) = finish(job, helper.clone(), &[Answer::Replace]);
 
     assert_eq!(last.state, JobState::Done, "{:?}", last.error);
     assert!(matches!(&asked[..], [Question::Clash { .. }]), "{asked:?}");
     assert_eq!(helper.asked().len(), 1);
-    writable_again(&to);
 }
 
 #[test]
 fn a_refused_prompt_asks_again_with_why() {
     let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let (from, to) = read_only_target(src.path(), dst.path());
+    let (from, to) = existing_target(src.path(), dst.path());
     let refused = IpcError::new(
         ErrorCode::AccessDenied,
         "Not done: administrator rights were refused.",
@@ -161,7 +163,7 @@ fn a_refused_prompt_asks_again_with_why() {
     .admin_would_help();
     let helper = FakeHelper::new(false, Err(refused));
 
-    let job = CopyJob::new(vec![from], dst.path().to_path_buf(), CopyMode::Copy);
+    let job = denied_job(from, dst.path());
     let (last, asked) = finish(
         job,
         helper,
@@ -183,5 +185,4 @@ fn a_refused_prompt_asks_again_with_why() {
         other => panic!("asked {other:?}"),
     }
     assert_eq!(fs::read_to_string(&to).unwrap(), "old");
-    writable_again(&to);
 }

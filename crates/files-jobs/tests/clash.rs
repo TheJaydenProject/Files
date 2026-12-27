@@ -378,3 +378,25 @@ fn an_answer_meant_for_an_earlier_question_is_dropped() {
     assert_eq!(fs::read_to_string(dst.path().join("a.txt")).unwrap(), "new");
     assert_eq!(fs::read_to_string(dst.path().join("b.txt")).unwrap(), "old");
 }
+
+#[test]
+fn replace_takes_a_read_only_target() {
+    // Final review I9: MoveFileExW refuses to replace a read-only file, administrators
+    // too, so Replace clears the attribute once the copy is checked.
+    let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    write(&src.path().join("a.txt"), "new");
+    let target = dst.path().join("a.txt");
+    write(&target, "old");
+    let mut read_only = fs::metadata(&target).unwrap().permissions();
+    read_only.set_readonly(true);
+    fs::set_permissions(&target, read_only).unwrap();
+
+    let job = CopyJob::new(
+        vec![src.path().join("a.txt")],
+        dst.path().to_path_buf(),
+        CopyMode::Copy,
+    );
+    let (last, _) = finish(job, &[once(Answer::Replace)]);
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    assert_eq!(fs::read_to_string(&target).unwrap(), "new");
+}

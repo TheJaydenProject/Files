@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 
 use files_core::{ErrorCode, IpcError};
 use files_ipc::{AdminDone, AdminRequest};
-use files_win::{CopyControl, Recycled, copy_file, move_path, move_replacing};
+use files_win::{CopyControl, Recycled, copy_file, move_path};
 
-use crate::copy::{partial_path, verify_copy};
+use crate::copy::{move_over, partial_path, verify_copy};
 
 /// Carries out `request` as the helper does, after checking it again.
 pub fn perform(request: AdminRequest) -> Result<AdminDone, IpcError> {
@@ -22,7 +22,7 @@ pub fn perform(request: AdminRequest) -> Result<AdminDone, IpcError> {
         AdminRequest::Move { from, to, replace } => {
             let (from, to) = (Path::new(&from), Path::new(&to));
             if replace {
-                move_replacing(from, to)?;
+                move_over(from, to)?;
             } else {
                 move_path(from, to)?;
             }
@@ -72,7 +72,7 @@ fn copy_through_partial(from: &Path, to: &Path, replace: bool) -> Result<(), Ipc
         .and_then(|()| verify_copy(from, &partial, false))
         .and_then(|()| {
             if replace {
-                move_replacing(&partial, to)
+                move_over(&partial, to)
             } else {
                 move_path(&partial, to)
             }
@@ -86,7 +86,7 @@ fn copy_through_partial(from: &Path, to: &Path, replace: bool) -> Result<(), Ipc
 /// An edited file saved: written beside its name first, then renamed over it.
 fn write_through_partial(path: &Path, bytes: &[u8]) -> Result<(), IpcError> {
     let partial = partial_path(path);
-    let written = fs::write(&partial, bytes).and_then(|()| move_replacing(&partial, path));
+    let written = fs::write(&partial, bytes).and_then(|()| move_over(&partial, path));
     if written.is_err() {
         let _ = fs::remove_file(&partial);
     }

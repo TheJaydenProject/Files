@@ -126,6 +126,20 @@ pub(crate) fn check_free(path: &Path, label: &str) -> Result<(), IpcError> {
     }
 }
 
+/// A folder move that Windows refused with "access denied" is often a file inside held
+/// open, which no administrator rights would fix: when a program holds something in
+/// `dir`, the refusal names it, as "in use"; otherwise it stays what it was.
+pub(crate) fn explain_folder_refusal(dir: &Path, label: &str, error: std::io::Error) -> IpcError {
+    if error.kind() == std::io::ErrorKind::PermissionDenied
+        && dir.is_dir()
+        && let Ok(found) = folder_holders(dir, HANDLE_TIMEOUT)
+        && !found.is_empty()
+    {
+        return IpcError::new(ErrorCode::InUse, in_use_message(label, &found)).retryable();
+    }
+    error.into()
+}
+
 /// "“a.txt” is open in Excel (PID 4120)."
 fn in_use_message(label: &str, holders: &[Holder]) -> String {
     let named: Vec<String> = holders

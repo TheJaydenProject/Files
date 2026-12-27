@@ -175,3 +175,34 @@ fn a_network_place_is_not_asked() {
     assert_eq!(held.checked, Checked::Remote);
     assert!(held.holders.is_empty());
 }
+
+#[test]
+fn a_folder_move_refused_for_a_file_open_inside_names_the_program() {
+    // Final review I9: Windows refuses to rename a folder while a file inside is open,
+    // with "access denied", which no administrator rights would fix.
+    let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let folder = src.path().join("proj");
+    fs::create_dir(&folder).unwrap();
+    let holder = hold(&folder.join("a.txt"));
+
+    let job = CopyJob::new(
+        vec![folder.clone()],
+        dst.path().to_path_buf(),
+        CopyMode::Move,
+    );
+    let (last, asked) = finish(Box::new(job), &[Answer::Skip]);
+
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    let [Question::Failed { error, .. }] = &asked[..] else {
+        panic!("asked {asked:?}");
+    };
+    assert_eq!(error.code, ErrorCode::InUse, "{}", error.message);
+    assert!(!error.admin_would_help);
+    assert!(
+        error.message.starts_with("“proj” is open in ")
+            && error.message.contains(&format!("(PID {})", holder.0.id())),
+        "{}",
+        error.message
+    );
+    assert!(folder.join("a.txt").exists());
+}

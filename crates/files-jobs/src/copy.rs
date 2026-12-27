@@ -6,7 +6,7 @@
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader};
-use std::os::windows::fs::FileTypeExt;
+use std::os::windows::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::ask::{Asked, ClashKind, ForAll, attempt, attempt_elevated};
 use crate::clash::{copy_name, item_info, keep_both_name};
-use crate::held::check_free;
+use crate::held::{check_free, explain_folder_refusal};
 use crate::journal::{Journal, OpRecord, now_ms};
 use crate::queue::cancelled_error;
 use crate::undo::{Created, Moved, UndoStep};
@@ -598,7 +598,7 @@ impl<'a> Run<'a> {
                     return Err(job.mismatch(&item.label, &e));
                 }
                 let named = if replace {
-                    move_replacing(&partial, dst)
+                    move_over(&partial, dst)
                 } else {
                     move_path(&partial, dst)
                 };
@@ -645,9 +645,10 @@ impl<'a> Run<'a> {
     ) -> Result<bool, IpcError> {
         let made = attempt(&mut self.for_all, ctx, &item.label, |_| {
             if replace {
-                remove_link(dst)?;
+                Ok(replace_with_link(&item.src, dst, copy_link)?)
+            } else {
+                Ok(copy_link(&item.src, dst)?)
             }
-            Ok(copy_link(&item.src, dst)?)
         })?;
         if made.is_none() {
             return Ok(false);
@@ -673,7 +674,7 @@ impl<'a> Run<'a> {
                     &item.label,
                     |_| {
                         check_free(&item.src, &item.label)?;
-                        Ok(move_replacing(&item.src, &item.dst)?)
+                        Ok(move_over(&item.src, &item.dst)?)
                     },
                     || AdminRequest::Move {
                         from: admin_path(&item.src),
@@ -697,7 +698,9 @@ impl<'a> Run<'a> {
             &item.label,
             |_| {
                 check_free(&item.src, &item.label)?;
-                Ok(move_path(&item.src, &to)?)
+                move_path(&item.src, &to)
+                    .map_err(|e| explain_folder_refusal(&item.src, &item.label, e))?;
+                Ok(())
             },
             || AdminRequest::Move {
                 from: admin_path(&item.src),
@@ -872,6 +875,46 @@ fn remove_emptied_folders(items: &[Item], made: &[usize]) {
 }
 
 /// Removes a link itself, or the file a Replace puts a link in place of.
+/// Replaces `dst` with a copy of the link `src`, made under a temporary name first, so a
+/// link that can't be made (no right to make symbolic links) leaves `dst` as it was.
+fn replace_with_link(
+    src: &Path,
+    dst: &Path,
+    make: fn(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
+    let temp = partial_path(dst);
+    // A leftover from a run that was killed.
+    let _ = remove_link(&temp);
+    make(src, &temp)?;
+    move_replacing(&temp, dst).inspect_err(|_| {
+        let _ = remove_link(&temp);
+    })
+}
+
+/// Puts `src` over `dst` (Replace). MoveFileExW won't replace a read-only file, for an
+/// administrator either, so the mark goes first when it's what stands in the way.
+pub(crate) fn move_over(src: &Path, dst: &Path) -> io::Result<()> {
+    match move_replacing(src, dst) {
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            let attributes = fs::symlink_metadata(dst).map(|m| m.file_attributes());
+            let Ok(attributes) = attributes else {
+                return Err(e);
+            };
+            if attributes & READ_ONLY == 0 {
+                return Err(e);
+            }
+            let kept = attributes & !READ_ONLY;
+            files_win::set_attributes(dst, if kept == 0 { NORMAL } else { kept })?;
+            move_replacing(src, dst)
+        }
+        done => done,
+    }
+}
+
+/// FILE_ATTRIBUTE_READONLY and FILE_ATTRIBUTE_NORMAL.
+const READ_ONLY: u32 = 0x1;
+const NORMAL: u32 = 0x80;
+
 fn remove_link(path: &Path) -> io::Result<()> {
     if fs::symlink_metadata(path)?.file_type().is_symlink_dir() {
         fs::remove_dir(path)
@@ -962,6 +1005,23 @@ fn is_disk_full(e: &io::Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_link_that_cannot_be_made_leaves_the_target_as_it_was() {
+        let place = tempfile::tempdir().unwrap();
+        let dst = place.path().join("a.txt");
+        fs::write(&dst, "old").unwrap();
+        // No right to make symbolic links: ERROR_PRIVILEGE_NOT_HELD.
+        let refused = replace_with_link(Path::new("src"), &dst, |_, _| {
+            Err(io::Error::from_raw_os_error(1314))
+        });
+        assert_eq!(refused.unwrap_err().raw_os_error(), Some(1314));
+        assert_eq!(fs::read_to_string(&dst).unwrap(), "old");
+        // One that can be made takes the name, and nothing is left beside it.
+        replace_with_link(Path::new("src"), &dst, |_, made| fs::write(made, "new")).unwrap();
+        assert_eq!(fs::read_to_string(&dst).unwrap(), "new");
+        assert!(!partial_path(&dst).exists());
+    }
 
     #[test]
     fn a_long_name_keeps_its_partial_name_within_windows_limit() {
