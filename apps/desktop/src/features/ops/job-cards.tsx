@@ -1,10 +1,23 @@
 import {
   commands,
+  type JobId,
   type JobProgress_Serialize as JobProgress,
 } from "../../bindings";
 import { cancelJob, useJobs, wordOf } from "./jobs";
-import { jobCard, jobEndText } from "./ops-model";
+import { jobCard, jobCardButtons, jobEndText } from "./ops-model";
 import "./ops.css";
+
+const BUTTON_LABELS = {
+  pause: "Pause",
+  goOn: "Go on",
+  cancel: "Cancel job",
+} as const;
+
+function press(button: keyof typeof BUTTON_LABELS, job: JobId): void {
+  if (button === "pause") void commands.opsPause({ job });
+  else if (button === "goOn") void commands.opsResume({ job });
+  else cancelJob(job);
+}
 
 /**
  * The live job cards (DESIGN Part II `ops.details`), one for each job not yet ended:
@@ -53,23 +66,17 @@ function JobCard({ progress, word }: { progress: JobProgress; word: string }) {
         </details>
       )}
       <div className="job-card-buttons">
-        {progress.state === "paused" && (
+        {jobCardButtons(progress).map((button) => (
           <button
+            key={button}
             type="button"
             className="button"
-            onClick={() => void commands.opsResume({ job: progress.job })}
+            onClick={() => press(button, progress.job)}
           >
-            Go on
+            {BUTTON_LABELS[button]}
           </button>
-        )}
-        <button
-          type="button"
-          className="button"
-          onClick={() => cancelJob(progress.job)}
-        >
-          Cancel job
-        </button>
-      </div>
+        ))}
+      </div>{" "}
     </article>
   );
 }

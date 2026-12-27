@@ -24,7 +24,7 @@ use windows::Win32::UI::Shell::{
     SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
     ShellExecuteExW,
 };
-use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
+use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOWNORMAL};
 use windows_core::{PCWSTR, PWSTR};
 
 /// STILL_ACTIVE: what GetExitCodeProcess says while a process runs.
@@ -190,9 +190,24 @@ pub fn set_attributes(path: &Path, attributes: u32) -> io::Result<()> {
     Ok(())
 }
 
+/// Whether a program started through UAC shows a window: a program you chose does; the
+/// elevated helper, which has none to show, doesn't.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartWindow {
+    Shown,
+    Hidden,
+}
+
+fn show_command(window: StartWindow) -> i32 {
+    match window {
+        StartWindow::Shown => SW_SHOWNORMAL.0,
+        StartWindow::Hidden => SW_HIDE.0,
+    }
+}
+
 /// Starts `exe` with `parameters` through the UAC prompt (verb `runas`); returns once the
 /// prompt is answered. Refused there: `ERROR_CANCELLED` (1223).
-pub fn run_elevated(exe: &Path, parameters: &str) -> io::Result<Elevated> {
+pub fn run_elevated(exe: &Path, parameters: &str, window: StartWindow) -> io::Result<Elevated> {
     let verb = wide("runas".as_ref());
     let file = wide(exe.as_os_str());
     let parameters = wide(parameters.as_ref());
@@ -202,7 +217,7 @@ pub fn run_elevated(exe: &Path, parameters: &str) -> io::Result<Elevated> {
         lpVerb: PCWSTR(verb.as_ptr()),
         lpFile: PCWSTR(file.as_ptr()),
         lpParameters: PCWSTR(parameters.as_ptr()),
-        nShow: SW_HIDE.0,
+        nShow: show_command(window),
         ..Default::default()
     };
     // SAFETY: every string is NUL-terminated and outlives the call; `info` is sized.
@@ -219,6 +234,12 @@ pub fn run_elevated(exe: &Path, parameters: &str) -> io::Result<Elevated> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_shows_its_window_and_the_helper_none() {
+        assert_eq!(show_command(StartWindow::Shown), SW_SHOWNORMAL.0);
+        assert_eq!(show_command(StartWindow::Hidden), SW_HIDE.0);
+    }
 
     #[test]
     fn this_process_runs_its_own_program() {

@@ -16,7 +16,7 @@ use files_ipc::{
     AdminDone, AdminRequest, pipe_name, read_frame, read_reply, request_message, sid_hash,
     verify_client, write_frame,
 };
-use files_win::{Elevated, PipeListener};
+use files_win::{Elevated, PipeListener, StartWindow};
 
 use crate::journal::now_ms;
 
@@ -107,7 +107,7 @@ fn launch(exe: &Path) -> Result<(File, Elevated), IpcError> {
         "--files-admin --pipe {name} --parent {}",
         std::process::id()
     );
-    let child = files_win::run_elevated(exe, &parameters).map_err(|e| {
+    let child = files_win::run_elevated(exe, &parameters, StartWindow::Hidden).map_err(|e| {
         if e.raw_os_error() == Some(ERROR_CANCELLED) {
             refused()
         } else {

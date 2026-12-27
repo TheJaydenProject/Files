@@ -299,3 +299,18 @@ export function mayAnswer(press: {
 }): boolean {
   return !press.isRepeat && !press.isAnswered && press.shownMs >= ANSWER_ARM_MS;
 }
+
+/** The buttons a job card offers (Part II `ops.details`; FR-4's pause and resume). */
+export function jobCardButtons(
+  p: JobProgress,
+): ("pause" | "goOn" | "cancel")[] {
+  if (p.state === "running" || p.state === "counting")
+    return ["pause", "cancel"];
+  if (p.state === "paused") return ["goOn", "cancel"];
+  return ["cancel"];
+}
+
+/** A row's full path: its folder's, then its name. */
+export function rowPath(folder: string, name: string): string {
+  return folder.endsWith("\\") ? `${folder}${name}` : `${folder}\\${name}`;
+}

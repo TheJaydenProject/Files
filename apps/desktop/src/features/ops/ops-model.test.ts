@@ -15,10 +15,12 @@ import {
   heldAnswer,
   heldTitle,
   jobCard,
+  jobCardButtons,
   jobEndText,
   mayAnswer,
   propertiesRows,
   propertiesTitle,
+  rowPath,
 } from "./ops-model";
 
 const now = Date.UTC(2026, 11, 23, 12, 0); // Wed 23 Dec 2026
@@ -350,4 +352,33 @@ test("a question takes one deliberate answer: no held key, no click from before 
   expect(mayAnswer({ ...press, isRepeat: true })).toBe(false);
   expect(mayAnswer({ ...press, shownMs: 120 })).toBe(false);
   expect(mayAnswer({ ...press, isAnswered: true })).toBe(false);
+});
+
+test("a running job can be paused, a paused one goes on, and any can be cancelled", () => {
+  expect(jobCardButtons(progress({ state: "running" }))).toEqual([
+    "pause",
+    "cancel",
+  ]);
+  expect(jobCardButtons(progress({ state: "counting" }))).toEqual([
+    "pause",
+    "cancel",
+  ]);
+  expect(jobCardButtons(progress({ state: "paused" }))).toEqual([
+    "goOn",
+    "cancel",
+  ]);
+  expect(jobCardButtons(progress({ state: "starting" }))).toEqual(["cancel"]);
+  expect(jobCardButtons(progress({ state: "waitingForAnswer" }))).toEqual([
+    "cancel",
+  ]);
+});
+
+test("a row's path is its folder's and its name, the root and shares included", () => {
+  expect(rowPath(String.raw`C:\Tools`, "setup.exe")).toBe(
+    String.raw`C:\Tools\setup.exe`,
+  );
+  expect(rowPath("C:\\", "setup.exe")).toBe(String.raw`C:\setup.exe`);
+  expect(rowPath(String.raw`\\server\share`, "a.bat")).toBe(
+    String.raw`\\server\share\a.bat`,
+  );
 });

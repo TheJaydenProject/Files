@@ -15,7 +15,7 @@ import { activePane } from "../panes/active-pane";
 import { isAdminOn, toggleAdmin } from "./admin-mode";
 import { askToConfirm } from "./confirm";
 import { activeJobs, pasteInto, startJob, undoLast } from "./jobs";
-import { deleteQuestion } from "./ops-model";
+import { deleteQuestion, rowPath } from "./ops-model";
 
 type Made =
   | { status: "ok"; data: string }
@@ -197,7 +197,10 @@ export function isProgram(name: string): boolean {
 async function runAsAdmin(): Promise<void> {
   const pane = activePane();
   const name = pane?.cursorName() ?? null;
-  if (pane === null || name === null || !isProgram(name)) return;
+  const folder = pane?.address() ?? null;
+  if (pane === null || name === null || folder === null || !isProgram(name)) {
+    return;
+  }
   const isWanted = await askToConfirm({
     message: `Run “${name}” as administrator?`,
     detail:
@@ -205,9 +208,8 @@ async function runAsAdmin(): Promise<void> {
     confirm: "Run as administrator",
   });
   if (!isWanted) return;
-  await pane.whenSelected();
-  const items = pane.chosenItems();
-  if (items === null) return;
+  // The row the question named, never a selection elsewhere.
+  const items = { kind: "paths" as const, paths: [rowPath(folder, name)] };
   const result = await commands.adminRunAs({ items });
   if (result.status === "error") pane.notice(result.error.message);
 }

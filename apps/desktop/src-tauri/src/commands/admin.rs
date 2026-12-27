@@ -103,7 +103,7 @@ pub fn admin_run_as(
             format!("“{name}” isn't a program."),
         ));
     }
-    match files_win::run_elevated(path, "") {
+    match files_win::run_elevated(path, "", files_win::StartWindow::Shown) {
         Ok(_) => Ok(()),
         Err(e) if e.raw_os_error() == Some(ERROR_CANCELLED) => Err(IpcError::new(
             ErrorCode::AccessDenied,

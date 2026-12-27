@@ -50,7 +50,7 @@ pub use pipe::{
     PipeListener, pipe_client, pipe_client_pid, pipe_server, pipe_server_pid, pipe_wake,
 };
 pub use process::{
-    Elevated, image_path, is_elevated, run_elevated, set_attributes, sha256, user_sid,
+    Elevated, StartWindow, image_path, is_elevated, run_elevated, set_attributes, sha256, user_sid,
 };
 pub use seek::{disk_of, seek_penalty};
 pub use shell::{open_with, shell_open, show_properties};
