@@ -16,6 +16,7 @@ pub struct Config {
     pub deleting: DeletingConfig,
     pub pasted_pictures: PastedPicturesConfig,
     pub context_menu: ContextMenuConfig,
+    pub admin: AdminConfig,
     /// `[[favourite]]` entries, in the order shown.
     #[serde(rename = "favourite")]
     pub favourites: Vec<Favourite>,
@@ -36,6 +37,7 @@ impl Default for Config {
             deleting: DeletingConfig::default(),
             pasted_pictures: PastedPicturesConfig::default(),
             context_menu: ContextMenuConfig::default(),
+            admin: AdminConfig::default(),
             favourites: Vec::new(),
             keys: IndexMap::new(),
         }
@@ -105,6 +107,34 @@ pub struct DeletingConfig {
 impl Default for DeletingConfig {
     fn default() -> Self {
         Self { confirm: true }
+    }
+}
+
+/// How long admin mode may last, in minutes.
+pub const ADMIN_MINUTES: [u32; 4] = [1, 5, 15, 30];
+
+/// `[admin]`: how long admin mode lasts once on (DESIGN 8.2, §7.4).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct AdminConfig {
+    /// 1, 5, 15 or 30.
+    #[serde(deserialize_with = "one_of_the_admin_minutes")]
+    #[specta(type = u32)]
+    pub minutes: u32,
+}
+
+impl Default for AdminConfig {
+    fn default() -> Self {
+        Self { minutes: 5 }
+    }
+}
+
+fn one_of_the_admin_minutes<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    let minutes = u32::deserialize(d)?;
+    if ADMIN_MINUTES.contains(&minutes) {
+        Ok(minutes)
+    } else {
+        Err(serde::de::Error::custom("admin minutes are 1, 5, 15 or 30"))
     }
 }
 
@@ -302,6 +332,13 @@ mod tests {
         assert_eq!(config.pasted_pictures.format, PictureType::Jpg);
     }
 
+    #[test]
+    fn admin_mode_lasts_one_of_four_spans() {
+        assert_eq!(Config::default().admin.minutes, 5);
+        let config: Config = toml::from_str("[admin]\nminutes = 15\n").unwrap();
+        assert_eq!(config.admin.minutes, 15);
+        assert!(toml::from_str::<Config>("[admin]\nminutes = 7\n").is_err());
+    }
     #[test]
     fn context_menu_waits_half_a_second_and_pins_nothing_unless_told() {
         let menu = Config::default().context_menu;

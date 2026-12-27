@@ -4,7 +4,7 @@ import {
   registerAllCommands,
 } from "../../commands/register-all";
 import { listCommands, resetRegistryForTests } from "../../commands/registry";
-import { toolbarItems } from "./toolbar";
+import { toolbarItems, toolbarPills } from "./toolbar";
 
 /** Controls that do nothing, at any depth: the registry only needs them to exist. */
 const inert: unknown = new Proxy(() => null, {
@@ -24,4 +24,8 @@ test("the File buttons are Part II's, in slot order; turned off, only kept ones 
     ["ops.properties", 60],
   ]);
   expect(toolbarItems(listCommands(), false)).toEqual([]);
+  // The right cluster: the Admin pill, kept whatever the File buttons.
+  expect(toolbarPills(listCommands()).map((c) => [c.id, c.bar])).toEqual([
+    ["admin.toggle", 950],
+  ]);
 });

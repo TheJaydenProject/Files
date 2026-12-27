@@ -7,9 +7,10 @@ use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::Arc;
 
 use files_core::{ErrorCode, IpcError, NameProblem, name_problem};
-use files_win::{ComApartment, DriveKind, Recycled};
+use files_ipc::{AdminRequest, admin_path};
+use files_win::{BinItem, ComApartment, DriveKind, Recycled};
 
-use crate::ask::{ForAll, attempt};
+use crate::ask::{ForAll, attempt_elevated};
 use crate::copy::{failure_of, state_of, summary_of};
 use crate::held::check_free;
 use crate::journal::{Journal, OpRecord, now_ms};
@@ -142,19 +143,34 @@ impl DeleteJob {
         ctx: &mut JobCtx,
     ) -> Result<Option<Recycled>, IpcError> {
         let env = self.env;
-        let landed = attempt(for_all, ctx, label, |_| {
-            if let Some(reason) = bin_refusal(path, (env.drive_kind)(path)) {
-                return Err(IpcError::new(
-                    ErrorCode::Unsupported,
-                    format!(
-                        "“{label}” can't go to the recycle bin: {}.",
-                        reason.explain()
-                    ),
-                ));
-            }
-            check_free(path, label)?;
-            Ok((env.recycle)(path)?)
-        })?;
+        let landed = attempt_elevated(
+            for_all,
+            ctx,
+            label,
+            |_| {
+                if let Some(reason) = bin_refusal(path, (env.drive_kind)(path)) {
+                    return Err(IpcError::new(
+                        ErrorCode::Unsupported,
+                        format!(
+                            "“{label}” can't go to the recycle bin: {}.",
+                            reason.explain()
+                        ),
+                    ));
+                }
+                check_free(path, label)?;
+                Ok((env.recycle)(path)?)
+            },
+            || AdminRequest::Recycle {
+                path: admin_path(path),
+            },
+            |done| match done.in_bin {
+                Some(in_bin) => Recycled::Bin(BinItem {
+                    original: path.to_path_buf(),
+                    in_bin: in_bin.into(),
+                }),
+                None => Recycled::Deleted,
+            },
+        )?;
         Ok(landed.filter(|r| *r != Recycled::Kept))
     }
 }
@@ -197,10 +213,19 @@ impl DeleteJob {
             let processed = summary.items_done + summary.items_skipped;
             ctx.progress(processed, 0, Some(&label));
             let gone = if self.permanently {
-                attempt(&mut for_all, ctx, &label, |_| {
-                    check_free(path, &label)?;
-                    Ok(files_win::delete_permanently(path)?)
-                })?
+                attempt_elevated(
+                    &mut for_all,
+                    ctx,
+                    &label,
+                    |_| {
+                        check_free(path, &label)?;
+                        Ok(files_win::delete_permanently(path)?)
+                    },
+                    || AdminRequest::DeletePermanently {
+                        path: admin_path(path),
+                    },
+                    |_| (),
+                )?
                 .is_some()
             } else {
                 match self.to_the_bin(path, &label, &mut for_all, ctx)? {

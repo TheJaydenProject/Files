@@ -19,6 +19,8 @@ let canMake = true;
 let hasRow = true;
 let holds: "files" | "picture" | "nothing" = "nothing";
 let isLocal = true;
+let adminOn = false;
+let isProgram = false;
 
 const controls: OpsControls = {
   canMake: () => canMake,
@@ -48,6 +50,10 @@ const controls: OpsControls = {
   showHolders: () => calls.push("holders"),
   showFolderHolders: () => calls.push("folderHolders"),
   showsLocalFolder: () => isLocal,
+  adminIsOn: () => adminOn,
+  toggleAdmin: () => calls.push("toggleAdmin"),
+  canRunAsAdmin: () => isProgram,
+  runAsAdmin: () => calls.push("runAsAdmin"),
 };
 
 beforeEach(() => {
@@ -58,6 +64,8 @@ beforeEach(() => {
   hasRow = true;
   holds = "nothing";
   isLocal = true;
+  adminOn = false;
+  isProgram = false;
 });
 
 const command = (id: string) => {
@@ -305,4 +313,25 @@ test("What is holding this? asks about the selection; the folder's, about the fo
   isLocal = false;
   expect(command("held.what").enabled?.(CTX)).toBe(false);
   expect(command("held.what-folder").enabled?.(CTX)).toBe(false);
+});
+
+test("Ctrl+Shift+A turns admin mode on or off; Run as administrator… shows on programs", async () => {
+  const admin = command("admin.toggle");
+  expect([admin.title, admin.keys, admin.bar, admin.barKept]).toEqual([
+    "Admin mode",
+    ["Ctrl+Shift+A"],
+    950,
+    true,
+  ]);
+  expect(admin.lit?.(CTX)).toBe(false);
+  adminOn = true;
+  expect(admin.lit?.(CTX)).toBe(true);
+  const runAs = command("admin.run-as");
+  expect(runAs.title).toBe("Run as administrator…");
+  expect(runAs.when?.(CTX)).toBe(false);
+  isProgram = true;
+  expect(runAs.when?.(CTX)).toBe(true);
+  await admin.run(CTX);
+  await runAs.run(CTX);
+  expect(calls).toEqual(["toggleAdmin", "runAsAdmin"]);
 });

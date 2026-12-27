@@ -9,8 +9,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use files_core::{ErrorCode, IpcError};
+use files_ipc::{AdminDone, AdminRequest};
 
-use crate::{AnswerDto, DiskId, JobId, JobProgress, JobState, JobSummary, JobWork, Question};
+use crate::{
+    AnswerDto, DiskId, Elevator, JobId, JobProgress, JobState, JobSummary, JobWork, Question,
+};
 
 /// Progress that only moves counts goes out at most this often; state changes go at once.
 const PROGRESS_EVERY: Duration = Duration::from_millis(100);
@@ -24,6 +27,8 @@ pub struct Queue {
 
 struct Shared {
     is_hard_disk: Box<dyn Fn(&DiskId) -> bool + Send + Sync>,
+    /// The elevated helper, once the app has one: Retry as admin and admin mode use it.
+    elevator: Mutex<Option<Arc<dyn Elevator>>>,
     last_id: AtomicU64,
     board: Mutex<Board>,
 }
@@ -66,10 +71,16 @@ impl Queue {
         Queue {
             shared: Arc::new(Shared {
                 is_hard_disk: Box::new(seek_penalty),
+                elevator: Mutex::new(None),
                 last_id: AtomicU64::new(0),
                 board: Mutex::new(Board::default()),
             }),
         }
+    }
+
+    /// The elevated helper jobs started from now on use.
+    pub fn set_elevator(&self, elevator: Arc<dyn Elevator>) {
+        *lock(&self.shared.elevator) = Some(elevator);
     }
 
     /// Queues `work`. It starts once no running job holds a hard disk it needs; every
@@ -183,6 +194,7 @@ impl Shared {
             hard_disks,
             orders,
         } = job;
+        let elevator = lock(&shared.elevator).clone();
         let release = Release {
             shared,
             id,
@@ -194,7 +206,7 @@ impl Shared {
             .spawn(move || {
                 // Dropped last, even if a panic gets past catch_unwind.
                 let _release = release;
-                let mut ctx = JobCtx::new(id, orders, sink);
+                let mut ctx = JobCtx::new(id, orders, sink, elevator);
                 ctx.set_state(JobState::Running);
                 let outcome = panic::catch_unwind(AssertUnwindSafe(|| work.run(&mut ctx)));
                 ctx.finish(outcome);
@@ -237,21 +249,44 @@ pub struct JobCtx {
     sink: Sink,
     now: JobProgress,
     last_sent: Option<Instant>,
+    elevator: Option<Arc<dyn Elevator>>,
 }
 
 impl JobCtx {
-    fn new(id: JobId, orders: Arc<Orders>, sink: Sink) -> Self {
+    fn new(
+        id: JobId,
+        orders: Arc<Orders>,
+        sink: Sink,
+        elevator: Option<Arc<dyn Elevator>>,
+    ) -> Self {
         // `Starting` went out as the first progress when the job was queued.
         Self {
             orders,
             sink,
             now: JobProgress::new(id, 1, JobState::Starting),
             last_sent: None,
+            elevator,
         }
     }
 
     pub fn id(&self) -> JobId {
         self.now.job
+    }
+
+    /// Admin mode is on: a failure admin rights would fix goes to the helper at once.
+    pub(crate) fn admin_is_on(&self) -> bool {
+        self.elevator.as_ref().is_some_and(|e| e.is_on())
+    }
+
+    /// Runs `request` through the elevated helper.
+    pub(crate) fn run_as_admin(&mut self, request: AdminRequest) -> Result<AdminDone, IpcError> {
+        match &self.elevator {
+            Some(elevator) => elevator.run(request),
+            None => Err(IpcError::new(
+                ErrorCode::Unsupported,
+                "Files can't act as administrator here.",
+            )),
+        }
     }
 
     /// Moves to `Counting` or `Running`.

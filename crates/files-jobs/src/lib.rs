@@ -5,6 +5,8 @@
 //! 64-bit counts carry `#[specta(type = u32)]` only so TypeScript sees a number, as the
 //! app's listing DTOs do; JavaScript holds them exactly up to 2^53.
 
+mod admin;
+mod admin_client;
 mod ask;
 mod clash;
 mod copy;
@@ -19,6 +21,8 @@ mod undo;
 use files_core::IpcError;
 use serde::{Deserialize, Serialize};
 
+pub use admin::perform;
+pub use admin_client::{AdminHelper, Elevator, accept_helper};
 pub use copy::{CopyEnv, CopyJob, CopyMode};
 pub use create::{NewContent, NewFile, new_file, new_folder};
 pub use delete::{DeleteEnv, DeleteJob, NoBinReason, bin_refusal};

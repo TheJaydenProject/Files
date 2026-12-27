@@ -24,6 +24,7 @@ test("menu_items_follow_registry_order: the main menu in Part II's order and gro
     "Open the settings folder",
     "Keys in this window",
     "|",
+    "Admin mode",
     "Exit Files",
     "|",
     "Go to folder…",

@@ -12,6 +12,7 @@ import type { OpsControls } from "../../commands/ops-commands";
 import { setOverlay } from "../../overlay";
 import { frameControls } from "../frame/active-frame";
 import { activePane } from "../panes/active-pane";
+import { isAdminOn, toggleAdmin } from "./admin-mode";
 import { askToConfirm } from "./confirm";
 import { pasteInto, startJob, undoLast } from "./jobs";
 import { deleteQuestion } from "./ops-model";
@@ -119,6 +120,13 @@ export const opsControls: OpsControls = {
     setOverlay("held");
   },
   showsLocalFolder: () => isLocalFolder(activePane()?.address() ?? ""),
+  adminIsOn: () => isAdminOn(),
+  toggleAdmin: () =>
+    void toggleAdmin().then((problem) => {
+      if (problem !== null) activePane()?.notice(problem);
+    }),
+  canRunAsAdmin: () => isProgram(activePane()?.cursorName() ?? ""),
+  runAsAdmin: () => void runAsAdmin(),
   // SIMPLIFICATION: undo's words go to the pane's notice line until notifications arrive
   // (Task 3.13).
   undo: (onlyRename) =>
@@ -174,6 +182,33 @@ async function runPinned(verb: string, title: string): Promise<void> {
   // SIMPLIFICATION: on the pane's notice line until notifications arrive (Task 3.13).
   if (result.status === "error") pane.notice(result.error.message);
   else if (result.data !== null) pane.notice(result.data);
+}
+
+/** What Run as administrator… starts: programs and scripts Windows runs. */
+export function isProgram(name: string): boolean {
+  return /\.(exe|msi|bat|cmd|com)$/i.test(name);
+}
+
+/**
+ * Run as administrator… (DESIGN Part II `admin.choose`): asks first, then starts the
+ * program through its own UAC prompt; Files itself stays as it is.
+ */
+async function runAsAdmin(): Promise<void> {
+  const pane = activePane();
+  const name = pane?.cursorName() ?? null;
+  if (pane === null || name === null || !isProgram(name)) return;
+  const isWanted = await askToConfirm({
+    message: `Run “${name}” as administrator?`,
+    detail:
+      "Windows asks you first. Files itself doesn't run as administrator.",
+    confirm: "Run as administrator",
+  });
+  if (!isWanted) return;
+  await pane.whenSelected();
+  const items = pane.chosenItems();
+  if (items === null) return;
+  const result = await commands.adminRunAs({ items });
+  if (result.status === "error") pane.notice(result.error.message);
 }
 
 /** What is holding this?: asks about the selection as it stands after every change. */

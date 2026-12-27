@@ -14,13 +14,14 @@ use files_core::{ErrorCode, IpcError, format_size, name_problem};
 use files_win::{CopyControl, copy_file, copy_link, move_path, move_replacing};
 use serde::{Deserialize, Serialize};
 
-use crate::ask::{Asked, ClashKind, ForAll, attempt};
+use crate::ask::{Asked, ClashKind, ForAll, attempt, attempt_elevated};
 use crate::clash::{copy_name, item_info, keep_both_name};
 use crate::held::check_free;
 use crate::journal::{Journal, OpRecord, now_ms};
 use crate::queue::cancelled_error;
 use crate::undo::{Created, Moved, UndoStep};
 use crate::{Answer, DiskId, JobCtx, JobState, JobSummary, JobWork, Question};
+use files_ipc::{AdminRequest, admin_path};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -493,9 +494,16 @@ impl<'a> Run<'a> {
                 // SIMPLIFICATION: a copied folder gets new attributes and times, while its
                 // files keep theirs (CopyFile2). Upgrade path: copy the folder's attributes
                 // and times once its contents are in.
-                let made = attempt(&mut self.for_all, ctx, &item.label, |_| {
-                    Ok(fs::create_dir(&dst)?)
-                })?
+                let made = attempt_elevated(
+                    &mut self.for_all,
+                    ctx,
+                    &item.label,
+                    |_| Ok(fs::create_dir(&dst)?),
+                    || AdminRequest::MakeFolder {
+                        path: admin_path(&dst),
+                    },
+                    |_| (),
+                )?
                 .is_some();
                 if made {
                     self.made.push(at);
@@ -527,42 +535,54 @@ impl<'a> Run<'a> {
         let job = self.job;
         let (items_before, bytes_before) = (self.tally.done + self.tally.skipped, self.tally.bytes);
         let partial = partial_path(dst);
-        let copied = attempt(&mut self.for_all, ctx, &item.label, |ctx| {
-            // A move asks about a held original before copying, not after.
-            if job.mode == CopyMode::Move {
-                check_free(&item.src, &item.label)?;
-            }
-            let result = copy_file(&item.src, &partial, &mut |done, _| {
-                ctx.progress(items_before, bytes_before + done, Some(&item.label));
-                if ctx.checkpoint().is_ok() {
-                    CopyControl::Continue
-                } else {
-                    CopyControl::Cancel
+        let as_admin = || AdminRequest::Copy {
+            from: admin_path(&item.src),
+            to: admin_path(dst),
+            replace,
+        };
+        let copied = attempt_elevated(
+            &mut self.for_all,
+            ctx,
+            &item.label,
+            |ctx| {
+                // A move asks about a held original before copying, not after.
+                if job.mode == CopyMode::Move {
+                    check_free(&item.src, &item.label)?;
                 }
-            });
-            if let Err(e) = result {
-                let _ = fs::remove_file(&partial);
-                return Err(if ctx.is_cancelled() {
-                    cancelled_error()
-                } else {
-                    e.into()
+                let result = copy_file(&item.src, &partial, &mut |done, _| {
+                    ctx.progress(items_before, bytes_before + done, Some(&item.label));
+                    if ctx.checkpoint().is_ok() {
+                        CopyControl::Continue
+                    } else {
+                        CopyControl::Cancel
+                    }
                 });
-            }
-            if let Err(e) = (job.env.verify)(&item.src, &partial, job.verify_bytes) {
-                let _ = fs::remove_file(&partial);
-                return Err(job.mismatch(&item.label, &e));
-            }
-            let named = if replace {
-                move_replacing(&partial, dst)
-            } else {
-                move_path(&partial, dst)
-            };
-            if let Err(e) = named {
-                let _ = fs::remove_file(&partial);
-                return Err(e.into());
-            }
-            Ok(())
-        })?;
+                if let Err(e) = result {
+                    let _ = fs::remove_file(&partial);
+                    return Err(if ctx.is_cancelled() {
+                        cancelled_error()
+                    } else {
+                        e.into()
+                    });
+                }
+                if let Err(e) = (job.env.verify)(&item.src, &partial, job.verify_bytes) {
+                    let _ = fs::remove_file(&partial);
+                    return Err(job.mismatch(&item.label, &e));
+                }
+                let named = if replace {
+                    move_replacing(&partial, dst)
+                } else {
+                    move_path(&partial, dst)
+                };
+                if let Err(e) = named {
+                    let _ = fs::remove_file(&partial);
+                    return Err(e.into());
+                }
+                Ok(())
+            },
+            as_admin,
+            |_| (),
+        )?;
         if copied.is_none() {
             return Ok(false);
         }
@@ -570,10 +590,19 @@ impl<'a> Run<'a> {
         if job.mode == CopyMode::Move {
             // The copy is safe under its real name, so the original may go. Skipping
             // leaves both: nothing is lost.
-            attempt(&mut self.for_all, ctx, &item.label, |_| {
-                check_free(&item.src, &item.label)?;
-                Ok(fs::remove_file(&item.src)?)
-            })?;
+            attempt_elevated(
+                &mut self.for_all,
+                ctx,
+                &item.label,
+                |_| {
+                    check_free(&item.src, &item.label)?;
+                    Ok(fs::remove_file(&item.src)?)
+                },
+                || AdminRequest::DeletePermanently {
+                    path: admin_path(&item.src),
+                },
+                |_| (),
+            )?;
         }
         Ok(true)
     }
@@ -610,10 +639,21 @@ impl<'a> Run<'a> {
             Settled::Free => item.dst.clone(),
             Settled::Renamed(dst) => dst,
             Settled::Replace => {
-                let moved = attempt(&mut self.for_all, ctx, &item.label, |_| {
-                    check_free(&item.src, &item.label)?;
-                    Ok(move_replacing(&item.src, &item.dst)?)
-                })?;
+                let moved = attempt_elevated(
+                    &mut self.for_all,
+                    ctx,
+                    &item.label,
+                    |_| {
+                        check_free(&item.src, &item.label)?;
+                        Ok(move_replacing(&item.src, &item.dst)?)
+                    },
+                    || AdminRequest::Move {
+                        from: admin_path(&item.src),
+                        to: admin_path(&item.dst),
+                        replace: true,
+                    },
+                    |_| (),
+                )?;
                 return Ok(moved.is_some());
             }
             Settled::Merge => {
@@ -623,10 +663,21 @@ impl<'a> Run<'a> {
             Settled::AlreadyThere => return Ok(true),
             Settled::Skip => return Ok(false),
         };
-        let moved = attempt(&mut self.for_all, ctx, &item.label, |_| {
-            check_free(&item.src, &item.label)?;
-            Ok(move_path(&item.src, &to)?)
-        })?
+        let moved = attempt_elevated(
+            &mut self.for_all,
+            ctx,
+            &item.label,
+            |_| {
+                check_free(&item.src, &item.label)?;
+                Ok(move_path(&item.src, &to)?)
+            },
+            || AdminRequest::Move {
+                from: admin_path(&item.src),
+                to: admin_path(&to),
+                replace: false,
+            },
+            |_| (),
+        )?
         .is_some();
         if moved && item.top {
             self.placed_top.push((item.src.clone(), to));
@@ -803,7 +854,7 @@ fn remove_link(path: &Path) -> io::Result<()> {
 
 /// The last check before a copy takes its real name: the same size and, with `bytes`,
 /// the same bytes.
-fn verify_copy(source: &Path, copy: &Path, bytes: bool) -> io::Result<()> {
+pub(crate) fn verify_copy(source: &Path, copy: &Path, bytes: bool) -> io::Result<()> {
     let (want, got) = (fs::metadata(source)?.len(), fs::metadata(copy)?.len());
     if want != got {
         return Err(io::Error::other(format!(
@@ -841,7 +892,7 @@ const PARTIAL: &str = ".files-partial";
 /// Where a copy is written before it takes its real name (DESIGN D-16):
 /// `name.files-partial`, the name shortened when the whole would pass the 255 characters
 /// Windows allows in a name.
-fn partial_path(dst: &Path) -> PathBuf {
+pub(crate) fn partial_path(dst: &Path) -> PathBuf {
     let name = dst.file_name().unwrap_or_default().to_string_lossy();
     let room = 255 - PARTIAL.len();
     let mut kept = String::new();

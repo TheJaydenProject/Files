@@ -101,3 +101,25 @@
 .toolbar-button:active {
   background: var(--border);
 }
+
+/* The Admin pill: the accent, so being administrator never goes unnoticed; numbers that
+   keep their width while counting down. */
+.toolbar-pill {
+  height: 26px;
+  margin-left: 6px;
+  padding: 0 12px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--surface);
+  background: var(--accent);
+  border: none;
+  border-radius: 13px;
+}
+
+@media (forced-colors: active) {
+  .toolbar-pill {
+    forced-color-adjust: none;
+    color: HighlightText;
+    background: Highlight;
+  }
+}

@@ -1900,6 +1900,7 @@ slice = 7
 
 [[dialog]]
 dialog = "admin.choose"
+command = "admin.run-as"
 slice = 3
 
 [[dialog]]

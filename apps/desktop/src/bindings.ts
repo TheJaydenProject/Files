@@ -159,10 +159,22 @@ export const commands = {
 	 * folder's check reads every handle open in the system.
 	 */
 	heldWhat: (request: ItemsRequest_Deserialize, options?: InvokeOptions) => typedError<Held, IpcError_Serialize>(__TAURI_INVOKE("held_what", { request }, options)),
+	adminStatus: (options?: InvokeOptions) => __TAURI_INVOKE<AdminStatus_Serialize>("admin_status", undefined, options),
+	/**
+	 * Ctrl+Shift+A: admin mode on (one UAC prompt) or off. Off the window's thread: the
+	 * prompt waits for you.
+	 */
+	adminToggle: (options?: InvokeOptions) => typedError<AdminStatus_Serialize, IpcError_Serialize>(__TAURI_INVOKE("admin_toggle", undefined, options)),
+	/**
+	 * Run as administrator… (`admin.choose`): the chosen program, started through its own
+	 * UAC prompt. Files itself stays as it is: the helper has no "run a program".
+	 */
+	adminRunAs: (request: ItemsRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("admin_run_as", { request }, options)),
 };
 
 /** Events */
 export const events = {
+	adminChanged: makeEvent<AdminChanged_Serialize, AdminChanged_Deserialize>("admin-changed"),
 	dragOverWindow: makeEvent<DragOverWindow, DragOverWindow>("drag-over-window"),
 	settingsChanged: makeEvent<SettingsChanged_Serialize, SettingsChanged_Deserialize>("settings-changed"),
 	windowButtonState: makeEvent<WindowButtonState, WindowButtonState>("window-button-state"),
@@ -206,6 +218,49 @@ export const tauriEvents = {
 };
 
 /* Types */
+/**  Sent to every window when admin mode turns on or off. */
+export type AdminChanged = AdminChanged_Serialize | AdminChanged_Deserialize;
+
+/**  Sent to every window when admin mode turns on or off. */
+export type AdminChanged_Deserialize = {
+	/**  When admin mode ends, in ms since the epoch; None while it's off. */
+	untilMs?: number | null,
+};
+
+/**  Sent to every window when admin mode turns on or off. */
+export type AdminChanged_Serialize = {
+	/**  When admin mode ends, in ms since the epoch; None while it's off. */
+	untilMs: number | null,
+};
+
+/**  `[admin]`: how long admin mode lasts once on (DESIGN 8.2, §7.4). */
+export type AdminConfig = AdminConfig_Serialize | AdminConfig_Deserialize;
+
+/**  `[admin]`: how long admin mode lasts once on (DESIGN 8.2, §7.4). */
+export type AdminConfig_Deserialize = {
+	/**  1, 5, 15 or 30. */
+	minutes?: number,
+};
+
+/**  `[admin]`: how long admin mode lasts once on (DESIGN 8.2, §7.4). */
+export type AdminConfig_Serialize = {
+	/**  1, 5, 15 or 30. */
+	minutes: number,
+};
+
+/**  Whether admin mode is on, and until when. */
+export type AdminStatus = AdminStatus_Serialize | AdminStatus_Deserialize;
+
+/**  Whether admin mode is on, and until when. */
+export type AdminStatus_Deserialize = {
+	untilMs?: number | null,
+};
+
+/**  Whether admin mode is on, and until when. */
+export type AdminStatus_Serialize = {
+	untilMs: number | null,
+};
+
 export type Answer = "replace" | "skip" | "keepBoth" | "merge" | "retry" | "retryAsAdmin" | "wait";
 
 export type AnswerDto = {
@@ -261,6 +316,7 @@ export type Config_Deserialize = {
 	deleting?: DeletingConfig_Deserialize,
 	pasted_pictures?: PastedPicturesConfig_Deserialize,
 	context_menu?: ContextMenuConfig_Deserialize,
+	admin?: AdminConfig_Deserialize,
 	/**  `[[favourite]]` entries, in the order shown. */
 	favourite?: Favourite[],
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
@@ -282,6 +338,7 @@ export type Config_Serialize = {
 	deleting: DeletingConfig_Serialize,
 	pasted_pictures: PastedPicturesConfig_Serialize,
 	context_menu: ContextMenuConfig_Serialize,
+	admin: AdminConfig_Serialize,
 	/**  `[[favourite]]` entries, in the order shown. */
 	favourite: Favourite[],
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */

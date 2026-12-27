@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 //! The Files app: wires the feature crates to Tauri commands, events and windows.
 
+mod admin_main;
 mod bindings;
 mod coalesce;
 mod commands;
@@ -45,12 +46,16 @@ pub struct AppState {
     pub drop_zones: Mutex<HashMap<String, Vec<commands::dragdrop::DropZone>>>,
     /// Pinned Windows menu entries already reported as slow (B-9).
     pub slow_pinned: Mutex<files_shell::SlowEntries>,
+    /// The elevated helper: Retry as admin, and admin mode (DESIGN §7.4).
+    pub admin: Arc<files_jobs::AdminHelper>,
 }
 
 /// Keeps the `config.toml` watch running for as long as the app does.
 struct SettingsWatch {
     _guard: Mutex<WatchGuard>,
 }
+
+pub use admin_main::run_admin_helper;
 
 pub fn run() {
     let dir = DataDir::resolve().expect("Files needs a home folder: set USERPROFILE or FILES_HOME");
@@ -94,6 +99,9 @@ pub fn run() {
             tracing::warn!(error = %e, "the recent folders weren't saved");
         }
     });
+    let admin = commands::admin::new_helper(settings.config().admin.minutes);
+    let jobs = commands::ops::new_queue();
+    jobs.set_elevator(admin.clone());
     let app = tauri::Builder::default()
         .invoke_handler(specta.invoke_handler())
         .register_asynchronous_uri_scheme_protocol("files-icon", protocols::serve_icon)
@@ -109,10 +117,11 @@ pub fn run() {
             recents_saver,
             palette: Mutex::new(saved.palette.commands.clone()),
             max_buttons: commands::window::MaxButtons::default(),
-            jobs: commands::ops::new_queue(),
+            jobs,
             journal,
             drop_zones: Mutex::default(),
             slow_pinned: Mutex::default(),
+            admin,
         })
         .on_window_event(|window, event| match event {
             // Closed by the user; Exit closes windows without asking, and keeps them all.
@@ -144,6 +153,7 @@ pub fn run() {
         })
         .setup(move |app| {
             specta.mount_events(app)?;
+            commands::admin::tell_windows(app.handle());
             let look = settings.config().look.clone();
             // The main window opens last, so it ends up in front with the keys.
             for (label, place) in starts.iter().rev() {
@@ -181,6 +191,8 @@ pub fn run() {
             let state = handle.state::<AppState>();
             state.windows.flush();
             state.recents_saver.flush();
+            // Closing the pipe ends the elevated helper, if it runs.
+            state.admin.turn_off();
             drop(log_guard.take());
         }
     });
@@ -205,6 +217,10 @@ fn broadcast(handle: &tauri::AppHandle, settings: &Settings, event: &SettingsEve
                 .state::<AppState>()
                 .panes
                 .set_visibility(config.folders.hidden, config.folders.system);
+            handle
+                .state::<AppState>()
+                .admin
+                .set_minutes(config.admin.minutes);
         }
         SettingsEvent::Problem(problem) => {
             tracing::warn!(%problem, "config.toml has a problem; keeping the last good values");

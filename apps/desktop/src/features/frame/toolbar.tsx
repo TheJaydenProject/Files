@@ -1,9 +1,15 @@
+import type { JSX } from "react";
 import { type Command, listCommands, titleOf } from "../../commands/registry";
+import { AdminPill } from "../ops/admin-pill";
 
 const CTX = { area: "main" } as const;
+/** Slots from here on make the right cluster (Search 900, the Admin pill 950). */
+const RIGHT_CLUSTER = 900;
+
+const bySlot = (a: Command, b: Command) => (a.bar ?? 0) - (b.bar ?? 0);
 
 /**
- * The main toolbar's commands, in slot order (DESIGN Part II "Toolbars"). With the
+ * The main toolbar's left cluster, in slot order (DESIGN Part II "Toolbars"). With the
  * File buttons off (`[window] buttons`), only the ones marked `barKept` stay.
  */
 export function toolbarItems(
@@ -12,10 +18,25 @@ export function toolbarItems(
 ): Command[] {
   return commands
     .filter(
-      (c) => c.bar !== undefined && (showsFileButtons || c.barKept === true),
+      (c) =>
+        c.bar !== undefined &&
+        c.bar < RIGHT_CLUSTER &&
+        (showsFileButtons || c.barKept === true),
     )
-    .sort((a, b) => (a.bar ?? 0) - (b.bar ?? 0));
+    .sort(bySlot);
 }
+
+/** The right cluster, in slot order: pills with their own looks, whatever the File buttons. */
+export function toolbarPills(commands: readonly Command[]): Command[] {
+  return commands
+    .filter((c) => c.bar !== undefined && c.bar >= RIGHT_CLUSTER)
+    .sort(bySlot);
+}
+
+/** How each right-cluster command draws itself. */
+const PILLS: Record<string, () => JSX.Element | null> = {
+  "admin.toggle": AdminPill,
+};
 
 /** Segoe Fluent Icons for the toolbar's commands. */
 const GLYPHS: Record<string, string> = {
@@ -40,7 +61,8 @@ export function Toolbar({
   keysFor(id: string): readonly string[];
 }) {
   const items = toolbarItems(listCommands(), showsFileButtons);
-  if (items.length === 0) return null;
+  const pills = toolbarPills(listCommands());
+  if (items.length === 0 && pills.length === 0) return null;
   return (
     <div className="toolbar" role="toolbar" aria-label="File buttons">
       {items.map((command) => {
@@ -62,6 +84,10 @@ export function Toolbar({
             {GLYPHS[command.icon ?? ""] ?? title}
           </button>
         );
+      })}
+      {pills.map((command) => {
+        const Pill = PILLS[command.id];
+        return Pill === undefined ? null : <Pill key={command.id} />;
       })}
     </div>
   );

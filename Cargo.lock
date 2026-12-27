@@ -966,6 +966,7 @@ name = "files-desktop"
 version = "0.1.0"
 dependencies = [
  "files-core",
+ "files-ipc",
  "files-jobs",
  "files-settings",
  "files-shell",
@@ -987,10 +988,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "files-ipc"
+version = "0.1.0"
+dependencies = [
+ "files-core",
+ "files-win",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.24",
+]
+
+[[package]]
 name = "files-jobs"
 version = "0.1.0"
 dependencies = [
  "files-core",
+ "files-ipc",
  "files-win",
  "rusqlite",
  "serde",

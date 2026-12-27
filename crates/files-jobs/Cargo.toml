@@ -8,6 +8,7 @@ rust-version.workspace = true
 
 [dependencies]
 files-core.workspace = true
+files-ipc.workspace = true
 files-win.workspace = true
 rusqlite.workspace = true
 serde.workspace = true

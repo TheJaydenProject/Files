@@ -12,6 +12,8 @@ mod fs;
 mod held;
 mod link;
 mod picture;
+mod pipe;
+mod process;
 mod seek;
 mod shell;
 mod shell_icon;
@@ -43,6 +45,12 @@ pub use fs::{file_id, replace_file};
 pub use held::{Holder, folder_holders, holders};
 pub use link::copy_link;
 pub use picture::{PictureBytes, PictureFormat, encode_picture, picture_for_clipboard};
+pub use pipe::{
+    PipeListener, pipe_client, pipe_client_pid, pipe_server, pipe_server_pid, pipe_wake,
+};
+pub use process::{
+    Elevated, image_path, is_elevated, run_elevated, set_attributes, sha256, user_sid,
+};
 pub use seek::{disk_of, seek_penalty};
 pub use shell::{open_with, shell_open, show_properties};
 pub use shell_icon::{ComApartment, ShellIcon, pump_messages, shell_icon_png, shell_type_name};

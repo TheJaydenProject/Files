@@ -1,8 +1,8 @@
 use tauri_specta::{ErrorHandlingMode, collect_commands, collect_events};
 
 use crate::commands::{
-    app, clipboard, dragdrop, held, keys, layout, listing, ops, places, properties, settings,
-    shell_menu, tree, window,
+    admin, app, clipboard, dragdrop, held, keys, layout, listing, ops, places, properties,
+    settings, shell_menu, tree, window,
 };
 
 /// Every command and event the UI may use; `bindings.ts` is generated from this list.
@@ -72,12 +72,16 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             shell_menu::shell_menu_show,
             shell_menu::shell_pinned_run,
             held::held_what,
+            admin::admin_status,
+            admin::admin_toggle,
+            admin::admin_run_as,
         ])
         .events(collect_events![
             settings::SettingsChanged,
             window::WindowStateChanged,
             window::WindowButtonState,
-            dragdrop::DragOverWindow
+            dragdrop::DragOverWindow,
+            admin::AdminChanged
         ])
         // Commands resolve to { status: "ok", data } or { status: "error", error: IpcError },
         // so the UI sees typed errors (DESIGN 7.2) instead of a thrown unknown.

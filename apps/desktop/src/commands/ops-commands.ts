@@ -46,6 +46,14 @@ export interface OpsControls {
   showFolderHolders(): void;
   /** The pane shows a folder on this PC's own drives: not a network place, not This PC. */
   showsLocalFolder(): boolean;
+  /** Admin mode is on: the elevated helper runs (DESIGN §7.4). */
+  adminIsOn(): boolean;
+  /** Ctrl+Shift+A: admin mode on, through Windows' prompt, or off. */
+  toggleAdmin(): void;
+  /** The cursor's row is a program Windows can run as administrator. */
+  canRunAsAdmin(): boolean;
+  /** Run as administrator… (admin.choose): asks, then starts it through its own prompt. */
+  runAsAdmin(): void;
   /** Files' own menu for the row under the cursor (the ContextMenu key). */
   filesMenu(): void;
   /** The Windows menu for what is selected, at `at` (viewport pixels) or the cursor's row. */
@@ -97,6 +105,29 @@ export function registerOpsCommands(ops: OpsControls): void {
   const main = (order: number, group = "files") => [
     { area: "main" as const, group, order },
   ];
+  // Admin mode toggles in the main menu beside Exit (Part II's grouping); its pill is the
+  // toolbar's slot 950, kept when the File buttons are off.
+  registerCommand({
+    id: "admin.toggle",
+    on: "tab",
+    areas: ["main"],
+    title: "Admin mode",
+    keys: ["Ctrl+Shift+A"],
+    menus: [{ area: "main", group: "exit", order: 19 }],
+    bar: 950,
+    barKept: true,
+    lit: () => ops.adminIsOn(),
+    run: () => ops.toggleAdmin(),
+  });
+  registerCommand({
+    id: "admin.run-as",
+    on: "tab",
+    areas: ["main"],
+    title: "Run as administrator…",
+    menus: [row("open", 12)],
+    when: () => ops.canRunAsAdmin(),
+    run: () => ops.runAsAdmin(),
+  });
   registerCommand({
     id: "held.what",
     on: "tab",
