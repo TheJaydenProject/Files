@@ -13,6 +13,7 @@ pub struct Config {
     pub tree: TreeConfig,
     pub new_menu: NewMenuConfig,
     pub undo: UndoConfig,
+    pub deleting: DeletingConfig,
     /// `[[favourite]]` entries, in the order shown.
     #[serde(rename = "favourite")]
     pub favourites: Vec<Favourite>,
@@ -30,9 +31,24 @@ impl Default for Config {
             tree: TreeConfig::default(),
             new_menu: NewMenuConfig::default(),
             undo: UndoConfig::default(),
+            deleting: DeletingConfig::default(),
             favourites: Vec::new(),
             keys: IndexMap::new(),
         }
+    }
+}
+
+/// `[deleting]`: whether Del asks first (DESIGN 8.2).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct DeletingConfig {
+    /// "Ask before deleting to the recycle bin - permanent deletes always ask".
+    pub confirm: bool,
+}
+
+impl Default for DeletingConfig {
+    fn default() -> Self {
+        Self { confirm: true }
     }
 }
 
@@ -212,5 +228,12 @@ mod tests {
         assert_eq!((undo.keep_days, undo.max_ops), (30, 1000));
         let config: Config = toml::from_str("[undo]\nkeep_days = 7\n").unwrap();
         assert_eq!((config.undo.keep_days, config.undo.max_ops), (7, 1000));
+    }
+
+    #[test]
+    fn deleting_asks_before_the_bin_unless_told() {
+        assert!(Config::default().deleting.confirm);
+        let config: Config = toml::from_str("[deleting]\nconfirm = false\n").unwrap();
+        assert!(!config.deleting.confirm);
     }
 }

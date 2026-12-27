@@ -44,6 +44,7 @@ export function StatusLine({
   filter,
   isPc,
   drive,
+  noBin,
   zoom,
   onZoom,
 }: {
@@ -54,6 +55,8 @@ export function StatusLine({
   isPc: boolean;
   /** The drive of a local folder, for the drive bar; null elsewhere. */
   drive: DriveDto | null;
+  /** Why nothing here can go to the recycle bin; null when it can. */
+  noBin: string | null;
   /** The pane's zoom in percent, for its widget (DESIGN Part II). */
   zoom: number;
   onZoom(zoom: number): void;
@@ -103,6 +106,11 @@ export function StatusLine({
           <span className="pane-drive-bar" aria-hidden="true">
             <span className="pane-drive-fill" style={{ width: `${full}%` }} />
           </span>
+        </span>
+      )}
+      {noBin !== null && (
+        <span className="pane-status-chip" title={noBin}>
+          No recycle bin
         </span>
       )}
     </footer>

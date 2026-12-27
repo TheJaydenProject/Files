@@ -179,6 +179,7 @@ DIALOG_COMMANDS: dict[str, str] = {
     "palette.dialog": "palette.open",
     "goto.dialog": "places.go-to",
     "tree.recent": "places.recent",
+    "ops.confirm": "ops.delete",
 }
 
 MODIFIERS = {"Ctrl", "Alt", "Shift", "Win"}

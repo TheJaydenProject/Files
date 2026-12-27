@@ -76,3 +76,44 @@ export function defaultAnswer(question: Question): Answer {
     ? "retry"
     : "skip";
 }
+
+const grouped = new Intl.NumberFormat("en-US");
+
+/**
+ * What Del or Shift+Del asks before deleting `count` items (`name`, when it's one and
+ * known): to the recycle bin, permanently, or permanently because the place has no bin
+ * (`noBin`, the reason in words).
+ */
+export function deleteQuestion(
+  count: number,
+  name: string | null,
+  permanently: boolean,
+  noBin: string | null,
+): { message: string; detail: string; confirm: string } {
+  const isOne = count === 1;
+  const what = isOne
+    ? name === null
+      ? "this item"
+      : `“${name}”`
+    : `these ${grouped.format(count)} items`;
+  if (!permanently && noBin === null) {
+    return {
+      message: `Delete ${what}?`,
+      detail: isOne
+        ? "It goes to the recycle bin."
+        : "They go to the recycle bin.",
+      confirm: "Delete",
+    };
+  }
+  const forGood = {
+    detail: "This can't be undone.",
+    confirm: "Delete permanently",
+  };
+  if (permanently)
+    return { message: `Delete ${what} permanently?`, ...forGood };
+  const subject = what.charAt(0).toUpperCase() + what.slice(1);
+  return {
+    message: `${subject} can't go to the recycle bin: ${noBin}. Delete ${isOne ? "it" : "them"} permanently?`,
+    ...forGood,
+  };
+}

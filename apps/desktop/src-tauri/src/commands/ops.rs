@@ -11,12 +11,15 @@ use files_jobs::{
     AnswerDto, CopyJob, CopyMode, Created, DeleteJob, JobId, JobProgress, JobState, JobWork,
     Journal, NewContent, NewFile, OpRecord, UndoPlan, UndoStep,
 };
+use files_jobs::{NoBinReason, bin_refusal};
 use files_shell::ShellNewItem;
+use files_vfs::EntryId;
 use files_win::ShellNewKind;
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
 
 use crate::AppState;
+use crate::commands::listing::{TabId, TabKey};
 
 #[derive(Debug, Deserialize, specta::Type)]
 pub struct FolderRequest {
@@ -299,22 +302,39 @@ fn content_of(item: &ShellNewItem) -> Result<NewContent, IpcError> {
     }
 }
 
+/// What an operation acts on.
+#[derive(Debug, Deserialize, specta::Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Items {
+    /// Full paths, as the clipboard or a drop gives them.
+    Paths { paths: Vec<String> },
+    /// What is chosen in a tab of this window, or, while nothing is, the row under its
+    /// cursor, named by its id in the listing `generation` (DESIGN D-13: only Rust knows
+    /// every row).
+    Chosen {
+        tab: TabId,
+        #[specta(type = u32)]
+        generation: u64,
+        cursor: Option<EntryId>,
+    },
+}
+
 /// What a job is to do.
 #[derive(Debug, Deserialize, specta::Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum OpSpec {
     /// Copies or moves files and folders into the folder `target`.
     Copy {
-        sources: Vec<String>,
+        items: Items,
         target: String,
         mode: CopyMode,
     },
     /// Deletes files and folders: to the Recycle Bin, or permanently.
-    Delete {
-        paths: Vec<String>,
-        permanently: bool,
-    },
+    Delete { items: Items, permanently: bool },
 }
+
+/// The chosen rows of a tab as full paths: (tab, generation, cursor) in, paths out.
+type Chosen<'a> = &'a dyn Fn(TabId, u64, Option<EntryId>) -> Result<Vec<PathBuf>, IpcError>;
 
 #[derive(Debug, Deserialize, specta::Type)]
 pub struct OpsStartRequest {
@@ -335,11 +355,19 @@ pub struct JobRequest {
 /// Queues a job; its progress, questions included, arrives on `channel`.
 #[tauri::command]
 pub fn ops_start(
+    window: tauri::Window,
     state: tauri::State<'_, AppState>,
     request: OpsStartRequest,
     channel: Channel<JobProgress>,
 ) -> Result<JobId, IpcError> {
-    let work = job_of(request.spec, Some(Arc::clone(&state.journal)))?;
+    let chosen = |tab, generation, cursor| {
+        let key = TabKey {
+            window: window.label().to_owned(),
+            tab,
+        };
+        state.panes.chosen(&key, generation, cursor)
+    };
+    let work = job_of(request.spec, &chosen, Some(Arc::clone(&state.journal)))?;
     // A window that closed takes its channel with it; the job still finishes.
     let sink = Arc::new(move |progress: JobProgress| {
         let _ = channel.send(progress);
@@ -380,35 +408,46 @@ pub fn new_queue() -> files_jobs::Queue {
     files_jobs::Queue::new(|disk| files_win::seek_penalty(Path::new(&disk.0)).unwrap_or(true))
 }
 
-/// The job a request asks for; paths from the window must be full ones.
-fn job_of(spec: OpSpec, journal: Option<Arc<Journal>>) -> Result<Box<dyn JobWork>, IpcError> {
+/// The paths an operation acts on; paths from the window must be full ones.
+fn paths_of(items: Items, chosen: Chosen) -> Result<Vec<PathBuf>, IpcError> {
+    let paths = match items {
+        Items::Paths { paths } => paths
+            .iter()
+            .map(|p| full_path(p))
+            .collect::<Result<Vec<_>, _>>()?,
+        Items::Chosen {
+            tab,
+            generation,
+            cursor,
+        } => chosen(tab, generation, cursor)?,
+    };
+    if paths.is_empty() {
+        return Err(IpcError::new(ErrorCode::Invalid, "Nothing was picked."));
+    }
+    Ok(paths)
+}
+
+/// The job a request asks for.
+fn job_of(
+    spec: OpSpec,
+    chosen: Chosen,
+    journal: Option<Arc<Journal>>,
+) -> Result<Box<dyn JobWork>, IpcError> {
     match spec {
         OpSpec::Copy {
-            sources,
+            items,
             target,
             mode,
         } => {
-            if sources.is_empty() {
-                return Err(IpcError::new(ErrorCode::Invalid, "Nothing was picked."));
-            }
-            let sources = sources
-                .iter()
-                .map(|s| full_path(s))
-                .collect::<Result<Vec<_>, _>>()?;
+            let sources = paths_of(items, chosen)?;
             let job = CopyJob::new(sources, full_path(&target)?, mode);
             Ok(Box::new(match journal {
                 Some(journal) => job.journal(journal),
                 None => job,
             }))
         }
-        OpSpec::Delete { paths, permanently } => {
-            if paths.is_empty() {
-                return Err(IpcError::new(ErrorCode::Invalid, "Nothing was picked."));
-            }
-            let paths = paths
-                .iter()
-                .map(|p| full_path(p))
-                .collect::<Result<Vec<_>, _>>()?;
+        OpSpec::Delete { items, permanently } => {
+            let paths = paths_of(items, chosen)?;
             let job = if permanently {
                 DeleteJob::permanently(paths)
             } else {
@@ -420,6 +459,70 @@ fn job_of(spec: OpSpec, journal: Option<Arc<Journal>>) -> Result<Box<dyn JobWork
             }))
         }
     }
+}
+
+#[derive(Debug, Deserialize, specta::Type)]
+pub struct ItemsRequest {
+    pub items: Items,
+}
+
+/// How many items an operation acts on, and the one's name when it is one.
+#[derive(Debug, Serialize, specta::Type)]
+pub struct ItemsSummary {
+    pub count: u32,
+    pub name: Option<String>,
+}
+
+/// What Del asks about: the items an operation on `items` would act on now.
+#[tauri::command(async)]
+pub fn ops_describe(
+    window: tauri::Window,
+    state: tauri::State<'_, AppState>,
+    request: ItemsRequest,
+) -> Result<ItemsSummary, IpcError> {
+    let (count, name) = match request.items {
+        Items::Paths { paths } => {
+            let name = match paths.as_slice() {
+                [one] => Path::new(one)
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned()),
+                _ => None,
+            };
+            (u32::try_from(paths.len()).unwrap_or(u32::MAX), name)
+        }
+        Items::Chosen {
+            tab,
+            generation,
+            cursor,
+        } => {
+            let key = TabKey {
+                window: window.label().to_owned(),
+                tab,
+            };
+            state.panes.describe(&key, generation, cursor)?
+        }
+    };
+    Ok(ItemsSummary { count, name })
+}
+
+/// Why nothing in `folder` can go to the Recycle Bin, in words; None when it can.
+/// The pane's "No recycle bin" chip and Del's question read it (DESIGN Part II).
+#[tauri::command(async)]
+pub fn ops_bin_refusal(request: FolderRequest) -> Result<Option<String>, IpcError> {
+    let folder = full_path(&request.folder)?;
+    Ok(place_has_no_bin(&folder).map(|reason| reason.explain().to_owned()))
+}
+
+/// A network place, a drive other than a fixed one, or a path with no drive letter:
+/// nothing in `folder` goes to the bin. A path too long or a name the bin would change
+/// belongs to an item, which the delete asks about on its own.
+fn place_has_no_bin(folder: &Path) -> Option<NoBinReason> {
+    bin_refusal(folder, files_win::drive_kind(folder)).filter(|reason| {
+        matches!(
+            reason,
+            NoBinReason::NotFixedDrive | NoBinReason::NoDriveOrShare | NoBinReason::Remote
+        )
+    })
 }
 
 /// A drive or network path, never a relative one or a device.
@@ -440,19 +543,69 @@ mod tests {
 
     fn copy(sources: &[&str], target: &str) -> OpSpec {
         OpSpec::Copy {
-            sources: sources.iter().map(|s| (*s).to_owned()).collect(),
+            items: Items::Paths {
+                paths: sources.iter().map(|s| (*s).to_owned()).collect(),
+            },
             target: target.to_owned(),
             mode: CopyMode::Copy,
         }
     }
 
+    /// No tab is open: a request naming one is refused.
+    fn no_tabs(_: TabId, _: u64, _: Option<EntryId>) -> Result<Vec<PathBuf>, IpcError> {
+        Err(IpcError::new(ErrorCode::NotFound, "That pane isn't open."))
+    }
+
     fn refused(spec: OpSpec) -> Option<ErrorCode> {
-        job_of(spec, None).err().map(|e| e.code)
+        job_of(spec, &no_tabs, None).err().map(|e| e.code)
+    }
+
+    fn delete_chosen() -> OpSpec {
+        OpSpec::Delete {
+            items: Items::Chosen {
+                tab: TabId(1),
+                generation: 1,
+                cursor: None,
+            },
+            permanently: false,
+        }
+    }
+
+    #[test]
+    fn a_delete_of_the_chosen_rows_takes_their_paths() {
+        let two = |_: TabId, _: u64, _: Option<EntryId>| {
+            Ok(vec![PathBuf::from(r"C:\x\a.txt"), PathBuf::from(r"C:\x\b")])
+        };
+        assert!(job_of(delete_chosen(), &two, None).is_ok());
+        let none = |_: TabId, _: u64, _: Option<EntryId>| Ok(Vec::new());
+        let e = job_of(delete_chosen(), &none, None).err().unwrap();
+        assert_eq!(
+            (e.code, e.message.as_str()),
+            (ErrorCode::Invalid, "Nothing was picked.")
+        );
+        assert_eq!(refused(delete_chosen()), Some(ErrorCode::NotFound));
+    }
+
+    #[test]
+    fn a_place_without_a_bin_says_why() {
+        assert_eq!(
+            place_has_no_bin(Path::new(r"\\server\share\folder")),
+            Some(files_jobs::NoBinReason::Remote)
+        );
+        let here = tempfile::tempdir().unwrap();
+        assert_eq!(
+            place_has_no_bin(here.path()),
+            None,
+            "a folder on a fixed drive"
+        );
+        // A long path or an odd name is the item's own business, asked about one by one.
+        let odd = here.path().join("con.");
+        assert_eq!(place_has_no_bin(&odd), None);
     }
 
     #[test]
     fn a_copy_takes_full_paths_and_something_to_copy() {
-        assert!(job_of(copy(&[r"C:\a.txt"], r"D:\"), None).is_ok());
+        assert!(job_of(copy(&[r"C:\a.txt"], r"D:\"), &no_tabs, None).is_ok());
         assert_eq!(refused(copy(&["a.txt"], r"D:\")), Some(ErrorCode::Invalid));
         assert_eq!(
             refused(copy(&[r"C:\a.txt"], "out")),
@@ -541,11 +694,13 @@ mod tests {
     #[test]
     fn a_delete_takes_full_paths_and_something_to_delete() {
         let delete = |paths: &[&str], permanently| OpSpec::Delete {
-            paths: paths.iter().map(|s| (*s).to_owned()).collect(),
+            items: Items::Paths {
+                paths: paths.iter().map(|s| (*s).to_owned()).collect(),
+            },
             permanently,
         };
-        assert!(job_of(delete(&[r"C:\a.txt"], false), None).is_ok());
-        assert!(job_of(delete(&[r"C:\a.txt"], true), None).is_ok());
+        assert!(job_of(delete(&[r"C:\a.txt"], false), &no_tabs, None).is_ok());
+        assert!(job_of(delete(&[r"C:\a.txt"], true), &no_tabs, None).is_ok());
         assert_eq!(refused(delete(&["a.txt"], false)), Some(ErrorCode::Invalid));
         assert_eq!(refused(delete(&[], true)), Some(ErrorCode::Invalid));
     }

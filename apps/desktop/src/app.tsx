@@ -25,7 +25,9 @@ import { useWindowTabs } from "./features/frame/use-window-tabs";
 import { WindowTabsBar } from "./features/frame/window-tab-strip";
 import { changeLayout } from "./features/frame/window-tabs-model";
 import { JobQuestion } from "./features/ops/clash-dialog";
+import { ConfirmDialog } from "./features/ops/confirm-dialog";
 import { NewFileDialog } from "./features/ops/new-file-dialog";
+import { setConfirmsDeletes } from "./features/ops/ops-actions";
 import { Palette } from "./features/palette/palette";
 import type { PaletteItem } from "./features/palette/palette-model";
 import { activePane } from "./features/panes/active-pane";
@@ -176,6 +178,8 @@ export function App() {
   useEffect(() => setFavourites(favourites), [favourites]);
   const scale = settings?.config.look.scale ?? 1;
   useEffect(() => setWindowScale(scale), [scale]);
+  const confirmsDeletes = settings?.config.deleting.confirm ?? true;
+  useEffect(() => setConfirmsDeletes(confirmsDeletes), [confirmsDeletes]);
 
   const keymap = buildKeymap(listCommands(), settings?.config.keys ?? {});
 
@@ -351,6 +355,7 @@ export function App() {
         />
       )}
       <JobQuestion />
+      <ConfirmDialog />
     </div>
   );
 }

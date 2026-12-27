@@ -10,8 +10,8 @@ mod time;
 mod watch;
 
 pub use config::{
-    Config, DateStyle, Favourite, FoldersConfig, KeyBinding, LookConfig, Material, NewMenuConfig,
-    Theme, TreeConfig, UndoConfig, WindowConfig,
+    Config, DateStyle, DeletingConfig, Favourite, FoldersConfig, KeyBinding, LookConfig, Material,
+    NewMenuConfig, Theme, TreeConfig, UndoConfig, WindowConfig,
 };
 pub use paths::{APP_ID, DataDir};
 pub use settings::{Settings, SettingsEvent};

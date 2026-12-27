@@ -53,6 +53,8 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             ops::ops_rename,
             ops::shellnew_list,
             ops::ops_undo,
+            ops::ops_bin_refusal,
+            ops::ops_describe,
         ])
         .events(collect_events![
             settings::SettingsChanged,

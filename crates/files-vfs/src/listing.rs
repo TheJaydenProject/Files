@@ -394,6 +394,14 @@ impl Listing {
         Some(counts)
     }
 
+    /// How many entries an operation acts on (see `chosen_names`), without naming them.
+    pub fn chosen_count(&self, cursor: Option<EntryId>) -> usize {
+        if self.selection.is_following() {
+            return usize::from(cursor.is_some_and(|id| self.row_of(id).is_some()));
+        }
+        self.chosen_rows().count()
+    }
+
     /// What an operation acts on, in view order: the chosen rows that are shown, or,
     /// while the selection follows the cursor, the entry `cursor` if it is still shown.
     pub fn chosen_names(&self, cursor: Option<EntryId>) -> Vec<String> {
@@ -1193,6 +1201,22 @@ mod tests {
         l.keep_cursor(Some(0));
         assert_eq!(chosen(&l), ["f0000000"]);
         assert!(l.window(0, 1)[0].selected);
+    }
+
+    #[test]
+    fn the_count_of_what_is_chosen_agrees_with_the_names() {
+        let mut l = Listing::new(SortSpec::default());
+        l.push_batch(&files(4));
+        let id = l.window(2, 1)[0].id;
+        assert_eq!((l.chosen_count(Some(id)), l.chosen_count(None)), (1, 0));
+        l.select_rows(0, 2);
+        assert_eq!(
+            l.chosen_count(Some(id)),
+            3,
+            "the cursor counts only while followed"
+        );
+        l.set_filter("f0000001");
+        assert_eq!(l.chosen_count(None), l.chosen_names(None).len());
     }
 
     #[test]

@@ -86,7 +86,7 @@ export const commands = {
 	 */
 	settingsSetKey: (request: SettingsSetKeyRequest, options?: InvokeOptions) => typedError<SettingsDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("settings_set_key", { request }, options)),
 	/** Queues a job; its progress, questions included, arrives on `channel`. */
-	opsStart: (request: OpsStartRequest, channel: Channel<JobProgress_Serialize>, options?: InvokeOptions) => typedError<JobId, IpcError_Serialize>(__TAURI_INVOKE("ops_start", { request, channel }, options)),
+	opsStart: (request: OpsStartRequest_Deserialize, channel: Channel<JobProgress_Serialize>, options?: InvokeOptions) => typedError<JobId, IpcError_Serialize>(__TAURI_INVOKE("ops_start", { request, channel }, options)),
 	opsAnswer: (request: OpsAnswerRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("ops_answer", { request }, options)),
 	opsPause: (request: JobRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("ops_pause", { request }, options)),
 	opsResume: (request: JobRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("ops_resume", { request }, options)),
@@ -104,6 +104,13 @@ export const commands = {
 	 * volumes, runs as a job on `channel`; the step counts as undone once that job is done.
 	 */
 	opsUndo: (request: UndoRequest, channel: Channel<JobProgress_Serialize>, options?: InvokeOptions) => typedError<UndoOutcome_Serialize, IpcError_Serialize>(__TAURI_INVOKE("ops_undo", { request, channel }, options)),
+	/**
+	 * Why nothing in `folder` can go to the Recycle Bin, in words; None when it can.
+	 * The pane's "No recycle bin" chip and Del's question read it (DESIGN Part II).
+	 */
+	opsBinRefusal: (request: FolderRequest, options?: InvokeOptions) => typedError<string | null, IpcError_Serialize>(__TAURI_INVOKE("ops_bin_refusal", { request }, options)),
+	/** What Del asks about: the items an operation on `items` would act on now. */
+	opsDescribe: (request: ItemsRequest_Deserialize, options?: InvokeOptions) => typedError<ItemsSummary_Serialize, IpcError_Serialize>(__TAURI_INVOKE("ops_describe", { request }, options)),
 };
 
 /** Events */
@@ -176,6 +183,7 @@ export type Config_Deserialize = {
 	tree?: TreeConfig_Deserialize,
 	new_menu?: NewMenuConfig_Deserialize,
 	undo?: UndoConfig_Deserialize,
+	deleting?: DeletingConfig_Deserialize,
 	/**  `[[favourite]]` entries, in the order shown. */
 	favourite?: Favourite[],
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
@@ -194,6 +202,7 @@ export type Config_Serialize = {
 	tree: TreeConfig_Serialize,
 	new_menu: NewMenuConfig_Serialize,
 	undo: UndoConfig_Serialize,
+	deleting: DeletingConfig_Serialize,
 	/**  `[[favourite]]` entries, in the order shown. */
 	favourite: Favourite[],
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
@@ -205,6 +214,21 @@ export type CopyMode = "copy" | "move";
 export type DateStyle = 
 /**  Today, Yesterday, a weekday, then the date. */
 "relative" | "date";
+
+/**  `[deleting]`: whether Del asks first (DESIGN 8.2). */
+export type DeletingConfig = DeletingConfig_Serialize | DeletingConfig_Deserialize;
+
+/**  `[deleting]`: whether Del asks first (DESIGN 8.2). */
+export type DeletingConfig_Deserialize = {
+	/**  "Ask before deleting to the recycle bin - permanent deletes always ask". */
+	confirm?: boolean,
+};
+
+/**  `[deleting]`: whether Del asks first (DESIGN 8.2). */
+export type DeletingConfig_Serialize = {
+	/**  "Ask before deleting to the recycle bin - permanent deletes always ask". */
+	confirm: boolean,
+};
 
 /**
  *  A drive's columns in This PC (DESIGN Part II): Free Space, Percent Full, Filesystem;
@@ -378,6 +402,56 @@ export type ItemInfo_Serialize = {
 	size: number | null,
 	modifiedMs: number,
 };
+
+/**  What an operation acts on. */
+export type Items = Items_Serialize | Items_Deserialize;
+
+export type ItemsRequest = ItemsRequest_Serialize | ItemsRequest_Deserialize;
+
+export type ItemsRequest_Deserialize = {
+	items: Items_Deserialize,
+};
+
+export type ItemsRequest_Serialize = {
+	items: Items_Serialize,
+};
+
+/**  How many items an operation acts on, and the one's name when it is one. */
+export type ItemsSummary = ItemsSummary_Serialize | ItemsSummary_Deserialize;
+
+/**  How many items an operation acts on, and the one's name when it is one. */
+export type ItemsSummary_Deserialize = {
+	count: number,
+	name?: string | null,
+};
+
+/**  How many items an operation acts on, and the one's name when it is one. */
+export type ItemsSummary_Serialize = {
+	count: number,
+	name: string | null,
+};
+
+/**  What an operation acts on. */
+export type Items_Deserialize = 
+/**  Full paths, as the clipboard or a drop gives them. */
+{ kind: "paths"; paths: string[] } | 
+/**
+ *  What is chosen in a tab of this window, or, while nothing is, the row under its
+ *  cursor, named by its id in the listing `generation` (DESIGN D-13: only Rust knows
+ *  every row).
+ */
+{ kind: "chosen"; tab: TabId; generation: number; cursor?: EntryId | null };
+
+/**  What an operation acts on. */
+export type Items_Serialize = 
+/**  Full paths, as the clipboard or a drop gives them. */
+{ kind: "paths"; paths: string[] } | 
+/**
+ *  What is chosen in a tab of this window, or, while nothing is, the row under its
+ *  cursor, named by its id in the listing `generation` (DESIGN D-13: only Rust knows
+ *  every row).
+ */
+{ kind: "chosen"; tab: TabId; generation: number; cursor: EntryId | null };
 
 /**  One job, unique for the life of the queue. */
 export type JobId = number;
@@ -715,11 +789,21 @@ export type NewMenuConfig_Serialize = {
 };
 
 /**  What a job is to do. */
-export type OpSpec = 
+export type OpSpec = OpSpec_Serialize | OpSpec_Deserialize;
+
+/**  What a job is to do. */
+export type OpSpec_Deserialize = 
 /**  Copies or moves files and folders into the folder `target`. */
-{ kind: "copy"; sources: string[]; target: string; mode: CopyMode } | 
+{ kind: "copy"; items: Items_Deserialize; target: string; mode: CopyMode } | 
 /**  Deletes files and folders: to the Recycle Bin, or permanently. */
-{ kind: "delete"; paths: string[]; permanently: boolean };
+{ kind: "delete"; items: Items_Deserialize; permanently: boolean };
+
+/**  What a job is to do. */
+export type OpSpec_Serialize = 
+/**  Copies or moves files and folders into the folder `target`. */
+{ kind: "copy"; items: Items_Serialize; target: string; mode: CopyMode } | 
+/**  Deletes files and folders: to the Recycle Bin, or permanently. */
+{ kind: "delete"; items: Items_Serialize; permanently: boolean };
 
 export type OpenOutcome = OpenOutcome_Serialize | OpenOutcome_Deserialize;
 
@@ -732,8 +816,14 @@ export type OpsAnswerRequest = {
 	answer: AnswerDto,
 };
 
-export type OpsStartRequest = {
-	spec: OpSpec,
+export type OpsStartRequest = OpsStartRequest_Serialize | OpsStartRequest_Deserialize;
+
+export type OpsStartRequest_Deserialize = {
+	spec: OpSpec_Deserialize,
+};
+
+export type OpsStartRequest_Serialize = {
+	spec: OpSpec_Serialize,
 };
 
 export type PaletteCommandsRequest = {

@@ -33,15 +33,18 @@ function receive(progress: JobProgress): void {
   for (const listener of listeners) listener();
 }
 
-/** Starts a job; null when it was refused. */
-export async function startJob(spec: OpSpec): Promise<JobId | null> {
+/** Starts a job; null when it was refused, whose words go to `onRefused`. */
+export async function startJob(
+  spec: OpSpec,
+  // SIMPLIFICATION: by default a refusal only reaches the log until notifications
+  // arrive (Task 3.13). Upgrade path: show it as a notification.
+  onRefused: (message: string) => void = console.error,
+): Promise<JobId | null> {
   const channel = new Channel<JobProgress>();
   channel.onmessage = receive;
   const result = await commands.opsStart({ spec }, channel);
   if (result.status === "error") {
-    // SIMPLIFICATION: a refused job only reaches the log until notifications arrive
-    // (Task 3.13). Upgrade path: show result.error.message as a notification.
-    console.error(result.error.message);
+    onRefused(result.error.message);
     return null;
   }
   return result.data;

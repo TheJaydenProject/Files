@@ -4,7 +4,7 @@ import { registerCommand } from "./registry";
 export interface OpsControls {
   /** Whether the source pane shows a folder new items can go in (This PC isn't one). */
   canMake(): boolean;
-  /** Whether a row is under the cursor. */
+  /** Whether a row is under the cursor: the folder isn't empty. */
   hasRow(): boolean;
   newFolder(): void;
   newTextFile(): void;
@@ -12,8 +12,10 @@ export interface OpsControls {
   newNamed(): void;
   /** Edits the name of the row under the cursor where it is. */
   rename(): void;
-  /** Copies the row under the cursor beside itself, "a - Copy.txt". */
+  /** Copies what is selected beside itself, "a - Copy.txt". */
   duplicate(): void;
+  /** Deletes what is selected, to the recycle bin or permanently, asking as Part II says. */
+  delete(permanently: boolean): void;
   /** Undoes the newest operation, or with `onlyRename` the newest rename (DESIGN B-8). */
   undo(onlyRename: boolean): void;
 }
@@ -22,8 +24,8 @@ export interface OpsControls {
  * New, rename and duplicate (DESIGN Part II "file operations"): their keys, their main
  * menu entries and the toolbar slots Part II gives them.
  */
-// SIMPLIFICATION: Rename and Duplicate act on the row under the cursor until selection
-// arrives (Task 3.7), which makes them act on what is selected.
+// F2 renames the row under the cursor, in place; Duplicate and Delete act on what is
+// selected, which is that row until rows are chosen (Task 3.7).
 export function registerOpsCommands(ops: OpsControls): void {
   const main = (order: number) => [
     { area: "main" as const, group: "files", order },
@@ -76,6 +78,24 @@ export function registerOpsCommands(ops: OpsControls): void {
     menus: main(114),
     enabled: () => ops.hasRow(),
     run: () => ops.duplicate(),
+  });
+  registerCommand({
+    id: "ops.delete",
+    on: "tab",
+    areas: ["main"],
+    title: "Delete",
+    keys: ["Del"],
+    enabled: () => ops.hasRow(),
+    run: () => ops.delete(false),
+  });
+  registerCommand({
+    id: "ops.delete-permanently",
+    on: "tab",
+    areas: ["main"],
+    title: "Delete permanently…",
+    keys: ["Shift+Del"],
+    enabled: () => ops.hasRow(),
+    run: () => ops.delete(true),
   });
   registerCommand({
     id: "ops.undo",

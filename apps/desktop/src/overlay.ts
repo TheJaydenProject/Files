@@ -12,6 +12,8 @@ export type Overlay =
   | "recent"
   /** New…: a new file's name, with its extension. */
   | "newFile"
+  /** A yes-or-no question before an operation, Del's (ops.confirm). */
+  | "confirm"
   | null;
 
 /** Whether the overlay is the Settings window, whose keys are the "settings" area's. */

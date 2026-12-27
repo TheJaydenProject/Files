@@ -383,10 +383,43 @@ impl Panes {
         generation: u64,
         cursor: Option<EntryId>,
     ) -> Result<Vec<PathBuf>, IpcError> {
+        self.with_chosen(key, generation, |listing, folder| {
+            listing
+                .chosen_names(cursor)
+                .iter()
+                .map(|name| PathBuf::from(folder.join(name).display()))
+                .collect()
+        })
+    }
+
+    /// How many items an operation on the tab acts on, and the one's name when there is
+    /// one: what Del asks about, without listing a million paths.
+    pub fn describe(
+        &self,
+        key: &TabKey,
+        generation: u64,
+        cursor: Option<EntryId>,
+    ) -> Result<(u32, Option<String>), IpcError> {
+        self.with_chosen(key, generation, |listing, _| {
+            let chosen = listing.chosen_count(cursor);
+            let name = (chosen == 1)
+                .then(|| listing.chosen_names(cursor).pop())
+                .flatten();
+            (count(chosen), name)
+        })
+    }
+
+    /// Reads the tab's listing for an operation: refused when the window's ids come
+    /// from another listing than the one shown, or the tab is in This PC.
+    fn with_chosen<T>(
+        &self,
+        key: &TabKey,
+        generation: u64,
+        read: impl FnOnce(&Listing, &Address) -> T,
+    ) -> Result<T, IpcError> {
         let shared = self.tab(key)?;
         let entry = lock(&shared);
-        let listing = &entry.session.listing;
-        if listing.first_version() != generation {
+        if entry.session.listing.first_version() != generation {
             return Err(IpcError::new(
                 ErrorCode::Busy,
                 "The list changed before that could start. Try again.",
@@ -399,11 +432,7 @@ impl Panes {
                 "Drives aren't copied, moved or deleted from This PC.",
             ));
         }
-        Ok(listing
-            .chosen_names(cursor)
-            .iter()
-            .map(|name| PathBuf::from(entry.session.address.join(name).display()))
-            .collect())
+        Ok(read(&entry.session.listing, &entry.session.address))
     }
 
     /// Reads the folder again with the same sort and filter; select_name, when given,
@@ -1163,12 +1192,18 @@ mod tests {
         assert_eq!(selected, [true, true, false]);
         let chosen = panes.chosen(&tab(1), done.generation, None).unwrap();
         assert_eq!(chosen, [d.path().join("a.txt"), d.path().join("b.txt")]);
+        assert_eq!(
+            panes.describe(&tab(1), done.generation, None).unwrap(),
+            (2, None)
+        );
         // Back to the cursor's row: the entry the window names by its id.
         panes.select(&tab(1), SelectChange::FollowCursor).unwrap();
         let at_cursor = panes
             .chosen(&tab(1), done.generation, Some(rows[2].id))
             .unwrap();
         assert_eq!(at_cursor, [d.path().join("c.txt")]);
+        let one = panes.describe(&tab(1), done.generation, Some(rows[2].id));
+        assert_eq!(one.unwrap(), (1, Some("c.txt".to_owned())));
         let stale = panes.chosen(&tab(1), done.generation + 99, Some(rows[2].id));
         assert_eq!(stale.unwrap_err().code, ErrorCode::Busy);
     }

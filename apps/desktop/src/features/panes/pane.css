@@ -328,6 +328,15 @@
 }
 
 /* The drive bar: "C: 146 GB" and how full the drive is. */
+.pane-status-chip {
+  flex: none;
+  padding: 0 6px;
+  border: 1px solid var(--control-border);
+  border-radius: 4px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
 .pane-drive {
   display: flex;
   flex: none;

@@ -10,7 +10,7 @@ import type { CursorStep } from "../../commands/nav-commands";
 import { getCommand } from "../../commands/registry";
 import { openMenu } from "../../menu";
 import { frameControls } from "../frame/active-frame";
-import { joinPath } from "../ops/ops-actions";
+import { canMakeIn, joinPath } from "../ops/ops-actions";
 import { type ActivePane, registerPane, setActivePane } from "./active-pane";
 import { AddressBar } from "./address-bar";
 import { BAR_GLYPHS, BarButton } from "./breadcrumbs";
@@ -69,6 +69,8 @@ export function Pane({
   const rows = state.delta?.rowsInView ?? 0;
   const [notice, setNotice] = useState<string | null>(null);
   const [drive, setDrive] = useState<DriveDto | null>(null);
+  // Why nothing here can go to the recycle bin, for the chip and for Del.
+  const [noBin, setNoBin] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<Renaming | null>(null);
   // A new item to rename once the cursor is on it, and a rename being saved.
   const pendingRename = useRef<string | null>(null);
@@ -102,6 +104,19 @@ export function Pane({
       isCurrent = false;
     };
   }, [driveLetter, state.generation]);
+  // Asked once per folder: whether its items can go to the recycle bin.
+  useEffect(() => {
+    setNoBin(null);
+    if (!canMakeIn(state.address)) return;
+    let isCurrent = true;
+    void commands.opsBinRefusal({ folder: state.address }).then((result) => {
+      if (isCurrent && result.status === "ok") setNoBin(result.data);
+    });
+    return () => {
+      isCurrent = false;
+    };
+  }, [state.address]);
+
   const sectionRef = useRef<HTMLElement>(null);
   const startRef = useRef(startAddress);
   const pageRows = useRef(20);
@@ -235,6 +250,16 @@ export function Pane({
       await go(() => commands.listingRefresh({ tab, selectName: name }));
     },
     notice: (message) => setNotice(message),
+    chosenItems: () => {
+      if (state.generation === null || rows === 0) return null;
+      // While nothing is chosen, the cursor's entry, by its id: rows may move meanwhile.
+      const cursor = state.selecting.isChosen
+        ? null
+        : (pane.rowAt(state.cursor)?.id ?? null);
+      return { kind: "chosen", tab, generation: state.generation, cursor };
+    },
+    whenSelected: pane.whenSelected,
+    noBin: () => noBin,
     zoom: () => zoom,
     setZoom: onZoomChange,
     sort: () => sort,
@@ -481,6 +506,7 @@ export function Pane({
         filter={state.filter}
         isPc={state.address === PC_ADDRESS}
         drive={drive}
+        noBin={noBin}
         zoom={zoom}
         onZoom={onZoomChange}
       />

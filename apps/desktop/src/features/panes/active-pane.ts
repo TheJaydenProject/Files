@@ -1,4 +1,4 @@
-import type { SortSpec } from "../../bindings";
+import type { Items_Deserialize, SortSpec } from "../../bindings";
 import type { PaneControls } from "../../commands/nav-commands";
 import type { PaneViewControls } from "../../commands/pane-commands";
 import type { SelectControls } from "../../commands/select-commands";
@@ -30,6 +30,15 @@ export interface ActivePane extends PaneControls, SelectControls {
   reveal(name: string, then?: "rename"): Promise<void>;
   /** Shows a message under the list, as a failed open does. */
   notice(message: string): void;
+  /**
+   * What an operation acts on here: the chosen rows, or the row under the cursor while
+   * nothing is chosen, named for Rust by tab and listing; null before a listing.
+   */
+  chosenItems(): Items_Deserialize | null;
+  /** Resolves once Rust has every selection change made so far. */
+  whenSelected(): Promise<void>;
+  /** Why nothing here can go to the recycle bin; null when it can, or until Rust says. */
+  noBin(): string | null;
 }
 
 let active: ActivePane | null = null;

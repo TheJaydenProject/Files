@@ -16,6 +16,8 @@ const controls: OpsControls = {
   rename: () => calls.push("rename"),
   duplicate: () => calls.push("duplicate"),
   undo: (onlyRename) => calls.push(onlyRename ? "undoRename" : "undo"),
+  delete: (permanently) =>
+    calls.push(permanently ? "deletePermanently" : "delete"),
 };
 
 beforeEach(() => {
@@ -96,4 +98,16 @@ test("Ctrl+Z undoes the newest operation, and Undo rename stays in the main menu
   await command("ops.undo").run(CTX);
   await undoRename.run(CTX);
   expect(calls).toEqual(["undo", "undoRename"]);
+});
+
+test("Del deletes to the bin and Shift+Del permanently, after asking", async () => {
+  expect(command("ops.delete").keys).toEqual(["Del"]);
+  expect(command("ops.delete").title).toBe("Delete");
+  expect(command("ops.delete-permanently").keys).toEqual(["Shift+Del"]);
+  expect(command("ops.delete-permanently").title).toBe("Delete permanently…");
+  await command("ops.delete").run(CTX);
+  await command("ops.delete-permanently").run(CTX);
+  expect(calls).toEqual(["delete", "deletePermanently"]);
+  hasRow = false;
+  expect(command("ops.delete").enabled?.(CTX)).toBe(false);
 });

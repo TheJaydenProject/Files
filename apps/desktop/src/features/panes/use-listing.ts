@@ -230,12 +230,17 @@ export function usePane(
     if (asks.length === 0) return;
     dispatch({ type: "flushed", count: asks.length });
     for (const change of asks) {
-      // A tab closed meanwhile has no selection left to change; nothing to report.
+      // A tab closed meanwhile has no selection left to change: its error says no more.
       sending.current = sending.current.then(async () => {
-        await commands.listingSelect({ tab, change });
+        try {
+          await commands.listingSelect({ tab, change });
+        } catch (e) {
+          console.error("A selection change didn't reach Rust:", e);
+        }
       });
     }
   }, [state.asks, tab]);
+  const whenSelected = useCallback(() => sending.current, []);
 
   // Marks for the design-proving test (DESIGN 16): listing:open is set by `open`.
   useEffect(() => {
@@ -332,5 +337,6 @@ export function usePane(
     open,
     fetchRows,
     show,
+    whenSelected,
   };
 }

@@ -1830,6 +1830,7 @@ slice = 5
 
 [[dialog]]
 dialog = "ops.confirm"
+command = "ops.delete"
 slice = 3
 
 [[dialog]]
