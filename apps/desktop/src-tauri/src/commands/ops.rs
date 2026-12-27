@@ -880,6 +880,7 @@ mod tests {
             path: at(name),
             size: Some(1),
             modified_ms: 0,
+            contents: None,
         };
         assert_eq!(
             describe(&UndoStep::Rename {
