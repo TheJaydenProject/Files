@@ -27,9 +27,13 @@ import { Toolbar } from "./features/frame/toolbar";
 import { useWindowTabs } from "./features/frame/use-window-tabs";
 import { WindowTabsBar } from "./features/frame/window-tab-strip";
 import { changeLayout } from "./features/frame/window-tabs-model";
+import { setNoticeSeconds } from "./features/notifications/notes";
+import { NotesList, PoppedNote } from "./features/notifications/notes-view";
 import { JobQuestion } from "./features/ops/clash-dialog";
 import { ConfirmDialog } from "./features/ops/confirm-dialog";
+import { FinishedJobsDialog } from "./features/ops/finished-jobs";
 import { HeldDialog } from "./features/ops/held-dialog";
+import { JobCards } from "./features/ops/job-cards";
 import { NewFileDialog } from "./features/ops/new-file-dialog";
 import {
   opsControls,
@@ -250,6 +254,8 @@ export function App() {
   const conflicts = [
     ...new Set(keymap.conflicts.map((c) => describeConflict(c, commandTitle))),
   ];
+  const noticeSeconds = settings?.config.window.notice_seconds;
+  useEffect(() => setNoticeSeconds(noticeSeconds), [noticeSeconds]);
   const problems = settings?.problems ?? [];
 
   return (
@@ -340,6 +346,10 @@ export function App() {
         />
       )}
       {overlay === "held" && <HeldDialog onClose={() => setOverlay(null)} />}
+      {overlay === "notes" && <NotesList onClose={() => setOverlay(null)} />}
+      {overlay === "finished" && (
+        <FinishedJobsDialog onClose={() => setOverlay(null)} />
+      )}
       {overlay === "target" && (
         <TargetDialog mode={targetModeNow()} onClose={() => setOverlay(null)} />
       )}
@@ -395,6 +405,11 @@ export function App() {
       )}
       <JobQuestion />
       <ConfirmDialog />
+      {/* The running jobs' cards, then the newest note, at the window's corner. */}
+      <div className="window-corner">
+        <JobCards />
+        <PoppedNote />
+      </div>
     </div>
   );
 }

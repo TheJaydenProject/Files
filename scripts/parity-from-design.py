@@ -185,6 +185,9 @@ DIALOG_COMMANDS: dict[str, str] = {
     "ops.target": "ops.copy-to-folder",
     "held.what": "held.what",
     "admin.choose": "admin.run-as",
+    "ops.ask:<job>": "ops.details",
+    "ops.details": "ops.details",
+    "ops.finished": "ops.finished",
 }
 
 MODIFIERS = {"Ctrl", "Alt", "Shift", "Win"}

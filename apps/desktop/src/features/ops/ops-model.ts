@@ -3,8 +3,10 @@
 
 import type {
   Answer,
+  FinishedJob_Serialize as FinishedJob,
   Held,
   ItemInfo_Serialize as ItemInfo,
+  JobProgress_Serialize as JobProgress,
   PropertiesDto_Serialize as PropertiesDto,
   Question_Serialize as Question,
 } from "../../bindings";
@@ -194,4 +196,90 @@ export function heldAnswer(
           ? `${what} is remote. Windows can't tell who holds it.`
           : `Some of ${what} are remote. Windows can't tell who holds them.`;
   return { holders: [], message };
+}
+
+const items = (count: number) =>
+  count === 1 ? "1 item" : `${grouped.format(count)} items`;
+
+/** How far a running job is: by bytes when it counts them, else by items. */
+function percent(p: JobProgress): number {
+  if (p.bytesTotal > 0) return Math.floor((p.bytesDone * 100) / p.bytesTotal);
+  if (p.itemsTotal > 0) return Math.floor((p.itemsDone * 100) / p.itemsTotal);
+  return 0;
+}
+
+/**
+ * A job card's lines (Part II `ops.details`): where the job is ("Starting…",
+ * "Counting…", "Waiting for an answer", a paused job's reason, or how far), "N of M
+ * items", and "and N more" past the items it lists.
+ */
+export function jobCard(p: JobProgress): {
+  state: string;
+  counts: string | null;
+  more: string | null;
+} {
+  const state =
+    p.state === "starting"
+      ? "Starting…"
+      : p.state === "counting"
+        ? "Counting…"
+        : p.state === "waitingForAnswer"
+          ? "Waiting for an answer"
+          : p.state === "paused"
+            ? p.error === null
+              ? "Paused"
+              : `Paused: ${p.error.message}`
+            : `${percent(p)}%`;
+  return {
+    state,
+    counts:
+      p.itemsTotal > 0
+        ? `${grouped.format(p.itemsDone)} of ${items(p.itemsTotal)}`
+        : null,
+    more: p.listedMore > 0 ? `and ${grouped.format(p.listedMore)} more` : null,
+  };
+}
+
+/** What a job's note says once it ends; null while it runs. */
+export function jobEndText(p: JobProgress, word: string): string | null {
+  if (p.state === "done") {
+    const summary = p.summary ?? {
+      itemsDone: 0,
+      itemsSkipped: 0,
+      bytesDone: 0,
+    };
+    const skipped =
+      summary.itemsSkipped > 0
+        ? `, ${grouped.format(summary.itemsSkipped)} skipped`
+        : "";
+    return `${word} finished: ${items(summary.itemsDone)} done${skipped}`;
+  }
+  if (p.state === "failed") return `${word} failed: ${p.error?.message ?? ""}`;
+  if (p.state === "cancelled") return `${word} cancelled`;
+  return null;
+}
+
+const DONE_VERBS: Record<string, string> = {
+  copy: "Copied",
+  move: "Moved",
+  delete: "Deleted",
+  "delete permanently": "Deleted permanently",
+};
+
+/**
+ * A Finished jobs row (Part II `ops.finished`): what was done to the first item, quoted,
+ * then "N items" with the done and skipped counts, "failed: …" or "cancelled job".
+ */
+export function finishedRow(job: FinishedJob): { what: string; how: string } {
+  const what = `${DONE_VERBS[job.kind] ?? job.kind} ${job.summary}`;
+  if (job.state === "cancelled") return { what, how: "cancelled job" };
+  if (job.state === "failed") {
+    return { what, how: `${items(job.items)} · failed: ${job.failed ?? ""}` };
+  }
+  const skipped =
+    job.skipped > 0 ? ` · ${grouped.format(job.skipped)} skipped` : "";
+  return {
+    what,
+    how: `${items(job.items)} · ${grouped.format(job.done)} done${skipped}`,
+  };
 }

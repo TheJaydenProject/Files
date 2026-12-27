@@ -12,7 +12,8 @@ use files_core::{ErrorCode, IpcError};
 use files_ipc::{AdminDone, AdminRequest};
 
 use crate::{
-    AnswerDto, DiskId, Elevator, JobId, JobProgress, JobState, JobSummary, JobWork, Question,
+    AnswerDto, DiskId, Elevator, JobId, JobProgress, JobState, JobSummary, JobWork, LISTED,
+    Question,
 };
 
 /// Progress that only moves counts goes out at most this often; state changes go at once.
@@ -271,6 +272,42 @@ impl JobCtx {
 
     pub fn id(&self) -> JobId {
         self.now.job
+    }
+
+    /// The job's items by name, for its card: the first `LISTED` of `total`.
+    pub(crate) fn list(&mut self, names: impl IntoIterator<Item = String>, total: usize) {
+        self.now.listed = names.into_iter().take(LISTED).collect();
+        self.now.listed_more = total.saturating_sub(self.now.listed.len()) as u64;
+        self.send();
+    }
+
+    /// The bytes still to go, by the job's count.
+    pub(crate) fn bytes_left(&self) -> u64 {
+        self.now.bytes_total.saturating_sub(self.now.bytes_done)
+    }
+
+    /// Pauses the job itself, saying why (a full disk), until it is resumed (Go on) or
+    /// cancelled; `Err` with code `Cancelled` in the second case.
+    pub(crate) fn pause_for(&mut self, why: IpcError) -> Result<(), IpcError> {
+        lock(&self.orders.now).paused = true;
+        let was = self.now.state;
+        self.now.error = Some(why);
+        self.set_state(JobState::Paused);
+        let cancelled = {
+            let order = lock(&self.orders.now);
+            let order = self
+                .orders
+                .changed
+                .wait_while(order, |o| o.paused && !o.cancelled)
+                .unwrap_or_else(PoisonError::into_inner);
+            order.cancelled
+        };
+        self.now.error = None;
+        if cancelled {
+            return Err(cancelled_error());
+        }
+        self.set_state(was);
+        Ok(())
     }
 
     /// Admin mode is on: a failure admin rights would fix goes to the helper at once.

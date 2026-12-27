@@ -200,6 +200,15 @@ impl DeleteJob {
         summary: &mut JobSummary,
     ) -> Result<JobSummary, IpcError> {
         ctx.set_totals(self.paths.len() as u64, 0);
+        ctx.list(
+            self.paths.iter().map(|p| {
+                p.file_name().map_or_else(
+                    || p.display().to_string(),
+                    |n| n.to_string_lossy().into_owned(),
+                )
+            }),
+            self.paths.len(),
+        );
         ctx.set_state(JobState::Running);
         // The shell's file operation runs in this thread's COM apartment.
         let _com = (!self.permanently).then(ComApartment::enter);

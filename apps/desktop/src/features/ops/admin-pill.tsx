@@ -1,5 +1,4 @@
 import { useNow } from "../../lib/use-now";
-import { activePane } from "../panes/active-pane";
 import { adminPillText, toggleAdmin, useAdminUntil } from "./admin-mode";
 
 /**
@@ -25,11 +24,7 @@ function Countdown({ until }: { until: number }) {
       tabIndex={-1}
       // The list keeps the keyboard focus, as with the other toolbar buttons.
       onMouseDown={(e) => e.preventDefault()}
-      onClick={() =>
-        void toggleAdmin().then((problem) => {
-          if (problem !== null) activePane()?.notice(problem);
-        })
-      }
+      onClick={() => void toggleAdmin()}
     >
       {text}
     </button>

@@ -334,3 +334,23 @@ fn a_bin_delete_records_where_each_item_went() {
         }
     );
 }
+
+#[test]
+fn finished_jobs_come_newest_first_with_how_they_went() {
+    let journal = Journal::in_memory().unwrap();
+    journal.record(&op("copy", 10), &[]).unwrap();
+    let failed = OpRecord {
+        state: "failed".to_owned(),
+        failed: Some("Windows refused access.".to_owned()),
+        summary: "“a.txt” and 2 more".to_owned(),
+        ..op("move", 20)
+    };
+    journal.record(&failed, &[]).unwrap();
+
+    let listed = journal.finished(10).unwrap();
+    let kinds: Vec<&str> = listed.iter().map(|(_, r)| r.kind.as_str()).collect();
+    assert_eq!(kinds, ["move", "copy"]);
+    assert_eq!(listed[0].1, failed);
+    assert!(listed[0].0 > listed[1].0, "ids rise with each job");
+    assert_eq!(journal.finished(1).unwrap().len(), 1);
+}

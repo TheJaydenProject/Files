@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 
 pub use admin::perform;
 pub use admin_client::{AdminHelper, Elevator, accept_helper};
-pub use copy::{CopyEnv, CopyJob, CopyMode};
+pub use copy::{CopyEnv, CopyFn, CopyJob, CopyMode};
 pub use create::{NewContent, NewFile, new_file, new_folder};
 pub use delete::{DeleteEnv, DeleteJob, NoBinReason, bin_refusal};
 pub use held::{Checked, Held, HeldBy, what_holds};
@@ -130,7 +130,15 @@ pub struct JobProgress {
     pub error: Option<IpcError>,
     /// How it went, once `state` is `Done`.
     pub summary: Option<JobSummary>,
+    /// The job's first items by name, for its card's list (at most `LISTED`).
+    pub listed: Vec<String>,
+    /// How many items the list leaves out: "and N more".
+    #[specta(type = u32)]
+    pub listed_more: u64,
 }
+
+/// How many of a job's items its card lists by name.
+pub const LISTED: usize = 50;
 
 impl JobProgress {
     fn new(job: JobId, seq: u64, state: JobState) -> Self {
@@ -146,6 +154,8 @@ impl JobProgress {
             question: None,
             error: None,
             summary: None,
+            listed: Vec::new(),
+            listed_more: 0,
         }
     }
 }

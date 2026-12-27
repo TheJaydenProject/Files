@@ -43,6 +43,7 @@ test("menu_items_follow_registry_order: the main menu in Part II's order and gro
     "Duplicate",
     "Delete",
     "Delete permanently…",
+    "Finished jobs…",
     "|",
     "Command palette",
     "New window",

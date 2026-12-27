@@ -10,8 +10,12 @@ import {
   type JobProgress_Serialize as JobProgress,
   type OpSpec,
 } from "../../bindings";
+import { notify } from "../notifications/notes";
+import { jobEndText } from "./ops-model";
 
 let jobs: ReadonlyMap<JobId, JobProgress> = new Map();
+/** What each job does, for its card and its note: Copy, Move, Delete, Paste, Undo. */
+const words = new Map<JobId, string>();
 const listeners = new Set<() => void>();
 
 function subscribe(listener: () => void): () => void {
@@ -29,6 +33,13 @@ function snapshot(): ReadonlyMap<JobId, JobProgress> {
 function receive(progress: JobProgress): void {
   const shown = jobs.get(progress.job);
   if (shown !== undefined && shown.seq >= progress.seq) return;
+  const ended = jobEndText(progress, wordOf(progress.job));
+  if (
+    ended !== null &&
+    (shown === undefined || jobEndText(shown, "") === null)
+  ) {
+    notify(ended);
+  }
   jobs = new Map(jobs).set(progress.job, progress);
   for (const listener of listeners) listener();
 }
@@ -36,9 +47,7 @@ function receive(progress: JobProgress): void {
 /** Starts a job; null when it was refused, whose words go to `onRefused`. */
 export async function startJob(
   spec: OpSpec,
-  // SIMPLIFICATION: by default a refusal only reaches the log until notifications
-  // arrive (Task 3.13). Upgrade path: show it as a notification.
-  onRefused: (message: string) => void = console.error,
+  onRefused: (message: string) => void = notify,
 ): Promise<JobId | null> {
   const channel = new Channel<JobProgress>();
   channel.onmessage = receive;
@@ -47,7 +56,28 @@ export async function startJob(
     onRefused(result.error.message);
     return null;
   }
+  words.set(result.data, wordFor(spec));
+  // Its first progress, and its card, may have come before the start answered: a new
+  // snapshot draws the card again, with its word.
+  jobs = new Map(jobs);
+  for (const listener of listeners) listener();
   return result.data;
+}
+
+/** What `spec` does, in a word. */
+function wordFor(spec: OpSpec): string {
+  if (spec.kind === "delete") return "Delete";
+  return spec.mode === "move" ? "Move" : "Copy";
+}
+
+/** What the job does, in a word: "Job" for one this window didn't start by name. */
+export function wordOf(job: JobId): string {
+  return words.get(job) ?? "Job";
+}
+
+/** The jobs not yet ended: the ones with a card. */
+export function activeJobs(): JobProgress[] {
+  return [...jobs.values()].filter((p) => jobEndText(p, "") === null);
 }
 
 export function answerJob(job: JobId, answer: Answer, forAll: boolean): void {

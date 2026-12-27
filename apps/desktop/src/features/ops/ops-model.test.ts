@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import type {
   IpcError_Serialize as IpcError,
   ItemInfo_Serialize as ItemInfo,
+  JobProgress_Serialize as JobProgress,
   Question_Serialize as Question,
 } from "../../bindings";
 import {
@@ -10,8 +11,11 @@ import {
   defaultAnswer,
   deleteQuestion,
   describeSide,
+  finishedRow,
   heldAnswer,
   heldTitle,
+  jobCard,
+  jobEndText,
   propertiesRows,
   propertiesTitle,
 } from "./ops-model";
@@ -216,4 +220,125 @@ test("What is holding this? names each program, or says how far the check went",
   expect(said(held("remote"), 2, null)).toBe(
     "Some of these 2 items are remote. Windows can't tell who holds them.",
   );
+});
+
+const progress = (over: Partial<JobProgress>): JobProgress => ({
+  job: 1,
+  seq: 2,
+  state: "running",
+  itemsDone: 0,
+  itemsTotal: 0,
+  bytesDone: 0,
+  bytesTotal: 0,
+  current: null,
+  question: null,
+  error: null,
+  summary: null,
+  listed: [],
+  listedMore: 0,
+  ...over,
+});
+
+test("a job card says where the job is, how far, and how many more it lists", () => {
+  expect(jobCard(progress({ state: "starting" })).state).toBe("Starting…");
+  expect(jobCard(progress({ state: "counting" })).state).toBe("Counting…");
+  expect(jobCard(progress({ state: "waitingForAnswer" })).state).toBe(
+    "Waiting for an answer",
+  );
+  const running = jobCard(
+    progress({
+      itemsDone: 3,
+      itemsTotal: 1200,
+      bytesDone: 425,
+      bytesTotal: 1000,
+      listedMore: 1150,
+    }),
+  );
+  expect(running).toEqual({
+    state: "42%",
+    counts: "3 of 1,200 items",
+    more: "and 1,150 more",
+  });
+  const full = progress({
+    state: "paused",
+    error: {
+      code: "too_big",
+      message: "Not enough space on E: (needs 4.2 GB, 1.1 GB free).",
+      retryable: false,
+      adminWouldHelp: false,
+    },
+  });
+  expect(jobCard(full).state).toBe(
+    "Paused: Not enough space on E: (needs 4.2 GB, 1.1 GB free).",
+  );
+});
+
+test("a finished job's note says how it went", () => {
+  const done = progress({
+    state: "done",
+    summary: { itemsDone: 3, itemsSkipped: 1, bytesDone: 0 },
+  });
+  expect(jobEndText(done, "Copy")).toBe(
+    "Copy finished: 3 items done, 1 skipped",
+  );
+  expect(
+    jobEndText(
+      progress({
+        state: "done",
+        summary: { itemsDone: 1, itemsSkipped: 0, bytesDone: 0 },
+      }),
+      "Move",
+    ),
+  ).toBe("Move finished: 1 item done");
+  const failed = progress({
+    state: "failed",
+    error: {
+      code: "access_denied",
+      message: "Windows refused access.",
+      retryable: false,
+      adminWouldHelp: true,
+    },
+  });
+  expect(jobEndText(failed, "Delete")).toBe(
+    "Delete failed: Windows refused access.",
+  );
+  expect(jobEndText(progress({ state: "cancelled" }), "Copy")).toBe(
+    "Copy cancelled",
+  );
+  expect(jobEndText(progress({ state: "running" }), "Copy")).toBeNull();
+});
+
+test("Finished jobs rows name what was done and how it went", () => {
+  const job = {
+    id: 1,
+    kind: "copy",
+    state: "done",
+    finishedMs: 0,
+    items: 3,
+    done: 2,
+    skipped: 1,
+    failed: null,
+    summary: "“a.txt” and 2 more",
+  };
+  expect(finishedRow(job)).toEqual({
+    what: "Copied “a.txt” and 2 more",
+    how: "3 items · 2 done · 1 skipped",
+  });
+  expect(
+    finishedRow({
+      ...job,
+      kind: "move",
+      state: "failed",
+      failed: "Windows refused access.",
+    }),
+  ).toEqual({
+    what: "Moved “a.txt” and 2 more",
+    how: "3 items · failed: Windows refused access.",
+  });
+  expect(
+    finishedRow({ ...job, kind: "delete permanently", state: "cancelled" }),
+  ).toEqual({
+    what: "Deleted permanently “a.txt” and 2 more",
+    how: "cancelled job",
+  });
 });

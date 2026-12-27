@@ -114,6 +114,8 @@ export const commands = {
 	opsBinRefusal: (request: FolderRequest, options?: InvokeOptions) => typedError<string | null, IpcError_Serialize>(__TAURI_INVOKE("ops_bin_refusal", { request }, options)),
 	/** What Del asks about: the items an operation on `items` would act on now. */
 	opsDescribe: (request: ItemsRequest_Deserialize, options?: InvokeOptions) => typedError<ItemsSummary_Serialize, IpcError_Serialize>(__TAURI_INVOKE("ops_describe", { request }, options)),
+	/** Finished jobs…: the newest 200, newest first, from journal.db. */
+	jobsFinished: (options?: InvokeOptions) => typedError<FinishedJob_Serialize[], IpcError_Serialize>(__TAURI_INVOKE("jobs_finished", undefined, options)),
 	/** Ctrl+C and Ctrl+X: the items as files on the clipboard, copied or moved where pasted. */
 	clipboardCopy: (request: ClipboardCopyRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("clipboard_copy", { request }, options)),
 	/** Copy path (Ctrl+Shift+C) and Copy folder path: the paths as text, one per line. */
@@ -477,6 +479,41 @@ export type FavouriteRemoveRequest = {
 	place: string,
 };
 
+/**  One finished job, as Finished jobs lists it (DESIGN Part II `ops.finished`). */
+export type FinishedJob = FinishedJob_Serialize | FinishedJob_Deserialize;
+
+/**  One finished job, as Finished jobs lists it (DESIGN Part II `ops.finished`). */
+export type FinishedJob_Deserialize = {
+	id: number,
+	/**  copy, move, delete, delete permanently */
+	kind: string,
+	/**  done, failed, cancelled */
+	state: string,
+	finishedMs: number,
+	items: number,
+	done: number,
+	skipped: number,
+	failed?: string | null,
+	/**  The first item, quoted, and how many more. */
+	summary: string,
+};
+
+/**  One finished job, as Finished jobs lists it (DESIGN Part II `ops.finished`). */
+export type FinishedJob_Serialize = {
+	id: number,
+	/**  copy, move, delete, delete permanently */
+	kind: string,
+	/**  done, failed, cancelled */
+	state: string,
+	finishedMs: number,
+	items: number,
+	done: number,
+	skipped: number,
+	failed: string | null,
+	/**  The first item, quoted, and how many more. */
+	summary: string,
+};
+
 export type FolderRequest = {
 	folder: string,
 };
@@ -678,6 +715,10 @@ export type JobProgress_Deserialize = {
 	error?: IpcError_Deserialize | null,
 	/**  How it went, once `state` is `Done`. */
 	summary?: JobSummary | null,
+	/**  The job's first items by name, for its card's list (at most `LISTED`). */
+	listed: string[],
+	/**  How many items the list leaves out: "and N more". */
+	listedMore: number,
 };
 
 /**
@@ -701,6 +742,10 @@ export type JobProgress_Serialize = {
 	error: IpcError_Serialize | null,
 	/**  How it went, once `state` is `Done`. */
 	summary: JobSummary | null,
+	/**  The job's first items by name, for its card's list (at most `LISTED`). */
+	listed: string[],
+	/**  How many items the list leaves out: "and N more". */
+	listedMore: number,
 };
 
 export type JobRequest = {

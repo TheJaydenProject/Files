@@ -9,6 +9,9 @@ rust-version.workspace = true
 [dependencies]
 windows = { workspace = true, features = [
     "Wdk_System_SystemInformation",
+    "UI_Notifications",
+    "Foundation",
+    "Data_Xml_Dom",
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Graphics_Gdi",

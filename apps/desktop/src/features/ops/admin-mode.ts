@@ -3,6 +3,7 @@
 
 import { useSyncExternalStore } from "react";
 import { commands, events } from "../../bindings";
+import { endNote, notify } from "../notifications/notes";
 
 let untilMs: number | null = null;
 const listeners = new Set<() => void>();
@@ -34,12 +35,20 @@ export function isAdminOn(): boolean {
   return untilMs !== null;
 }
 
-/** Ctrl+Shift+A: admin mode on (Windows asks first) or off; why not, when it failed. */
-export async function toggleAdmin(): Promise<string | null> {
+/**
+ * Ctrl+Shift+A: admin mode on (Windows asks first, and a live note says so) or off. A
+ * failure is told in the bell.
+ */
+export async function toggleAdmin(): Promise<void> {
+  const waiting = isAdminOn() ? null : notify("Waiting for Windows…", true);
   const result = await commands.adminToggle();
-  if (result.status === "error") return result.error.message;
+  if (result.status === "error") {
+    if (waiting === null) notify(result.error.message);
+    else endNote(waiting, result.error.message);
+    return;
+  }
+  if (waiting !== null) endNote(waiting, "Admin mode is on.");
   tell(result.data.untilMs ?? null);
-  return null;
 }
 
 /** "Admin 4:59": the minutes and seconds left, never below 0:00. */

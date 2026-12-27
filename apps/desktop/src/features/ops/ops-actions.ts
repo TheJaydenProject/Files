@@ -14,7 +14,7 @@ import { frameControls } from "../frame/active-frame";
 import { activePane } from "../panes/active-pane";
 import { isAdminOn, toggleAdmin } from "./admin-mode";
 import { askToConfirm } from "./confirm";
-import { pasteInto, startJob, undoLast } from "./jobs";
+import { activeJobs, pasteInto, startJob, undoLast } from "./jobs";
 import { deleteQuestion } from "./ops-model";
 
 type Made =
@@ -121,12 +121,13 @@ export const opsControls: OpsControls = {
   },
   showsLocalFolder: () => isLocalFolder(activePane()?.address() ?? ""),
   adminIsOn: () => isAdminOn(),
-  toggleAdmin: () =>
-    void toggleAdmin().then((problem) => {
-      if (problem !== null) activePane()?.notice(problem);
-    }),
+  toggleAdmin: () => void toggleAdmin(),
   canRunAsAdmin: () => isProgram(activePane()?.cursorName() ?? ""),
   runAsAdmin: () => void runAsAdmin(),
+  showFinished: () => setOverlay("finished"),
+  showJobDetails: () =>
+    document.querySelector<HTMLButtonElement>(".job-card button")?.focus(),
+  hasJobs: () => activeJobs().length > 0,
   // SIMPLIFICATION: undo's words go to the pane's notice line until notifications arrive
   // (Task 3.13).
   undo: (onlyRename) =>

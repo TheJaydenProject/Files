@@ -58,6 +58,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             ops::ops_undo,
             ops::ops_bin_refusal,
             ops::ops_describe,
+            ops::jobs_finished,
             clipboard::clipboard_copy,
             clipboard::clipboard_copy_paths,
             clipboard::clipboard_copy_picture,

@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use files_core::{ErrorCode, IpcError};
 use files_jobs::{
@@ -16,6 +17,7 @@ use files_shell::ShellNewItem;
 use files_vfs::EntryId;
 use files_win::ShellNewKind;
 use serde::{Deserialize, Serialize};
+use tauri::Manager;
 use tauri::ipc::Channel;
 
 use crate::AppState;
@@ -369,12 +371,135 @@ pub fn ops_start(
         };
         state.panes.chosen(&key, generation, cursor)
     };
+    let word = job_word(&request.spec);
     let work = job_of(request.spec, &chosen, Some(Arc::clone(&state.journal)))?;
+    let started = Instant::now();
+    let app = window.app_handle().clone();
     // A window that closed takes its channel with it; the job still finishes.
     let sink = Arc::new(move |progress: JobProgress| {
+        if started.elapsed() > LONG_JOB
+            && let Some(lines) = toast_lines(word, &progress)
+            && !app
+                .webview_windows()
+                .values()
+                .any(|w| w.is_focused().unwrap_or(false))
+        {
+            toast_job_end(lines);
+        }
         let _ = channel.send(progress);
     });
     Ok(state.jobs.start(work, sink))
+}
+
+/// A job longer than this that ends while no Files window has the focus gets a Windows
+/// toast (DESIGN B-24).
+const LONG_JOB: Duration = Duration::from_secs(10);
+/// Files' app id, as tauri.conf.json names it: the toast's sender.
+const APP_ID: &str = "io.github.thejaydenproject.files";
+
+/// What a job does, for its toast: Copy, Move or Delete.
+fn job_word(spec: &OpSpec) -> &'static str {
+    match spec {
+        OpSpec::Copy {
+            mode: CopyMode::Copy,
+            ..
+        } => "Copy",
+        OpSpec::Copy {
+            mode: CopyMode::Move,
+            ..
+        } => "Move",
+        OpSpec::Delete { .. } => "Delete",
+    }
+}
+
+fn items_word(count: u64) -> String {
+    if count == 1 {
+        "1 item".to_owned()
+    } else {
+        format!("{count} items")
+    }
+}
+
+/// A finished job's toast, title and body; None until it ends, and for a cancelled job,
+/// since you cancelled it.
+fn toast_lines(word: &str, progress: &JobProgress) -> Option<(String, String)> {
+    match progress.state {
+        JobState::Done => {
+            let summary = progress.summary.clone().unwrap_or_default();
+            let mut body = format!("{} done", items_word(summary.items_done));
+            if summary.items_skipped > 0 {
+                body.push_str(&format!(", {} skipped", summary.items_skipped));
+            }
+            Some((format!("{word} finished"), body))
+        }
+        JobState::Failed => Some((
+            format!("{word} failed"),
+            progress
+                .error
+                .as_ref()
+                .map(|e| e.message.clone())
+                .unwrap_or_default(),
+        )),
+        _ => None,
+    }
+}
+
+/// Sends the toast from a thread of its own, registering Files' app id first, which
+/// Windows needs to show a toast from an app with no Start menu shortcut.
+fn toast_job_end((title, body): (String, String)) {
+    std::thread::spawn(move || {
+        let _com = files_win::ComApartment::enter();
+        if let Err(e) = files_win::register_app_id(APP_ID, "Files") {
+            tracing::warn!(error = %e, "Files' app id couldn't be registered for toasts");
+        }
+        if let Err(e) = files_win::show_toast(APP_ID, &title, &body) {
+            tracing::warn!(error = %e, "the job's toast didn't show");
+        }
+    });
+}
+
+/// One finished job, as Finished jobs lists it (DESIGN Part II `ops.finished`).
+#[derive(Debug, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct FinishedJob {
+    #[specta(type = u32)]
+    pub id: i64,
+    /// copy, move, delete, delete permanently
+    pub kind: String,
+    /// done, failed, cancelled
+    pub state: String,
+    #[specta(type = u32)]
+    pub finished_ms: i64,
+    #[specta(type = u32)]
+    pub items: u64,
+    #[specta(type = u32)]
+    pub done: u64,
+    #[specta(type = u32)]
+    pub skipped: u64,
+    pub failed: Option<String>,
+    /// The first item, quoted, and how many more.
+    pub summary: String,
+}
+
+/// Finished jobs…: the newest 200, newest first, from journal.db.
+#[tauri::command]
+pub fn jobs_finished(state: tauri::State<'_, AppState>) -> Result<Vec<FinishedJob>, IpcError> {
+    Ok(state
+        .journal
+        .finished(200)?
+        .into_iter()
+        .map(|(id, op)| FinishedJob {
+            id,
+            kind: op.kind,
+            state: op.state,
+            finished_ms: op.finished_ms,
+            items: op.items,
+            done: op.done,
+            skipped: op.skipped,
+            failed: op.failed,
+            summary: op.summary,
+        })
+        .collect())
 }
 
 #[tauri::command]
@@ -567,6 +692,50 @@ pub(crate) fn full_path(text: &str) -> Result<PathBuf, IpcError> {
 mod tests {
     use super::*;
 
+    fn ended(state: JobState, done: u64, skipped: u64) -> JobProgress {
+        let mut progress: JobProgress = serde_json::from_value(serde_json::json!({
+            "job": 1, "seq": 9, "state": "running", "itemsDone": 0, "itemsTotal": 0,
+            "bytesDone": 0, "bytesTotal": 0, "current": null, "question": null, "error": null,
+            "summary": null, "listed": [], "listedMore": 0
+        }))
+        .unwrap();
+        progress.state = state;
+        progress.summary = Some(files_jobs::JobSummary {
+            items_done: done,
+            items_skipped: skipped,
+            bytes_done: 0,
+        });
+        progress
+    }
+
+    #[test]
+    fn a_long_job_that_ends_says_how_it_went_in_its_toast() {
+        assert_eq!(
+            toast_lines("Copy", &ended(JobState::Done, 3, 1)),
+            Some((
+                "Copy finished".to_owned(),
+                "3 items done, 1 skipped".to_owned()
+            ))
+        );
+        assert_eq!(
+            toast_lines("Move", &ended(JobState::Done, 1, 0)),
+            Some(("Move finished".to_owned(), "1 item done".to_owned()))
+        );
+        let mut failed = ended(JobState::Failed, 0, 0);
+        failed.error = Some(IpcError::new(
+            ErrorCode::AccessDenied,
+            "Windows refused access.",
+        ));
+        assert_eq!(
+            toast_lines("Delete", &failed),
+            Some((
+                "Delete failed".to_owned(),
+                "Windows refused access.".to_owned()
+            ))
+        );
+        assert_eq!(toast_lines("Copy", &ended(JobState::Cancelled, 0, 0)), None);
+        assert_eq!(toast_lines("Copy", &ended(JobState::Running, 0, 0)), None);
+    }
     fn copy(sources: &[&str], target: &str) -> OpSpec {
         OpSpec::Copy {
             items: Items::Paths {

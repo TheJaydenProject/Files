@@ -54,6 +54,12 @@ export interface OpsControls {
   canRunAsAdmin(): boolean;
   /** Run as administrator… (admin.choose): asks, then starts it through its own prompt. */
   runAsAdmin(): void;
+  /** Finished jobs… (ops.finished): the history from journal.db. */
+  showFinished(): void;
+  /** Job details (ops.details): to the running jobs' cards. */
+  showJobDetails(): void;
+  /** A job is running or waiting, with a card. */
+  hasJobs(): boolean;
   /** Files' own menu for the row under the cursor (the ContextMenu key). */
   filesMenu(): void;
   /** The Windows menu for what is selected, at `at` (viewport pixels) or the cursor's row. */
@@ -107,6 +113,22 @@ export function registerOpsCommands(ops: OpsControls): void {
   ];
   // Admin mode toggles in the main menu beside Exit (Part II's grouping); its pill is the
   // toolbar's slot 950, kept when the File buttons are off.
+  registerCommand({
+    id: "ops.finished",
+    on: "window",
+    areas: ["main"],
+    title: "Finished jobs…",
+    menus: main(111),
+    run: () => ops.showFinished(),
+  });
+  registerCommand({
+    id: "ops.details",
+    on: "window",
+    areas: ["main"],
+    title: "Job details",
+    enabled: () => ops.hasJobs(),
+    run: () => ops.showJobDetails(),
+  });
   registerCommand({
     id: "admin.toggle",
     on: "tab",

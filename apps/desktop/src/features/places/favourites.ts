@@ -1,6 +1,7 @@
 import { commands, type Favourite } from "../../bindings";
 import type { PlacesControls } from "../../commands/places-commands";
 import { setOverlay } from "../../overlay";
+import { notify } from "../notifications/notes";
 import { activePane } from "../panes/active-pane";
 
 /** The favourites as config.toml has them now; the app sets it as settings arrive. */
@@ -16,7 +17,7 @@ function report(action: string) {
     result: { status: "ok" } | { status: "error"; error: { message: string } },
   ) => {
     if (result.status === "error") {
-      console.error(`The favourite wasn't ${action}: ${result.error.message}`);
+      notify(`The favourite wasn't ${action}: ${result.error.message}`);
     }
   };
 }

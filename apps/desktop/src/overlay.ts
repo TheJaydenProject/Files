@@ -20,6 +20,10 @@ export type Overlay =
   | "target"
   /** What is holding this? (held.what). */
   | "held"
+  /** The notifications, newest first (Ctrl+Shift+J). */
+  | "notes"
+  /** Finished jobs… (ops.finished). */
+  | "finished"
   | null;
 
 /** Whether the overlay is the Settings window, whose keys are the "settings" area's. */

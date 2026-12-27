@@ -21,6 +21,7 @@ let holds: "files" | "picture" | "nothing" = "nothing";
 let isLocal = true;
 let adminOn = false;
 let isProgram = false;
+let hasJobs = false;
 
 const controls: OpsControls = {
   canMake: () => canMake,
@@ -54,6 +55,9 @@ const controls: OpsControls = {
   toggleAdmin: () => calls.push("toggleAdmin"),
   canRunAsAdmin: () => isProgram,
   runAsAdmin: () => calls.push("runAsAdmin"),
+  showFinished: () => calls.push("finished"),
+  showJobDetails: () => calls.push("details"),
+  hasJobs: () => hasJobs,
 };
 
 beforeEach(() => {
@@ -66,6 +70,7 @@ beforeEach(() => {
   isLocal = true;
   adminOn = false;
   isProgram = false;
+  hasJobs = false;
 });
 
 const command = (id: string) => {
@@ -334,4 +339,18 @@ test("Ctrl+Shift+A turns admin mode on or off; Run as administrator… shows on 
   await admin.run(CTX);
   await runAs.run(CTX);
   expect(calls).toEqual(["toggleAdmin", "runAsAdmin"]);
+});
+
+test("Finished jobs… opens the history; Job details reaches the running jobs' cards", async () => {
+  const finished = command("ops.finished");
+  expect(finished.title).toBe("Finished jobs…");
+  expect(finished.menus?.map((m) => m.area)).toEqual(["main"]);
+  const details = command("ops.details");
+  expect(details.title).toBe("Job details");
+  expect(details.enabled?.(CTX)).toBe(false);
+  hasJobs = true;
+  expect(details.enabled?.(CTX)).toBe(true);
+  await finished.run(CTX);
+  await details.run(CTX);
+  expect(calls).toEqual(["finished", "details"]);
 });

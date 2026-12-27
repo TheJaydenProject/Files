@@ -30,9 +30,14 @@ pub enum CopyMode {
     Move,
 }
 
+/// A copy of one file with its progress, as CopyFile2 does it.
+pub type CopyFn = fn(&Path, &Path, &mut dyn FnMut(u64, u64) -> CopyControl) -> io::Result<()>;
+
 /// What a copy asks of the disks; tests put in answers of their own.
 #[derive(Clone, Copy)]
 pub struct CopyEnv {
+    /// The copy itself (CopyFile2), with its progress.
+    pub copy: CopyFn,
     pub free_space: fn(&Path) -> io::Result<u64>,
     pub same_volume: fn(&Path, &Path) -> bool,
     /// Checks a finished copy against its source before it takes its real name; the bool
@@ -43,6 +48,7 @@ pub struct CopyEnv {
 impl Default for CopyEnv {
     fn default() -> Self {
         Self {
+            copy: copy_file,
             free_space: files_win::free_space,
             same_volume: files_win::same_volume,
             verify: verify_copy,
@@ -88,6 +94,23 @@ impl CopyJob {
     pub fn with_env(mut self, env: CopyEnv) -> Self {
         self.env = env;
         self
+    }
+
+    /// "Not enough space on E: (needs 4.2 GB, 1.1 GB free)."
+    fn no_room(&self, needed: u64, free: u64) -> IpcError {
+        let place = files_win::volume_root(&self.target_dir)
+            .unwrap_or_else(|| self.target_dir.clone())
+            .display()
+            .to_string();
+        IpcError::new(
+            ErrorCode::TooBig,
+            format!(
+                "Not enough space on {} (needs {}, {} free).",
+                place.trim_end_matches('\\'),
+                format_size(needed),
+                format_size(free)
+            ),
+        )
     }
 
     fn verb(&self) -> &'static str {
@@ -209,6 +232,10 @@ impl<'a> Run<'a> {
     /// The whole job: counting, the checks before the first byte moves, then the work.
     fn whole(&mut self, ctx: &mut JobCtx) -> Result<JobSummary, IpcError> {
         ctx.set_state(JobState::Counting);
+        ctx.list(
+            self.job.sources.iter().map(|s| label_of(s)),
+            self.job.sources.len(),
+        );
         self.refuse_into_itself()?;
         let items = self.plan(ctx)?;
         let bytes = items
@@ -374,19 +401,7 @@ impl<'a> Run<'a> {
         if needed <= free {
             return Ok(());
         }
-        let place = files_win::volume_root(&self.job.target_dir)
-            .unwrap_or_else(|| self.job.target_dir.clone())
-            .display()
-            .to_string();
-        Err(IpcError::new(
-            ErrorCode::TooBig,
-            format!(
-                "Not enough space on {} (needs {}, {} free).",
-                place.trim_end_matches('\\'),
-                format_size(needed),
-                format_size(free)
-            ),
-        ))
+        Err(self.job.no_room(needed, free))
     }
 
     fn work(&mut self, items: &[Item], ctx: &mut JobCtx) -> Result<(), IpcError> {
@@ -549,14 +564,27 @@ impl<'a> Run<'a> {
                 if job.mode == CopyMode::Move {
                     check_free(&item.src, &item.label)?;
                 }
-                let result = copy_file(&item.src, &partial, &mut |done, _| {
-                    ctx.progress(items_before, bytes_before + done, Some(&item.label));
-                    if ctx.checkpoint().is_ok() {
-                        CopyControl::Continue
-                    } else {
-                        CopyControl::Cancel
+                let result = loop {
+                    let copied = (job.env.copy)(&item.src, &partial, &mut |done, _| {
+                        ctx.progress(items_before, bytes_before + done, Some(&item.label));
+                        if ctx.checkpoint().is_ok() {
+                            CopyControl::Continue
+                        } else {
+                            CopyControl::Cancel
+                        }
+                    });
+                    match copied {
+                        // The disk filled up: nothing half-written stays, and the job waits
+                        // for room (Go on) instead of failing part-way (Review Focus 3).
+                        Err(e) if is_disk_full(&e) => {
+                            let _ = fs::remove_file(&partial);
+                            ctx.progress(items_before, bytes_before, Some(&item.label));
+                            let free = (job.env.free_space)(&job.target_dir).unwrap_or(0);
+                            ctx.pause_for(job.no_room(ctx.bytes_left(), free))?;
+                        }
+                        other => break other,
                     }
-                });
+                };
                 if let Err(e) = result {
                     let _ = fs::remove_file(&partial);
                     return Err(if ctx.is_cancelled() {
@@ -927,6 +955,10 @@ fn is_within(inner: &Path, outer: &Path) -> bool {
     inner == outer || inner.starts_with(&format!("{outer}\\"))
 }
 
+/// ERROR_DISK_FULL or ERROR_HANDLE_DISK_FULL: no room left on the target.
+fn is_disk_full(e: &io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(112 | 39))
+}
 #[cfg(test)]
 mod tests {
     use super::*;

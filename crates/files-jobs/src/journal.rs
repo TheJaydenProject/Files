@@ -126,6 +126,36 @@ impl Journal {
         self.newest(None)
     }
 
+    /// The newest `limit` finished jobs, newest first, each with its id (Finished jobs).
+    pub fn finished(&self, limit: u32) -> Result<Vec<(i64, OpRecord)>, IpcError> {
+        let db = self.lock();
+        let mut query = db
+            .prepare(
+                "SELECT id, kind, state, started_at, finished_at, items, done, skipped, failed, summary
+                 FROM ops ORDER BY finished_at DESC, id DESC LIMIT ?1",
+            )
+            .map_err(db_error)?;
+        let rows = query
+            .query_map([limit], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    OpRecord {
+                        kind: row.get(1)?,
+                        state: row.get(2)?,
+                        started_ms: row.get(3)?,
+                        finished_ms: row.get(4)?,
+                        items: row.get::<_, i64>(5)?.max(0) as u64,
+                        done: row.get::<_, i64>(6)?.max(0) as u64,
+                        skipped: row.get::<_, i64>(7)?.max(0) as u64,
+                        failed: row.get(8)?,
+                        summary: row.get(9)?,
+                    },
+                ))
+            })
+            .map_err(db_error)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(db_error)
+    }
+
     /// The newest rename not undone yet, which "Undo rename" takes.
     pub fn newest_undoable_rename(&self) -> Result<Option<(i64, UndoStep)>, IpcError> {
         self.newest(Some("rename"))
