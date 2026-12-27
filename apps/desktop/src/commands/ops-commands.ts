@@ -1,4 +1,6 @@
+import type { TabTarget } from "./frame-commands";
 import { registerCommand } from "./registry";
+import { tabTarget } from "./tab-commands";
 
 /** What the file-operation commands ask of the window. */
 export interface OpsControls {
@@ -16,6 +18,18 @@ export interface OpsControls {
   duplicate(): void;
   /** Deletes what is selected, to the recycle bin or permanently, asking as Part II says. */
   delete(permanently: boolean): void;
+  /** Puts what is selected on the clipboard as files, to copy or (`isCut`) move. */
+  copy(isCut: boolean): void;
+  /** Pastes files or a picture from the clipboard into the source pane's folder. */
+  paste(): void;
+  /** Puts the picture in the selected file on the clipboard. */
+  copyPicture(): void;
+  /** Puts the selected paths on the clipboard as text, one per line. */
+  copyPaths(): void;
+  /** Puts the folder of a tab on the clipboard as text. */
+  copyFolderPath(target?: TabTarget): void;
+  /** What the clipboard holds, as last asked: the Paste item's wording. */
+  clipboardHolds(): "files" | "picture" | "nothing";
   /** Undoes the newest operation, or with `onlyRename` the newest rename (DESIGN B-8). */
   undo(onlyRename: boolean): void;
 }
@@ -78,6 +92,67 @@ export function registerOpsCommands(ops: OpsControls): void {
     menus: main(114),
     enabled: () => ops.hasRow(),
     run: () => ops.duplicate(),
+  });
+  // Cut and Copy show only with something to act on; Paste stays, greyed with nothing
+  // to paste, and says "Paste picture" for a picture (Part II).
+  registerCommand({
+    id: "ops.cut",
+    on: "tab",
+    areas: ["main"],
+    title: "Cut",
+    keys: ["Ctrl+X"],
+    menus: main(105),
+    when: () => ops.hasRow(),
+    run: () => ops.copy(true),
+  });
+  registerCommand({
+    id: "ops.copy",
+    on: "tab",
+    areas: ["main"],
+    title: "Copy",
+    keys: ["Ctrl+C"],
+    menus: main(106),
+    when: () => ops.hasRow(),
+    run: () => ops.copy(false),
+  });
+  registerCommand({
+    id: "ops.paste",
+    on: "tab",
+    areas: ["main"],
+    title: "Paste",
+    keys: ["Ctrl+V"],
+    menus: main(107),
+    menuText: () =>
+      ops.clipboardHolds() === "picture" ? "Paste picture" : "Paste",
+    enabled: () => ops.canMake() && ops.clipboardHolds() !== "nothing",
+    run: () => ops.paste(),
+  });
+  registerCommand({
+    id: "ops.copy-picture",
+    on: "tab",
+    areas: ["main"],
+    title: "Copy the picture",
+    keys: ["Ctrl+Alt+C"],
+    enabled: () => ops.hasRow(),
+    run: () => ops.copyPicture(),
+  });
+  registerCommand({
+    id: "ops.copy-path",
+    on: "tab",
+    areas: ["main"],
+    title: "Copy path",
+    keys: ["Ctrl+Shift+C"],
+    menus: [{ area: "pane", group: "clipboard", order: 50 }],
+    enabled: () => ops.hasRow(),
+    run: () => ops.copyPaths(),
+  });
+  registerCommand({
+    id: "tabs.copy-folder-path",
+    on: "tab",
+    areas: ["main"],
+    title: "Copy folder path",
+    menus: [{ area: "tab", group: "tab", order: 75 }],
+    run: (_ctx, args) => ops.copyFolderPath(tabTarget(args)),
   });
   registerCommand({
     id: "ops.delete",

@@ -13,6 +13,7 @@ export const frameControls: FrameControls = {
   moveSplit: (by) => active?.moveSplit(by),
   resetSplit: () => active?.resetSplit(),
   tabs: (command, target) => active?.tabs(command, target),
+  tabPlace: (target) => active?.tabPlace(target) ?? null,
   jumpToTab: (n) => active?.jumpToTab(n),
   canReopenTab: () => active?.canReopenTab() ?? false,
   swapPanes: () => active?.swapPanes(),

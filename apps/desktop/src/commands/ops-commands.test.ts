@@ -6,6 +6,7 @@ const CTX: Ctx = { area: "main" };
 let calls: string[] = [];
 let canMake = true;
 let hasRow = true;
+let holds: "files" | "picture" | "nothing" = "nothing";
 
 const controls: OpsControls = {
   canMake: () => canMake,
@@ -18,6 +19,13 @@ const controls: OpsControls = {
   undo: (onlyRename) => calls.push(onlyRename ? "undoRename" : "undo"),
   delete: (permanently) =>
     calls.push(permanently ? "deletePermanently" : "delete"),
+  copy: (isCut) => calls.push(isCut ? "cut" : "copy"),
+  paste: () => calls.push("paste"),
+  copyPicture: () => calls.push("copyPicture"),
+  copyPaths: () => calls.push("copyPaths"),
+  copyFolderPath: (target) =>
+    calls.push(`copyFolderPath ${target?.pane}:${target?.index}`),
+  clipboardHolds: () => holds,
 };
 
 beforeEach(() => {
@@ -26,6 +34,7 @@ beforeEach(() => {
   calls = [];
   canMake = true;
   hasRow = true;
+  holds = "nothing";
 });
 
 const command = (id: string) => {
@@ -110,4 +119,59 @@ test("Del deletes to the bin and Shift+Del permanently, after asking", async () 
   expect(calls).toEqual(["delete", "deletePermanently"]);
   hasRow = false;
   expect(command("ops.delete").enabled?.(CTX)).toBe(false);
+});
+
+test("the clipboard keys Part II gives", async () => {
+  expect(command("ops.copy").keys).toEqual(["Ctrl+C"]);
+  expect(command("ops.cut").keys).toEqual(["Ctrl+X"]);
+  expect(command("ops.paste").keys).toEqual(["Ctrl+V"]);
+  expect(command("ops.copy-picture").keys).toEqual(["Ctrl+Alt+C"]);
+  expect(command("ops.copy-path").keys).toEqual(["Ctrl+Shift+C"]);
+  for (const id of [
+    "ops.copy",
+    "ops.cut",
+    "ops.paste",
+    "ops.copy-picture",
+    "ops.copy-path",
+  ]) {
+    await command(id).run(CTX);
+  }
+  expect(calls).toEqual(["copy", "cut", "paste", "copyPicture", "copyPaths"]);
+});
+
+test("Paste says Paste picture for a picture, and is greyed with nothing to paste", () => {
+  const paste = command("ops.paste");
+  expect(paste.menus?.some((m) => m.area === "main")).toBe(true);
+  holds = "picture";
+  expect([paste.menuText?.(CTX), paste.enabled?.(CTX)]).toEqual([
+    "Paste picture",
+    true,
+  ]);
+  holds = "files";
+  expect([paste.menuText?.(CTX), paste.enabled?.(CTX)]).toEqual([
+    "Paste",
+    true,
+  ]);
+  holds = "nothing";
+  expect(paste.enabled?.(CTX)).toBe(false);
+  holds = "files";
+  canMake = false;
+  expect(paste.enabled?.(CTX)).toBe(false);
+});
+
+test("Cut and Copy show with something to act on; the two path copies have their menus", async () => {
+  expect(command("ops.copy").menus?.some((m) => m.area === "main")).toBe(true);
+  hasRow = false;
+  expect([
+    command("ops.copy").when?.(CTX),
+    command("ops.cut").when?.(CTX),
+  ]).toEqual([false, false]);
+  expect(command("ops.copy-path").menus?.some((m) => m.area === "pane")).toBe(
+    true,
+  );
+  const folderPath = command("tabs.copy-folder-path");
+  expect(folderPath.title).toBe("Copy folder path");
+  expect(folderPath.menus?.some((m) => m.area === "tab")).toBe(true);
+  await folderPath.run(CTX, { pane: 1, index: 2 });
+  expect(calls).toEqual(["copyFolderPath 1:2"]);
 });

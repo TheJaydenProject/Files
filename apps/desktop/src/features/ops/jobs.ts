@@ -72,3 +72,10 @@ export async function undoLast(onlyRename: boolean): Promise<string> {
   const result = await commands.opsUndo({ onlyRename }, channel);
   return result.status === "ok" ? result.data.message : result.error.message;
 }
+
+/** Pastes into `folder`; a job the paste starts streams into the store. */
+export async function pasteInto(folder: string) {
+  const channel = new Channel<JobProgress>();
+  channel.onmessage = receive;
+  return commands.clipboardPaste({ folder }, channel);
+}

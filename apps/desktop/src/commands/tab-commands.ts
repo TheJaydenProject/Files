@@ -2,7 +2,7 @@ import type { FrameControls, TabCommand, TabTarget } from "./frame-commands";
 import { registerCommand } from "./registry";
 
 /** A tab menu passes the tab it was opened on; keys pass nothing. */
-function tabTarget(args: unknown): TabTarget | undefined {
+export function tabTarget(args: unknown): TabTarget | undefined {
   if (typeof args !== "object" || args === null) return undefined;
   const { pane, index } = args as Record<string, unknown>;
   return typeof pane === "number" && typeof index === "number"

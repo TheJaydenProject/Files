@@ -15,6 +15,7 @@ const frame: FrameControls = {
   tabs: (command, target) =>
     calls.push(`${command}${target ? ` ${target.pane}:${target.index}` : ""}`),
   jumpToTab: (n) => calls.push(`jump ${n}`),
+  tabPlace: () => null,
   canReopenTab: () => false,
   swapPanes: () => calls.push("swap"),
   showFolderIn: (pane) => calls.push(`show ${pane}`),

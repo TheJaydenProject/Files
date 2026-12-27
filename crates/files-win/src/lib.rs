@@ -2,12 +2,14 @@
 //! `unsafe`; every `unsafe` block carries a `// SAFETY:` comment.
 
 mod caption;
+mod clipboard;
 mod copy;
 mod delete;
 mod dir;
 mod file_op;
 mod fs;
 mod link;
+mod picture;
 mod seek;
 mod shell;
 mod shell_icon;
@@ -15,12 +17,14 @@ mod shell_new;
 mod sort;
 mod space;
 mod theme;
+mod time;
 mod volume;
 mod watch;
 mod window;
 mod window_menu;
 
 pub use caption::{ButtonState, MaxButtonSink, SinkKind};
+pub use clipboard::{ClipFormat, clipboard_get, clipboard_has, clipboard_set};
 pub use copy::{CopyControl, copy_file, move_path, move_replacing};
 pub use delete::delete_permanently;
 pub use dir::{
@@ -30,6 +34,7 @@ pub use dir::{
 pub use file_op::{BinItem, Recycled, recycle};
 pub use fs::{file_id, replace_file};
 pub use link::copy_link;
+pub use picture::{PictureBytes, PictureFormat, encode_picture, picture_for_clipboard};
 pub use seek::{disk_of, seek_penalty};
 pub use shell::shell_open;
 pub use shell_icon::{ComApartment, ShellIcon, pump_messages, shell_icon_png, shell_type_name};
@@ -37,6 +42,7 @@ pub use shell_new::{ShellNewEntry, ShellNewKind, shell_new_entries};
 pub use sort::sort_key;
 pub use space::{free_space, same_volume, volume_root};
 pub use theme::apps_use_light_theme;
+pub use time::{LocalTime, local_now};
 pub use volume::{DriveInfo, DriveKind, can_be_ejected, drive_info, drive_kind, drives};
 pub use watch::{WatchEvent, WatchHandle, watch_dir};
 pub use window::{Rect, visible_rect};

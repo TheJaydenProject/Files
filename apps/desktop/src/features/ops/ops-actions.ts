@@ -1,17 +1,37 @@
-// What the file-operation commands do in the window: new items, rename, duplicate and
-// delete in the source pane.
+// What the file-operation commands do in the window: new items, rename, duplicate,
+// delete and the clipboard in the source pane.
 
-import { commands, type IpcError_Serialize } from "../../bindings";
+import {
+  type ClipboardHolds,
+  commands,
+  type IpcError_Serialize,
+  type Items_Deserialize,
+} from "../../bindings";
+import type { TabTarget } from "../../commands/frame-commands";
 import type { OpsControls } from "../../commands/ops-commands";
 import { setOverlay } from "../../overlay";
+import { frameControls } from "../frame/active-frame";
 import { activePane } from "../panes/active-pane";
 import { askToConfirm } from "./confirm";
-import { startJob, undoLast } from "./jobs";
+import { pasteInto, startJob, undoLast } from "./jobs";
 import { deleteQuestion } from "./ops-model";
 
 type Made =
   | { status: "ok"; data: string }
   | { status: "error"; error: IpcError_Serialize };
+
+type Done =
+  { status: "ok"; data: null } | { status: "error"; error: IpcError_Serialize };
+
+/**
+ * What the clipboard holds, as Rust last said: asked when the window gets the focus and
+ * after Files copies or pastes, so the Paste item reads right. Ctrl+V always asks anew.
+ */
+let holds: ClipboardHolds = "nothing";
+
+export async function refreshClipboard(): Promise<void> {
+  holds = await commands.clipboardHolds();
+}
 
 /** A folder on a drive or a share; This PC and the like take no new items. */
 export function canMakeIn(address: string): boolean {
@@ -53,11 +73,70 @@ export const opsControls: OpsControls = {
   rename: () => activePane()?.rename(),
   duplicate: () => void duplicateChosen(),
   delete: (permanently) => void deleteChosen(permanently),
+  copy: (isCut) =>
+    void withChosen((items) => commands.clipboardCopy({ items, cut: isCut })),
+  paste: () => void pasteHere(),
+  copyPicture: () =>
+    void withChosen((items) => commands.clipboardCopyPicture({ items })),
+  copyPaths: () =>
+    void withChosen((items) => commands.clipboardCopyPaths({ items })),
+  copyFolderPath: (target) => void copyFolderPath(target),
+  clipboardHolds: () => holds,
   // SIMPLIFICATION: undo's words go to the pane's notice line until notifications arrive
   // (Task 3.13).
   undo: (onlyRename) =>
     void undoLast(onlyRename).then((message) => activePane()?.notice(message)),
 };
+
+/**
+ * Hands what is selected in the source pane to a clipboard command, `run`, once every
+ * selection change has reached Rust; a refusal shows on the pane.
+ */
+async function withChosen(
+  run: (items: Items_Deserialize) => Promise<Done>,
+): Promise<void> {
+  const pane = activePane();
+  if (pane === null) return;
+  await pane.whenSelected();
+  const items = pane.chosenItems();
+  if (items === null) return;
+  const result = await run(items);
+  if (result.status === "error") pane.notice(result.error.message);
+  await refreshClipboard();
+}
+
+/** Copy folder path (the tab menu): the tab's folder as text; This PC has no path. */
+async function copyFolderPath(target?: TabTarget): Promise<void> {
+  const place = frameControls.tabPlace(target);
+  if (place === null || !canMakeIn(place)) return;
+  const result = await commands.clipboardCopyPaths({
+    items: { kind: "paths", paths: [place] },
+  });
+  if (result.status === "error") activePane()?.notice(result.error.message);
+  await refreshClipboard();
+}
+
+/** Ctrl+V: files are copied in (moved, after a cut); a picture becomes a file there. */
+async function pasteHere(): Promise<void> {
+  const pane = activePane();
+  if (pane === null) return;
+  const folder = pane.address();
+  if (!canMakeIn(folder)) {
+    pane.notice("Nothing can be pasted here.");
+    return;
+  }
+  const result = await pasteInto(folder);
+  await refreshClipboard();
+  if (result.status === "error") {
+    pane.notice(result.error.message);
+    return;
+  }
+  if (result.data.kind === "nothing") {
+    pane.notice("There's nothing on the clipboard to paste.");
+  } else if (result.data.kind === "picture") {
+    await pane.reveal(result.data.name);
+  }
+}
 
 /** Copies what is selected in the source pane into its own folder, beside itself. */
 async function duplicateChosen(): Promise<void> {

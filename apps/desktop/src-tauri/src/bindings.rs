@@ -1,6 +1,6 @@
 use tauri_specta::{ErrorHandlingMode, collect_commands, collect_events};
 
-use crate::commands::{app, keys, layout, listing, ops, places, settings, tree, window};
+use crate::commands::{app, clipboard, keys, layout, listing, ops, places, settings, tree, window};
 
 /// Every command and event the UI may use; `bindings.ts` is generated from this list.
 pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
@@ -55,6 +55,11 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             ops::ops_undo,
             ops::ops_bin_refusal,
             ops::ops_describe,
+            clipboard::clipboard_copy,
+            clipboard::clipboard_copy_paths,
+            clipboard::clipboard_copy_picture,
+            clipboard::clipboard_paste,
+            clipboard::clipboard_holds,
         ])
         .events(collect_events![
             settings::SettingsChanged,

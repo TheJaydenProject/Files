@@ -11,7 +11,7 @@ mod watch;
 
 pub use config::{
     Config, DateStyle, DeletingConfig, Favourite, FoldersConfig, KeyBinding, LookConfig, Material,
-    NewMenuConfig, Theme, TreeConfig, UndoConfig, WindowConfig,
+    NewMenuConfig, PastedPicturesConfig, PictureType, Theme, TreeConfig, UndoConfig, WindowConfig,
 };
 pub use paths::{APP_ID, DataDir};
 pub use settings::{Settings, SettingsEvent};

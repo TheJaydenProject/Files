@@ -111,6 +111,18 @@ export const commands = {
 	opsBinRefusal: (request: FolderRequest, options?: InvokeOptions) => typedError<string | null, IpcError_Serialize>(__TAURI_INVOKE("ops_bin_refusal", { request }, options)),
 	/** What Del asks about: the items an operation on `items` would act on now. */
 	opsDescribe: (request: ItemsRequest_Deserialize, options?: InvokeOptions) => typedError<ItemsSummary_Serialize, IpcError_Serialize>(__TAURI_INVOKE("ops_describe", { request }, options)),
+	/** Ctrl+C and Ctrl+X: the items as files on the clipboard, copied or moved where pasted. */
+	clipboardCopy: (request: ClipboardCopyRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("clipboard_copy", { request }, options)),
+	/** Copy path (Ctrl+Shift+C) and Copy folder path: the paths as text, one per line. */
+	clipboardCopyPaths: (request: ItemsRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("clipboard_copy_paths", { request }, options)),
+	/** Copy the picture (Ctrl+Alt+C): the picture in one file, as a picture. */
+	clipboardCopyPicture: (request: ItemsRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("clipboard_copy_picture", { request }, options)),
+	/**
+	 * Ctrl+V: files on the clipboard are copied in (moved, after a cut); a picture is saved
+	 * as a file named by `[pasted_pictures]`, which Ctrl+Z takes back.
+	 */
+	clipboardPaste: (request: PasteRequest, channel: Channel<JobProgress_Serialize>, options?: InvokeOptions) => typedError<PasteOutcome, IpcError_Serialize>(__TAURI_INVOKE("clipboard_paste", { request, channel }, options)),
+	clipboardHolds: (options?: InvokeOptions) => __TAURI_INVOKE<ClipboardHolds>("clipboard_holds", undefined, options),
 };
 
 /** Events */
@@ -165,6 +177,26 @@ export type AnswerDto = {
 	forAll: boolean,
 };
 
+export type ClipboardCopyRequest = ClipboardCopyRequest_Serialize | ClipboardCopyRequest_Deserialize;
+
+export type ClipboardCopyRequest_Deserialize = {
+	items: Items_Deserialize,
+	/**  Ctrl+X: they move where they are pasted. */
+	cut: boolean,
+};
+
+export type ClipboardCopyRequest_Serialize = {
+	items: Items_Serialize,
+	/**  Ctrl+X: they move where they are pasted. */
+	cut: boolean,
+};
+
+/**
+ *  What the clipboard holds: the Paste item says "Paste picture" for a picture, and is
+ *  greyed with nothing to paste (Part II).
+ */
+export type ClipboardHolds = "files" | "picture" | "nothing";
+
 /**
  *  `config.toml`: your preferences (DESIGN 8.2). Every field has a default, so a
  *  missing key or section never fails; later slices add their sections here.
@@ -184,6 +216,7 @@ export type Config_Deserialize = {
 	new_menu?: NewMenuConfig_Deserialize,
 	undo?: UndoConfig_Deserialize,
 	deleting?: DeletingConfig_Deserialize,
+	pasted_pictures?: PastedPicturesConfig_Deserialize,
 	/**  `[[favourite]]` entries, in the order shown. */
 	favourite?: Favourite[],
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
@@ -203,6 +236,7 @@ export type Config_Serialize = {
 	new_menu: NewMenuConfig_Serialize,
 	undo: UndoConfig_Serialize,
 	deleting: DeletingConfig_Serialize,
+	pasted_pictures: PastedPicturesConfig_Serialize,
 	/**  `[[favourite]]` entries, in the order shown. */
 	favourite: Favourite[],
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
@@ -874,6 +908,41 @@ export type PaneView_Serialize = {
 	/**  The quick filter as typed; F5 keeps it, and so does a step that went nowhere. */
 	filter: string,
 };
+
+/**  What a paste did. */
+export type PasteOutcome = 
+/**
+ *  Files on the clipboard: a job copying them in (moving, after a cut), on the
+ *  request's channel.
+ */
+{ kind: "files"; job: JobId } | 
+/**  A picture, saved in the folder under this name. */
+{ kind: "picture"; name: string } | { kind: "nothing" };
+
+export type PasteRequest = {
+	/**  The folder to paste into. */
+	folder: string,
+};
+
+/**  `[pasted_pictures]`: a picture pasted into a folder becomes a file (DESIGN 8.2). */
+export type PastedPicturesConfig = PastedPicturesConfig_Serialize | PastedPicturesConfig_Deserialize;
+
+/**  `[pasted_pictures]`: a picture pasted into a folder becomes a file (DESIGN 8.2). */
+export type PastedPicturesConfig_Deserialize = {
+	format?: PictureType,
+	/**  Its name before the extension; %Y %y %m %d %H %M %S are the date and time. */
+	name?: string,
+};
+
+/**  `[pasted_pictures]`: a picture pasted into a folder becomes a file (DESIGN 8.2). */
+export type PastedPicturesConfig_Serialize = {
+	format: PictureType,
+	/**  Its name before the extension; %Y %y %m %d %H %M %S are the date and time. */
+	name: string,
+};
+
+/**  What a pasted picture is written as. */
+export type PictureType = "png" | "jpg";
 
 /**  What a job asks before it goes on. */
 export type Question = Question_Serialize | Question_Deserialize;

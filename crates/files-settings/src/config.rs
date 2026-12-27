@@ -14,6 +14,7 @@ pub struct Config {
     pub new_menu: NewMenuConfig,
     pub undo: UndoConfig,
     pub deleting: DeletingConfig,
+    pub pasted_pictures: PastedPicturesConfig,
     /// `[[favourite]]` entries, in the order shown.
     #[serde(rename = "favourite")]
     pub favourites: Vec<Favourite>,
@@ -32,10 +33,38 @@ impl Default for Config {
             new_menu: NewMenuConfig::default(),
             undo: UndoConfig::default(),
             deleting: DeletingConfig::default(),
+            pasted_pictures: PastedPicturesConfig::default(),
             favourites: Vec::new(),
             keys: IndexMap::new(),
         }
     }
+}
+
+/// `[pasted_pictures]`: a picture pasted into a folder becomes a file (DESIGN 8.2).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct PastedPicturesConfig {
+    pub format: PictureType,
+    /// Its name before the extension; %Y %y %m %d %H %M %S are the date and time.
+    pub name: String,
+}
+
+impl Default for PastedPicturesConfig {
+    fn default() -> Self {
+        Self {
+            format: PictureType::Png,
+            name: "Pasted %Y-%m-%d %H-%M-%S".to_owned(),
+        }
+    }
+}
+
+/// What a pasted picture is written as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "lowercase")]
+pub enum PictureType {
+    #[default]
+    Png,
+    Jpg,
 }
 
 /// `[deleting]`: whether Del asks first (DESIGN 8.2).
@@ -235,5 +264,14 @@ mod tests {
         assert!(Config::default().deleting.confirm);
         let config: Config = toml::from_str("[deleting]\nconfirm = false\n").unwrap();
         assert!(!config.deleting.confirm);
+    }
+
+    #[test]
+    fn pasted_pictures_are_png_named_by_date_unless_told() {
+        let pictures = Config::default().pasted_pictures;
+        assert_eq!(pictures.format, PictureType::Png);
+        assert_eq!(pictures.name, "Pasted %Y-%m-%d %H-%M-%S");
+        let config: Config = toml::from_str("[pasted_pictures]\nformat = \"jpg\"\n").unwrap();
+        assert_eq!(config.pasted_pictures.format, PictureType::Jpg);
     }
 }

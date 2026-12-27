@@ -239,7 +239,7 @@ fn describe(step: &UndoStep) -> String {
 
 /// Records an operation done at once with the step undoing it; a journal that can't be
 /// written costs undo, not the operation.
-fn record_now(journal: &Journal, kind: &str, step: UndoStep, name: &str) {
+pub(crate) fn record_now(journal: &Journal, kind: &str, step: UndoStep, name: &str) {
     let now = files_jobs::now_ms();
     let op = OpRecord {
         kind: kind.to_owned(),
@@ -334,7 +334,8 @@ pub enum OpSpec {
 }
 
 /// The chosen rows of a tab as full paths: (tab, generation, cursor) in, paths out.
-type Chosen<'a> = &'a dyn Fn(TabId, u64, Option<EntryId>) -> Result<Vec<PathBuf>, IpcError>;
+pub(crate) type Chosen<'a> =
+    &'a dyn Fn(TabId, u64, Option<EntryId>) -> Result<Vec<PathBuf>, IpcError>;
 
 #[derive(Debug, Deserialize, specta::Type)]
 pub struct OpsStartRequest {
@@ -409,7 +410,7 @@ pub fn new_queue() -> files_jobs::Queue {
 }
 
 /// The paths an operation acts on; paths from the window must be full ones.
-fn paths_of(items: Items, chosen: Chosen) -> Result<Vec<PathBuf>, IpcError> {
+pub(crate) fn paths_of(items: Items, chosen: Chosen) -> Result<Vec<PathBuf>, IpcError> {
     let paths = match items {
         Items::Paths { paths } => paths
             .iter()
@@ -526,7 +527,7 @@ fn place_has_no_bin(folder: &Path) -> Option<NoBinReason> {
 }
 
 /// A drive or network path, never a relative one or a device.
-fn full_path(text: &str) -> Result<PathBuf, IpcError> {
+pub(crate) fn full_path(text: &str) -> Result<PathBuf, IpcError> {
     let path = PathBuf::from(text);
     if !path.is_absolute() || text.starts_with(r"\\.\") {
         return Err(IpcError::new(

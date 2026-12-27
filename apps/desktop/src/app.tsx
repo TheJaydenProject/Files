@@ -27,7 +27,10 @@ import { changeLayout } from "./features/frame/window-tabs-model";
 import { JobQuestion } from "./features/ops/clash-dialog";
 import { ConfirmDialog } from "./features/ops/confirm-dialog";
 import { NewFileDialog } from "./features/ops/new-file-dialog";
-import { setConfirmsDeletes } from "./features/ops/ops-actions";
+import {
+  refreshClipboard,
+  setConfirmsDeletes,
+} from "./features/ops/ops-actions";
 import { Palette } from "./features/palette/palette";
 import type { PaletteItem } from "./features/palette/palette-model";
 import { activePane } from "./features/panes/active-pane";
@@ -180,6 +183,15 @@ export function App() {
   useEffect(() => setWindowScale(scale), [scale]);
   const confirmsDeletes = settings?.config.deleting.confirm ?? true;
   useEffect(() => setConfirmsDeletes(confirmsDeletes), [confirmsDeletes]);
+
+  // The clipboard changes while another program has the focus: asked again on coming
+  // back, so the Paste item reads right.
+  useEffect(() => {
+    const refresh = () => void refreshClipboard();
+    refresh();
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, []);
 
   const keymap = buildKeymap(listCommands(), settings?.config.keys ?? {});
 
