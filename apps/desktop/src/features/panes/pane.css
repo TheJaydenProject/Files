@@ -369,7 +369,11 @@
   margin: 0;
   padding: 10px 12px;
   border-radius: 6px;
-  background: var(--problem-surface);
+  /* The tint over the pane's own surface: alone, it let a light window material show
+     through, and the text was lost on it. */
+  background:
+    linear-gradient(var(--problem-surface), var(--problem-surface)),
+    var(--surface);
 }
 
 .pane-error {
