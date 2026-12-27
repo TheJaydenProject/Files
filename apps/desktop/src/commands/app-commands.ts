@@ -14,6 +14,8 @@ export interface AppOpeners {
   keySheet(): void;
   /** Closes the Settings window and puts the keys back on the file list. */
   keysBack(): void;
+  /** Opens another window, both panes at home. */
+  newWindow(): void;
 }
 
 /** These work in the panes and in the Settings window alike. */
@@ -32,8 +34,16 @@ export function registerAppCommands(open: AppOpeners): void {
     title: "Command palette",
     keys: ["Ctrl+Shift+P", "Ctrl+K"],
     inFields: true,
-    menus: [{ area: "main", group: "palette", order: 40 }],
+    menus: [{ area: "main", group: "palette", order: 120 }],
     run: () => open.palette(),
+  });
+  registerCommand({
+    id: "window.new",
+    on: "window",
+    areas: WINDOW_AREAS,
+    title: "New window",
+    menus: [{ area: "main", group: "palette", order: 121 }],
+    run: () => open.newWindow(),
   });
   registerCommand({
     id: "settings.open",

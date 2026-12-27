@@ -2,22 +2,28 @@
 //! II: the tree's per-drive free space; This PC's columns).
 
 use std::collections::HashMap;
+use std::ffi::OsString;
+use std::fs::{File, OpenOptions};
+use std::os::windows::ffi::OsStringExt;
+use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::AsRawHandle;
 use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::CloseHandle;
+use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Storage::FileSystem::{
-    BusType1394, BusTypeMmc, BusTypeSd, BusTypeUsb, CreateFileW, FILE_FLAGS_AND_ATTRIBUTES,
-    FILE_SHARE_READ, FILE_SHARE_WRITE, GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives,
-    GetVolumeInformationW, GetVolumeNameForVolumeMountPointW, GetVolumePathNameW, OPEN_EXISTING,
+    BusType1394, BusTypeMmc, BusTypeSd, BusTypeUsb, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
+    GetVolumeNameForVolumeMountPointW, GetVolumePathNameW,
 };
 use windows::Win32::System::Diagnostics::Debug::{SEM_FAILCRITICALERRORS, SetThreadErrorMode};
 use windows::Win32::System::IO::DeviceIoControl;
 use windows::Win32::System::Ioctl::{
-    IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery, STORAGE_DEVICE_DESCRIPTOR,
-    STORAGE_PROPERTY_QUERY, StorageDeviceProperty,
+    IOCTL_STORAGE_GET_DEVICE_NUMBER, IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery,
+    STORAGE_DEVICE_DESCRIPTOR, STORAGE_DEVICE_NUMBER, STORAGE_PROPERTY_ID, STORAGE_PROPERTY_QUERY,
+    StorageDeviceProperty,
 };
 use windows::core::PCWSTR;
 
@@ -217,6 +223,16 @@ fn drive(letter: char) -> DriveInfo {
     }
 }
 
+/// The kind of drive holding `path`. A network path answers at once, unasked, so a server
+/// that doesn't answer can't stall this.
+pub fn drive_kind(path: &Path) -> DriveKind {
+    let text = path.as_os_str().to_string_lossy();
+    if text.starts_with(r"\\?\UNC\") || (text.starts_with(r"\\") && !text.starts_with(r"\\?\")) {
+        return DriveKind::Network;
+    }
+    local_volume_root(path).map_or(DriveKind::Unknown, |mount| kind_of(&mount))
+}
+
 fn kind_of(root: &[u16]) -> DriveKind {
     // SAFETY: `root` is NUL-terminated; the call reads no device, only the drive's type.
     match unsafe { GetDriveTypeW(PCWSTR(root.as_ptr())) } {
@@ -239,22 +255,10 @@ fn from_wide(buffer: &[u16]) -> String {
 /// handle stops "Eject" (final review I-5). Network places are never asked, so a server
 /// that doesn't answer can't stall this.
 pub fn can_be_ejected(dir: &Path) -> bool {
-    let text = dir.as_os_str().to_string_lossy();
-    if text.starts_with(r"\\?\UNC\") || (text.starts_with(r"\\") && !text.starts_with(r"\\?\")) {
-        return false;
-    }
-    let Ok(dir_w) = crate::fs::wide(dir) else {
+    let Some(mount) = local_volume_root(dir) else {
         return false;
     };
-    // SAFETY: changes only this thread's error mode, so an empty card reader fails quietly
-    // instead of asking for a disk.
-    let _ = unsafe { SetThreadErrorMode(SEM_FAILCRITICALERRORS, None) };
-    let mut mount = [0u16; 1024];
-    // SAFETY: `dir_w` is NUL-terminated; `mount` is passed with its length.
-    if unsafe { GetVolumePathNameW(PCWSTR(dir_w.as_ptr()), &mut mount) }.is_err() {
-        return false;
-    }
-    // SAFETY: `mount` now holds the NUL-terminated root of the folder's volume.
+    // SAFETY: `mount` holds the NUL-terminated root of the folder's volume.
     match unsafe { GetDriveTypeW(PCWSTR(mount.as_ptr())) } {
         // Removable, optical.
         2 | 5 => true,
@@ -263,63 +267,135 @@ pub fn can_be_ejected(dir: &Path) -> bool {
     }
 }
 
+/// The root of the local volume holding `dir`, NUL-terminated and ending in a backslash.
+/// `None` for network places, which are never asked, so a server that doesn't answer
+/// can't stall the caller.
+pub(crate) fn local_volume_root(dir: &Path) -> Option<[u16; 1024]> {
+    let text = dir.as_os_str().to_string_lossy();
+    if text.starts_with(r"\\?\UNC\") || (text.starts_with(r"\\") && !text.starts_with(r"\\?\")) {
+        return None;
+    }
+    let dir_w = crate::fs::wide(dir).ok()?;
+    // SAFETY: changes only this thread's error mode, so an empty card reader fails quietly
+    // instead of asking for a disk.
+    let _ = unsafe { SetThreadErrorMode(SEM_FAILCRITICALERRORS, None) };
+    let mut mount = [0u16; 1024];
+    // SAFETY: `dir_w` is NUL-terminated; `mount` is passed with its length.
+    unsafe { GetVolumePathNameW(PCWSTR(dir_w.as_ptr()), &mut mount) }.ok()?;
+    Some(mount)
+}
+
 /// Whether the volume mounted at `mount` (NUL-terminated, ending in a backslash) sits on
 /// a bus whose disks can be unplugged.
 fn is_on_hotplug_bus(mount: &[u16]) -> bool {
-    let mut volume = [0u16; 64];
-    // SAFETY: `mount` is NUL-terminated and ends in a backslash; `volume` has its length.
-    if unsafe { GetVolumeNameForVolumeMountPointW(PCWSTR(mount.as_ptr()), &mut volume) }.is_err() {
-        return false;
+    Device::of_volume(mount)
+        .and_then(|d| d.query::<STORAGE_DEVICE_DESCRIPTOR>())
+        .is_some_and(|d| [BusTypeUsb, BusTypeSd, BusTypeMmc, BusType1394].contains(&d.BusType))
+}
+
+/// A descriptor the storage driver fills in, paired with the property id that asks for it.
+pub(crate) trait StorageQuery: Default {
+    const PROPERTY: STORAGE_PROPERTY_ID;
+}
+
+impl StorageQuery for STORAGE_DEVICE_DESCRIPTOR {
+    const PROPERTY: STORAGE_PROPERTY_ID = StorageDeviceProperty;
+}
+
+/// A volume or disk opened asking for no access, only to ask its driver about it; closed
+/// when dropped.
+pub(crate) struct Device(File);
+
+impl Device {
+    /// `name` is a device path: `\\.\PhysicalDrive0`, or `\\?\Volume{…}` without the
+    /// last backslash.
+    pub(crate) fn open(name: &Path) -> Option<Device> {
+        OpenOptions::new()
+            .access_mode(0)
+            .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0)
+            .open(name)
+            .ok()
+            .map(Device)
     }
-    // "\\?\Volume{...}\" names the volume's root; without the last backslash, the device.
-    let len = volume.iter().position(|&c| c == 0).unwrap_or(volume.len());
-    if len == 0 {
-        return false;
+
+    /// The device of the volume mounted at `mount` (NUL-terminated, ending in a backslash).
+    pub(crate) fn of_volume(mount: &[u16]) -> Option<Device> {
+        let mut volume = [0u16; 64];
+        // SAFETY: `mount` is NUL-terminated and ends in a backslash; `volume` has its length.
+        unsafe { GetVolumeNameForVolumeMountPointW(PCWSTR(mount.as_ptr()), &mut volume) }.ok()?;
+        // "\\?\Volume{...}\" names the volume's root; without the last backslash, the device.
+        let len = volume.iter().position(|&c| c == 0)?.checked_sub(1)?;
+        Device::open(Path::new(&OsString::from_wide(&volume[..len])))
     }
-    volume[len - 1] = 0;
-    // SAFETY: opens the volume device asking for no access, only to ask about it.
-    let Ok(handle) = (unsafe {
-        CreateFileW(
-            PCWSTR(volume.as_ptr()),
-            0,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
-            None,
-            OPEN_EXISTING,
-            FILE_FLAGS_AND_ATTRIBUTES(0),
-            None,
-        )
-    }) else {
-        return false;
-    };
-    let query = STORAGE_PROPERTY_QUERY {
-        PropertyId: StorageDeviceProperty,
-        QueryType: PropertyStandardQuery,
-        AdditionalParameters: [0],
-    };
-    let mut device = STORAGE_DEVICE_DESCRIPTOR::default();
-    let mut returned = 0u32;
-    // SAFETY: both buffers are locals of the types the request names, passed with their
-    // sizes; no OVERLAPPED, so the call completes before it returns.
-    let asked = unsafe {
-        DeviceIoControl(
-            handle,
-            IOCTL_STORAGE_QUERY_PROPERTY,
-            Some((&raw const query).cast()),
-            size_of::<STORAGE_PROPERTY_QUERY>() as u32,
-            Some((&raw mut device).cast()),
-            size_of::<STORAGE_DEVICE_DESCRIPTOR>() as u32,
-            Some(&raw mut returned),
-            None,
-        )
-    };
-    // SAFETY: the handle came from CreateFileW above and is used no more.
-    let _ = unsafe { CloseHandle(handle) };
-    asked.is_ok() && [BusTypeUsb, BusTypeSd, BusTypeMmc, BusType1394].contains(&device.BusType)
+
+    /// One descriptor from the driver; `None` when it can't say.
+    pub(crate) fn query<T: StorageQuery>(&self) -> Option<T> {
+        let query = STORAGE_PROPERTY_QUERY {
+            PropertyId: T::PROPERTY,
+            QueryType: PropertyStandardQuery,
+            AdditionalParameters: [0],
+        };
+        let mut answer = T::default();
+        let mut returned = 0u32;
+        // SAFETY: the handle is open for as long as `self`; both buffers are locals passed
+        // with their sizes, and `answer` has the descriptor type `T::PROPERTY` names (each
+        // StorageQuery impl pairs the two); no OVERLAPPED, so the call completes first.
+        unsafe {
+            DeviceIoControl(
+                self.handle(),
+                IOCTL_STORAGE_QUERY_PROPERTY,
+                Some((&raw const query).cast()),
+                size_of::<STORAGE_PROPERTY_QUERY>() as u32,
+                Some((&raw mut answer).cast()),
+                size_of::<T>() as u32,
+                Some(&raw mut returned),
+                None,
+            )
+        }
+        .ok()?;
+        Some(answer)
+    }
+
+    /// The number of the physical disk under a volume; `None` for one spanning disks.
+    pub(crate) fn disk_number(&self) -> Option<u32> {
+        let mut number = STORAGE_DEVICE_NUMBER::default();
+        let mut returned = 0u32;
+        // SAFETY: the handle is open for as long as `self`; `number` is a local passed with
+        // its size; no OVERLAPPED, so the call completes before it returns.
+        unsafe {
+            DeviceIoControl(
+                self.handle(),
+                IOCTL_STORAGE_GET_DEVICE_NUMBER,
+                None,
+                0,
+                Some((&raw mut number).cast()),
+                size_of::<STORAGE_DEVICE_NUMBER>() as u32,
+                Some(&raw mut returned),
+                None,
+            )
+        }
+        .ok()?;
+        Some(number.DeviceNumber)
+    }
+
+    fn handle(&self) -> HANDLE {
+        HANDLE(self.0.as_raw_handle())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_on_the_system_drive_is_on_a_fixed_drive() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(drive_kind(dir.path()), DriveKind::Fixed);
+        assert_eq!(
+            drive_kind(Path::new(r"\\server\share\x")),
+            DriveKind::Network
+        );
+    }
 
     #[test]
     fn lists_the_system_drive() {

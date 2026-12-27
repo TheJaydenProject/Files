@@ -10,6 +10,22 @@ export type Overlay =
   | "keys"
   | "goto"
   | "recent"
+  /** New…: a new file's name, with its extension. */
+  | "newFile"
+  /** A yes-or-no question before an operation, Del's (ops.confirm). */
+  | "confirm"
+  /** Files' Properties for what is selected (shell.props). */
+  | "properties"
+  /** Copy to folder… or Move to folder… (ops.target). */
+  | "target"
+  /** What is holding this? (held.what). */
+  | "held"
+  /** The notifications, newest first (Ctrl+Shift+J). */
+  | "notes"
+  /** Finished jobs… (ops.finished). */
+  | "finished"
+  /** Partial files copies left when Files last stopped first. */
+  | "partials"
   | null;
 
 /** Whether the overlay is the Settings window, whose keys are the "settings" area's. */

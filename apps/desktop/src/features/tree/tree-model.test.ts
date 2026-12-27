@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import type { DriveDto } from "../../bindings";
 import {
   driveLabel,
+  isTreeKey,
   type TreeInput,
   type TreeNode,
   treeModel,
@@ -131,4 +132,36 @@ test("a favourite whose folder is gone still shows, with nothing under it", () =
     false,
     false,
   ]);
+});
+
+test("the tree keeps its own keys; with Ctrl or Alt they go on to the window", () => {
+  const key = (
+    k: string,
+    mods: Partial<
+      Record<"ctrlKey" | "altKey" | "metaKey" | "shiftKey", boolean>
+    > = {},
+  ) => ({
+    key: k,
+    ctrlKey: false,
+    altKey: false,
+    metaKey: false,
+    shiftKey: false,
+    ...mods,
+  });
+  for (const own of [
+    "Enter",
+    "ArrowDown",
+    "ArrowLeft",
+    "PageUp",
+    "Home",
+    "d",
+  ]) {
+    expect(isTreeKey(key(own))).toBe(true);
+  }
+  // Alt+Enter is Properties, not Enter; Ctrl+Enter and Ctrl+arrows are the window's too.
+  expect(isTreeKey(key("Enter", { altKey: true }))).toBe(false);
+  expect(isTreeKey(key("Enter", { ctrlKey: true }))).toBe(false);
+  expect(isTreeKey(key("ArrowDown", { ctrlKey: true }))).toBe(false);
+  expect(isTreeKey(key("Delete"))).toBe(false);
+  expect(isTreeKey(key("F2"))).toBe(false);
 });

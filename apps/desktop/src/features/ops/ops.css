@@ -1,0 +1,125 @@
+.job-question {
+  width: min(480px, calc(100vw - 32px));
+  margin: 96px auto auto;
+  padding: 16px;
+}
+
+.job-question[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.job-question-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.job-question-sides {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 12px;
+  margin: 0;
+}
+
+.job-question-sides dt {
+  color: var(--muted);
+}
+
+.job-question-sides dd {
+  margin: 0;
+}
+
+.job-question-message {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.job-question-all {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.job-question-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* Enter's answer. */
+.job-question-buttons .button[data-default] {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.job-question-buttons .button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* Properties: a long address wraps; its Copy button sits after it. */
+.properties-rows dd {
+  overflow-wrap: anywhere;
+}
+
+.properties-copy {
+  margin-left: 8px;
+}
+
+/* What is holding this?: one program a line. */
+.held-list {
+  margin: 0;
+  padding: 0 0 0 18px;
+  overflow-wrap: anywhere;
+}
+
+/* Job cards (ops.details), stacked in the window's corner. */
+.job-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.job-card {
+  width: 320px;
+  max-width: 100%;
+  padding: 12px 14px;
+  color: var(--fg);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.job-card-title {
+  margin: 0 0 4px;
+}
+
+.job-card-line {
+  margin: 2px 0;
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.job-card-current {
+  color: var(--fg);
+}
+
+.job-card-items ul {
+  max-height: 160px;
+  margin: 4px 0;
+  padding-left: 18px;
+  overflow: auto;
+  font-size: 12px;
+}
+
+.job-card-buttons {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  margin-top: 8px;
+}

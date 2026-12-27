@@ -1,0 +1,306 @@
+//! Pictures through WIC: a clipboard bitmap written as PNG or JPEG, and a picture file
+//! read for the clipboard.
+
+use std::io;
+use std::path::Path;
+
+use windows::Win32::Foundation::GENERIC_READ;
+use windows::Win32::Graphics::Imaging::{
+    CLSID_WICImagingFactory, GUID_ContainerFormatJpeg, GUID_ContainerFormatPng,
+    GUID_WICPixelFormat24bppBGR, GUID_WICPixelFormat32bppBGRA, IWICBitmapSource,
+    IWICImagingFactory, WICBitmapDitherTypeNone, WICBitmapEncoderNoCache,
+    WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand,
+};
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, CoCreateInstance, IStream, STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET,
+};
+use windows::Win32::UI::Shell::SHCreateMemStream;
+use windows::core::{HSTRING, Interface};
+
+/// What a picture is written as: `[pasted_pictures] format`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PictureFormat {
+    Png,
+    Jpeg,
+}
+
+/// A picture as the clipboard holds it.
+#[derive(Debug, Clone, Copy)]
+pub enum PictureBytes<'a> {
+    /// A PNG file's bytes ("PNG").
+    Png(&'a [u8]),
+    /// CF_DIB or CF_DIBV5: a bitmap header, its colours or masks, then the pixels.
+    Dib(&'a [u8]),
+}
+
+const BI_BITFIELDS: u32 = 3;
+
+/// `picture` written as `format`. A JPEG drops transparency. Call it inside a COM
+/// apartment (`ComApartment::enter`).
+pub fn encode_picture(picture: PictureBytes<'_>, format: PictureFormat) -> io::Result<Vec<u8>> {
+    let file = match picture {
+        PictureBytes::Png(bytes) => bytes.to_vec(),
+        PictureBytes::Dib(dib) => bmp_file(dib)?,
+    };
+    // SAFETY (whole block): standard WIC calls on interfaces made here; every out
+    // pointer is a local of the right type.
+    unsafe {
+        let wic: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let input = SHCreateMemStream(Some(&file))
+            .ok_or_else(|| io::Error::other("no memory for the picture"))?;
+        let decoder = wic
+            .CreateDecoderFromStream(&input, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
+            .map_err(not_a_picture)?;
+        let frame = decoder.GetFrame(0).map_err(not_a_picture)?;
+        encode(&wic, &frame.cast()?, format)
+    }
+}
+
+/// The picture file at `path` as the clipboard takes a picture: a CF_DIBV5 bitmap (32
+/// bits a pixel, with transparency) and PNG bytes. InvalidData when it isn't a picture
+/// Windows can read. Call it inside a COM apartment.
+pub fn picture_for_clipboard(path: &Path) -> io::Result<(Vec<u8>, Vec<u8>)> {
+    let name = HSTRING::from(path.as_os_str());
+    // SAFETY (whole block): as in `encode_picture`; `pixels` is exactly `stride * height`
+    // bytes for CopyPixels.
+    unsafe {
+        let wic: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let decoder = wic
+            .CreateDecoderFromFilename(&name, None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)
+            .map_err(not_a_picture)?;
+        let frame = decoder.GetFrame(0).map_err(not_a_picture)?;
+        let converter = wic.CreateFormatConverter()?;
+        converter.Initialize(
+            &frame,
+            &GUID_WICPixelFormat32bppBGRA,
+            WICBitmapDitherTypeNone,
+            None,
+            0.0,
+            WICBitmapPaletteTypeCustom,
+        )?;
+        let (mut width, mut height) = (0u32, 0u32);
+        converter.GetSize(&raw mut width, &raw mut height)?;
+        let stride = width * 4;
+        let mut pixels = vec![0u8; stride as usize * height as usize];
+        converter.CopyPixels(std::ptr::null(), stride, &mut pixels)?;
+        let dib = dib_v5(width, height, &pixels);
+        let png = encode(&wic, &converter.cast()?, PictureFormat::Png)?;
+        Ok((dib, png))
+    }
+}
+
+fn not_a_picture(e: windows::core::Error) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("It isn't a picture Windows can read. {}", e.message()),
+    )
+}
+
+/// `dib` (CF_DIB) as a .bmp file, for WIC's decoder: a file header naming where the
+/// pixels start, after the header, any bit masks and any colour table.
+fn bmp_file(dib: &[u8]) -> io::Result<Vec<u8>> {
+    let short = || {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            "The picture on the clipboard is cut short.",
+        )
+    };
+    let u32_at = |at: usize| -> io::Result<u32> {
+        let bytes = dib.get(at..at + 4).ok_or_else(short)?;
+        Ok(u32::from_le_bytes(bytes.try_into().map_err(|_| short())?))
+    };
+    let header = u32_at(0)?;
+    let bits = u32::from(u16::from_le_bytes([
+        *dib.get(14).ok_or_else(short)?,
+        *dib.get(15).ok_or_else(short)?,
+    ]));
+    let compression = u32_at(16)?;
+    let used = u32_at(32)?;
+    let colours = match (used, bits) {
+        (0, ..=8) => 1 << bits,
+        (0, _) => 0,
+        (used, _) => used,
+    };
+    let masks = if header == 40 && compression == BI_BITFIELDS {
+        12
+    } else {
+        0
+    };
+    let offset = 14 + header + masks + colours * 4;
+    let size = u32::try_from(14 + dib.len()).map_err(|_| short())?;
+    let mut file = Vec::with_capacity(14 + dib.len());
+    file.extend_from_slice(b"BM");
+    file.extend_from_slice(&size.to_le_bytes());
+    file.extend_from_slice(&[0; 4]);
+    file.extend_from_slice(&offset.to_le_bytes());
+    file.extend_from_slice(dib);
+    Ok(file)
+}
+
+/// A BITMAPV5HEADER for 32-bit BGRA pixels with alpha, then `top_down`'s rows bottom
+/// first, as CF_DIBV5 holds them.
+fn dib_v5(width: u32, height: u32, top_down: &[u8]) -> Vec<u8> {
+    let mut dib = Vec::with_capacity(124 + top_down.len());
+    let mut put = |value: u32| dib.extend_from_slice(&value.to_le_bytes());
+    put(124);
+    put(width);
+    put(height);
+    put(1 | (32 << 16)); // one plane, 32 bits a pixel
+    put(BI_BITFIELDS);
+    put(u32::try_from(top_down.len()).unwrap_or(0));
+    for _ in 0..4 {
+        put(0); // resolution x and y, colours used and important
+    }
+    for mask in [0x00FF_0000, 0x0000_FF00, 0x0000_00FF, 0xFF00_0000] {
+        put(mask);
+    }
+    put(0x7352_4742); // LCS_sRGB
+    for _ in 0..12 {
+        put(0); // the colour space's end points and gammas, unused for sRGB
+    }
+    put(4); // LCS_GM_IMAGES
+    for _ in 0..3 {
+        put(0); // no profile
+    }
+    let row = width as usize * 4;
+    if row > 0 {
+        for line in top_down.chunks_exact(row).rev() {
+            dib.extend_from_slice(line);
+        }
+    }
+    dib
+}
+
+/// `source` encoded as `format` in memory.
+///
+/// # Safety
+/// `wic` and `source` must be live WIC interfaces, used on this thread.
+unsafe fn encode(
+    wic: &IWICImagingFactory,
+    source: &IWICBitmapSource,
+    format: PictureFormat,
+) -> io::Result<Vec<u8>> {
+    let (container, pixels) = match format {
+        PictureFormat::Png => (GUID_ContainerFormatPng, GUID_WICPixelFormat32bppBGRA),
+        PictureFormat::Jpeg => (GUID_ContainerFormatJpeg, GUID_WICPixelFormat24bppBGR),
+    };
+    // SAFETY (whole block): standard WIC calls on interfaces made here or passed in live;
+    // every out pointer is a local of the right type.
+    unsafe {
+        let converter = wic.CreateFormatConverter()?;
+        converter.Initialize(
+            source,
+            &pixels,
+            WICBitmapDitherTypeNone,
+            None,
+            0.0,
+            WICBitmapPaletteTypeCustom,
+        )?;
+        let (mut width, mut height) = (0u32, 0u32);
+        converter.GetSize(&raw mut width, &raw mut height)?;
+        let stream =
+            SHCreateMemStream(None).ok_or_else(|| io::Error::other("no memory for the picture"))?;
+        let encoder = wic.CreateEncoder(&container, std::ptr::null())?;
+        encoder.Initialize(&stream, WICBitmapEncoderNoCache)?;
+        let mut frame = None;
+        let mut options = None;
+        encoder.CreateNewFrame(&raw mut frame, &raw mut options)?;
+        let frame = frame.ok_or_else(|| io::Error::other("the encoder made no frame"))?;
+        frame.Initialize(options.as_ref())?;
+        frame.SetSize(width, height)?;
+        let mut written = pixels;
+        frame.SetPixelFormat(&raw mut written)?;
+        frame.WriteSource(&converter, std::ptr::null())?;
+        frame.Commit()?;
+        encoder.Commit()?;
+        read_all(&stream)
+    }
+}
+
+/// Everything `stream` holds, from its start.
+///
+/// # Safety
+/// `stream` must be a live IStream used on this thread.
+unsafe fn read_all(stream: &IStream) -> io::Result<Vec<u8>> {
+    // SAFETY: as the function's contract says; `bytes` has room for `len` bytes.
+    unsafe {
+        let mut stat = STATSTG::default();
+        stream.Stat(&raw mut stat, STATFLAG_NONAME)?;
+        stream.Seek(0, STREAM_SEEK_SET, None)?;
+        let len = usize::try_from(stat.cbSize).map_err(io::Error::other)?;
+        let mut bytes = vec![0u8; len];
+        let mut read = 0u32;
+        stream
+            .Read(
+                bytes.as_mut_ptr().cast(),
+                u32::try_from(len).map_err(io::Error::other)?,
+                Some(&raw mut read),
+            )
+            .ok()?;
+        bytes.truncate(read as usize);
+        Ok(bytes)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ComApartment;
+
+    /// A 2 x 2 bitmap as CF_DIB holds it: 24 bits a pixel, bottom row first, rows padded
+    /// to four bytes.
+    pub(crate) fn dib_2x2() -> Vec<u8> {
+        let mut dib = Vec::new();
+        for field in [40u32, 2, 2] {
+            dib.extend_from_slice(&field.to_le_bytes());
+        }
+        dib.extend_from_slice(&1u16.to_le_bytes());
+        dib.extend_from_slice(&24u16.to_le_bytes());
+        for field in [0u32, 16, 0, 0, 0, 0] {
+            dib.extend_from_slice(&field.to_le_bytes());
+        }
+        dib.extend_from_slice(&[255, 0, 0, 0, 255, 0, 0, 0]);
+        dib.extend_from_slice(&[0, 0, 255, 255, 255, 255, 0, 0]);
+        dib
+    }
+
+    #[test]
+    fn a_clipboard_bitmap_becomes_a_png_or_a_jpeg() {
+        let _com = ComApartment::enter();
+        let png = encode_picture(PictureBytes::Dib(&dib_2x2()), PictureFormat::Png).unwrap();
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+        let jpeg = encode_picture(PictureBytes::Dib(&dib_2x2()), PictureFormat::Jpeg).unwrap();
+        assert_eq!(&jpeg[..3], &[0xFF, 0xD8, 0xFF]);
+        // A PNG from the clipboard can become a JPEG too.
+        let again = encode_picture(PictureBytes::Png(&png), PictureFormat::Jpeg).unwrap();
+        assert_eq!(&again[..3], &[0xFF, 0xD8, 0xFF]);
+    }
+
+    #[test]
+    fn a_picture_file_goes_to_the_clipboard_as_a_bitmap_and_a_png() {
+        let _com = ComApartment::enter();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("two.png");
+        let png = encode_picture(PictureBytes::Dib(&dib_2x2()), PictureFormat::Png).unwrap();
+        std::fs::write(&file, &png).unwrap();
+        let (dib, png) = picture_for_clipboard(&file).unwrap();
+        let field = |at: usize| u32::from_le_bytes(dib[at..at + 4].try_into().unwrap());
+        assert_eq!(
+            (field(0), field(4), field(8)),
+            (124, 2, 2),
+            "a BITMAPV5HEADER, 2 x 2"
+        );
+        assert_eq!(
+            u16::from_le_bytes([dib[14], dib[15]]),
+            32,
+            "32 bits a pixel"
+        );
+        assert_eq!(dib.len(), 124 + 2 * 2 * 4);
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+        let text = dir.path().join("notes.txt");
+        std::fs::write(&text, "not a picture").unwrap();
+        let refused = picture_for_clipboard(&text).unwrap_err();
+        assert_eq!(refused.kind(), std::io::ErrorKind::InvalidData);
+    }
+}

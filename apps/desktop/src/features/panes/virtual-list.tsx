@@ -7,7 +7,7 @@ import {
 } from "react";
 import type { Row_Serialize, SortField, SortSpec } from "../../bindings";
 import { useNow } from "../../lib/use-now";
-import { DetailsRow, ROW_HEIGHT } from "./details-row";
+import { DetailsRow, type Renaming, ROW_HEIGHT } from "./details-row";
 import { computeWindow } from "./virtual-window";
 
 const OVERSCAN = 10;
@@ -80,7 +80,12 @@ interface VirtualListProps {
   /** False for a row kept on screen from before a change, which is asked for again. */
   isFresh(index: number): boolean;
   fetchRows(firstRow: number, count: number): void;
-  onPick(index: number): void;
+  /** Nothing chosen: the cursor's row is the selection, painted as such. */
+  isFollowing: boolean;
+  /** A row was clicked: plainly, with Shift (extend) or with Ctrl (toggle). */
+  onPick(index: number, how: "plain" | "extend" | "toggle"): void;
+  /** Rows were dragged out of the list: Windows' drag of what is selected starts. */
+  onDragOut(): void;
   onOpen(index: number): void;
   /** How many rows PageUp and PageDown move: one screen less a row of overlap. */
   onPageRows(rows: number): void;
@@ -93,10 +98,16 @@ interface VirtualListProps {
   onSort(field: SortField): void;
   /** The column titles were right-clicked: the sort menu opens at (x, y). */
   onSortMenu(x: number, y: number): void;
-  /** The list was right-clicked, or the menu key pressed: the pane menu opens. */
+  /** The list was right-clicked outside its rows: the pane menu opens at (x, y). */
   onPaneMenu(x: number, y: number): void;
+  /** Row `index` was right-clicked: its menu opens at (x, y). */
+  onRowMenu(index: number, x: number, y: number): void;
   /** The pane's zoom in percent: rows, text and icons grow with it. */
   zoom: number;
+  /** The row whose name is being edited (F2), if any. */
+  renaming: Renaming | null;
+  /** The edit ended: the name typed, or null when it was given up. */
+  onRenameDone(text: string | null): void;
 }
 
 /**
@@ -110,7 +121,9 @@ export function VirtualList({
   rowAt,
   isFresh,
   fetchRows,
+  isFollowing,
   onPick,
+  onDragOut,
   onOpen,
   onPageRows,
   sort,
@@ -119,6 +132,9 @@ export function VirtualList({
   onSort,
   onSortMenu,
   onPaneMenu,
+  onRowMenu,
+  renaming,
+  onRenameDone,
   zoom,
 }: VirtualListProps) {
   const rowHeight = Math.round((ROW_HEIGHT * zoom) / 100);
@@ -128,6 +144,15 @@ export function VirtualList({
   const listRef = useRef<HTMLDivElement>(null);
   const nowMs = useNow();
   const [scrollTop, setScrollTop] = useState(0);
+  // The main button's press on a row, until it is released or becomes a drag. A plain
+  // press on a chosen row picks it only on release, so the chosen rows can be dragged
+  // together, as in Explorer.
+  const press = useRef<{
+    x: number;
+    y: number;
+    index: number;
+    isDeferred: boolean;
+  } | null>(null);
   const [height, setHeight] = useState(0);
 
   useEffect(() => {
@@ -196,22 +221,10 @@ export function VirtualList({
       role="grid"
       aria-label="Files and folders"
       aria-rowcount={rows + 1}
+      aria-multiselectable="true"
       aria-activedescendant={rows > 0 ? `pane-row-${cursor}` : undefined}
       tabIndex={0}
       data-view={isPc ? "pc" : "details"}
-      onKeyDown={(e) => {
-        const isMenuKey =
-          e.key === "ContextMenu" || (e.shiftKey && e.key === "F10");
-        if (!isMenuKey) return;
-        e.preventDefault();
-        e.stopPropagation();
-        // At the cursor row, where the keyboard is.
-        const at = gridRef.current
-          ?.querySelector(`#pane-row-${cursor}`)
-          ?.getBoundingClientRect();
-        const box = gridRef.current?.getBoundingClientRect();
-        onPaneMenu(at?.left ?? box?.left ?? 0, at?.bottom ?? box?.top ?? 0);
-      }}
     >
       {/* biome-ignore lint/a11y/useFocusableInteractive: focus stays on the grid. */}
       {/* biome-ignore lint/a11y/useSemanticElements: a virtualised div grid; see DetailsRow. */}
@@ -254,11 +267,36 @@ export function VirtualList({
         className="pane-list"
         role="rowgroup"
         onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
-        // SIMPLIFICATION: a row's own menu comes with file operations (Slice 3); until
-        // then a right-click anywhere in the list opens the pane menu.
+        onMouseMove={(e) => {
+          const pressed = press.current;
+          if (pressed === null) return;
+          if ((e.buttons & 1) === 0) {
+            press.current = null;
+            return;
+          }
+          // A few pixels with the button down is a drag, not a shaky click.
+          if (Math.hypot(e.clientX - pressed.x, e.clientY - pressed.y) < 4)
+            return;
+          press.current = null;
+          onDragOut();
+        }}
+        onMouseUp={() => {
+          const pressed = press.current;
+          press.current = null;
+          if (pressed?.isDeferred) onPick(pressed.index, "plain");
+        }}
+        // A right-click on a row opens the row's menu; anywhere else, the pane's.
         onContextMenu={(e) => {
           e.preventDefault();
-          onPaneMenu(e.clientX, e.clientY);
+          const row = (e.target as HTMLElement).closest<HTMLElement>(
+            ".pane-row",
+          );
+          const index = Number(row?.id.replace("pane-row-", ""));
+          if (row !== null && Number.isInteger(index)) {
+            onRowMenu(index, e.clientX, e.clientY);
+          } else {
+            onPaneMenu(e.clientX, e.clientY);
+          }
         }}
       >
         <div
@@ -277,12 +315,23 @@ export function VirtualList({
               index={i}
               row={rowAt(i)}
               isCursor={i === cursor}
+              isSelected={
+                isFollowing ? i === cursor : rowAt(i)?.selected === true
+              }
               nowMs={nowMs}
               folder={folder}
               iconSize={iconSize}
               rowHeight={rowHeight}
-              onPick={onPick}
+              onPress={(index, how, x, y) => {
+                const isChosenRow =
+                  !isFollowing && rowAt(index)?.selected === true;
+                const isDeferred = how === "plain" && isChosenRow;
+                press.current = { x, y, index, isDeferred };
+                if (!isDeferred) onPick(index, how);
+              }}
               onOpen={onOpen}
+              renaming={renaming?.index === i ? renaming : null}
+              onRenameDone={onRenameDone}
             />
           ))}
         </div>

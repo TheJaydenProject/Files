@@ -6,14 +6,18 @@ import {
   type PaneView_Serialize,
   type SortSpec,
 } from "../../bindings";
+import type { CursorStep } from "../../commands/nav-commands";
 import { getCommand } from "../../commands/registry";
 import { openMenu } from "../../menu";
 import { frameControls } from "../frame/active-frame";
+import { canMakeIn, dragOut, joinPath } from "../ops/ops-actions";
 import { type ActivePane, registerPane, setActivePane } from "./active-pane";
 import { AddressBar } from "./address-bar";
 import { BAR_GLYPHS, BarButton } from "./breadcrumbs";
 import { PC_ADDRESS } from "./crumbs";
+import type { Renaming } from "./details-row";
 import { applyFilterKey } from "./quick-filter";
+import { selectedCounts } from "./selection-model";
 import { StatusLine } from "./status-line";
 import { usePane } from "./use-listing";
 import { VirtualList } from "./virtual-list";
@@ -65,6 +69,12 @@ export function Pane({
   const rows = state.delta?.rowsInView ?? 0;
   const [notice, setNotice] = useState<string | null>(null);
   const [drive, setDrive] = useState<DriveDto | null>(null);
+  // Why nothing here can go to the recycle bin, for the chip and for Del.
+  const [noBin, setNoBin] = useState<string | null>(null);
+  const [renaming, setRenaming] = useState<Renaming | null>(null);
+  // A new item to rename once the cursor is on it, and a rename being saved.
+  const pendingRename = useRef<string | null>(null);
+  const isSavingName = useRef(false);
   const driveLetter =
     /^([A-Za-z]):/.exec(state.address)?.[1]?.toUpperCase() ?? null;
 
@@ -94,6 +104,19 @@ export function Pane({
       isCurrent = false;
     };
   }, [driveLetter, state.generation]);
+  // Asked once per folder: whether its items can go to the recycle bin.
+  useEffect(() => {
+    setNoBin(null);
+    if (!canMakeIn(state.address)) return;
+    let isCurrent = true;
+    void commands.opsBinRefusal({ folder: state.address }).then((result) => {
+      if (isCurrent && result.status === "ok") setNoBin(result.data);
+    });
+    return () => {
+      isCurrent = false;
+    };
+  }, [state.address]);
+
   const sectionRef = useRef<HTMLElement>(null);
   const startRef = useRef(startAddress);
   const pageRows = useRef(20);
@@ -163,21 +186,43 @@ export function Pane({
     });
   };
 
+  const grid = () =>
+    sectionRef.current?.querySelector<HTMLElement>(".pane-grid") ?? null;
+  // The row menu gets its own point as args: its Windows menu… opens there too.
+  const openRowMenu = (x: number, y: number) =>
+    openMenu({ area: "row", x, y, args: { x, y }, returnFocus: grid() });
+  const cursorPoint = () => {
+    const list = grid();
+    const row = list
+      ?.querySelector(`#pane-row-${state.cursor}`)
+      ?.getBoundingClientRect();
+    const box = list?.getBoundingClientRect();
+    return { x: row?.left ?? box?.left ?? 0, y: row?.bottom ?? box?.top ?? 0 };
+  };
+
+  /** Moves the cursor plainly, extending the selection (Shift) or keeping it (Ctrl). */
+  const moveTo = (by: CursorStep, how: "plain" | "extend" | "keep") => {
+    switch (by) {
+      case "home":
+        return dispatch({ type: "cursor", to: 0, how });
+      case "end":
+        return dispatch({ type: "cursor", to: rows - 1, how });
+      case "pageUp":
+        return dispatch({ type: "move", by: -pageRows.current, how });
+      case "pageDown":
+        return dispatch({ type: "move", by: pageRows.current, how });
+      default:
+        return dispatch({ type: "move", by, how });
+    }
+  };
+
   const controls: ActivePane = {
-    moveCursor: (by) => {
-      switch (by) {
-        case "home":
-          return dispatch({ type: "cursor", to: 0 });
-        case "end":
-          return dispatch({ type: "cursor", to: rows - 1 });
-        case "pageUp":
-          return dispatch({ type: "move", by: -pageRows.current });
-        case "pageDown":
-          return dispatch({ type: "move", by: pageRows.current });
-        default:
-          return dispatch({ type: "move", by });
-      }
-    },
+    moveCursor: (by) => moveTo(by, "plain"),
+    moveSelecting: moveTo,
+    toggle: () => dispatch({ type: "select", what: "toggle" }),
+    all: () => dispatch({ type: "select", what: "all" }),
+    none: () => dispatch({ type: "select", what: "clear" }),
+    invert: () => dispatch({ type: "select", what: "invert" }),
     open: () => void openRow(state.cursor),
     openElsewhere: (where) => void openRowElsewhere(state.cursor, where),
     back: () => void go(() => commands.paneBack({ tab })),
@@ -203,6 +248,38 @@ export function Pane({
         ?.querySelector<HTMLElement>(".pane-grid")
         ?.focus({ preventScroll: true }),
     address: () => state.address,
+    cursorName: () => pane.rowAt(state.cursor)?.name ?? null,
+    rename: () => {
+      const row = pane.rowAt(state.cursor);
+      if (row === undefined) return;
+      setRenaming({
+        index: state.cursor,
+        name: row.name,
+        isDir: row.isDir,
+        error: null,
+      });
+    },
+    reveal: async (name, then) => {
+      if (then === "rename") pendingRename.current = name;
+      await go(() => commands.listingRefresh({ tab, selectName: name }));
+    },
+    notice: (message) => setNotice(message),
+    chosenItems: () => {
+      if (state.generation === null || rows === 0) return null;
+      // While nothing is chosen, the cursor's entry, by its id: rows may move meanwhile.
+      const cursor = state.selecting.isChosen
+        ? null
+        : (pane.rowAt(state.cursor)?.id ?? null);
+      return { kind: "chosen", tab, generation: state.generation, cursor };
+    },
+    whenSelected: pane.whenSelected,
+    noBin: () => noBin,
+    openFilesMenu: () => {
+      const at = cursorPoint();
+      if (rows > 0) openRowMenu(at.x, at.y);
+      else openPaneMenu(at.x, at.y);
+    },
+    cursorPoint,
     zoom: () => zoom,
     setZoom: onZoomChange,
     sort: () => sort,
@@ -232,6 +309,50 @@ export function Pane({
   });
 
   useEffect(() => registerPane(tab, controls));
+
+  // A new item's name opens for editing once the cursor reaches its row.
+  useEffect(() => {
+    const name = pendingRename.current;
+    const row = pane.rowAt(state.cursor);
+    if (name === null || row?.name !== name) return;
+    pendingRename.current = null;
+    setRenaming({ index: state.cursor, name, isDir: row.isDir, error: null });
+  });
+
+  // Another folder: no rename carries over.
+  useEffect(() => {
+    void state.address;
+    pendingRename.current = null;
+    setRenaming(null);
+  }, [state.address]);
+
+  /** Ends an inline rename: null or the same name changes nothing; a refused name stays open with the reason. */
+  const finishRename = async (text: string | null) => {
+    const editing = renaming;
+    if (editing === null || isSavingName.current) return;
+    if (text === null || text === editing.name) {
+      if (editing.error !== null) setNotice(null);
+      setRenaming(null);
+      controls.focusList();
+      return;
+    }
+    isSavingName.current = true;
+    const result = await commands.opsRename({
+      path: joinPath(state.address, editing.name),
+      name: text,
+    });
+    isSavingName.current = false;
+    if (result.status === "error") {
+      // The reason shows on the pane's notice line; the box stays open for another try.
+      setNotice(result.error.message);
+      setRenaming({ ...editing, error: result.error.message });
+      return;
+    }
+    setNotice(null);
+    setRenaming(null);
+    await controls.reveal(text);
+    controls.focusList();
+  };
 
   useEffect(() => {
     if (state.address !== "") onPlaceChange(state.address);
@@ -263,6 +384,7 @@ export function Pane({
       ref={sectionRef}
       className="pane"
       aria-label={state.address}
+      data-tab={tab}
       data-active={isActive}
       onPointerDownCapture={onActivate}
       onFocusCapture={onActivate}
@@ -337,7 +459,7 @@ export function Pane({
         )}
       </div>
       {notice !== null && (
-        <p className="pane-notice" role="status">
+        <p id="pane-notice" className="pane-notice" role="status">
           {notice}
         </p>
       )}
@@ -362,7 +484,9 @@ export function Pane({
           rowAt={pane.rowAt}
           isFresh={pane.isFresh}
           fetchRows={(first, count) => void pane.fetchRows(first, count)}
-          onPick={(index) => dispatch({ type: "cursor", to: index })}
+          isFollowing={!state.selecting.isChosen}
+          onPick={(index, how) => dispatch({ type: "cursor", to: index, how })}
+          onDragOut={() => void dragOut()}
           onOpen={(index) => void openRow(index)}
           onPageRows={(n) => {
             pageRows.current = n;
@@ -389,14 +513,31 @@ export function Pane({
             })
           }
           onPaneMenu={openPaneMenu}
+          onRowMenu={(index, x, y) => {
+            // A row outside the selection is selected alone first, as in Explorer.
+            const isChosenRow = state.selecting.isChosen
+              ? pane.rowAt(index)?.selected === true
+              : index === state.cursor;
+            if (!isChosenRow)
+              dispatch({ type: "cursor", to: index, how: "plain" });
+            openRowMenu(x, y);
+          }}
           zoom={zoom}
+          renaming={renaming}
+          onRenameDone={(text) => void finishRename(text)}
         />
       )}
       <StatusLine
         delta={state.delta}
+        selected={selectedCounts(
+          state.selecting.isChosen,
+          rows > 0 ? pane.rowAt(state.cursor) : undefined,
+          state.delta?.selected ?? null,
+        )}
         filter={state.filter}
         isPc={state.address === PC_ADDRESS}
         drive={drive}
+        noBin={noBin}
         zoom={zoom}
         onZoom={onZoomChange}
       />

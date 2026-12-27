@@ -30,6 +30,7 @@ pub fn build_window(
         .initialization_script(look_script(is_dark, look.material))
         .background_color(webview_background(is_dark, look.material))
         .build()?;
+    crate::commands::dragdrop::take_drops(&window);
     if let Some(place) = place {
         restore(&window, place);
     }

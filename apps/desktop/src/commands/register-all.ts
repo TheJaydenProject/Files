@@ -1,12 +1,15 @@
 import { type AppOpeners, registerAppCommands } from "./app-commands";
 import { type FrameControls, registerFrameCommands } from "./frame-commands";
 import { type PaneControls, registerNavCommands } from "./nav-commands";
+import { type NotesControls, registerNotesCommands } from "./notes-commands";
+import { type OpsControls, registerOpsCommands } from "./ops-commands";
 import {
   type PaneViewControls,
   registerPaneCommands,
   type ViewControls,
 } from "./pane-commands";
 import { type PlacesControls, registerPlacesCommands } from "./places-commands";
+import { registerSelectCommands, type SelectControls } from "./select-commands";
 import { registerTabCommands } from "./tab-commands";
 import {
   registerWindowTabCommands,
@@ -17,20 +20,26 @@ import {
 export interface AllControls {
   app: AppOpeners;
   pane: PaneControls;
+  select: SelectControls;
   frame: FrameControls;
   paneView: PaneViewControls;
   view: ViewControls;
   places: PlacesControls;
   windowTabs: WindowTabControls;
+  ops: OpsControls;
+  notes: NotesControls;
 }
 
 /** The main window's whole registry, as the app and the parity suite build it. */
 export function registerAllCommands(controls: AllControls): void {
   registerAppCommands(controls.app);
   registerNavCommands(controls.pane);
+  registerSelectCommands(controls.select);
   registerFrameCommands(controls.frame);
   registerTabCommands(controls.frame);
   registerWindowTabCommands(controls.windowTabs);
   registerPaneCommands(controls.paneView, controls.view);
   registerPlacesCommands(controls.places);
+  registerOpsCommands(controls.ops);
+  registerNotesCommands(controls.notes);
 }

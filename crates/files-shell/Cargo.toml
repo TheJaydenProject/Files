@@ -8,3 +8,6 @@ rust-version.workspace = true
 
 [dependencies]
 files-win.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -17,6 +17,10 @@
   --cursor-row: #1f6f3a;
   --cursor-row-fg: #ffffff;
   --cursor-row-key-border: rgb(255 255 255 / 55%);
+  /* Chosen rows: 3.3:1 against the list, white text 4.6:1; the cursor's outline 8.5:1. */
+  --selected-row: #4078b0;
+  --selected-row-fg: #ffffff;
+  --cursor-outline: #3ddc84;
   --lit: #3ddc84;
   --error: #ff99a4;
   --problem-surface: rgb(255 153 164 / 8%);
@@ -41,6 +45,9 @@
   --cursor-row: #237a43;
   --cursor-row-fg: #ffffff;
   --cursor-row-key-border: rgb(255 255 255 / 60%);
+  --selected-row: #2d6cb5;
+  --selected-row-fg: #ffffff;
+  --cursor-outline: #237a43;
   --lit: #1a7a42;
   --error: #c42b1c;
   --problem-surface: rgb(196 43 28 / 6%);

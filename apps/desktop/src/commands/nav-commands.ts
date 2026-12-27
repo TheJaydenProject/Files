@@ -1,8 +1,11 @@
-import { registerCommand } from "./registry";
+import { type Command, registerCommand } from "./registry";
+
+/** How far a navigating key moves the cursor. */
+export type CursorStep = number | "home" | "end" | "pageUp" | "pageDown";
 
 /** What the navigating keys ask of the active pane. */
 export interface PaneControls {
-  moveCursor(by: number | "home" | "end" | "pageUp" | "pageDown"): void;
+  moveCursor(by: CursorStep): void;
   open(): void;
   back(): void;
   forward(): void;
@@ -24,6 +27,7 @@ export function registerNavCommands(pane: PaneControls): void {
     keys: string[],
     run: () => void,
     isCursorKey = false,
+    menus?: Command["menus"],
   ) =>
     registerCommand({
       id,
@@ -32,6 +36,7 @@ export function registerNavCommands(pane: PaneControls): void {
       title,
       keys,
       run,
+      menus,
       palette: isCursorKey ? false : undefined,
     });
   nav("nav.cursor-up", "Cursor up", ["Up"], () => pane.moveCursor(-1), true);
@@ -58,7 +63,9 @@ export function registerNavCommands(pane: PaneControls): void {
   );
   nav("nav.home", "First item", ["Home"], () => pane.moveCursor("home"), true);
   nav("nav.end", "Last item", ["End"], () => pane.moveCursor("end"), true);
-  nav("nav.open", "Open", ["Enter"], () => pane.open());
+  nav("nav.open", "Open", ["Enter"], () => pane.open(), false, [
+    { area: "row", group: "open", order: 10 },
+  ]);
   nav("nav.open-other-pane", "Open in the other pane", ["Ctrl+Enter"], () =>
     pane.openElsewhere("otherPane"),
   );

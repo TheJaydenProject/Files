@@ -1,6 +1,9 @@
 use tauri_specta::{ErrorHandlingMode, collect_commands, collect_events};
 
-use crate::commands::{app, keys, layout, listing, places, settings, tree, window};
+use crate::commands::{
+    admin, app, clipboard, dragdrop, held, keys, layout, listing, ops, places, properties,
+    settings, shell_menu, tree, window,
+};
 
 /// Every command and event the UI may use; `bindings.ts` is generated from this list.
 pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
@@ -17,6 +20,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             listing::listing_window,
             listing::listing_set_sort,
             listing::listing_set_filter,
+            listing::listing_select,
             listing::listing_refresh,
             listing::entry_open,
             listing::entry_place,
@@ -42,11 +46,49 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             places::palette_commands_get,
             places::palette_commands_save,
             keys::settings_set_key,
+            ops::ops_start,
+            ops::ops_answer,
+            ops::ops_pause,
+            ops::ops_resume,
+            ops::ops_cancel,
+            ops::ops_new_folder,
+            ops::ops_new_file,
+            ops::ops_rename,
+            ops::shellnew_list,
+            ops::ops_undo,
+            ops::ops_bin_refusal,
+            ops::ops_describe,
+            ops::jobs_finished,
+            ops::jobs_running,
+            ops::partials_left,
+            ops::partials_delete,
+            app::app_quit_anyway,
+            clipboard::clipboard_copy,
+            clipboard::clipboard_copy_paths,
+            clipboard::clipboard_copy_picture,
+            clipboard::clipboard_paste,
+            clipboard::clipboard_holds,
+            dragdrop::drop_zones_set,
+            dragdrop::drag_start,
+            dragdrop::ops_shortcuts,
+            properties::properties_get,
+            properties::properties_windows,
+            properties::ops_open_with,
+            shell_menu::shell_menu_show,
+            shell_menu::shell_pinned_run,
+            held::held_what,
+            admin::admin_status,
+            admin::admin_toggle,
+            admin::admin_run_as,
         ])
         .events(collect_events![
             settings::SettingsChanged,
             window::WindowStateChanged,
-            window::WindowButtonState
+            window::WindowButtonState,
+            dragdrop::DragOverWindow,
+            admin::AdminChanged,
+            ops::JobChanged,
+            app::QuitAsked
         ])
         // Commands resolve to { status: "ok", data } or { status: "error", error: IpcError },
         // so the UI sees typed errors (DESIGN 7.2) instead of a thrown unknown.

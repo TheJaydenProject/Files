@@ -1,0 +1,87 @@
+/* The bell's count, over its glyph. */
+.notes-bell {
+  position: relative;
+}
+
+.notes-count {
+  position: absolute;
+  top: 6px;
+  right: 7px;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  font:
+    600 9px / 14px "Segoe UI Variable Text",
+    "Segoe UI",
+    sans-serif;
+  color: var(--surface);
+  background: var(--accent);
+  border-radius: 7px;
+}
+
+/* The window's corner: the job cards, then the popped note. */
+.window-corner {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: flex-end;
+  max-width: min(360px, calc(100vw - 32px));
+  pointer-events: none;
+}
+
+.window-corner > * {
+  pointer-events: auto;
+}
+
+.popped-note {
+  margin: 0;
+  padding: 10px 14px;
+  color: var(--fg);
+  overflow-wrap: anywhere;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.notes-items,
+.finished-list {
+  max-height: 50vh;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+
+.notes-items li,
+.finished-list li {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 2px 12px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.notes-text,
+.finished-what {
+  overflow-wrap: anywhere;
+}
+
+.notes-when,
+.finished-when,
+.finished-how {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.finished-when {
+  grid-row: 1;
+  grid-column: 2;
+}
+
+.finished-how {
+  grid-column: 1;
+}

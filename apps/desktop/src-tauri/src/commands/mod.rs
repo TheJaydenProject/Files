@@ -1,8 +1,15 @@
+pub mod admin;
 pub mod app;
+pub mod clipboard;
+pub mod dragdrop;
+pub mod held;
 pub mod keys;
 pub mod layout;
 pub mod listing;
+pub mod ops;
 pub mod places;
+pub mod properties;
 pub mod settings;
+pub mod shell_menu;
 pub mod tree;
 pub mod window;

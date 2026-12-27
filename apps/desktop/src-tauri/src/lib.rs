@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 //! The Files app: wires the feature crates to Tauri commands, events and windows.
 
+mod admin_main;
 mod bindings;
 mod coalesce;
 mod commands;
@@ -11,7 +12,8 @@ mod protocols;
 mod tests;
 mod window;
 
-use std::sync::{Arc, Mutex};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use files_settings::{DataDir, SavedWindow, Settings, SettingsEvent, State, WatchGuard};
 use tauri::Manager;
@@ -36,12 +38,31 @@ pub struct AppState {
     /// `[palette] commands`, newest first.
     pub palette: Mutex<Vec<String>>,
     pub max_buttons: commands::window::MaxButtons,
+    /// Every file operation, one job at a time per hard disk (DESIGN D-33).
+    pub jobs: files_jobs::Queue,
+    /// journal.db: finished jobs and how to undo them (DESIGN 8.5, B-8).
+    pub journal: Arc<files_jobs::Journal>,
+    /// Where each window's panes are, for the drag over it now (DESIGN Part II).
+    pub drop_zones: Mutex<HashMap<String, Vec<commands::dragdrop::DropZone>>>,
+    /// Pinned Windows menu entries already reported as slow (B-9).
+    pub slow_pinned: Mutex<files_shell::SlowEntries>,
+    /// The elevated helper: Retry as admin, and admin mode (DESIGN §7.4).
+    pub admin: Arc<files_jobs::AdminHelper>,
+    /// Every job's latest progress while it runs, for any window.
+    pub running_jobs: commands::ops::RunningJobs,
+    /// Quit anyway was chosen: closing the last window no longer asks.
+    pub quit_anyway: std::sync::atomic::AtomicBool,
+    /// Where copies that never ended were going, from journal.db at the start: looked
+    /// through for partial files once, when the window asks.
+    pub leftovers: Mutex<Vec<std::path::PathBuf>>,
 }
 
 /// Keeps the `config.toml` watch running for as long as the app does.
 struct SettingsWatch {
     _guard: Mutex<WatchGuard>,
 }
+
+pub use admin_main::run_admin_helper;
 
 pub fn run() {
     let dir = DataDir::resolve().expect("Files needs a home folder: set USERPROFILE or FILES_HOME");
@@ -51,6 +72,7 @@ pub fn run() {
         data = %dir.root().display(),
         "Files is starting"
     );
+    let journal_path = dir.root().join("journal.db");
     let settings = Arc::new(Settings::load(dir));
     for problem in settings.problems() {
         tracing::warn!(%problem, "settings file has a problem; using defaults");
@@ -58,6 +80,19 @@ pub fn run() {
     let (saved, problem) = State::load(settings.dir());
     if let Some(problem) = problem {
         tracing::warn!(%problem, "state.toml can't be read; opening the default window");
+    }
+    let journal = Arc::new(files_jobs::Journal::open(&journal_path).unwrap_or_else(|e| {
+        tracing::warn!(problem = %e.detail.as_deref().unwrap_or(&e.message), "journal.db can't be opened; undo lasts this run only");
+        files_jobs::Journal::in_memory().expect("an in-memory journal opens")
+    }));
+    let undo = &settings.config().undo;
+    if let Err(e) = journal.prune(undo.keep_days, undo.max_ops, files_jobs::now_ms()) {
+        tracing::warn!(problem = %e.message, "the undo journal couldn't be trimmed");
+    }
+    // Copies that never ended (Files was killed): their targets, looked through once.
+    let leftovers = journal.copies_left().unwrap_or_default();
+    if let Err(e) = journal.forget_copies_left() {
+        tracing::warn!(problem = %e.message, "the unfinished copies couldn't be forgotten");
     }
     let panes = commands::listing::Panes::default();
     let folders = settings.config().folders.clone();
@@ -76,6 +111,9 @@ pub fn run() {
             tracing::warn!(error = %e, "the recent folders weren't saved");
         }
     });
+    let admin = commands::admin::new_helper(settings.config().admin.minutes);
+    let jobs = commands::ops::new_queue();
+    jobs.set_elevator(admin.clone());
     let app = tauri::Builder::default()
         .invoke_handler(specta.invoke_handler())
         .register_asynchronous_uri_scheme_protocol("files-icon", protocols::serve_icon)
@@ -91,17 +129,39 @@ pub fn run() {
             recents_saver,
             palette: Mutex::new(saved.palette.commands.clone()),
             max_buttons: commands::window::MaxButtons::default(),
+            jobs,
+            journal,
+            drop_zones: Mutex::default(),
+            slow_pinned: Mutex::default(),
+            admin,
+            running_jobs: commands::ops::RunningJobs::default(),
+            quit_anyway: std::sync::atomic::AtomicBool::new(false),
+            leftovers: Mutex::new(leftovers),
         })
         .on_window_event(|window, event| match event {
             // Closed by the user; Exit closes windows without asking, and keeps them all.
-            tauri::WindowEvent::CloseRequested { .. } => {
-                window.state::<AppState>().windows.close(window.label());
+            tauri::WindowEvent::CloseRequested { api, .. } => {
+                let state = window.state::<AppState>();
+                // The last window closing quits Files: with jobs running, it asks first.
+                let is_last = window.app_handle().webview_windows().len() <= 1;
+                let running = state.running_jobs.list().len();
+                let confirmed = state.quit_anyway.load(std::sync::atomic::Ordering::SeqCst);
+                if commands::app::asks_before_quitting(is_last, running, confirmed) {
+                    api.prevent_close();
+                    commands::app::ask_before_quitting(window, running);
+                } else {
+                    state.windows.close(window.label());
+                }
             }
             // A closed window's tabs stop reading and free their listings.
             tauri::WindowEvent::Destroyed => {
                 let state = window.state::<AppState>();
                 state.panes.close_window(window.label());
                 state.max_buttons.forget(window.label());
+                let mut zones = state.drop_zones.lock().unwrap_or_else(PoisonError::into_inner);
+                zones.remove(window.label());
+                drop(zones);
+                commands::dragdrop::forget(window.label());
             }
             tauri::WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 let state = window.state::<AppState>();
@@ -118,6 +178,7 @@ pub fn run() {
         })
         .setup(move |app| {
             specta.mount_events(app)?;
+            commands::admin::tell_windows(app.handle());
             let look = settings.config().look.clone();
             // The main window opens last, so it ends up in front with the keys.
             for (label, place) in starts.iter().rev() {
@@ -155,6 +216,8 @@ pub fn run() {
             let state = handle.state::<AppState>();
             state.windows.flush();
             state.recents_saver.flush();
+            // Closing the pipe ends the elevated helper, if it runs.
+            state.admin.turn_off();
             drop(log_guard.take());
         }
     });
@@ -179,6 +242,10 @@ fn broadcast(handle: &tauri::AppHandle, settings: &Settings, event: &SettingsEve
                 .state::<AppState>()
                 .panes
                 .set_visibility(config.folders.hidden, config.folders.system);
+            handle
+                .state::<AppState>()
+                .admin
+                .set_minutes(config.admin.minutes);
         }
         SettingsEvent::Problem(problem) => {
             tracing::warn!(%problem, "config.toml has a problem; keeping the last good values");

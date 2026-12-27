@@ -50,8 +50,14 @@ const parity = Bun.TOML.parse(
 const due = <T extends { slice: number }>(rows: readonly T[]) =>
   rows.filter((r) => r.slice <= parity.CURRENT_SLICE);
 
-/** Controls that do nothing: building the registry only needs them to exist. */
-const inert = new Proxy({}, { get: () => () => null });
+/**
+ * Controls that do nothing: building the registry only needs them to exist. Any member,
+ * read or called, is as inert, so a menu's wording can ask them (Paste asks the clipboard).
+ */
+const inert: unknown = new Proxy(() => null, {
+  get: () => inert,
+  apply: () => null,
+});
 const CTX: Ctx = { area: "main" };
 let keymap: Keymap;
 

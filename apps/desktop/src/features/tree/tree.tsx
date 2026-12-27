@@ -2,7 +2,12 @@ import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { commands, type DriveDto } from "../../bindings";
 import { formatSize } from "../../lib/format-size";
 import { computeWindow } from "../panes/virtual-window";
-import { type Favourite, type TreeNode, treeModel } from "./tree-model";
+import {
+  type Favourite,
+  isTreeKey,
+  type TreeNode,
+  treeModel,
+} from "./tree-model";
 import "./tree.css";
 
 const ROW_HEIGHT = 24;
@@ -173,6 +178,8 @@ export function Tree({
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    // Anything else, Alt+Enter included, goes on to the window's commands.
+    if (!isTreeKey(e)) return;
     const row = rows[cursor];
     const last = rows.length - 1;
     const page = Math.max(1, Math.floor(height / ROW_HEIGHT) - 1);

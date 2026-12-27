@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "apps/desktop/src-tauri"]
+members = ["crates/*", "apps/desktop/src-tauri", "tests/fault"]
 
 [workspace.package]
 edition = "2024"
@@ -10,6 +10,8 @@ rust-version = "1.100"
 
 [workspace.dependencies]
 files-core = { path = "crates/files-core" }
+files-ipc = { path = "crates/files-ipc" }
+files-jobs = { path = "crates/files-jobs" }
 files-settings = { path = "crates/files-settings" }
 files-shell = { path = "crates/files-shell" }
 files-vfs = { path = "crates/files-vfs" }
@@ -22,8 +24,12 @@ toml_edit = "0.25"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_ignored = "0.1.14"
 serde_json = "1.0"
+# journal.db (DESIGN 8.5): SQLite built in, so no system library is needed.
+rusqlite = { version = "0.44", features = ["bundled"] }
 # specta and tauri-specta are release candidates; exact pins keep them in step.
 specta = { version = "=2.0.0-rc.29", features = ["derive"] }
 thiserror = "2.0.24"
 tempfile = "3.27"
 windows = "0.101"
+# windows' #[implement] macro names this crate in the code it writes.
+windows-core = "0.101"

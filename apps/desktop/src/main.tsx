@@ -5,10 +5,14 @@ import { commands } from "./bindings";
 import { registerAllCommands } from "./commands/register-all";
 import { frameControls } from "./features/frame/active-frame";
 import { windowTabControls } from "./features/frame/active-window-tabs";
+import { openNewWindow } from "./features/frame/new-window";
+import { notesControls, notify } from "./features/notifications/notes";
+import { opsControls } from "./features/ops/ops-actions";
 import {
   activePane,
   paneControls,
   paneViewControls,
+  selectControls,
 } from "./features/panes/active-pane";
 import { scaleStep } from "./features/panes/zoom";
 import { placesControls } from "./features/places/favourites";
@@ -20,6 +24,7 @@ import "./app.css";
 registerAllCommands({
   app: {
     palette: () => setOverlay("palette"),
+    newWindow: () => void openNewWindow(),
     settings: () => setOverlay("settings"),
     shortcuts: () => setOverlay("shortcuts"),
     settingsFolder: () =>
@@ -43,6 +48,7 @@ registerAllCommands({
     },
   },
   pane: paneControls,
+  select: selectControls,
   frame: frameControls,
   paneView: paneViewControls,
   // Rust saves both [folders] keys and tells every window, as after an edit on disk.
@@ -50,7 +56,7 @@ registerAllCommands({
     toggleHidden: () =>
       void commands.foldersToggleHidden().then((result) => {
         if (result.status === "error") {
-          console.error(`Hidden files didn't toggle: ${result.error.message}`);
+          notify(`Hidden files didn't toggle: ${result.error.message}`);
         }
       }),
     // Rust saves look.scale, zooms every window and tells them all.
@@ -62,12 +68,14 @@ registerAllCommands({
         })
         .then((result) => {
           if (result.status === "error") {
-            console.error(`The window didn't zoom: ${result.error.message}`);
+            notify(`The window didn't zoom: ${result.error.message}`);
           }
         }),
   },
   places: placesControls,
   windowTabs: windowTabControls,
+  ops: opsControls,
+  notes: notesControls,
 });
 
 // Vite replaces the flag at build time, so normal builds drop this branch and the file.

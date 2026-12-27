@@ -221,8 +221,23 @@
 }
 
 .pane-row[aria-selected="true"] {
+  background: var(--selected-row);
+  color: var(--selected-row-fg);
+}
+
+/* The cursor's row: filled while it is selected, outlined while it isn't. */
+.pane-row[data-cursor="true"][aria-selected="true"] {
   background: var(--cursor-row);
   color: var(--cursor-row-fg);
+}
+
+.pane-row[data-cursor="true"][aria-selected="false"] {
+  box-shadow: inset 0 0 0 2px var(--cursor-outline);
+}
+
+/* The folder row a drag of files would land in, over the cursor's outline. */
+.pane .pane-row[data-drop-target="true"] {
+  box-shadow: inset 0 0 0 2px var(--accent);
 }
 
 .pane-cell {
@@ -318,6 +333,15 @@
 }
 
 /* The drive bar: "C: 146 GB" and how full the drive is. */
+.pane-status-chip {
+  flex: none;
+  padding: 0 6px;
+  border: 1px solid var(--control-border);
+  border-radius: 4px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
 .pane-drive {
   display: flex;
   flex: none;
@@ -345,9 +369,39 @@
   margin: 0;
   padding: 10px 12px;
   border-radius: 6px;
-  background: var(--problem-surface);
+  /* The tint over the pane's own surface: alone, it let a light window material show
+     through, and the text was lost on it. */
+  background:
+    linear-gradient(var(--problem-surface), var(--problem-surface)),
+    var(--surface);
 }
 
 .pane-error {
   flex: 1;
+}
+
+/* F2: the name edited where it is. */
+.pane-rename {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+}
+
+.pane-rename-input {
+  width: 100%;
+  padding: 0 4px;
+  font: inherit;
+  color: var(--fg);
+  background: var(--surface);
+  border: 1px solid var(--accent);
+  border-radius: 3px;
+}
+
+.pane-rename-input:focus-visible {
+  outline: 1px solid var(--accent);
+}
+
+/* A refused name: the reason is on the pane's notice line. */
+.pane-rename-input[aria-invalid="true"] {
+  border-color: var(--error);
 }

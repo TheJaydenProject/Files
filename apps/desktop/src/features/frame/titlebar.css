@@ -59,7 +59,65 @@
 }
 
 @media (forced-colors: active) {
-  .titlebar-button:hover {
+  .titlebar-button:hover,
+  .toolbar-button:hover {
+    forced-color-adjust: none;
+    color: HighlightText;
+    background: Highlight;
+  }
+}
+
+/* The File buttons (DESIGN Part II "Toolbars"): the icon row at the titlebar's right,
+   after the window tabs when they show. */
+.toolbar {
+  display: flex;
+  flex: none;
+  gap: 2px;
+  align-items: center;
+  margin-left: auto;
+  padding: 0 8px;
+}
+
+/* One auto margin per row: two would share the free space and float the toolbar. */
+.toolbar + .titlebar-buttons {
+  margin-left: 0;
+}
+
+.toolbar-button {
+  width: 36px;
+  height: 30px;
+  font-family: "Segoe Fluent Icons", "Segoe MDL2 Assets", sans-serif;
+  font-size: 15px;
+  color: var(--fg);
+  background: none;
+  border: none;
+  border-radius: 4px;
+}
+
+.toolbar-button:hover {
+  background: var(--surface-hover);
+}
+
+.toolbar-button:active {
+  background: var(--border);
+}
+
+/* The Admin pill: the accent, so being administrator never goes unnoticed; numbers that
+   keep their width while counting down. */
+.toolbar-pill {
+  height: 26px;
+  margin-left: 6px;
+  padding: 0 12px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--surface);
+  background: var(--accent);
+  border: none;
+  border-radius: 13px;
+}
+
+@media (forced-colors: active) {
+  .toolbar-pill {
     forced-color-adjust: none;
     color: HighlightText;
     background: Highlight;

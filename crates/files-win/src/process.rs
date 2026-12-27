@@ -1,0 +1,330 @@
+//! Processes for the elevated helper (DESIGN §7.4): a process's program file and whether
+//! it runs elevated, this user's SID, SHA-256, and starting a program through UAC.
+
+use std::ffi::{OsString, c_void};
+use std::io;
+use std::iter::once;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_INVALID_PARAMETER, HANDLE, HLOCAL, LocalFree, WAIT_OBJECT_0,
+};
+use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
+use windows::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash};
+use windows::Win32::Security::{
+    GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenUser,
+};
+use windows::Win32::Storage::FileSystem::{FILE_FLAGS_AND_ATTRIBUTES, SetFileAttributesW};
+use windows::Win32::System::SystemServices::{
+    PROCESS_MITIGATION_REDIRECTION_TRUST_POLICY, PROCESS_MITIGATION_REDIRECTION_TRUST_POLICY_0,
+};
+use windows::Win32::System::Threading::{
+    GetCurrentProcess, GetExitCodeProcess, GetProcessId, GetProcessMitigationPolicy, OpenProcess,
+    OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    ProcessRedirectionTrustPolicy, QueryFullProcessImageNameW, SetProcessMitigationPolicy,
+    WaitForSingleObject,
+};
+use windows::Win32::UI::Shell::{
+    SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+    ShellExecuteExW,
+};
+use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOWNORMAL};
+use windows_core::{PCWSTR, PWSTR};
+
+/// STILL_ACTIVE: what GetExitCodeProcess says while a process runs.
+const STILL_ACTIVE: u32 = 259;
+
+/// Closes a handle this process owns.
+struct Owned(HANDLE);
+
+impl Drop for Owned {
+    fn drop(&mut self) {
+        // SAFETY: the handle is this process's and is closed once, here.
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+fn wide(text: &std::ffi::OsStr) -> Vec<u16> {
+    text.encode_wide().chain(once(0)).collect()
+}
+
+/// A program started through the UAC prompt.
+pub struct Elevated {
+    process: Owned,
+    pid: u32,
+}
+
+// SAFETY: a process handle is a kernel handle, valid in every thread of this process;
+// Elevated only waits on it and reads its exit code, both safe from any thread at once,
+// and closes it once, on drop.
+unsafe impl Send for Elevated {}
+// SAFETY: as above; nothing in Elevated changes after it is made.
+unsafe impl Sync for Elevated {}
+
+impl Elevated {
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    /// Its exit code once it has ended; None while it runs.
+    pub fn exit_code(&self) -> Option<u32> {
+        let mut code = 0u32;
+        // SAFETY: the process handle is open, with the access ShellExecuteExW gave it.
+        unsafe { GetExitCodeProcess(self.process.0, &mut code) }.ok()?;
+        (code != STILL_ACTIVE).then_some(code)
+    }
+
+    /// Waits up to `timeout` for it to end: its exit code, or None.
+    pub fn wait(&self, timeout: Duration) -> Option<u32> {
+        let millis = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX - 1);
+        // SAFETY: the process handle is open and waitable.
+        let waited = unsafe { WaitForSingleObject(self.process.0, millis) };
+        if waited == WAIT_OBJECT_0 {
+            self.exit_code()
+        } else {
+            None
+        }
+    }
+}
+
+fn open_limited(pid: u32) -> io::Result<Owned> {
+    // SAFETY: plain values in; a refusal is an error, not undefined behaviour. The limited
+    // right is granted even for elevated processes, which the helper is.
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }?;
+    Ok(Owned(handle))
+}
+
+/// The program file `pid` runs, as Windows names it (`C:\…\files.exe`).
+pub fn image_path(pid: u32) -> io::Result<PathBuf> {
+    let process = open_limited(pid)?;
+    let mut buffer = vec![0u16; 32_768];
+    let mut length = buffer.len() as u32;
+    // SAFETY: `buffer` holds `length` characters; the handle has the limited query right.
+    unsafe {
+        QueryFullProcessImageNameW(
+            process.0,
+            PROCESS_NAME_WIN32,
+            PWSTR(buffer.as_mut_ptr()),
+            &mut length,
+        )
+    }?;
+    Ok(PathBuf::from(OsString::from_wide(
+        &buffer[..length as usize],
+    )))
+}
+
+/// A process's access token, for reading.
+fn token_of(process: HANDLE) -> io::Result<Owned> {
+    let mut token = HANDLE::default();
+    // SAFETY: `process` is open; the token handle is written through a valid pointer.
+    unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) }?;
+    Ok(Owned(token))
+}
+
+/// Whether `pid` runs with an elevated (administrator) token.
+pub fn is_elevated(pid: u32) -> io::Result<bool> {
+    let process = open_limited(pid)?;
+    let token = token_of(process.0)?;
+    let mut elevation = TOKEN_ELEVATION::default();
+    let mut length = 0u32;
+    // SAFETY: `elevation` is the TOKEN_ELEVATION the class asks for, sized exactly.
+    unsafe {
+        GetTokenInformation(
+            token.0,
+            TokenElevation,
+            Some((&raw mut elevation).cast::<c_void>()),
+            size_of::<TOKEN_ELEVATION>() as u32,
+            &mut length,
+        )
+    }?;
+    Ok(elevation.TokenIsElevated != 0)
+}
+
+/// This process's user SID (`S-1-5-21-…`).
+pub fn user_sid() -> io::Result<String> {
+    // SAFETY: the pseudo handle of this process needs no closing.
+    let token = token_of(unsafe { GetCurrentProcess() })?;
+    let mut needed = 0u32;
+    // SAFETY: a size query: no buffer, the size written through a valid pointer. It
+    // "fails" with the size wanted, which is all it is asked for.
+    let _ = unsafe { GetTokenInformation(token.0, TokenUser, None, 0, &mut needed) };
+    // Words, so the TOKEN_USER at the start is aligned.
+    let mut buffer = vec![0usize; (needed as usize).div_ceil(size_of::<usize>())];
+    // SAFETY: `buffer` holds at least `needed` bytes and outlives the call.
+    unsafe {
+        GetTokenInformation(
+            token.0,
+            TokenUser,
+            Some(buffer.as_mut_ptr().cast()),
+            needed,
+            &mut needed,
+        )
+    }?;
+    // SAFETY: the system wrote a TOKEN_USER at the start of the aligned buffer.
+    let user = unsafe { &*buffer.as_ptr().cast::<TOKEN_USER>() };
+    let mut text = PWSTR::null();
+    // SAFETY: the SID points into `buffer`, alive here; the string is LocalFree'd below.
+    unsafe { ConvertSidToStringSidW(user.User.Sid, &mut text) }?;
+    // SAFETY: ConvertSidToStringSidW wrote a NUL-terminated string.
+    let sid = unsafe { text.to_string() }.map_err(io::Error::other);
+    // SAFETY: the string was allocated by ConvertSidToStringSidW for LocalFree.
+    unsafe {
+        let _ = LocalFree(Some(HLOCAL(text.0.cast())));
+    }
+    sid
+}
+
+/// SHA-256 of `data`, by Windows' own CNG.
+pub fn sha256(data: &[u8]) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    // SAFETY: the pseudo handle needs no opening; the slices are valid for the call.
+    let status = unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, data, &mut out) };
+    // SHA-256 is always there (Windows 10 and later): a failure is a broken system.
+    assert!(status.0 >= 0, "SHA-256 failed: 0x{:08X}", status.0);
+    out
+}
+
+/// Sets `path`'s attributes (read-only, hidden, system, archive; 0x80 for none).
+pub fn set_attributes(path: &Path, attributes: u32) -> io::Result<()> {
+    let name = wide(path.as_os_str());
+    // SAFETY: `name` is NUL-terminated and alive for the call.
+    unsafe { SetFileAttributesW(PCWSTR(name.as_ptr()), FILE_FLAGS_AND_ATTRIBUTES(attributes)) }?;
+    Ok(())
+}
+
+/// Makes this process refuse junctions and other redirections a non-administrator made
+/// (Windows' redirection trust policy): the elevated helper's guard against a program
+/// running as you swapping a folder for a junction while the UAC prompt waits. False on
+/// Windows that has no such policy.
+pub fn enforce_redirection_trust() -> io::Result<bool> {
+    let policy = PROCESS_MITIGATION_REDIRECTION_TRUST_POLICY {
+        Anonymous: PROCESS_MITIGATION_REDIRECTION_TRUST_POLICY_0 {
+            // EnforceRedirectionTrust, the first bit.
+            Flags: 1,
+        },
+    };
+    // SAFETY: `policy` is the structure this policy takes, passed with its size.
+    let set = unsafe {
+        SetProcessMitigationPolicy(
+            ProcessRedirectionTrustPolicy,
+            (&raw const policy).cast(),
+            size_of::<PROCESS_MITIGATION_REDIRECTION_TRUST_POLICY>(),
+        )
+    };
+    match set {
+        Ok(()) => Ok(true),
+        // Windows before the policy refuses a policy it doesn't know.
+        Err(e) if e.code() == ERROR_INVALID_PARAMETER.to_hresult() => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Whether this process refuses redirections a non-administrator made.
+pub fn enforces_redirection_trust() -> io::Result<bool> {
+    let mut policy = PROCESS_MITIGATION_REDIRECTION_TRUST_POLICY::default();
+    // SAFETY: `policy` is the structure this policy fills, passed with its size; the
+    // pseudo handle of this process needs no closing.
+    unsafe {
+        GetProcessMitigationPolicy(
+            GetCurrentProcess(),
+            ProcessRedirectionTrustPolicy,
+            (&raw mut policy).cast(),
+            size_of::<PROCESS_MITIGATION_REDIRECTION_TRUST_POLICY>(),
+        )
+    }?;
+    // SAFETY: every bit pattern of the union is a valid u32.
+    Ok(unsafe { policy.Anonymous.Flags } & 1 != 0)
+}
+
+/// Whether a program started through UAC shows a window: a program you chose does; the
+/// elevated helper, which has none to show, doesn't.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartWindow {
+    Shown,
+    Hidden,
+}
+
+fn show_command(window: StartWindow) -> i32 {
+    match window {
+        StartWindow::Shown => SW_SHOWNORMAL.0,
+        StartWindow::Hidden => SW_HIDE.0,
+    }
+}
+
+/// Starts `exe` with `parameters` through the UAC prompt (verb `runas`); returns once the
+/// prompt is answered. Refused there: `ERROR_CANCELLED` (1223).
+pub fn run_elevated(exe: &Path, parameters: &str, window: StartWindow) -> io::Result<Elevated> {
+    let verb = wide("runas".as_ref());
+    let file = wide(exe.as_os_str());
+    let parameters = wide(parameters.as_ref());
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI,
+        lpVerb: PCWSTR(verb.as_ptr()),
+        lpFile: PCWSTR(file.as_ptr()),
+        lpParameters: PCWSTR(parameters.as_ptr()),
+        nShow: show_command(window),
+        ..Default::default()
+    };
+    // SAFETY: every string is NUL-terminated and outlives the call; `info` is sized.
+    unsafe { ShellExecuteExW(&mut info) }?;
+    if info.hProcess.is_invalid() {
+        return Err(io::Error::other("Windows started no process"));
+    }
+    let process = Owned(info.hProcess);
+    // SAFETY: the process handle ShellExecuteExW returned is open.
+    let pid = unsafe { GetProcessId(process.0) };
+    Ok(Elevated { process, pid })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_program_shows_its_window_and_the_helper_none() {
+        assert_eq!(show_command(StartWindow::Shown), SW_SHOWNORMAL.0);
+        assert_eq!(show_command(StartWindow::Hidden), SW_HIDE.0);
+    }
+
+    #[test]
+    fn this_process_runs_its_own_program() {
+        let found = image_path(std::process::id()).unwrap();
+        let exe = std::env::current_exe().unwrap();
+        assert_eq!(
+            found.to_string_lossy().to_lowercase(),
+            exe.to_string_lossy().to_lowercase()
+        );
+        // Elevated or not, the token answers.
+        is_elevated(std::process::id()).unwrap();
+    }
+
+    #[test]
+    fn the_user_has_a_sid() {
+        assert!(user_sid().unwrap().starts_with("S-1-"));
+    }
+
+    #[test]
+    fn sha256_matches_the_standard_vector() {
+        let hex: String = sha256(b"abc").iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(
+            hex,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn attributes_can_be_set_and_cleared() {
+        let place = tempfile::tempdir().unwrap();
+        let file = place.path().join("a.txt");
+        std::fs::write(&file, "a").unwrap();
+        set_attributes(&file, 1).unwrap();
+        assert!(std::fs::metadata(&file).unwrap().permissions().readonly());
+        set_attributes(&file, 0x80).unwrap();
+        assert!(!std::fs::metadata(&file).unwrap().permissions().readonly());
+    }
+}

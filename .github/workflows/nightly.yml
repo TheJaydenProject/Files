@@ -1,0 +1,21 @@
+name: Nightly
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fault:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      # Reads rust-toolchain.toml and caches the cargo build (Swatinem/rust-cache).
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+      # NFR-12: 10,000 settings saves killed at random points, with the other fault tests.
+      - run: cargo test -p fault-tests -- --include-ignored
+        env:
+          FAULT_SAVE_KILLS: "10000"

@@ -1,16 +1,23 @@
-//! Opening a file with its default program, as double-clicking it in Explorer does.
+//! Opening a file with its default program, as double-clicking it in Explorer does, or
+//! with one picked in Windows' Open with dialog; Windows' property sheet.
 
+use std::ffi::c_void;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use windows::Win32::Foundation::{ERROR_CANCELLED, HWND};
 use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
 };
 use windows::Win32::UI::Shell::{
-    SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
+    OAIF_ALLOW_REGISTRATION, OAIF_EXEC, OPENASINFO, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC,
+    SHELLEXECUTEINFOW, SHMultiFileProperties, SHOP_FILEPATH, SHObjectProperties, SHOpenWithDialog,
+    ShellExecuteExW,
 };
-use windows::core::{PCWSTR, w};
+use windows::core::{HSTRING, PCWSTR, w};
+
+use crate::dragdrop::data_object;
 
 /// SW_SHOWNORMAL, without pulling in the window-messaging bindings for one number.
 const SW_SHOWNORMAL: i32 = 1;
@@ -42,6 +49,48 @@ pub fn shell_open(path: &Path) -> io::Result<()> {
         unsafe { CoUninitialize() };
     }
     opened.map_err(io::Error::from)
+}
+
+/// Windows' property sheet for `paths`: one item, or several from one folder. The sheet
+/// stays open on its own: call it on a thread with a message loop (the window's).
+pub fn show_properties(hwnd: isize, paths: &[PathBuf]) -> io::Result<()> {
+    let owner = Some(HWND(hwnd as *mut c_void));
+    match paths {
+        [] => Ok(()),
+        [one] => {
+            let path = HSTRING::from(one.as_os_str());
+            // SAFETY: shows the sheet for one file-system path; the strings outlive the call.
+            let shown = unsafe { SHObjectProperties(owner, SHOP_FILEPATH, &path, PCWSTR::null()) };
+            if shown.as_bool() {
+                Ok(())
+            } else {
+                Err(io::Error::other("Windows showed no properties for it."))
+            }
+        }
+        many => {
+            let data = data_object(many)?;
+            // SAFETY: the shell's own data object for the paths, alive for the call.
+            unsafe { SHMultiFileProperties(&data, 0) }?;
+            Ok(())
+        }
+    }
+}
+
+/// Windows' Open with dialog for the file at `path`; the program picked opens it. A
+/// dialog closed without a pick isn't an error. Modal: call it on the window's thread.
+pub fn open_with(hwnd: isize, path: &Path) -> io::Result<()> {
+    let file = HSTRING::from(path.as_os_str());
+    let info = OPENASINFO {
+        pcszFile: PCWSTR(file.as_ptr()),
+        pcszClass: PCWSTR::null(),
+        oaifInFlags: OAIF_ALLOW_REGISTRATION | OAIF_EXEC,
+    };
+    // SAFETY: `info` points at `file`, which outlives the call.
+    match unsafe { SHOpenWithDialog(Some(HWND(hwnd as *mut c_void)), &raw const info) } {
+        Ok(()) => Ok(()),
+        Err(e) if e.code() == ERROR_CANCELLED.to_hresult() => Ok(()),
+        Err(e) => Err(e.into()),
+    }
 }
 
 #[cfg(test)]

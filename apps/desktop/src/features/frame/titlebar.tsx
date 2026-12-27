@@ -7,6 +7,7 @@ import {
 } from "react";
 import { commands, events, type MaxButtonLook } from "../../bindings";
 import { openMenu } from "../../menu";
+import { NotesBell } from "../notifications/notes-view";
 import "./titlebar.css";
 
 /** Segoe Fluent Icons' window-button glyphs, the ones Windows 11 draws itself. */
@@ -107,6 +108,7 @@ export function Titlebar({ children }: { children?: ReactNode }) {
       <span className="titlebar-title">Files</span>
       {children}
       <div className="titlebar-buttons">
+        <NotesBell />
         {/* The main menu (DESIGN Part II, "main (three-bars button)"). */}
         <button
           type="button"

@@ -32,6 +32,9 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+      # Fault injection (NFR-12): a 2 GB copy and 1,000 settings saves killed at random
+      # points, and a disk filled mid-copy (diskpart: the runner is an administrator).
+      - run: cargo test -p fault-tests -- --include-ignored
       # The tests regenerate bindings.ts; the committed copy must already match.
       - run: git diff --exit-code apps/desktop/src/bindings.ts
       - run: uv run scripts/check-deps.py

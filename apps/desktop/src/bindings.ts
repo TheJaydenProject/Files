@@ -10,7 +10,7 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 export const commands = {
 	settingsGet: (options?: InvokeOptions) => typedError<SettingsDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("settings_get", undefined, options)),
 	settingsSet: (request: SettingsSetRequest, options?: InvokeOptions) => typedError<SettingsDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("settings_set", { request }, options)),
-	/** Quits Files (`app.exit`). */
+	/** Quits Files (`app.exit`); with jobs still running, the window asks first. */
 	appExit: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("app_exit", undefined, options)),
 	/** The folder a new pane starts in: your profile folder, as in Explorer. */
 	appHome: (options?: InvokeOptions) => typedError<string, IpcError_Serialize>(__TAURI_INVOKE("app_home", undefined, options)),
@@ -27,6 +27,7 @@ export const commands = {
 	listingWindow: (request: ListingWindowRequest_Deserialize, options?: InvokeOptions) => typedError<WindowDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("listing_window", { request }, options)),
 	listingSetSort: (request: ListingSortRequest, options?: InvokeOptions) => typedError<VersionDto, IpcError_Serialize>(__TAURI_INVOKE("listing_set_sort", { request }, options)),
 	listingSetFilter: (request: ListingFilterRequest, options?: InvokeOptions) => typedError<VersionDto, IpcError_Serialize>(__TAURI_INVOKE("listing_set_filter", { request }, options)),
+	listingSelect: (request: ListingSelectRequest_Deserialize, options?: InvokeOptions) => typedError<VersionDto, IpcError_Serialize>(__TAURI_INVOKE("listing_select", { request }, options)),
 	listingRefresh: (request: ListingRefreshRequest_Deserialize, options?: InvokeOptions) => typedError<PaneView_Serialize, IpcError_Serialize>(__TAURI_INVOKE("listing_refresh", { request }, options)),
 	entryOpen: (request: EntryOpenRequest, options?: InvokeOptions) => typedError<OpenOutcome_Serialize, IpcError_Serialize>(__TAURI_INVOKE("entry_open", { request }, options)),
 	entryPlace: (request: EntryOpenRequest, options?: InvokeOptions) => typedError<string | null, IpcError_Serialize>(__TAURI_INVOKE("entry_place", { request }, options)),
@@ -84,10 +85,115 @@ export const commands = {
 	 * hears of the change and rebuilds its keymap from it.
 	 */
 	settingsSetKey: (request: SettingsSetKeyRequest, options?: InvokeOptions) => typedError<SettingsDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("settings_set_key", { request }, options)),
+	/**
+	 * Queues a job; its progress, questions included, arrives on `channel`. Off the main
+	 * thread: the target's check touches the disk, and a network folder can be slow.
+	 */
+	opsStart: (request: OpsStartRequest_Deserialize, channel: Channel<JobProgress_Serialize>, options?: InvokeOptions) => typedError<JobId, IpcError_Serialize>(__TAURI_INVOKE("ops_start", { request, channel }, options)),
+	opsAnswer: (request: OpsAnswerRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("ops_answer", { request }, options)),
+	opsPause: (request: JobRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("ops_pause", { request }, options)),
+	opsResume: (request: JobRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("ops_resume", { request }, options)),
+	opsCancel: (request: JobRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("ops_cancel", { request }, options)),
+	/** Makes "New folder", or the lowest free "New folder (N)", in `folder`; its name. */
+	opsNewFolder: (request: FolderRequest, options?: InvokeOptions) => typedError<string, IpcError_Serialize>(__TAURI_INVOKE("ops_new_folder", { request }, options)),
+	/** Makes a new file in `folder`; its name. */
+	opsNewFile: (request: NewFileRequest_Deserialize, options?: InvokeOptions) => typedError<string, IpcError_Serialize>(__TAURI_INVOKE("ops_new_file", { request }, options)),
+	/** Renames `path` in its folder; the new path. */
+	opsRename: (request: RenameRequest, options?: InvokeOptions) => typedError<string, IpcError_Serialize>(__TAURI_INVOKE("ops_rename", { request }, options)),
+	/** The New submenu: the shell's "New" types, less those `[new_menu] hidden` names. */
+	shellnewList: (options?: InvokeOptions) => typedError<ShellNewItemDto[], IpcError_Serialize>(__TAURI_INVOKE("shellnew_list", undefined, options)),
+	/**
+	 * Undoes the newest operation (DESIGN B-8). What goes to the bin, or moves back across
+	 * volumes, runs as a job on `channel`; the step counts as undone once that job is done.
+	 */
+	opsUndo: (request: UndoRequest, channel: Channel<JobProgress_Serialize>, options?: InvokeOptions) => typedError<UndoOutcome_Serialize, IpcError_Serialize>(__TAURI_INVOKE("ops_undo", { request, channel }, options)),
+	/**
+	 * Why nothing in `folder` can go to the Recycle Bin, in words; None when it can.
+	 * The pane's "No recycle bin" chip and Del's question read it (DESIGN Part II).
+	 */
+	opsBinRefusal: (request: FolderRequest, options?: InvokeOptions) => typedError<string | null, IpcError_Serialize>(__TAURI_INVOKE("ops_bin_refusal", { request }, options)),
+	/** What Del asks about: the items an operation on `items` would act on now. */
+	opsDescribe: (request: ItemsRequest_Deserialize, options?: InvokeOptions) => typedError<ItemsSummary_Serialize, IpcError_Serialize>(__TAURI_INVOKE("ops_describe", { request }, options)),
+	/** Finished jobs…: the newest 200, newest first, from journal.db. */
+	jobsFinished: (options?: InvokeOptions) => typedError<FinishedJob_Serialize[], IpcError_Serialize>(__TAURI_INVOKE("jobs_finished", undefined, options)),
+	/** The jobs still running, for a window that opens or reloads. */
+	jobsRunning: (options?: InvokeOptions) => __TAURI_INVOKE<RunningJob_Serialize[]>("jobs_running", undefined, options),
+	/**
+	 * The partial files copies left when Files last stopped before they ended (DESIGN
+	 * 9.2), listed once a start. Off the window's thread: it walks the copies' targets.
+	 */
+	partialsLeft: (options?: InvokeOptions) => __TAURI_INVOKE<LeftPartial[]>("partials_left", undefined, options),
+	/**
+	 * Delete: the listed partial files go for good (they're unfinished copies, not your
+	 * originals); anything else listed is left. How many went.
+	 */
+	partialsDelete: (request: PartialsRequest, options?: InvokeOptions) => typedError<number, IpcError_Serialize>(__TAURI_INVOKE("partials_delete", { request }, options)),
+	/** Quit anyway: the running jobs stop where they are. */
+	appQuitAnyway: (options?: InvokeOptions) => __TAURI_INVOKE<void>("app_quit_anyway", undefined, options),
+	/** Ctrl+C and Ctrl+X: the items as files on the clipboard, copied or moved where pasted. */
+	clipboardCopy: (request: ClipboardCopyRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("clipboard_copy", { request }, options)),
+	/** Copy path (Ctrl+Shift+C) and Copy folder path: the paths as text, one per line. */
+	clipboardCopyPaths: (request: ItemsRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("clipboard_copy_paths", { request }, options)),
+	/** Copy the picture (Ctrl+Alt+C): the picture in one file, as a picture. */
+	clipboardCopyPicture: (request: ItemsRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("clipboard_copy_picture", { request }, options)),
+	/**
+	 * Ctrl+V: files on the clipboard are copied in (moved, after a cut); a picture is saved
+	 * as a file named by `[pasted_pictures]`, which Ctrl+Z takes back.
+	 */
+	clipboardPaste: (request: PasteRequest, channel: Channel<JobProgress_Serialize>, options?: InvokeOptions) => typedError<PasteOutcome, IpcError_Serialize>(__TAURI_INVOKE("clipboard_paste", { request, channel }, options)),
+	clipboardHolds: (options?: InvokeOptions) => __TAURI_INVOKE<ClipboardHolds>("clipboard_holds", undefined, options),
+	/** Where the page's panes are, for the drag over the window now. */
+	dropZonesSet: (request: DropZonesRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("drop_zones_set", { request }, options)),
+	/**
+	 * Drags the selection out with Windows' drag image. The drag runs on the window's thread
+	 * until the drop; the page calls this while the mouse button is still down.
+	 */
+	dragStart: (request: ItemsRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("drag_start", { request }, options)),
+	/**
+	 * "Create shortcuts here" (an Alt drop): a shortcut in `folder` to each path; their
+	 * names. Ctrl+Z takes them back.
+	 */
+	opsShortcuts: (request: ShortcutsRequest, options?: InvokeOptions) => typedError<string[], IpcError_Serialize>(__TAURI_INVOKE("ops_shortcuts", { request }, options)),
+	/** What is selected, counted: off the window's thread, as a big folder takes a while. */
+	propertiesGet: (request: ItemsRequest_Deserialize, options?: InvokeOptions) => typedError<PropertiesDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("properties_get", { request }, options)),
+	/** Windows' own property sheet for what is selected. */
+	propertiesWindows: (request: ItemsRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("properties_windows", { request }, options)),
+	/** Open with… (Ctrl+Shift+O): Windows' dialog for the file under the cursor or chosen. */
+	opsOpenWith: (request: ItemsRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("ops_open_with", { request }, options)),
+	/**
+	 * Shows the Windows menu for the selection and runs the entry picked; Rename comes back
+	 * for the page to do.
+	 */
+	shellMenuShow: (request: ShellMenuRequest_Deserialize, options?: InvokeOptions) => typedError<ShellMenuChoice, IpcError_Serialize>(__TAURI_INVOKE("shell_menu_show", { request }, options)),
+	/**
+	 * Runs a pinned Windows menu entry on the selection; the first time one takes longer than
+	 * `[context_menu] timeout_ms`, the words saying which and how long (B-9).
+	 */
+	shellPinnedRun: (request: PinnedRunRequest_Deserialize, options?: InvokeOptions) => typedError<string | null, IpcError_Serialize>(__TAURI_INVOKE("shell_pinned_run", { request }, options)),
+	/**
+	 * The programs holding what is chosen, or the folder shown. Off the window's thread: a
+	 * folder's check reads every handle open in the system.
+	 */
+	heldWhat: (request: ItemsRequest_Deserialize, options?: InvokeOptions) => typedError<Held, IpcError_Serialize>(__TAURI_INVOKE("held_what", { request }, options)),
+	adminStatus: (options?: InvokeOptions) => __TAURI_INVOKE<AdminStatus_Serialize>("admin_status", undefined, options),
+	/**
+	 * Ctrl+Shift+A: admin mode on (one UAC prompt) or off. Off the window's thread: the
+	 * prompt waits for you.
+	 */
+	adminToggle: (options?: InvokeOptions) => typedError<AdminStatus_Serialize, IpcError_Serialize>(__TAURI_INVOKE("admin_toggle", undefined, options)),
+	/**
+	 * Run as administrator… (`admin.choose`): the chosen program, started through its own
+	 * UAC prompt. Files itself stays as it is: the helper has no "run a program".
+	 */
+	adminRunAs: (request: ItemsRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("admin_run_as", { request }, options)),
 };
 
 /** Events */
 export const events = {
+	adminChanged: makeEvent<AdminChanged_Serialize, AdminChanged_Deserialize>("admin-changed"),
+	dragOverWindow: makeEvent<DragOverWindow, DragOverWindow>("drag-over-window"),
+	jobChanged: makeEvent<JobChanged_Serialize, JobChanged_Deserialize>("job-changed"),
+	quitAsked: makeEvent<QuitAsked, QuitAsked>("quit-asked"),
 	settingsChanged: makeEvent<SettingsChanged_Serialize, SettingsChanged_Deserialize>("settings-changed"),
 	windowButtonState: makeEvent<WindowButtonState, WindowButtonState>("window-button-state"),
 	windowStateChanged: makeEvent<WindowStateChanged, WindowStateChanged>("window-state-changed"),
@@ -130,6 +236,83 @@ export const tauriEvents = {
 };
 
 /* Types */
+/**  Sent to every window when admin mode turns on or off. */
+export type AdminChanged = AdminChanged_Serialize | AdminChanged_Deserialize;
+
+/**  Sent to every window when admin mode turns on or off. */
+export type AdminChanged_Deserialize = {
+	/**  When admin mode ends, in ms since the epoch; None while it's off. */
+	untilMs?: number | null,
+};
+
+/**  Sent to every window when admin mode turns on or off. */
+export type AdminChanged_Serialize = {
+	/**  When admin mode ends, in ms since the epoch; None while it's off. */
+	untilMs: number | null,
+};
+
+/**  `[admin]`: how long admin mode lasts once on (DESIGN 8.2, §7.4). */
+export type AdminConfig = AdminConfig_Serialize | AdminConfig_Deserialize;
+
+/**  `[admin]`: how long admin mode lasts once on (DESIGN 8.2, §7.4). */
+export type AdminConfig_Deserialize = {
+	/**  1, 5, 15 or 30. */
+	minutes?: number,
+};
+
+/**  `[admin]`: how long admin mode lasts once on (DESIGN 8.2, §7.4). */
+export type AdminConfig_Serialize = {
+	/**  1, 5, 15 or 30. */
+	minutes: number,
+};
+
+/**  Whether admin mode is on, and until when. */
+export type AdminStatus = AdminStatus_Serialize | AdminStatus_Deserialize;
+
+/**  Whether admin mode is on, and until when. */
+export type AdminStatus_Deserialize = {
+	untilMs?: number | null,
+};
+
+/**  Whether admin mode is on, and until when. */
+export type AdminStatus_Serialize = {
+	untilMs: number | null,
+};
+
+export type Answer = "replace" | "skip" | "keepBoth" | "merge" | "retry" | "retryAsAdmin" | "wait";
+
+export type AnswerDto = {
+	answer: Answer,
+	/**  The same answer for every remaining question of this kind in this job. */
+	forAll: boolean,
+};
+
+/**
+ *  How far an answer goes: files are checked fully; a folder's scan can't see programs
+ *  Files may not look into (elevated ones); Windows can't say who holds a network item.
+ */
+export type Checked = "files" | "folders" | "remote";
+
+export type ClipboardCopyRequest = ClipboardCopyRequest_Serialize | ClipboardCopyRequest_Deserialize;
+
+export type ClipboardCopyRequest_Deserialize = {
+	items: Items_Deserialize,
+	/**  Ctrl+X: they move where they are pasted. */
+	cut: boolean,
+};
+
+export type ClipboardCopyRequest_Serialize = {
+	items: Items_Serialize,
+	/**  Ctrl+X: they move where they are pasted. */
+	cut: boolean,
+};
+
+/**
+ *  What the clipboard holds: the Paste item says "Paste picture" for a picture, and is
+ *  greyed with nothing to paste (Part II).
+ */
+export type ClipboardHolds = "files" | "picture" | "nothing";
+
 /**
  *  `config.toml`: your preferences (DESIGN 8.2). Every field has a default, so a
  *  missing key or section never fails; later slices add their sections here.
@@ -146,6 +329,12 @@ export type Config_Deserialize = {
 	folders?: FoldersConfig_Deserialize,
 	window?: WindowConfig_Deserialize,
 	tree?: TreeConfig_Deserialize,
+	new_menu?: NewMenuConfig_Deserialize,
+	undo?: UndoConfig_Deserialize,
+	deleting?: DeletingConfig_Deserialize,
+	pasted_pictures?: PastedPicturesConfig_Deserialize,
+	context_menu?: ContextMenuConfig_Deserialize,
+	admin?: AdminConfig_Deserialize,
 	/**  `[[favourite]]` entries, in the order shown. */
 	favourite?: Favourite[],
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
@@ -162,15 +351,64 @@ export type Config_Serialize = {
 	folders: FoldersConfig_Serialize,
 	window: WindowConfig_Serialize,
 	tree: TreeConfig_Serialize,
+	new_menu: NewMenuConfig_Serialize,
+	undo: UndoConfig_Serialize,
+	deleting: DeletingConfig_Serialize,
+	pasted_pictures: PastedPicturesConfig_Serialize,
+	context_menu: ContextMenuConfig_Serialize,
+	admin: AdminConfig_Serialize,
 	/**  `[[favourite]]` entries, in the order shown. */
 	favourite: Favourite[],
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
 	keys: { [key in string]: KeyBinding },
 };
 
+/**  `[context_menu]`: Windows menu entries pinned into Files' row menu (DESIGN 8.2, B-9). */
+export type ContextMenuConfig = ContextMenuConfig_Serialize | ContextMenuConfig_Deserialize;
+
+/**  `[context_menu]`: Windows menu entries pinned into Files' row menu (DESIGN 8.2, B-9). */
+export type ContextMenuConfig_Deserialize = {
+	/**  A pinned entry slower than this is reported, not silently dropped. */
+	timeout_ms?: number,
+	pinned?: PinnedEntry[],
+};
+
+/**  `[context_menu]`: Windows menu entries pinned into Files' row menu (DESIGN 8.2, B-9). */
+export type ContextMenuConfig_Serialize = {
+	/**  A pinned entry slower than this is reported, not silently dropped. */
+	timeout_ms: number,
+	pinned: PinnedEntry[],
+};
+
+export type CopyMode = "copy" | "move";
+
 export type DateStyle = 
 /**  Today, Yesterday, a weekday, then the date. */
 "relative" | "date";
+
+/**  `[deleting]`: whether Del asks first (DESIGN 8.2). */
+export type DeletingConfig = DeletingConfig_Serialize | DeletingConfig_Deserialize;
+
+/**  `[deleting]`: whether Del asks first (DESIGN 8.2). */
+export type DeletingConfig_Deserialize = {
+	/**  "Ask before deleting to the recycle bin - permanent deletes always ask". */
+	confirm?: boolean,
+};
+
+/**  `[deleting]`: whether Del asks first (DESIGN 8.2). */
+export type DeletingConfig_Serialize = {
+	/**  "Ask before deleting to the recycle bin - permanent deletes always ask". */
+	confirm: boolean,
+};
+
+/**  A drag of files over the window, told to its page. */
+export type DragOverWindow = 
+/**  Files came over the window: the page says where its panes are (drop_zones_set). */
+{ kind: "entered" } | 
+/**  The drag is at this point, in client pixels: the page marks the folder row there. */
+{ kind: "moved"; x: number; y: number } | { kind: "left" } | 
+/**  Dropped at this point: the page puts them in the folder row or pane there. */
+{ kind: "dropped"; paths: string[]; x: number; y: number; effect: DroppedAs };
 
 /**
  *  A drive's columns in This PC (DESIGN Part II): Free Space, Percent Full, Filesystem;
@@ -207,6 +445,27 @@ export type DriveGetRequest = {
 
 export type DriveKindDto = "fixed" | "removable" | "network" | "optical" | "ram" | "unknown";
 
+/**
+ *  A pane's list in the window's client pixels: a drop there lands in its folder, or in
+ *  the folder row under the point.
+ */
+export type DropZone = {
+	left: number | null,
+	top: number | null,
+	right: number | null,
+	bottom: number | null,
+	folder: string,
+};
+
+export type DropZonesRequest = {
+	zones: DropZone[],
+};
+
+/**  What a drop does in the page. */
+export type DroppedAs = "copy" | "move" | 
+/**  "Create shortcuts here". */
+"link";
+
 /**  An entry's place in its listing; stable while the listing lives. */
 export type EntryId = number;
 
@@ -234,6 +493,45 @@ export type FavouriteAddRequest = {
 
 export type FavouriteRemoveRequest = {
 	place: string,
+};
+
+/**  One finished job, as Finished jobs lists it (DESIGN Part II `ops.finished`). */
+export type FinishedJob = FinishedJob_Serialize | FinishedJob_Deserialize;
+
+/**  One finished job, as Finished jobs lists it (DESIGN Part II `ops.finished`). */
+export type FinishedJob_Deserialize = {
+	id: number,
+	/**  copy, move, delete, delete permanently */
+	kind: string,
+	/**  done, failed, cancelled */
+	state: string,
+	finishedMs: number,
+	items: number,
+	done: number,
+	skipped: number,
+	failed?: string | null,
+	/**  The first item, quoted, and how many more. */
+	summary: string,
+};
+
+/**  One finished job, as Finished jobs lists it (DESIGN Part II `ops.finished`). */
+export type FinishedJob_Serialize = {
+	id: number,
+	/**  copy, move, delete, delete permanently */
+	kind: string,
+	/**  done, failed, cancelled */
+	state: string,
+	finishedMs: number,
+	items: number,
+	done: number,
+	skipped: number,
+	failed: string | null,
+	/**  The first item, quoted, and how many more. */
+	summary: string,
+};
+
+export type FolderRequest = {
+	folder: string,
 };
 
 /**  `[folders]`: what the panes list and how (DESIGN 8.2). */
@@ -295,6 +593,18 @@ export type FrameState_Serialize = {
 	tree: boolean,
 };
 
+/**  What "What is holding this?" found. */
+export type Held = {
+	holders: HeldBy[],
+	checked: Checked,
+};
+
+/**  A program "What is holding this?" found. */
+export type HeldBy = {
+	pid: number,
+	name: string,
+};
+
 /**  The one shape every failure takes when it reaches the UI (DESIGN 7.2). */
 export type IpcError = IpcError_Serialize | IpcError_Deserialize;
 
@@ -320,6 +630,166 @@ export type IpcError_Serialize = {
 	retryable: boolean,
 	/**  Shows "Retry as admin". */
 	adminWouldHelp: boolean,
+};
+
+/**  One side of a clash, as the dialog shows it. */
+export type ItemInfo = ItemInfo_Serialize | ItemInfo_Deserialize;
+
+/**  One side of a clash, as the dialog shows it. */
+export type ItemInfo_Deserialize = {
+	name: string,
+	isDir: boolean,
+	size?: number | null,
+	modifiedMs: number,
+};
+
+/**  One side of a clash, as the dialog shows it. */
+export type ItemInfo_Serialize = {
+	name: string,
+	isDir: boolean,
+	size: number | null,
+	modifiedMs: number,
+};
+
+/**  What an operation acts on. */
+export type Items = Items_Serialize | Items_Deserialize;
+
+export type ItemsRequest = ItemsRequest_Serialize | ItemsRequest_Deserialize;
+
+export type ItemsRequest_Deserialize = {
+	items: Items_Deserialize,
+};
+
+export type ItemsRequest_Serialize = {
+	items: Items_Serialize,
+};
+
+/**  How many items an operation acts on, and the one's name when it is one. */
+export type ItemsSummary = ItemsSummary_Serialize | ItemsSummary_Deserialize;
+
+/**  How many items an operation acts on, and the one's name when it is one. */
+export type ItemsSummary_Deserialize = {
+	count: number,
+	name?: string | null,
+};
+
+/**  How many items an operation acts on, and the one's name when it is one. */
+export type ItemsSummary_Serialize = {
+	count: number,
+	name: string | null,
+};
+
+/**  What an operation acts on. */
+export type Items_Deserialize = 
+/**  Full paths, as the clipboard or a drop gives them. */
+{ kind: "paths"; paths: string[] } | 
+/**
+ *  What is chosen in a tab of this window, or, while nothing is, the row under its
+ *  cursor, named by its id in the listing `generation` (DESIGN D-13: only Rust knows
+ *  every row).
+ */
+{ kind: "chosen"; tab: TabId; generation: number; cursor?: EntryId | null };
+
+/**  What an operation acts on. */
+export type Items_Serialize = 
+/**  Full paths, as the clipboard or a drop gives them. */
+{ kind: "paths"; paths: string[] } | 
+/**
+ *  What is chosen in a tab of this window, or, while nothing is, the row under its
+ *  cursor, named by its id in the listing `generation` (DESIGN D-13: only Rust knows
+ *  every row).
+ */
+{ kind: "chosen"; tab: TabId; generation: number; cursor: EntryId | null };
+
+/**  Sent to every window with each progress of every job. */
+export type JobChanged = JobChanged_Serialize | JobChanged_Deserialize;
+
+/**  Sent to every window with each progress of every job. */
+export type JobChanged_Deserialize = {
+	job: RunningJob_Deserialize,
+};
+
+/**  Sent to every window with each progress of every job. */
+export type JobChanged_Serialize = {
+	job: RunningJob_Serialize,
+};
+
+/**  One job, unique for the life of the queue. */
+export type JobId = number;
+
+/**
+ *  Where a job is: sent on every change of state, and at most every 100 ms while only
+ *  its counts move.
+ */
+export type JobProgress = JobProgress_Serialize | JobProgress_Deserialize;
+
+/**
+ *  Where a job is: sent on every change of state, and at most every 100 ms while only
+ *  its counts move.
+ */
+export type JobProgress_Deserialize = {
+	job: JobId,
+	/**  Rises with every progress of this job, so the UI can drop one that arrives late. */
+	seq: number,
+	state: JobState,
+	itemsDone: number,
+	itemsTotal: number,
+	bytesDone: number,
+	bytesTotal: number,
+	/**  The item being worked on. */
+	current?: string | null,
+	/**  Set while `state` is `WaitingForAnswer`. */
+	question?: Question_Deserialize | null,
+	/**  Why the job failed, once `state` is `Failed`. */
+	error?: IpcError_Deserialize | null,
+	/**  How it went, once `state` is `Done`. */
+	summary?: JobSummary | null,
+	/**  The job's first items by name, for its card's list (at most `LISTED`). */
+	listed: string[],
+	/**  How many items the list leaves out: "and N more". */
+	listedMore: number,
+};
+
+/**
+ *  Where a job is: sent on every change of state, and at most every 100 ms while only
+ *  its counts move.
+ */
+export type JobProgress_Serialize = {
+	job: JobId,
+	/**  Rises with every progress of this job, so the UI can drop one that arrives late. */
+	seq: number,
+	state: JobState,
+	itemsDone: number,
+	itemsTotal: number,
+	bytesDone: number,
+	bytesTotal: number,
+	/**  The item being worked on. */
+	current: string | null,
+	/**  Set while `state` is `WaitingForAnswer`. */
+	question: Question_Serialize | null,
+	/**  Why the job failed, once `state` is `Failed`. */
+	error: IpcError_Serialize | null,
+	/**  How it went, once `state` is `Done`. */
+	summary: JobSummary | null,
+	/**  The job's first items by name, for its card's list (at most `LISTED`). */
+	listed: string[],
+	/**  How many items the list leaves out: "and N more". */
+	listedMore: number,
+};
+
+export type JobRequest = {
+	job: JobId,
+};
+
+export type JobState = 
+/**  Queued: not started yet, or waiting for a hard disk another job holds. */
+"starting" | "counting" | "running" | "waitingForAnswer" | "paused" | "done" | "failed" | "cancelled";
+
+/**  How a finished job went: "N items, done, skipped". */
+export type JobSummary = {
+	itemsDone: number,
+	itemsSkipped: number,
+	bytesDone: number,
 };
 
 /**
@@ -361,6 +831,12 @@ export type LayoutSaveRequest_Serialize = {
 	layout: WindowLayoutDto_Serialize,
 };
 
+/**  A partial file a copy left when Files last stopped before it ended. */
+export type LeftPartial = {
+	path: string,
+	size: number,
+};
+
 /**
  *  What changed in a tab's listing; the UI fetches rows for the new version.
  * 
@@ -397,6 +873,11 @@ export type ListingDelta_Deserialize = {
 	 *  the entry it was on (final review I-4).
 	 */
 	live: boolean,
+	/**
+	 *  What is chosen among the rows shown; None while the selection follows the cursor,
+	 *  whose row the window counts (DESIGN Part II's status line).
+	 */
+	selected?: SelectedCounts | null,
 };
 
 /**
@@ -427,6 +908,11 @@ export type ListingDelta_Serialize = {
 	 *  the entry it was on (final review I-4).
 	 */
 	live: boolean,
+	/**
+	 *  What is chosen among the rows shown; None while the selection follows the cursor,
+	 *  whose row the window counts (DESIGN Part II's status line).
+	 */
+	selected: SelectedCounts | null,
 };
 
 export type ListingFilterRequest = {
@@ -470,6 +956,18 @@ export type ListingRefreshRequest_Serialize = {
 	tab: TabId,
 	/**  The row the cursor is on, to keep it there once the folder is read again. */
 	selectName: string | null,
+};
+
+export type ListingSelectRequest = ListingSelectRequest_Serialize | ListingSelectRequest_Deserialize;
+
+export type ListingSelectRequest_Deserialize = {
+	tab: TabId,
+	change: SelectChange_Deserialize,
+};
+
+export type ListingSelectRequest_Serialize = {
+	tab: TabId,
+	change: SelectChange_Serialize,
 };
 
 export type ListingSortRequest = {
@@ -522,11 +1020,88 @@ export type MaxButtonPlaceRequest = {
 	height: number | null,
 };
 
+/**
+ *  A new file: a name of its own (New…), a type from the New submenu or New text file,
+ *  or both.
+ */
+export type NewFileRequest = NewFileRequest_Serialize | NewFileRequest_Deserialize;
+
+/**
+ *  A new file: a name of its own (New…), a type from the New submenu or New text file,
+ *  or both.
+ */
+export type NewFileRequest_Deserialize = {
+	folder: string,
+	name?: string | null,
+	/**  ".txt": the shell's "New" type to make, named after the type unless `name` says. */
+	extension?: string | null,
+};
+
+/**
+ *  A new file: a name of its own (New…), a type from the New submenu or New text file,
+ *  or both.
+ */
+export type NewFileRequest_Serialize = {
+	folder: string,
+	name: string | null,
+	/**  ".txt": the shell's "New" type to make, named after the type unless `name` says. */
+	extension: string | null,
+};
+
+/**  `[new_menu]`: the New submenu (DESIGN 8.2). */
+export type NewMenuConfig = NewMenuConfig_Serialize | NewMenuConfig_Deserialize;
+
+/**  `[new_menu]`: the New submenu (DESIGN 8.2). */
+export type NewMenuConfig_Deserialize = {
+	/**  The ShellNew extensions not shown, e.g. `[".bmp"]`. */
+	hidden?: string[],
+};
+
+/**  `[new_menu]`: the New submenu (DESIGN 8.2). */
+export type NewMenuConfig_Serialize = {
+	/**  The ShellNew extensions not shown, e.g. `[".bmp"]`. */
+	hidden: string[],
+};
+
+/**  What a job is to do. */
+export type OpSpec = OpSpec_Serialize | OpSpec_Deserialize;
+
+/**  What a job is to do. */
+export type OpSpec_Deserialize = 
+/**  Copies or moves files and folders into the folder `target`. */
+{ kind: "copy"; items: Items_Deserialize; target: string; mode: CopyMode } | 
+/**  Deletes files and folders: to the Recycle Bin, or permanently. */
+{ kind: "delete"; items: Items_Deserialize; permanently: boolean };
+
+/**  What a job is to do. */
+export type OpSpec_Serialize = 
+/**  Copies or moves files and folders into the folder `target`. */
+{ kind: "copy"; items: Items_Serialize; target: string; mode: CopyMode } | 
+/**  Deletes files and folders: to the Recycle Bin, or permanently. */
+{ kind: "delete"; items: Items_Serialize; permanently: boolean };
+
 export type OpenOutcome = OpenOutcome_Serialize | OpenOutcome_Deserialize;
 
 export type OpenOutcome_Deserialize = { kind: "navigated"; view: PaneView_Deserialize } | { kind: "launched" };
 
 export type OpenOutcome_Serialize = { kind: "navigated"; view: PaneView_Serialize } | { kind: "launched" };
+
+export type OpsAnswerRequest = {
+	job: JobId,
+	/**  The seq of the progress whose question this answers. */
+	seq: number,
+	answer: AnswerDto,
+};
+
+export type OpsStartRequest = OpsStartRequest_Serialize | OpsStartRequest_Deserialize;
+
+export type OpsStartRequest_Deserialize = {
+	spec: OpSpec_Deserialize,
+};
+
+export type OpsStartRequest_Serialize = {
+	spec: OpSpec_Serialize,
+};
 
 export type PaletteCommandsRequest = {
 	/**  Newest first. */
@@ -577,6 +1152,132 @@ export type PaneView_Serialize = {
 	filter: string,
 };
 
+export type PartialsRequest = {
+	paths: string[],
+};
+
+/**  What a paste did. */
+export type PasteOutcome = 
+/**
+ *  Files on the clipboard: a job copying them in (moving, after a cut), on the
+ *  request's channel.
+ */
+{ kind: "files"; job: JobId } | 
+/**  A picture, saved in the folder under this name. */
+{ kind: "picture"; name: string } | { kind: "nothing" };
+
+export type PasteRequest = {
+	/**  The folder to paste into. */
+	folder: string,
+};
+
+/**  `[pasted_pictures]`: a picture pasted into a folder becomes a file (DESIGN 8.2). */
+export type PastedPicturesConfig = PastedPicturesConfig_Serialize | PastedPicturesConfig_Deserialize;
+
+/**  `[pasted_pictures]`: a picture pasted into a folder becomes a file (DESIGN 8.2). */
+export type PastedPicturesConfig_Deserialize = {
+	format?: PictureType,
+	/**  Its name before the extension; %Y %y %m %d %H %M %S are the date and time. */
+	name?: string,
+};
+
+/**  `[pasted_pictures]`: a picture pasted into a folder becomes a file (DESIGN 8.2). */
+export type PastedPicturesConfig_Serialize = {
+	format: PictureType,
+	/**  Its name before the extension; %Y %y %m %d %H %M %S are the date and time. */
+	name: string,
+};
+
+/**  What a pasted picture is written as. */
+export type PictureType = "png" | "jpg";
+
+/**  `[[context_menu.pinned]]`: a Windows menu entry by its verb, and the title it shows. */
+export type PinnedEntry = {
+	verb: string,
+	title: string,
+};
+
+export type PinnedRunRequest = PinnedRunRequest_Serialize | PinnedRunRequest_Deserialize;
+
+export type PinnedRunRequest_Deserialize = {
+	items: Items_Deserialize,
+	verb: string,
+	title: string,
+};
+
+export type PinnedRunRequest_Serialize = {
+	items: Items_Serialize,
+	verb: string,
+	title: string,
+};
+
+/**  What Properties shows. The 64-bit counts are typed as numbers, as Row's are. */
+export type PropertiesDto = PropertiesDto_Serialize | PropertiesDto_Deserialize;
+
+/**  What Properties shows. The 64-bit counts are typed as numbers, as Row's are. */
+export type PropertiesDto_Deserialize = {
+	/**  How many items were chosen; one has a name, an address and dates of its own. */
+	count: number,
+	name?: string | null,
+	isDir: boolean,
+	/**  The folder they are in. */
+	inFolder: string,
+	address?: string | null,
+	/**  The bytes of every file counted. */
+	bytes: number,
+	/**  The chosen files and what the chosen folders hold. */
+	folders: number,
+	files: number,
+	createdMs?: number | null,
+	modifiedMs?: number | null,
+	accessedMs?: number | null,
+	/**  Why counting stopped short ("Stopped at 16 levels deep"). */
+	stopped?: string | null,
+};
+
+/**  What Properties shows. The 64-bit counts are typed as numbers, as Row's are. */
+export type PropertiesDto_Serialize = {
+	/**  How many items were chosen; one has a name, an address and dates of its own. */
+	count: number,
+	name: string | null,
+	isDir: boolean,
+	/**  The folder they are in. */
+	inFolder: string,
+	address: string | null,
+	/**  The bytes of every file counted. */
+	bytes: number,
+	/**  The chosen files and what the chosen folders hold. */
+	folders: number,
+	files: number,
+	createdMs: number | null,
+	modifiedMs: number | null,
+	accessedMs: number | null,
+	/**  Why counting stopped short ("Stopped at 16 levels deep"). */
+	stopped: string | null,
+};
+
+/**  What a job asks before it goes on. */
+export type Question = Question_Serialize | Question_Deserialize;
+
+/**  What a job asks before it goes on. */
+export type Question_Deserialize = 
+/**  The target's name is taken. */
+{ kind: "clash"; source: ItemInfo_Deserialize; target: ItemInfo_Deserialize } | 
+/**  One item failed; `error.adminWouldHelp` offers "Retry as admin". */
+{ kind: "failed"; item: string; error: IpcError_Deserialize };
+
+/**  What a job asks before it goes on. */
+export type Question_Serialize = 
+/**  The target's name is taken. */
+{ kind: "clash"; source: ItemInfo_Serialize; target: ItemInfo_Serialize } | 
+/**  One item failed; `error.adminWouldHelp` offers "Retry as admin". */
+{ kind: "failed"; item: string; error: IpcError_Serialize };
+
+/**  Sent to a window when quitting would stop jobs still running: it asks first. */
+export type QuitAsked = {
+	jobs: number,
+};
+
 /**  One recent folder; the window ranks them. */
 export type RecentFolderDto = {
 	folder: string,
@@ -588,6 +1289,11 @@ export type RecentFolderDto = {
 export type RecentVisitRequest = {
 	/**  The place a pane went to, as Rust wrote it. */
 	folder: string,
+};
+
+export type RenameRequest = {
+	path: string,
+	name: string,
 };
 
 /**
@@ -618,6 +1324,11 @@ export type Row_Deserialize = {
 	typeName: string,
 	/**  This PC's columns, on a drive's row only; the app fills them in. */
 	drive?: DriveColumns | null,
+	/**
+	 *  Chosen (Space, Ctrl+A, Shift+movement); false for every row while the selection
+	 *  follows the cursor, which only the window knows.
+	 */
+	selected: boolean,
 };
 
 /**
@@ -641,6 +1352,76 @@ export type Row_Serialize = {
 	typeName: string,
 	/**  This PC's columns, on a drive's row only; the app fills them in. */
 	drive: DriveColumns | null,
+	/**
+	 *  Chosen (Space, Ctrl+A, Shift+movement); false for every row while the selection
+	 *  follows the cursor, which only the window knows.
+	 */
+	selected: boolean,
+};
+
+/**  What a job does, in a word, and its latest progress: its card, in any window. */
+export type RunningJob = RunningJob_Serialize | RunningJob_Deserialize;
+
+/**  What a job does, in a word, and its latest progress: its card, in any window. */
+export type RunningJob_Deserialize = {
+	word: string,
+	progress: JobProgress_Deserialize,
+};
+
+/**  What a job does, in a word, and its latest progress: its card, in any window. */
+export type RunningJob_Serialize = {
+	word: string,
+	progress: JobProgress_Serialize,
+};
+
+/**  A change to a tab's selection; rows are view rows of the listing shown now. */
+export type SelectChange = SelectChange_Serialize | SelectChange_Deserialize;
+
+/**  A change to a tab's selection; rows are view rows of the listing shown now. */
+export type SelectChange_Deserialize = 
+/**  Plain movement: the row under the cursor is the selection again. */
+{ kind: "followCursor" } | 
+/**  Ctrl+A: every row shown. */
+{ kind: "all" } | 
+/**  Ctrl+D: nothing. */
+{ kind: "clear" } | 
+/**  Ctrl+movement: the cursor's row stays chosen as the cursor leaves it. */
+{ kind: "keep"; cursor?: number | null } | 
+/**
+ *  Space, Ctrl+click: one row in or out; the cursor's row stays chosen when the
+ *  selection followed it.
+ */
+{ kind: "toggle"; row: number; cursor?: number | null } | 
+/**  Ctrl+Shift+I: the rows shown swap chosen and not chosen. */
+{ kind: "invert"; cursor?: number | null } | 
+/**  Shift+movement, Shift+click: exactly the rows from one to the other. */
+{ kind: "range"; from: number; to: number };
+
+/**  A change to a tab's selection; rows are view rows of the listing shown now. */
+export type SelectChange_Serialize = 
+/**  Plain movement: the row under the cursor is the selection again. */
+{ kind: "followCursor" } | 
+/**  Ctrl+A: every row shown. */
+{ kind: "all" } | 
+/**  Ctrl+D: nothing. */
+{ kind: "clear" } | 
+/**  Ctrl+movement: the cursor's row stays chosen as the cursor leaves it. */
+{ kind: "keep"; cursor: number | null } | 
+/**
+ *  Space, Ctrl+click: one row in or out; the cursor's row stays chosen when the
+ *  selection followed it.
+ */
+{ kind: "toggle"; row: number; cursor: number | null } | 
+/**  Ctrl+Shift+I: the rows shown swap chosen and not chosen. */
+{ kind: "invert"; cursor: number | null } | 
+/**  Shift+movement, Shift+click: exactly the rows from one to the other. */
+{ kind: "range"; from: number; to: number };
+
+/**  Folders, files and the bytes of the files chosen. */
+export type SelectedCounts = {
+	folders: number,
+	files: number,
+	bytes: number,
 };
 
 /**  One setting's new value, as the UI sends it. */
@@ -716,6 +1497,40 @@ export type SettingsSetRequest = {
 	value: SettingValue,
 };
 
+/**  What was picked in the Windows menu. */
+export type ShellMenuChoice = "nothing" | "ran" | 
+/**  Rename: the page renames in place. */
+"rename";
+
+export type ShellMenuRequest = ShellMenuRequest_Serialize | ShellMenuRequest_Deserialize;
+
+export type ShellMenuRequest_Deserialize = {
+	items: Items_Deserialize,
+	/**  Where it opens, in the window's client pixels (the page's times its pixel ratio). */
+	x: number | null,
+	y: number | null,
+};
+
+export type ShellMenuRequest_Serialize = {
+	items: Items_Serialize,
+	/**  Where it opens, in the window's client pixels (the page's times its pixel ratio). */
+	x: number | null,
+	y: number | null,
+};
+
+/**  One item of the New submenu. */
+export type ShellNewItemDto = {
+	extension: string,
+	label: string,
+	/**  Shown flagged: making one would run a program, which Files doesn't do. */
+	couldRunAProgram: boolean,
+};
+
+export type ShortcutsRequest = {
+	paths: string[],
+	folder: string,
+};
+
 /**
  *  What a listing sorts by. Here rather than in `files-vfs` because `state.toml` keeps it
  *  for every tab (DESIGN 8.3).
@@ -777,6 +1592,45 @@ export type TreeConfig_Deserialize = {
 export type TreeConfig_Serialize = {
 	/**  The folder tree opens to the active pane's folder as it changes. */
 	follow: boolean,
+};
+
+/**  `[undo]`: how much the undo journal keeps (DESIGN 8.2, B-8). */
+export type UndoConfig = UndoConfig_Serialize | UndoConfig_Deserialize;
+
+/**  `[undo]`: how much the undo journal keeps (DESIGN 8.2, B-8). */
+export type UndoConfig_Deserialize = {
+	/**  Undo steps older than this many days are forgotten. */
+	keep_days?: number,
+	/**  At most this many operations can be undone. */
+	max_ops?: number,
+};
+
+/**  `[undo]`: how much the undo journal keeps (DESIGN 8.2, B-8). */
+export type UndoConfig_Serialize = {
+	/**  Undo steps older than this many days are forgotten. */
+	keep_days: number,
+	/**  At most this many operations can be undone. */
+	max_ops: number,
+};
+
+/**  What undo did, in words, and the job finishing it when it needs one. */
+export type UndoOutcome = UndoOutcome_Serialize | UndoOutcome_Deserialize;
+
+/**  What undo did, in words, and the job finishing it when it needs one. */
+export type UndoOutcome_Deserialize = {
+	message: string,
+	job?: JobId | null,
+};
+
+/**  What undo did, in words, and the job finishing it when it needs one. */
+export type UndoOutcome_Serialize = {
+	message: string,
+	job: JobId | null,
+};
+
+export type UndoRequest = {
+	/**  "Undo rename": the newest rename only; otherwise the newest of anything (Ctrl+Z). */
+	onlyRename: boolean,
 };
 
 /**  The listing's version after a sort or filter change. */

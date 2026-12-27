@@ -11,6 +11,12 @@ pub struct Config {
     pub folders: FoldersConfig,
     pub window: WindowConfig,
     pub tree: TreeConfig,
+    pub new_menu: NewMenuConfig,
+    pub undo: UndoConfig,
+    pub deleting: DeletingConfig,
+    pub pasted_pictures: PastedPicturesConfig,
+    pub context_menu: ContextMenuConfig,
+    pub admin: AdminConfig,
     /// `[[favourite]]` entries, in the order shown.
     #[serde(rename = "favourite")]
     pub favourites: Vec<Favourite>,
@@ -26,10 +32,137 @@ impl Default for Config {
             folders: FoldersConfig::default(),
             window: WindowConfig::default(),
             tree: TreeConfig::default(),
+            new_menu: NewMenuConfig::default(),
+            undo: UndoConfig::default(),
+            deleting: DeletingConfig::default(),
+            pasted_pictures: PastedPicturesConfig::default(),
+            context_menu: ContextMenuConfig::default(),
+            admin: AdminConfig::default(),
             favourites: Vec::new(),
             keys: IndexMap::new(),
         }
     }
+}
+
+/// `[context_menu]`: Windows menu entries pinned into Files' row menu (DESIGN 8.2, B-9).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct ContextMenuConfig {
+    /// A pinned entry slower than this is reported, not silently dropped.
+    pub timeout_ms: u32,
+    pub pinned: Vec<PinnedEntry>,
+}
+
+impl Default for ContextMenuConfig {
+    fn default() -> Self {
+        Self {
+            timeout_ms: 500,
+            pinned: Vec::new(),
+        }
+    }
+}
+
+/// `[[context_menu.pinned]]`: a Windows menu entry by its verb, and the title it shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct PinnedEntry {
+    pub verb: String,
+    pub title: String,
+}
+
+/// `[pasted_pictures]`: a picture pasted into a folder becomes a file (DESIGN 8.2).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct PastedPicturesConfig {
+    pub format: PictureType,
+    /// Its name before the extension; %Y %y %m %d %H %M %S are the date and time.
+    pub name: String,
+}
+
+impl Default for PastedPicturesConfig {
+    fn default() -> Self {
+        Self {
+            format: PictureType::Png,
+            name: "Pasted %Y-%m-%d %H-%M-%S".to_owned(),
+        }
+    }
+}
+
+/// What a pasted picture is written as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "lowercase")]
+pub enum PictureType {
+    #[default]
+    Png,
+    Jpg,
+}
+
+/// `[deleting]`: whether Del asks first (DESIGN 8.2).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct DeletingConfig {
+    /// "Ask before deleting to the recycle bin - permanent deletes always ask".
+    pub confirm: bool,
+}
+
+impl Default for DeletingConfig {
+    fn default() -> Self {
+        Self { confirm: true }
+    }
+}
+
+/// How long admin mode may last, in minutes.
+pub const ADMIN_MINUTES: [u32; 4] = [1, 5, 15, 30];
+
+/// `[admin]`: how long admin mode lasts once on (DESIGN 8.2, §7.4).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct AdminConfig {
+    /// 1, 5, 15 or 30.
+    #[serde(deserialize_with = "one_of_the_admin_minutes")]
+    #[specta(type = u32)]
+    pub minutes: u32,
+}
+
+impl Default for AdminConfig {
+    fn default() -> Self {
+        Self { minutes: 5 }
+    }
+}
+
+fn one_of_the_admin_minutes<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    let minutes = u32::deserialize(d)?;
+    if ADMIN_MINUTES.contains(&minutes) {
+        Ok(minutes)
+    } else {
+        Err(serde::de::Error::custom("admin minutes are 1, 5, 15 or 30"))
+    }
+}
+
+/// `[undo]`: how much the undo journal keeps (DESIGN 8.2, B-8).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct UndoConfig {
+    /// Undo steps older than this many days are forgotten.
+    pub keep_days: u32,
+    /// At most this many operations can be undone.
+    pub max_ops: u32,
+}
+
+impl Default for UndoConfig {
+    fn default() -> Self {
+        Self {
+            keep_days: 30,
+            max_ops: 1000,
+        }
+    }
+}
+
+/// `[new_menu]`: the New submenu (DESIGN 8.2).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct NewMenuConfig {
+    /// The ShellNew extensions not shown, e.g. `[".bmp"]`.
+    pub hidden: Vec<String>,
 }
 
 /// A favourite place: shown in the tree and the favourites bar.
@@ -162,4 +295,57 @@ pub enum Material {
 pub enum KeyBinding {
     Add(String),
     Replace(Vec<String>),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_menu_hides_the_extensions_it_names() {
+        let config: Config = toml::from_str("[new_menu]\nhidden = [\".bmp\"]\n").unwrap();
+        assert_eq!(config.new_menu.hidden, [".bmp"]);
+        assert!(Config::default().new_menu.hidden.is_empty());
+    }
+
+    #[test]
+    fn undo_keeps_thirty_days_and_a_thousand_operations_unless_told() {
+        let undo = Config::default().undo;
+        assert_eq!((undo.keep_days, undo.max_ops), (30, 1000));
+        let config: Config = toml::from_str("[undo]\nkeep_days = 7\n").unwrap();
+        assert_eq!((config.undo.keep_days, config.undo.max_ops), (7, 1000));
+    }
+
+    #[test]
+    fn deleting_asks_before_the_bin_unless_told() {
+        assert!(Config::default().deleting.confirm);
+        let config: Config = toml::from_str("[deleting]\nconfirm = false\n").unwrap();
+        assert!(!config.deleting.confirm);
+    }
+
+    #[test]
+    fn pasted_pictures_are_png_named_by_date_unless_told() {
+        let pictures = Config::default().pasted_pictures;
+        assert_eq!(pictures.format, PictureType::Png);
+        assert_eq!(pictures.name, "Pasted %Y-%m-%d %H-%M-%S");
+        let config: Config = toml::from_str("[pasted_pictures]\nformat = \"jpg\"\n").unwrap();
+        assert_eq!(config.pasted_pictures.format, PictureType::Jpg);
+    }
+
+    #[test]
+    fn admin_mode_lasts_one_of_four_spans() {
+        assert_eq!(Config::default().admin.minutes, 5);
+        let config: Config = toml::from_str("[admin]\nminutes = 15\n").unwrap();
+        assert_eq!(config.admin.minutes, 15);
+        assert!(toml::from_str::<Config>("[admin]\nminutes = 7\n").is_err());
+    }
+    #[test]
+    fn context_menu_waits_half_a_second_and_pins_nothing_unless_told() {
+        let menu = Config::default().context_menu;
+        assert_eq!((menu.timeout_ms, menu.pinned.len()), (500, 0));
+        let text = "[[context_menu.pinned]]\nverb = \"scan\"\ntitle = \"Scan with Defender\"\n";
+        let config: Config = toml::from_str(text).unwrap();
+        assert_eq!(config.context_menu.pinned[0].title, "Scan with Defender");
+        assert_eq!(config.context_menu.timeout_ms, 500);
+    }
 }

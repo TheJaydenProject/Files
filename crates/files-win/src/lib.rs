@@ -2,28 +2,68 @@
 //! `unsafe`; every `unsafe` block carries a `// SAFETY:` comment.
 
 mod caption;
+mod clipboard;
+mod copy;
+mod delete;
 mod dir;
+mod dragdrop;
+mod file_op;
 mod fs;
+mod held;
+mod link;
+mod picture;
+mod pipe;
+mod process;
+mod seek;
 mod shell;
 mod shell_icon;
+mod shell_menu;
+mod shell_new;
 mod sort;
+mod space;
 mod theme;
+mod time;
+mod toast;
 mod volume;
 mod watch;
 mod window;
 mod window_menu;
 
 pub use caption::{ButtonState, MaxButtonSink, SinkKind};
+pub use clipboard::{ClipFormat, clipboard_get, clipboard_has, clipboard_set};
+pub use copy::{CopyControl, copy_file, move_path, move_replacing};
+pub use delete::delete_permanently;
 pub use dir::{
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM, RawEntry,
     read_dir_batches, stat_entry,
 };
-pub use fs::replace_file;
-pub use shell::shell_open;
+pub use dragdrop::{
+    DragKeys, DropEffect, DropHandler, DropRegistration, Effects, drag_out, make_shortcut,
+    register_drop_target, shortcut_target,
+};
+pub use file_op::{BinItem, Recycled, recycle};
+pub use fs::{file_id, replace_file};
+pub use held::{Holder, folder_holders, holders};
+pub use link::copy_link;
+pub use picture::{PictureBytes, PictureFormat, encode_picture, picture_for_clipboard};
+pub use pipe::{
+    PipeListener, pipe_client, pipe_client_pid, pipe_server, pipe_server_pid, pipe_wake,
+};
+pub use process::{
+    Elevated, StartWindow, enforce_redirection_trust, enforces_redirection_trust, image_path,
+    is_elevated, run_elevated, set_attributes, sha256, user_sid,
+};
+pub use seek::{disk_of, seek_penalty};
+pub use shell::{open_with, shell_open, show_properties};
 pub use shell_icon::{ComApartment, ShellIcon, pump_messages, shell_icon_png, shell_type_name};
+pub use shell_menu::{ShellChosen, shell_invoke, shell_menu, shell_verbs};
+pub use shell_new::{ShellNewEntry, ShellNewKind, shell_new_entries};
 pub use sort::sort_key;
+pub use space::{free_space, same_volume, volume_root};
 pub use theme::apps_use_light_theme;
-pub use volume::{DriveInfo, DriveKind, can_be_ejected, drive_info, drives};
+pub use time::{LocalTime, local_now};
+pub use toast::{register_app_id, show_toast};
+pub use volume::{DriveInfo, DriveKind, can_be_ejected, drive_info, drive_kind, drives};
 pub use watch::{WatchEvent, WatchHandle, watch_dir};
 pub use window::{Rect, visible_rect};
 pub use window_menu::show_window_menu;

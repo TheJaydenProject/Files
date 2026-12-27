@@ -1,0 +1,1053 @@
+//! Copying and moving files and folders (DESIGN D-16): through `.files-partial` files,
+//! with free space and Windows' name rules checked before the first byte moves. A link is
+//! copied as a link and never followed, and a move deletes a link itself, never what it
+//! points at. A taken name asks Replace, Skip, Keep both or Merge (Part II `ops.ask:<job>`).
+
+use std::ffi::OsString;
+use std::fs::{self, File};
+use std::io::{self, BufRead, BufReader};
+use std::os::windows::fs::{FileTypeExt, MetadataExt};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use files_core::{ErrorCode, IpcError, format_size, name_problem};
+use files_win::{CopyControl, copy_file, copy_link, move_path, move_replacing};
+use serde::{Deserialize, Serialize};
+
+use crate::ask::{Asked, ClashKind, ForAll, attempt, attempt_elevated};
+use crate::clash::{copy_name, item_info, keep_both_name};
+use crate::held::{check_free, explain_folder_refusal};
+use crate::journal::{Journal, OpRecord, now_ms};
+use crate::queue::cancelled_error;
+use crate::undo::{Created, Moved, UndoStep};
+use crate::{Answer, DiskId, JobCtx, JobState, JobSummary, JobWork, Question};
+use files_ipc::{AdminRequest, admin_path};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub enum CopyMode {
+    Copy,
+    Move,
+}
+
+/// A copy of one file with its progress, as CopyFile2 does it.
+pub type CopyFn = fn(&Path, &Path, &mut dyn FnMut(u64, u64) -> CopyControl) -> io::Result<()>;
+
+/// What a copy asks of the disks; tests put in answers of their own.
+#[derive(Clone, Copy)]
+pub struct CopyEnv {
+    /// The copy itself (CopyFile2), with its progress.
+    pub copy: CopyFn,
+    pub free_space: fn(&Path) -> io::Result<u64>,
+    pub same_volume: fn(&Path, &Path) -> bool,
+    /// Checks a finished copy against its source before it takes its real name; the bool
+    /// asks for the bytes to be compared, not only the sizes.
+    pub verify: fn(&Path, &Path, bool) -> io::Result<()>,
+}
+
+impl Default for CopyEnv {
+    fn default() -> Self {
+        Self {
+            copy: copy_file,
+            free_space: files_win::free_space,
+            same_volume: files_win::same_volume,
+            verify: verify_copy,
+        }
+    }
+}
+
+/// Copies or moves `sources` into `target_dir`.
+pub struct CopyJob {
+    sources: Vec<PathBuf>,
+    target_dir: PathBuf,
+    mode: CopyMode,
+    verify_bytes: bool,
+    env: CopyEnv,
+    journal: Option<Arc<Journal>>,
+}
+
+impl CopyJob {
+    pub fn new(sources: Vec<PathBuf>, target_dir: PathBuf, mode: CopyMode) -> Self {
+        Self {
+            sources,
+            target_dir,
+            mode,
+            verify_bytes: false,
+            env: CopyEnv::default(),
+            journal: None,
+        }
+    }
+
+    /// Records the finished job, and how to undo it, in `journal` (DESIGN B-8).
+    pub fn journal(mut self, journal: Arc<Journal>) -> Self {
+        self.journal = Some(journal);
+        self
+    }
+
+    /// Compares each copy's bytes with its source's, not only the sizes (DESIGN D-16: the
+    /// job's `verify`).
+    pub fn verify(mut self, on: bool) -> Self {
+        self.verify_bytes = on;
+        self
+    }
+
+    pub fn with_env(mut self, env: CopyEnv) -> Self {
+        self.env = env;
+        self
+    }
+
+    /// "Not enough space on E: (needs 4.2 GB, 1.1 GB free)."
+    fn no_room(&self, needed: u64, free: u64) -> IpcError {
+        let place = files_win::volume_root(&self.target_dir)
+            .unwrap_or_else(|| self.target_dir.clone())
+            .display()
+            .to_string();
+        IpcError::new(
+            ErrorCode::TooBig,
+            format!(
+                "Not enough space on {} (needs {}, {} free).",
+                place.trim_end_matches('\\'),
+                format_size(needed),
+                format_size(free)
+            ),
+        )
+    }
+
+    fn verb(&self) -> &'static str {
+        match self.mode {
+            CopyMode::Copy => "copy",
+            CopyMode::Move => "move",
+        }
+    }
+
+    fn mismatch(&self, label: &str, why: &io::Error) -> IpcError {
+        let stays = match self.mode {
+            CopyMode::Copy => "",
+            CopyMode::Move => ", so the original stays where it was",
+        };
+        IpcError::new(
+            ErrorCode::Internal,
+            format!("The copy of “{label}” didn't match the original{stays}."),
+        )
+        .with_detail(why.to_string())
+        .retryable()
+    }
+}
+
+impl JobWork for CopyJob {
+    fn run(&mut self, ctx: &mut JobCtx) -> Result<JobSummary, IpcError> {
+        let started_ms = now_ms();
+        // Known while it runs: should Files stop first, the next start looks here.
+        let running = self
+            .journal
+            .as_ref()
+            .and_then(|j| j.begin_copy(&self.target_dir).ok());
+        let mut run = Run::new(self);
+        let result = run.whole(ctx);
+        if let Some(journal) = &self.journal {
+            record(journal, self, &run, &result, started_ms);
+            if let Some(token) = running {
+                let _ = journal.end_copy(token);
+            }
+        }
+        result
+    }
+    fn disks(&self) -> Vec<DiskId> {
+        let mut folders: Vec<&Path> = self.sources.iter().filter_map(|s| s.parent()).collect();
+        folders.push(&self.target_dir);
+        folders.sort();
+        folders.dedup();
+        folders
+            .into_iter()
+            .map(|f| DiskId(files_win::disk_of(f).unwrap_or_else(|| f.display().to_string())))
+            .collect()
+    }
+}
+
+/// One step of the job; folders come before what they hold.
+struct Item {
+    src: PathBuf,
+    /// Where the walk planned it; a folder that took another name moves what it holds.
+    dst: PathBuf,
+    /// The item's path from its selected source's folder, for messages: `tree\a.txt`.
+    label: String,
+    kind: Kind,
+    /// The first item of a selected source: what undo puts back or takes away.
+    top: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// A selected file or folder moved within its volume: one rename, contents and all.
+    Rename,
+    Folder,
+    File(u64),
+    Link,
+}
+
+#[derive(Default)]
+struct Tally {
+    done: u64,
+    skipped: u64,
+    bytes: u64,
+}
+
+/// How a taken name was settled.
+enum Settled {
+    /// The name was free after all.
+    Free,
+    Skip,
+    /// Into another name: Keep both, or a copy beside the original.
+    Renamed(PathBuf),
+    Replace,
+    /// Into the folder already there.
+    Merge,
+    /// A move onto itself: nothing to do.
+    AlreadyThere,
+}
+
+/// What the job keeps track of as it works.
+struct Run<'a> {
+    job: &'a CopyJob,
+    tally: Tally,
+    /// Folders made, or merged into, at the target, by item: a move removes their emptied
+    /// sources.
+    made: Vec<usize>,
+    /// Source folders skipped: everything inside them is skipped too.
+    skipped: Vec<PathBuf>,
+    /// Target folders that took another name, planned and real, in the order taken.
+    renamed: Vec<(PathBuf, PathBuf)>,
+    for_all: ForAll,
+    /// Selected sources placed fresh, and where: what undo reverses.
+    placed_top: Vec<(PathBuf, PathBuf)>,
+    items_total: u64,
+}
+
+impl<'a> Run<'a> {
+    fn new(job: &'a CopyJob) -> Self {
+        Self {
+            job,
+            tally: Tally::default(),
+            made: Vec::new(),
+            skipped: Vec::new(),
+            renamed: Vec::new(),
+            for_all: ForAll::new(),
+            placed_top: Vec::new(),
+            items_total: 0,
+        }
+    }
+
+    /// The whole job: counting, the checks before the first byte moves, then the work.
+    fn whole(&mut self, ctx: &mut JobCtx) -> Result<JobSummary, IpcError> {
+        ctx.set_state(JobState::Counting);
+        ctx.list(
+            self.job.sources.iter().map(|s| label_of(s)),
+            self.job.sources.len(),
+        );
+        self.refuse_into_itself()?;
+        let items = self.plan(ctx)?;
+        let bytes = items
+            .iter()
+            .map(|i| {
+                if let Kind::File(size) = i.kind {
+                    size
+                } else {
+                    0
+                }
+            })
+            .sum();
+        self.check_space(bytes)?;
+        self.items_total = items.len() as u64;
+        ctx.set_totals(self.items_total, bytes);
+        ctx.set_state(JobState::Running);
+
+        let worked = self.work(&items, ctx);
+        if self.job.mode == CopyMode::Move {
+            remove_emptied_folders(&items, &self.made);
+        }
+        worked?;
+        Ok(JobSummary {
+            items_done: self.tally.done,
+            items_skipped: self.tally.skipped,
+            bytes_done: self.tally.bytes,
+        })
+    }
+
+    /// A folder can't go into itself, or into a folder inside it.
+    fn refuse_into_itself(&self) -> Result<(), IpcError> {
+        // A target that doesn't resolve fails later, in its own words.
+        let Ok(target) = fs::canonicalize(&self.job.target_dir) else {
+            return Ok(());
+        };
+        for src in &self.job.sources {
+            let Ok(source) = fs::canonicalize(src) else {
+                continue;
+            };
+            if is_within(&target, &source) {
+                return Err(IpcError::new(
+                    ErrorCode::Invalid,
+                    format!(
+                        "You can't {} “{}” into itself.",
+                        self.job.verb(),
+                        label_of(src)
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Counts the job: every item in order, every name checked before anything moves.
+    fn plan(&mut self, ctx: &mut JobCtx) -> Result<Vec<Item>, IpcError> {
+        let job = self.job;
+        let mut items = Vec::new();
+        for src in &job.sources {
+            let Some(name) = src.file_name() else {
+                return Err(IpcError::new(
+                    ErrorCode::Invalid,
+                    format!(
+                        "“{}” has no name to {} it under.",
+                        src.display(),
+                        job.verb()
+                    ),
+                ));
+            };
+            let label = label_of(src);
+            self.check_name(&label, &label)?;
+            let dst = job.target_dir.join(name);
+            if job.mode == CopyMode::Move && (job.env.same_volume)(src, &job.target_dir) {
+                items.push(Item {
+                    src: src.clone(),
+                    dst,
+                    label,
+                    kind: Kind::Rename,
+                    top: true,
+                });
+            } else {
+                let first = items.len();
+                self.walk(src, dst, label, ctx, &mut items)?;
+                if let Some(root) = items.get_mut(first) {
+                    root.top = true;
+                }
+            }
+        }
+        Ok(items)
+    }
+
+    /// Adds `root` and everything under it, without following links.
+    fn walk(
+        &mut self,
+        root: &Path,
+        root_dst: PathBuf,
+        root_label: String,
+        ctx: &mut JobCtx,
+        items: &mut Vec<Item>,
+    ) -> Result<(), IpcError> {
+        let mut stack = vec![(root.to_path_buf(), root_dst, root_label)];
+        while let Some((src, dst, label)) = stack.pop() {
+            ctx.checkpoint()?;
+            let Some(kind) = kind_of(&mut self.for_all, &src, &label, ctx)? else {
+                continue;
+            };
+            if kind != Kind::Folder {
+                items.push(Item {
+                    src,
+                    dst,
+                    label,
+                    kind,
+                    top: false,
+                });
+                continue;
+            }
+            ctx.progress(0, 0, Some(&label));
+            // A folder that can't be read, and is skipped, goes with all it holds.
+            let Some(names) = children(&mut self.for_all, &src, &label, ctx)? else {
+                continue;
+            };
+            for name in names.into_iter().rev() {
+                let child_label = format!("{label}\\{}", name.to_string_lossy());
+                self.check_name(&name.to_string_lossy(), &child_label)?;
+                stack.push((src.join(&name), dst.join(&name), child_label));
+            }
+            // Its children are queued but none is taken yet, so the folder still comes
+            // first.
+            items.push(Item {
+                src,
+                dst,
+                label,
+                kind,
+                top: false,
+            });
+        }
+        Ok(())
+    }
+
+    fn check_name(&self, name: &str, label: &str) -> Result<(), IpcError> {
+        match name_problem(name) {
+            None => Ok(()),
+            Some(problem) => Err(IpcError::new(
+                ErrorCode::Invalid,
+                format!(
+                    "{} Rename it at the source, then {} it.",
+                    problem.explain(label),
+                    self.job.verb()
+                ),
+            )),
+        }
+    }
+
+    /// Fails the job before it starts when the target can't hold it (DESIGN 9.2 table:
+    /// "Not enough space on E: (needs 4.2 GB, 1.1 GB free)").
+    fn check_space(&self, needed: u64) -> Result<(), IpcError> {
+        if needed == 0 {
+            return Ok(());
+        }
+        // Where Windows can't say how much is free, there's nothing to check up front.
+        let Ok(free) = (self.job.env.free_space)(&self.job.target_dir) else {
+            return Ok(());
+        };
+        if needed <= free {
+            return Ok(());
+        }
+        Err(self.job.no_room(needed, free))
+    }
+
+    fn work(&mut self, items: &[Item], ctx: &mut JobCtx) -> Result<(), IpcError> {
+        for (at, item) in items.iter().enumerate() {
+            ctx.checkpoint()?;
+            if self.skipped.iter().any(|f| item.src.starts_with(f)) {
+                self.tally.skipped += 1;
+                continue;
+            }
+            let processed = self.tally.done + self.tally.skipped;
+            ctx.progress(processed, self.tally.bytes, Some(&item.label));
+            let worked = match item.kind {
+                Kind::Rename => self.rename(item, ctx)?,
+                _ => self.place(at, item, ctx)?,
+            };
+            if worked {
+                self.tally.done += 1;
+            } else {
+                self.tally.skipped += 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// Where an item really goes: under any folder of its path that took another name.
+    fn target_of(&self, planned: &Path) -> PathBuf {
+        for (from, to) in self.renamed.iter().rev() {
+            if let Ok(rest) = planned.strip_prefix(from) {
+                return if rest.as_os_str().is_empty() {
+                    to.clone()
+                } else {
+                    to.join(rest)
+                };
+            }
+        }
+        planned.to_path_buf()
+    }
+
+    /// What to do when `dst` is taken. A copy into its own folder lands beside the
+    /// original without asking; anything else asks, or takes a "for all remaining" answer.
+    fn settle(&mut self, item: &Item, dst: &Path, ctx: &mut JobCtx) -> Result<Settled, IpcError> {
+        if fs::symlink_metadata(dst).is_err() {
+            return Ok(Settled::Free);
+        }
+        if is_same_file(&item.src, dst) {
+            return Ok(match self.job.mode {
+                CopyMode::Copy => Settled::Renamed(beside(dst, copy_name)),
+                CopyMode::Move => Settled::AlreadyThere,
+            });
+        }
+        // A side that can't be read: go on, and let the step itself fail and be asked about.
+        let (Ok(source), Ok(target)) = (item_info(&item.src), item_info(dst)) else {
+            return Ok(Settled::Free);
+        };
+        let kind = match (source.is_dir, target.is_dir) {
+            (false, false) => ClashKind::Files,
+            (true, true) => ClashKind::Folders,
+            _ => ClashKind::Mixed,
+        };
+        let answer = match self.for_all.get(&Asked::Clash(kind)) {
+            Some(&answer) => answer,
+            None => {
+                let given = ctx.ask(Question::Clash { source, target })?;
+                if given.for_all {
+                    self.for_all.insert(Asked::Clash(kind), given.answer);
+                }
+                given.answer
+            }
+        };
+        // A link is never merged: its folder is never followed.
+        Ok(match (answer, kind) {
+            (Answer::Replace, ClashKind::Files) => Settled::Replace,
+            (Answer::Merge, ClashKind::Folders) if item.kind != Kind::Link => Settled::Merge,
+            (Answer::KeepBoth, _) => Settled::Renamed(beside(dst, keep_both_name)),
+            _ => Settled::Skip,
+        })
+    }
+
+    /// Puts one walked item at its target, settling a clash first.
+    fn place(&mut self, at: usize, item: &Item, ctx: &mut JobCtx) -> Result<bool, IpcError> {
+        let planned = self.target_of(&item.dst);
+        let (dst, replace) = match self.settle(item, &planned, ctx)? {
+            Settled::Free => (planned, false),
+            Settled::Replace => (planned, true),
+            Settled::Renamed(dst) => {
+                if item.kind == Kind::Folder {
+                    self.renamed.push((item.dst.clone(), dst.clone()));
+                }
+                (dst, false)
+            }
+            Settled::Merge => {
+                self.made.push(at);
+                return Ok(true);
+            }
+            Settled::AlreadyThere => return Ok(true),
+            Settled::Skip => {
+                if item.kind == Kind::Folder {
+                    self.skipped.push(item.src.clone());
+                }
+                return Ok(false);
+            }
+        };
+        let worked = match item.kind {
+            Kind::Folder => {
+                // SIMPLIFICATION: a copied folder gets new attributes and times, while its
+                // files keep theirs (CopyFile2). Upgrade path: copy the folder's attributes
+                // and times once its contents are in.
+                let made = attempt_elevated(
+                    &mut self.for_all,
+                    ctx,
+                    &item.label,
+                    |_| Ok(fs::create_dir(&dst)?),
+                    || AdminRequest::MakeFolder {
+                        path: admin_path(&dst),
+                    },
+                    |_| (),
+                )?
+                .is_some();
+                if made {
+                    self.made.push(at);
+                } else {
+                    self.skipped.push(item.src.clone());
+                }
+                made
+            }
+            Kind::File(size) => self.file(item, &dst, replace, size, ctx)?,
+            Kind::Link => self.link(item, &dst, replace, ctx)?,
+            Kind::Rename => unreachable!("a rename is never walked"),
+        };
+        // A replaced target can't come back, so a replace isn't undone.
+        if worked && item.top && !replace {
+            self.placed_top.push((item.src.clone(), dst));
+        }
+        Ok(worked)
+    }
+
+    /// Copies one file through its partial file; a move then deletes the original.
+    fn file(
+        &mut self,
+        item: &Item,
+        dst: &Path,
+        replace: bool,
+        size: u64,
+        ctx: &mut JobCtx,
+    ) -> Result<bool, IpcError> {
+        let job = self.job;
+        let (items_before, bytes_before) = (self.tally.done + self.tally.skipped, self.tally.bytes);
+        let partial = partial_path(dst);
+        let as_admin = || AdminRequest::Copy {
+            from: admin_path(&item.src),
+            to: admin_path(dst),
+            replace,
+        };
+        let copied = attempt_elevated(
+            &mut self.for_all,
+            ctx,
+            &item.label,
+            |ctx| {
+                // A move asks about a held original before copying, not after.
+                if job.mode == CopyMode::Move {
+                    check_free(&item.src, &item.label)?;
+                }
+                let result = loop {
+                    let copied = (job.env.copy)(&item.src, &partial, &mut |done, _| {
+                        ctx.progress(items_before, bytes_before + done, Some(&item.label));
+                        if ctx.checkpoint().is_ok() {
+                            CopyControl::Continue
+                        } else {
+                            CopyControl::Cancel
+                        }
+                    });
+                    match copied {
+                        // The disk filled up: nothing half-written stays, and the job waits
+                        // for room (Go on) instead of failing part-way (Review Focus 3).
+                        Err(e) if is_disk_full(&e) => {
+                            let _ = fs::remove_file(&partial);
+                            ctx.progress(items_before, bytes_before, Some(&item.label));
+                            let free = (job.env.free_space)(&job.target_dir).unwrap_or(0);
+                            ctx.pause_for(job.no_room(ctx.bytes_left(), free))?;
+                        }
+                        other => break other,
+                    }
+                };
+                if let Err(e) = result {
+                    let _ = fs::remove_file(&partial);
+                    return Err(if ctx.is_cancelled() {
+                        cancelled_error()
+                    } else {
+                        e.into()
+                    });
+                }
+                if let Err(e) = (job.env.verify)(&item.src, &partial, job.verify_bytes) {
+                    let _ = fs::remove_file(&partial);
+                    return Err(job.mismatch(&item.label, &e));
+                }
+                let named = if replace {
+                    move_over(&partial, dst)
+                } else {
+                    move_path(&partial, dst)
+                };
+                if let Err(e) = named {
+                    let _ = fs::remove_file(&partial);
+                    return Err(e.into());
+                }
+                Ok(())
+            },
+            as_admin,
+            |_| (),
+        )?;
+        if copied.is_none() {
+            return Ok(false);
+        }
+        self.tally.bytes += size;
+        if job.mode == CopyMode::Move {
+            // The copy is safe under its real name, so the original may go. Skipping
+            // leaves both: nothing is lost.
+            attempt_elevated(
+                &mut self.for_all,
+                ctx,
+                &item.label,
+                |_| {
+                    check_free(&item.src, &item.label)?;
+                    Ok(fs::remove_file(&item.src)?)
+                },
+                || AdminRequest::DeletePermanently {
+                    path: admin_path(&item.src),
+                },
+                |_| (),
+            )?;
+        }
+        Ok(true)
+    }
+
+    /// Copies a link as a link; a move then deletes the link itself, never its target.
+    fn link(
+        &mut self,
+        item: &Item,
+        dst: &Path,
+        replace: bool,
+        ctx: &mut JobCtx,
+    ) -> Result<bool, IpcError> {
+        let made = attempt(&mut self.for_all, ctx, &item.label, |_| {
+            if replace {
+                Ok(replace_with_link(&item.src, dst, copy_link)?)
+            } else {
+                Ok(copy_link(&item.src, dst)?)
+            }
+        })?;
+        if made.is_none() {
+            return Ok(false);
+        }
+        if self.job.mode == CopyMode::Move {
+            attempt(&mut self.for_all, ctx, &item.label, |_| {
+                Ok(remove_link(&item.src)?)
+            })?;
+        }
+        Ok(true)
+    }
+
+    /// A selected file or folder moved within its volume: one rename, unless its name is
+    /// taken there.
+    fn rename(&mut self, item: &Item, ctx: &mut JobCtx) -> Result<bool, IpcError> {
+        let to = match self.settle(item, &item.dst, ctx)? {
+            Settled::Free => item.dst.clone(),
+            Settled::Renamed(dst) => dst,
+            Settled::Replace => {
+                let moved = attempt_elevated(
+                    &mut self.for_all,
+                    ctx,
+                    &item.label,
+                    |_| {
+                        check_free(&item.src, &item.label)?;
+                        Ok(move_over(&item.src, &item.dst)?)
+                    },
+                    || AdminRequest::Move {
+                        from: admin_path(&item.src),
+                        to: admin_path(&item.dst),
+                        replace: true,
+                    },
+                    |_| (),
+                )?;
+                return Ok(moved.is_some());
+            }
+            Settled::Merge => {
+                self.merge_move(item, ctx)?;
+                return Ok(true);
+            }
+            Settled::AlreadyThere => return Ok(true),
+            Settled::Skip => return Ok(false),
+        };
+        let moved = attempt_elevated(
+            &mut self.for_all,
+            ctx,
+            &item.label,
+            |_| {
+                check_free(&item.src, &item.label)?;
+                move_path(&item.src, &to)
+                    .map_err(|e| explain_folder_refusal(&item.src, &item.label, e))?;
+                Ok(())
+            },
+            || AdminRequest::Move {
+                from: admin_path(&item.src),
+                to: admin_path(&to),
+                replace: false,
+            },
+            |_| (),
+        )?
+        .is_some();
+        if moved && item.top {
+            self.placed_top.push((item.src.clone(), to));
+        }
+        Ok(moved)
+    }
+
+    /// Moves what the folder `item.src` holds into the folder already at `item.dst`,
+    /// settling each clash, then removes `item.src` if that left it empty.
+    fn merge_move(&mut self, item: &Item, ctx: &mut JobCtx) -> Result<(), IpcError> {
+        let Some(names) = children(&mut self.for_all, &item.src, &item.label, ctx)? else {
+            return Ok(());
+        };
+        for name in names {
+            ctx.checkpoint()?;
+            let child = Item {
+                src: item.src.join(&name),
+                dst: item.dst.join(&name),
+                label: format!("{}\\{}", item.label, name.to_string_lossy()),
+                kind: Kind::Rename,
+                top: false,
+            };
+            self.rename(&child, ctx)?;
+        }
+        let _ = fs::remove_dir(&item.src);
+        Ok(())
+    }
+}
+
+/// Writes the finished job to the journal: its `ops` row, and the step undoing what it
+/// placed fresh. A journal that can't be written costs undo, not the job.
+fn record(
+    journal: &Journal,
+    job: &CopyJob,
+    run: &Run<'_>,
+    result: &Result<JobSummary, IpcError>,
+    started_ms: i64,
+) {
+    let steps = if run.placed_top.is_empty() {
+        Vec::new()
+    } else {
+        vec![match job.mode {
+            CopyMode::Copy => UndoStep::Copy {
+                created: run
+                    .placed_top
+                    .iter()
+                    .filter_map(|(_, dst)| Created::of(dst).ok())
+                    .collect(),
+            },
+            CopyMode::Move => UndoStep::Move {
+                moved: run
+                    .placed_top
+                    .iter()
+                    .map(|(src, dst)| Moved {
+                        from: src.clone(),
+                        to: dst.clone(),
+                    })
+                    .collect(),
+            },
+        }]
+    };
+    let op = OpRecord {
+        kind: job.verb().to_owned(),
+        state: state_of(result).to_owned(),
+        started_ms,
+        finished_ms: now_ms(),
+        items: run.items_total,
+        done: run.tally.done,
+        skipped: run.tally.skipped,
+        failed: failure_of(result),
+        summary: summary_of(&job.sources),
+    };
+    if let Err(e) = journal.record(&op, &steps) {
+        tracing::warn!(
+            "the undo journal missed a {}: {}",
+            job.verb(),
+            e.detail.unwrap_or(e.message)
+        );
+    }
+}
+
+/// The `ops.state` a job ended in.
+pub(crate) fn state_of(result: &Result<JobSummary, IpcError>) -> &'static str {
+    match result {
+        Ok(_) => "done",
+        Err(e) if e.code == ErrorCode::Cancelled => "cancelled",
+        Err(_) => "failed",
+    }
+}
+
+pub(crate) fn failure_of(result: &Result<JobSummary, IpcError>) -> Option<String> {
+    match result {
+        Err(e) if e.code != ErrorCode::Cancelled => Some(e.message.clone()),
+        _ => None,
+    }
+}
+
+/// "“a.txt”", or "“a.txt” and 2 more", as the Finished jobs list shows a job.
+pub(crate) fn summary_of(paths: &[PathBuf]) -> String {
+    let Some(first) = paths.first() else {
+        return String::new();
+    };
+    match paths.len() - 1 {
+        0 => format!("“{}”", label_of(first)),
+        more => format!("“{}” and {more} more", label_of(first)),
+    }
+}
+/// What `src` is, asking when it can't be read; `None` when skipped.
+fn kind_of(
+    for_all: &mut ForAll,
+    src: &Path,
+    label: &str,
+    ctx: &mut JobCtx,
+) -> Result<Option<Kind>, IpcError> {
+    attempt(for_all, ctx, label, |_| {
+        let meta = fs::symlink_metadata(src)?;
+        let kind = meta.file_type();
+        Ok(if kind.is_symlink() {
+            Kind::Link
+        } else if kind.is_dir() {
+            Kind::Folder
+        } else {
+            Kind::File(meta.len())
+        })
+    })
+}
+
+/// The names in `dir`, asking when it can't be read; `None` when skipped.
+fn children(
+    for_all: &mut ForAll,
+    dir: &Path,
+    label: &str,
+    ctx: &mut JobCtx,
+) -> Result<Option<Vec<OsString>>, IpcError> {
+    attempt(for_all, ctx, label, |_| {
+        let names = fs::read_dir(dir)?
+            .map(|entry| entry.map(|e| e.file_name()))
+            .collect::<io::Result<Vec<_>>>()?;
+        Ok(names)
+    })
+}
+
+/// Makes a free name from a taken one, told which names are taken.
+type Naming = fn(&str, &dyn Fn(&str) -> bool) -> String;
+
+/// `dst`'s folder, with a free name `naming` makes from `dst`'s.
+fn beside(dst: &Path, naming: Naming) -> PathBuf {
+    let folder = dst.parent().unwrap_or(dst);
+    let name = label_of(dst);
+    folder.join(naming(&name, &|n| {
+        fs::symlink_metadata(folder.join(n)).is_ok()
+    }))
+}
+
+/// After a move, the source folders whose contents all went go too: deepest first, and
+/// only those made or merged into at the target, so a folder never reached, or one still
+/// holding a skipped item, stays.
+// SIMPLIFICATION: a source folder Windows won't remove (another program's current folder,
+// say) stays without a word; its contents have moved.
+fn remove_emptied_folders(items: &[Item], made: &[usize]) {
+    for &at in made.iter().rev() {
+        let _ = fs::remove_dir(&items[at].src);
+    }
+}
+
+/// Removes a link itself, or the file a Replace puts a link in place of.
+/// Replaces `dst` with a copy of the link `src`, made under a temporary name first, so a
+/// link that can't be made (no right to make symbolic links) leaves `dst` as it was.
+fn replace_with_link(
+    src: &Path,
+    dst: &Path,
+    make: fn(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
+    let temp = partial_path(dst);
+    // A leftover from a run that was killed.
+    let _ = remove_link(&temp);
+    make(src, &temp)?;
+    move_replacing(&temp, dst).inspect_err(|_| {
+        let _ = remove_link(&temp);
+    })
+}
+
+/// Puts `src` over `dst` (Replace). MoveFileExW won't replace a read-only file, for an
+/// administrator either, so the mark goes first when it's what stands in the way.
+pub(crate) fn move_over(src: &Path, dst: &Path) -> io::Result<()> {
+    match move_replacing(src, dst) {
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            let attributes = fs::symlink_metadata(dst).map(|m| m.file_attributes());
+            let Ok(attributes) = attributes else {
+                return Err(e);
+            };
+            if attributes & READ_ONLY == 0 {
+                return Err(e);
+            }
+            let kept = attributes & !READ_ONLY;
+            files_win::set_attributes(dst, if kept == 0 { NORMAL } else { kept })?;
+            move_replacing(src, dst)
+        }
+        done => done,
+    }
+}
+
+/// FILE_ATTRIBUTE_READONLY and FILE_ATTRIBUTE_NORMAL.
+const READ_ONLY: u32 = 0x1;
+const NORMAL: u32 = 0x80;
+
+fn remove_link(path: &Path) -> io::Result<()> {
+    if fs::symlink_metadata(path)?.file_type().is_symlink_dir() {
+        fs::remove_dir(path)
+    } else {
+        fs::remove_file(path)
+    }
+}
+
+/// The last check before a copy takes its real name: the same size and, with `bytes`,
+/// the same bytes.
+pub(crate) fn verify_copy(source: &Path, copy: &Path, bytes: bool) -> io::Result<()> {
+    let (want, got) = (fs::metadata(source)?.len(), fs::metadata(copy)?.len());
+    if want != got {
+        return Err(io::Error::other(format!(
+            "the copy has {got} bytes, the original {want}"
+        )));
+    }
+    if bytes && !same_bytes(source, copy)? {
+        return Err(io::Error::other(
+            "the copy's bytes differ from the original's",
+        ));
+    }
+    Ok(())
+}
+
+fn same_bytes(a: &Path, b: &Path) -> io::Result<bool> {
+    const CHUNK: usize = 1 << 20;
+    let mut a = BufReader::with_capacity(CHUNK, File::open(a)?);
+    let mut b = BufReader::with_capacity(CHUNK, File::open(b)?);
+    loop {
+        let (x, y) = (a.fill_buf()?, b.fill_buf()?);
+        if x.is_empty() || y.is_empty() {
+            return Ok(x.is_empty() && y.is_empty());
+        }
+        let n = x.len().min(y.len());
+        if x[..n] != y[..n] {
+            return Ok(false);
+        }
+        a.consume(n);
+        b.consume(n);
+    }
+}
+
+pub(crate) const PARTIAL: &str = ".files-partial";
+
+/// Where a copy is written before it takes its real name (DESIGN D-16):
+/// `name.files-partial`, the name shortened when the whole would pass the 255 characters
+/// Windows allows in a name.
+pub(crate) fn partial_path(dst: &Path) -> PathBuf {
+    let name = dst.file_name().unwrap_or_default().to_string_lossy();
+    let room = 255 - PARTIAL.len();
+    let mut kept = String::new();
+    let mut units = 0;
+    for c in name.chars() {
+        units += c.len_utf16();
+        if units > room {
+            break;
+        }
+        kept.push(c);
+    }
+    dst.with_file_name(format!("{kept}{PARTIAL}"))
+}
+
+fn label_of(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
+}
+
+/// Whether two paths name one file or folder.
+fn is_same_file(a: &Path, b: &Path) -> bool {
+    matches!((fs::canonicalize(a), fs::canonicalize(b)), (Ok(a), Ok(b)) if is_within(&a, &b) && is_within(&b, &a))
+}
+
+/// Whether `inner` is `outer` or inside it, as Windows compares names: ignoring case.
+fn is_within(inner: &Path, outer: &Path) -> bool {
+    let inner = inner.to_string_lossy().to_lowercase();
+    let outer = outer.to_string_lossy().to_lowercase();
+    let outer = outer.trim_end_matches('\\');
+    inner == outer || inner.starts_with(&format!("{outer}\\"))
+}
+
+/// ERROR_DISK_FULL or ERROR_HANDLE_DISK_FULL: no room left on the target.
+fn is_disk_full(e: &io::Error) -> bool {
+    matches!(e.raw_os_error(), Some(112 | 39))
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_link_that_cannot_be_made_leaves_the_target_as_it_was() {
+        let place = tempfile::tempdir().unwrap();
+        let dst = place.path().join("a.txt");
+        fs::write(&dst, "old").unwrap();
+        // No right to make symbolic links: ERROR_PRIVILEGE_NOT_HELD.
+        let refused = replace_with_link(Path::new("src"), &dst, |_, _| {
+            Err(io::Error::from_raw_os_error(1314))
+        });
+        assert_eq!(refused.unwrap_err().raw_os_error(), Some(1314));
+        assert_eq!(fs::read_to_string(&dst).unwrap(), "old");
+        // One that can be made takes the name, and nothing is left beside it.
+        replace_with_link(Path::new("src"), &dst, |_, made| fs::write(made, "new")).unwrap();
+        assert_eq!(fs::read_to_string(&dst).unwrap(), "new");
+        assert!(!partial_path(&dst).exists());
+    }
+
+    #[test]
+    fn a_long_name_keeps_its_partial_name_within_windows_limit() {
+        let name = "n".repeat(250);
+        let partial = partial_path(&Path::new(r"C:\t").join(&name));
+        let partial_name = partial.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(partial_name.encode_utf16().count(), 255);
+        assert!(partial_name.ends_with(PARTIAL));
+        assert_eq!(
+            partial_path(Path::new(r"C:\t\a.txt")),
+            Path::new(r"C:\t\a.txt.files-partial")
+        );
+    }
+
+    #[test]
+    fn inside_ignores_case_but_not_a_shared_prefix() {
+        assert!(is_within(Path::new(r"C:\A\b"), Path::new(r"c:\a")));
+        assert!(is_within(Path::new(r"C:\a"), Path::new(r"C:\A")));
+        assert!(!is_within(Path::new(r"C:\ab"), Path::new(r"C:\a")));
+    }
+}

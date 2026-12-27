@@ -1,4 +1,8 @@
-import type { DriveDto, ListingDelta_Serialize } from "../../bindings";
+import type {
+  DriveDto,
+  ListingDelta_Serialize,
+  SelectedCounts,
+} from "../../bindings";
 import { formatSize } from "../../lib/format-size";
 import { ZOOM_MAX, ZOOM_MIN, ZOOM_STEP } from "./zoom";
 
@@ -8,13 +12,20 @@ function counted(n: number, one: string, many: string): string {
   return `${grouped.format(n)} ${n === 1 ? one : many}`;
 }
 
-/** "3 folders  23 files  205 KB": two spaces between the parts (DESIGN Part II). */
+/**
+ * "0 / 3 folders  1 / 23 files  3.96 KB / 205 KB": selected over total, two spaces
+ * between the parts (DESIGN Part II).
+ */
 export function statusText(
-  d: Pick<ListingDelta_Serialize, "folders" | "files" | "bytes">,
+  total: Pick<ListingDelta_Serialize, "folders" | "files" | "bytes">,
+  selected: SelectedCounts,
 ): string {
-  const folders = counted(d.folders, "folder", "folders");
-  const files = counted(d.files, "file", "files");
-  return `${folders}  ${files}  ${formatSize(d.bytes, 1024)}`;
+  const of = (chosen: number, all: number, one: string, many: string) =>
+    `${grouped.format(chosen)} / ${counted(all, one, many)}`;
+  const folders = of(selected.folders, total.folders, "folder", "folders");
+  const files = of(selected.files, total.files, "file", "files");
+  const bytes = `${formatSize(selected.bytes, 1024)} / ${formatSize(total.bytes, 1024)}`;
+  return `${folders}  ${files}  ${bytes}`;
 }
 
 /** This PC's line: its rows are drives, not folders. */
@@ -29,17 +40,23 @@ export function driveBarText(drive: Pick<DriveDto, "letter" | "free">): string {
 
 export function StatusLine({
   delta,
+  selected,
   filter,
   isPc,
   drive,
+  noBin,
   zoom,
   onZoom,
 }: {
   delta: ListingDelta_Serialize | null;
+  /** What is selected: the cursor's row, or the rows chosen. */
+  selected: SelectedCounts;
   filter: string;
   isPc: boolean;
   /** The drive of a local folder, for the drive bar; null elsewhere. */
   drive: DriveDto | null;
+  /** Why nothing here can go to the recycle bin; null when it can. */
+  noBin: string | null;
   /** The pane's zoom in percent, for its widget (DESIGN Part II). */
   zoom: number;
   onZoom(zoom: number): void;
@@ -55,7 +72,7 @@ export function StatusLine({
           ? ""
           : isPc
             ? pcStatusText(delta.total)
-            : statusText(delta)}
+            : statusText(delta, selected)}
         {delta !== null && filter !== "" && (
           <span className="pane-status-filter">
             {`  Filter: ${filter} (${grouped.format(delta.rowsInView)} shown)`}
@@ -89,6 +106,11 @@ export function StatusLine({
           <span className="pane-drive-bar" aria-hidden="true">
             <span className="pane-drive-fill" style={{ width: `${full}%` }} />
           </span>
+        </span>
+      )}
+      {noBin !== null && (
+        <span className="pane-status-chip" title={noBin}>
+          No recycle bin
         </span>
       )}
     </footer>

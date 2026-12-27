@@ -8,6 +8,8 @@ use files_core::SortField;
 use files_win::{RawEntry, sort_key};
 use serde::{Deserialize, Serialize};
 
+use crate::Selection;
+
 /// FILETIME of the Unix epoch, in 100 ns ticks since 1601.
 const UNIX_EPOCH_FILETIME: i64 = 116_444_736_000_000_000;
 
@@ -54,6 +56,9 @@ pub struct Row {
     pub type_name: String,
     /// This PC's columns, on a drive's row only; the app fills them in.
     pub drive: Option<DriveColumns>,
+    /// Chosen (Space, Ctrl+A, Shift+movement); false for every row while the selection
+    /// follows the cursor, which only the window knows.
+    pub selected: bool,
 }
 
 /// A drive's columns in This PC (DESIGN Part II): Free Space, Percent Full, Filesystem;
@@ -135,6 +140,7 @@ pub struct Listing {
     /// Turns a name into the key it sorts by: Windows' own order, unless the listing
     /// says otherwise (This PC sorts drives by letter).
     name_key: fn(&[u16]) -> Vec<u8>,
+    selection: Selection,
 }
 
 impl Listing {
@@ -163,6 +169,7 @@ impl Listing {
             show_system: true,
             by_name: None,
             name_key: sort_key,
+            selection: Selection::FollowsCursor,
         }
     }
 
@@ -285,6 +292,128 @@ impl Listing {
         (!record.is_gone).then(|| self.row(id.0))
     }
 
+    pub fn selection(&self) -> &Selection {
+        &self.selection
+    }
+
+    /// Ctrl+A: every row shown. When every entry is shown, no row is visited.
+    pub fn select_all(&mut self) {
+        self.selection = if self.view.len() == self.total() {
+            Selection::all()
+        } else {
+            self.chosen_as(self.view.clone())
+        };
+        self.version += 1;
+    }
+
+    /// Ctrl+D: nothing.
+    pub fn select_none(&mut self) {
+        self.selection = Selection::none();
+        self.version += 1;
+    }
+
+    /// Plain movement: the row under the cursor is the selection again.
+    pub fn follow_cursor(&mut self) {
+        if !self.selection.is_following() {
+            self.selection = Selection::FollowsCursor;
+            self.version += 1;
+        }
+    }
+
+    /// Space: the entry at view row `row` in or out. `cursor` is the cursor's row, which
+    /// stays chosen when the selection followed it.
+    pub fn toggle_row(&mut self, row: usize, cursor: Option<usize>) {
+        let Some(id) = self.id_at(row) else {
+            return;
+        };
+        let cursor = cursor.and_then(|r| self.id_at(r));
+        self.selection.toggle(id, cursor);
+        self.version += 1;
+    }
+
+    /// Ctrl+movement: the cursor's row stays chosen as the cursor leaves it.
+    pub fn keep_cursor(&mut self, cursor: Option<usize>) {
+        if self.selection.is_following() {
+            let cursor = cursor.and_then(|r| self.id_at(r));
+            self.selection.fix(cursor);
+            self.version += 1;
+        }
+    }
+
+    /// Ctrl+Shift+I: the rows shown swap chosen and not chosen; what the filter or the
+    /// hidden setting hides stays unchosen.
+    pub fn invert_selection(&mut self, cursor: Option<usize>) {
+        let cursor = cursor.and_then(|r| self.id_at(r));
+        self.selection.fix(cursor);
+        if self.view.len() == self.total() {
+            self.selection.swap();
+        } else {
+            let chosen = self
+                .view
+                .iter()
+                .copied()
+                .filter(|&i| !self.selection.contains(EntryId(i)))
+                .collect();
+            self.selection = self.chosen_as(chosen);
+        }
+        self.version += 1;
+    }
+
+    /// Shift+movement: exactly the view rows from `from` to `to`, either way round.
+    pub fn select_rows(&mut self, from: usize, to: usize) {
+        let last = self.view.len().saturating_sub(1);
+        let (low, high) = (from.min(to).min(last), from.max(to).min(last));
+        self.selection = if self.view.is_empty() {
+            Selection::none()
+        } else {
+            self.chosen_as(self.view[low..=high].to_vec())
+        };
+        self.version += 1;
+    }
+
+    /// Folders, files and the bytes of the files chosen among the rows shown; None while
+    /// the selection follows the cursor, whose row the window counts.
+    ///
+    /// SIMPLIFICATION: counted over the rows shown on every call, which the app makes
+    /// once per change while something is chosen; at a million rows that is a few
+    /// milliseconds. Upgrade: keep running totals as entries are chosen, come and go.
+    pub fn selected_counts(&self) -> Option<(u32, u32, u64)> {
+        if self.selection.is_following() {
+            return None;
+        }
+        let mut counts = (0, 0, 0);
+        for i in self.chosen_rows() {
+            let r = self.record(i);
+            if r.is_dir() {
+                counts.0 += 1;
+            } else {
+                counts.1 += 1;
+                counts.2 += r.size;
+            }
+        }
+        Some(counts)
+    }
+
+    /// How many entries an operation acts on (see `chosen_names`), without naming them.
+    pub fn chosen_count(&self, cursor: Option<EntryId>) -> usize {
+        if self.selection.is_following() {
+            return usize::from(cursor.is_some_and(|id| self.row_of(id).is_some()));
+        }
+        self.chosen_rows().count()
+    }
+
+    /// What an operation acts on, in view order: the chosen rows that are shown, or,
+    /// while the selection follows the cursor, the entry `cursor` if it is still shown.
+    pub fn chosen_names(&self, cursor: Option<EntryId>) -> Vec<String> {
+        if self.selection.is_following() {
+            return cursor
+                .filter(|&id| self.row_of(id).is_some())
+                .map(|id| self.name_of(id.0))
+                .into_iter()
+                .collect();
+        }
+        self.chosen_rows().map(|i| self.name_of(i)).collect()
+    }
     /// Applies one change from watching; false when it changed nothing, and then the
     /// version stays as it was.
     pub fn apply(&mut self, change: Change) -> bool {
@@ -386,6 +515,10 @@ impl Listing {
         self.tally(i, true);
         if let Some(by_name) = &mut self.by_name {
             by_name.insert(lower(&entry.name), i);
+        }
+        // Select All chose what was there; what arrives later isn't chosen.
+        if let Selection::AllExcept(left_out) = &mut self.selection {
+            left_out.insert(EntryId(i));
         }
         i
     }
@@ -510,6 +643,36 @@ impl Listing {
             .filter(|&i| !self.record(i).is_gone)
     }
 
+    /// The entry at view row `row`.
+    fn id_at(&self, row: usize) -> Option<EntryId> {
+        self.view.get(row).map(|&i| EntryId(i))
+    }
+
+    /// The chosen entries among the rows shown, in view order.
+    fn chosen_rows(&self) -> impl Iterator<Item = u32> + '_ {
+        self.view
+            .iter()
+            .copied()
+            .filter(|&i| self.selection.contains(EntryId(i)))
+    }
+
+    /// Exactly the records `chosen`, kept as whichever set is smaller: their ids, or the
+    /// live entries left out.
+    fn chosen_as(&self, chosen: Vec<u32>) -> Selection {
+        if chosen.len() * 2 <= self.total() {
+            return Selection::Some(chosen.into_iter().map(EntryId).collect());
+        }
+        let mut is_chosen = vec![false; self.records.len()];
+        for &i in &chosen {
+            is_chosen[i as usize] = true;
+        }
+        Selection::AllExcept(
+            self.live()
+                .filter(|&i| !is_chosen[i as usize])
+                .map(EntryId)
+                .collect(),
+        )
+    }
     /// Takes record `i` out of the view; it must still have the fields it was sorted by.
     fn view_remove(&mut self, i: u32) {
         if let Ok(at) = self.view.binary_search_by(|&j| self.compare(j, i)) {
@@ -595,6 +758,7 @@ impl Listing {
             attributes: r.attributes,
             type_name: String::new(),
             drive: None,
+            selected: self.selection.contains(EntryId(i)),
         }
     }
 }
@@ -616,6 +780,8 @@ fn lower(name: &[u16]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use files_win::{FILE_ATTRIBUTE_DIRECTORY, RawEntry};
 
     use super::*;
@@ -939,6 +1105,172 @@ mod tests {
         );
     }
 
+    /// "f0000000", "f0000001", ... in their sorted order, one byte each.
+    fn files(count: usize) -> Vec<RawEntry> {
+        (0..count)
+            .map(|n| raw(&format!("f{n:07}"), false, 1, 0))
+            .collect()
+    }
+
+    /// What an operation would act on once something is chosen.
+    fn chosen(l: &Listing) -> Vec<String> {
+        l.chosen_names(None)
+    }
+
+    #[test]
+    fn select_all_on_a_million_rows_is_constant_time() {
+        let mut l = Listing::new(SortSpec::default());
+        // The name's own bytes as its key: the same order without a million calls into
+        // Windows.
+        l.set_name_key(|name| name.iter().flat_map(|c| c.to_be_bytes()).collect());
+        l.push_batch(&files(1_000_000));
+        l.select_all();
+        assert_eq!(
+            l.selection(),
+            &Selection::AllExcept(HashSet::new()),
+            "no row was visited"
+        );
+        assert_eq!(l.selection().count(l.total()), 1_000_000);
+        assert_eq!(l.selected_counts(), Some((0, 1_000_000, 1_000_000)));
+    }
+
+    #[test]
+    fn invert_then_toggle() {
+        let mut l = Listing::new(SortSpec::default());
+        l.push_batch(&[
+            raw("a", false, 1, 0),
+            raw("b", false, 2, 0),
+            raw("c", false, 4, 0),
+        ]);
+        l.select_none();
+        l.toggle_row(1, Some(1));
+        assert_eq!(chosen(&l), ["b"]);
+        l.invert_selection(Some(1));
+        assert_eq!(chosen(&l), ["a", "c"]);
+        l.toggle_row(0, Some(0));
+        assert_eq!(chosen(&l), ["c"]);
+        assert_eq!(l.selected_counts(), Some((0, 1, 4)));
+    }
+
+    #[test]
+    fn a_range_selects_exactly_its_rows_either_way_round() {
+        let mut l = Listing::new(SortSpec::default());
+        l.push_batch(&files(6));
+        l.select_rows(1, 3);
+        assert_eq!(chosen(&l), ["f0000001", "f0000002", "f0000003"]);
+        l.select_rows(3, 2);
+        assert_eq!(
+            chosen(&l),
+            ["f0000002", "f0000003"],
+            "a new range replaces the last"
+        );
+    }
+
+    #[test]
+    fn a_range_over_most_rows_keeps_only_the_rows_left_out() {
+        let mut l = Listing::new(SortSpec::default());
+        l.push_batch(&files(10));
+        l.select_rows(0, 7);
+        match l.selection() {
+            Selection::AllExcept(left_out) => assert_eq!(left_out.len(), 2),
+            other => panic!("expected all except two rows, got {other:?}"),
+        }
+        assert_eq!(chosen(&l).len(), 8);
+    }
+
+    #[test]
+    fn until_something_is_chosen_the_cursor_row_is_the_selection() {
+        let mut l = Listing::new(SortSpec::default());
+        l.push_batch(&files(3));
+        assert_eq!(
+            l.selected_counts(),
+            None,
+            "the window counts the cursor's row"
+        );
+        assert!(l.window(0, 3).iter().all(|r| !r.selected));
+        let id = l.window(1, 1)[0].id;
+        assert_eq!(l.chosen_names(Some(id)), ["f0000001"]);
+        // Space on the cursor's row unchooses it; Ctrl+click on another adds that one.
+        l.toggle_row(1, Some(1));
+        assert_eq!(l.chosen_names(Some(id)), Vec::<String>::new());
+        l.follow_cursor();
+        l.toggle_row(2, Some(1));
+        assert_eq!(chosen(&l), ["f0000001", "f0000002"]);
+        // Ctrl+movement: the row the cursor leaves stays chosen.
+        l.follow_cursor();
+        l.keep_cursor(Some(0));
+        assert_eq!(chosen(&l), ["f0000000"]);
+        assert!(l.window(0, 1)[0].selected);
+    }
+
+    #[test]
+    fn the_count_of_what_is_chosen_agrees_with_the_names() {
+        let mut l = Listing::new(SortSpec::default());
+        l.push_batch(&files(4));
+        let id = l.window(2, 1)[0].id;
+        assert_eq!((l.chosen_count(Some(id)), l.chosen_count(None)), (1, 0));
+        l.select_rows(0, 2);
+        assert_eq!(
+            l.chosen_count(Some(id)),
+            3,
+            "the cursor counts only while followed"
+        );
+        l.set_filter("f0000001");
+        assert_eq!(l.chosen_count(None), l.chosen_names(None).len());
+    }
+
+    #[test]
+    fn select_all_and_invert_keep_to_the_rows_shown() {
+        let mut l = Listing::new(SortSpec::default());
+        l.push_batch(&[
+            raw("a1", false, 1, 0),
+            raw("a2", false, 1, 0),
+            raw("b1", false, 1, 0),
+        ]);
+        l.set_filter("a");
+        l.select_all();
+        l.set_filter("");
+        assert_eq!(chosen(&l), ["a1", "a2"], "b1 was hidden by the filter");
+        l.set_filter("a");
+        l.select_none();
+        l.toggle_row(0, Some(0));
+        l.invert_selection(Some(0));
+        l.set_filter("");
+        assert_eq!(chosen(&l), ["a2"]);
+    }
+
+    #[test]
+    fn what_the_filter_hides_is_neither_counted_nor_acted_on() {
+        let mut l = Listing::new(SortSpec::default());
+        l.push_batch(&[raw("docs", true, 0, 0), raw("a.txt", false, 10, 0)]);
+        l.select_all();
+        assert_eq!(l.selected_counts(), Some((1, 1, 10)));
+        l.set_filter("doc");
+        assert_eq!(l.selected_counts(), Some((1, 0, 0)));
+        assert_eq!(chosen(&l), ["docs"]);
+    }
+
+    #[test]
+    fn entries_arriving_after_select_all_are_not_selected() {
+        let mut l = Listing::new(SortSpec::default());
+        l.push_batch(&files(2));
+        l.select_all();
+        l.apply(Change::Upsert(raw("new.txt", false, 1, 0)));
+        assert_eq!(chosen(&l), ["f0000000", "f0000001"]);
+    }
+
+    #[test]
+    fn selecting_bumps_the_version_so_rows_are_fetched_again() {
+        let mut l = Listing::new(SortSpec::default());
+        l.push_batch(&files(2));
+        let v = l.version();
+        l.select_all();
+        assert!(l.version() > v);
+        let v = l.version();
+        l.follow_cursor();
+        l.follow_cursor();
+        assert_eq!(l.version(), v + 1, "following again changes nothing");
+    }
     #[test]
     fn finds_a_row_by_name_ignoring_case() {
         let mut l = Listing::new(SortSpec::default());

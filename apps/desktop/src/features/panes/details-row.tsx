@@ -1,8 +1,18 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect, useRef } from "react";
 import type { DriveColumns, Row_Serialize } from "../../bindings";
 import { formatDate } from "../../lib/format-date";
 import { formatSize } from "../../lib/format-size";
 import { iconUrl } from "./icon-url";
+
+/** A row whose name is being edited where it is (F2). */
+export interface Renaming {
+  index: number;
+  /** The name before the edit. */
+  name: string;
+  isDir: boolean;
+  /** Why the last name typed was refused. */
+  error: string | null;
+}
 
 /** At 100% zoom (DESIGN Slice 1 constraints). */
 export const ROW_HEIGHT = 24;
@@ -11,6 +21,7 @@ interface DetailsRowProps {
   index: number;
   row: Row_Serialize | undefined;
   isCursor: boolean;
+  isSelected: boolean;
   nowMs: number;
   /** The folder the rows are in, for a program's own icon. */
   folder: string;
@@ -18,20 +29,32 @@ interface DetailsRowProps {
   iconSize: number;
   /** The row's height with the pane's zoom. */
   rowHeight: number;
-  onPick(index: number): void;
+  /** The main button went down on the row, at (x, y) on the page. */
+  onPress(
+    index: number,
+    how: "plain" | "extend" | "toggle",
+    x: number,
+    y: number,
+  ): void;
   onOpen(index: number): void;
+  /** Set while this row's name is being edited. */
+  renaming: Renaming | null;
+  onRenameDone(text: string | null): void;
 }
 
 export function DetailsRow({
   index,
   row,
   isCursor,
+  isSelected,
   nowMs,
   folder,
   iconSize,
   rowHeight,
-  onPick,
+  onPress,
   onOpen,
+  renaming,
+  onRenameDone,
 }: DetailsRowProps) {
   // ARIA grid pattern: rows are absolutely positioned for virtualisation, which <tr>
   // can't be, and keyboard focus stays on the grid, which points at the cursor row
@@ -43,13 +66,22 @@ export function DetailsRow({
       id={`pane-row-${index}`}
       role="row"
       aria-rowindex={index + 2}
-      aria-selected={isCursor}
+      aria-selected={isSelected}
+      data-cursor={isCursor}
+      // Where a drop on the row lands: a folder row takes it (drag.ts).
+      data-name={row?.name}
+      data-dir={row?.isDir}
       className="pane-row"
       style={{
         height: rowHeight,
         transform: `translateY(${index * rowHeight}px)`,
       }}
-      onMouseDown={() => onPick(index)}
+      // The main button only: a right-click leaves the selection for the menu to act on.
+      onMouseDown={(e) => {
+        if (e.button !== 0) return;
+        const how = e.shiftKey ? "extend" : e.ctrlKey ? "toggle" : "plain";
+        onPress(index, how, e.clientX, e.clientY);
+      }}
       onDoubleClick={() => onOpen(index)}
     >
       {row === undefined ? (
@@ -66,7 +98,11 @@ export function DetailsRow({
               height={16}
               draggable={false}
             />
-            <span className="pane-name-text">{row.name}</span>
+            {renaming === null ? (
+              <span className="pane-name-text">{row.name}</span>
+            ) : (
+              <RenameBox renaming={renaming} onDone={onRenameDone} />
+            )}
           </Cell>
           {row.drive ? (
             <DriveCells drive={row.drive} typeName={row.typeName} />
@@ -134,6 +170,73 @@ function Cell({
     // biome-ignore lint/a11y/useSemanticElements: cells of a virtualised div grid; <td> needs a <tr>.
     <span role="gridcell" className={className}>
       {children}
+    </span>
+  );
+}
+
+/**
+ * The name being edited: the part before the extension starts selected, as Explorer
+ * selects it (a folder's whole name). Enter or leaving the box keeps the name typed; Esc
+ * gives it up.
+ */
+function RenameBox({
+  renaming,
+  onDone,
+}: {
+  renaming: Renaming;
+  onDone(text: string | null): void;
+}) {
+  const inputRef = useRef<HTMLInputElement>(null);
+  // The edit ends once: Enter, Esc or leaving the box, whichever comes first. Closing
+  // the box blurs it, and that blur mustn't keep a name Esc gave up.
+  const isDone = useRef(false);
+  const { name, isDir, error } = renaming;
+  const finish = (text: string | null) => {
+    if (isDone.current) return;
+    isDone.current = true;
+    onDone(text);
+  };
+
+  // A refused name comes back as a new renaming: the box is open for another try.
+  useEffect(() => {
+    void renaming;
+    isDone.current = false;
+  }, [renaming]);
+
+  useEffect(() => {
+    const input = inputRef.current;
+    if (input === null) return;
+    input.focus();
+    const dot = name.lastIndexOf(".");
+    input.setSelectionRange(0, isDir || dot <= 0 ? name.length : dot);
+  }, [name, isDir]);
+
+  return (
+    <span className="pane-rename">
+      <input
+        ref={inputRef}
+        className="pane-rename-input"
+        defaultValue={name}
+        spellCheck={false}
+        aria-label={`New name for ${name}`}
+        aria-invalid={error !== null}
+        aria-describedby={error === null ? undefined : "pane-notice"}
+        // The keys are the box's while it is open, not the window's or the list's.
+        onKeyDown={(e) => {
+          e.stopPropagation();
+          if (e.nativeEvent.isComposing) return;
+          if (e.key === "Enter") {
+            e.preventDefault();
+            finish(e.currentTarget.value);
+          } else if (e.key === "Escape") {
+            e.preventDefault();
+            finish(null);
+          }
+        }}
+        onBlur={(e) => finish(e.currentTarget.value)}
+        onMouseDown={(e) => e.stopPropagation()}
+        onDoubleClick={(e) => e.stopPropagation()}
+      />
     </span>
   );
 }

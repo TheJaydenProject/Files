@@ -29,6 +29,10 @@ export interface FrameControls {
   resetSplit(): void;
   /** On `target` (the tab whose menu ran it) or else the source pane's shown tab. */
   tabs(command: TabCommand, target?: TabTarget): void;
+  /** The folder of `target`, or else of the source pane's shown tab. */
+  tabPlace(target?: TabTarget): string | null;
+  /** The folder of the pane that isn't the source: F7 and F8 copy and move there. */
+  otherPlace(): string | null;
   /** `Ctrl+1` to `Ctrl+9` in the source pane; 9 is the last tab. */
   jumpToTab(n: number): void;
   canReopenTab(): boolean;

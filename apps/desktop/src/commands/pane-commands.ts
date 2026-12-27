@@ -67,7 +67,7 @@ export function registerPaneCommands(
       keys: [`Ctrl+Shift+${key}`],
       // The main menu has "Zoom the whole window in/out" (DESIGN Part II).
       ...(by !== 0 && {
-        menus: [{ area: "main", group: "zoom", order: by === 1 ? 50 : 51 }],
+        menus: [{ area: "main", group: "zoom", order: by === 1 ? 160 : 161 }],
       }),
       run: () => view.zoomWindow(by),
     });

@@ -11,9 +11,16 @@ import {
   commands,
   type ListingDelta_Serialize,
   type PaneView_Serialize,
+  type SelectChange_Deserialize,
   type SortSpec,
 } from "../../bindings";
 import { ListingCache } from "./listing-cache";
+import {
+  FOLLOWING,
+  type SelectAction,
+  type Selecting,
+  selectionReducer,
+} from "./selection-model";
 
 export interface PaneState {
   address: string;
@@ -28,15 +35,27 @@ export interface PaneState {
   canBack: boolean;
   canForward: boolean;
   canUp: boolean;
+  /** The window's part of the selection; Rust keeps the rows chosen (DESIGN D-13). */
+  selecting: Selecting;
+  /** Selection changes for Rust not sent yet, oldest first. */
+  asks: SelectChange_Deserialize[];
 }
 
 export type PaneAction =
   | { type: "opened"; view: PaneView_Serialize }
   | { type: "delta"; delta: ListingDelta_Serialize }
-  | { type: "cursor"; to: number }
+  /**
+   * The cursor to row `to`: plainly, extending the selection to it (Shift), keeping the
+   * selection (Ctrl), or putting that row in or out of it (Ctrl+click).
+   */
+  | { type: "cursor"; to: number; how?: "plain" | "extend" | "keep" | "toggle" }
   /** After a change on disk: the cursor's entry, at row `from` before, is at `row` now. */
   | { type: "follow"; from: number; row: number }
-  | { type: "move"; by: number }
+  | { type: "move"; by: number; how?: "plain" | "extend" | "keep" }
+  /** Space (the cursor's row in or out), Ctrl+A, Ctrl+D, Ctrl+Shift+I. */
+  | { type: "select"; what: "toggle" | "all" | "clear" | "invert" }
+  /** The first `count` asks went to Rust. */
+  | { type: "flushed"; count: number }
   | { type: "filter"; text: string }
   | { type: "editPath"; on: boolean };
 
@@ -52,6 +71,8 @@ export function initialPane(address: string): PaneState {
     canBack: false,
     canForward: false,
     canUp: false,
+    selecting: FOLLOWING,
+    asks: [],
   };
 }
 
@@ -61,6 +82,21 @@ function markOnce(name: string): void {
 
 function clampCursor(cursor: number, rowsInView: number): number {
   return Math.min(Math.max(0, cursor), Math.max(0, rowsInView - 1));
+}
+
+/** The cursor at `cursor`, the selection after `action`, and its ask queued for Rust. */
+function selecting(
+  s: PaneState,
+  cursor: number,
+  action: SelectAction,
+): PaneState {
+  const { next, ask } = selectionReducer(s.selecting, action);
+  return {
+    ...s,
+    cursor,
+    selecting: next,
+    asks: ask === null ? s.asks : [...s.asks, ask],
+  };
 }
 
 export function paneReducer(s: PaneState, a: PaneAction): PaneState {
@@ -85,29 +121,71 @@ export function paneReducer(s: PaneState, a: PaneAction): PaneState {
       // from after Up, or the row F5 kept.
       const isNewListing = d.generation !== s.generation;
       const wanted = d.selectRow ?? (isNewListing ? 0 : s.cursor);
+      const cursor = clampCursor(wanted, d.rowsInView);
       return {
         ...s,
         generation: d.generation,
         delta: d,
-        cursor: clampCursor(wanted, d.rowsInView),
+        cursor,
         error: d.error?.message ?? null,
+        // A new listing starts with the cursor's row as its selection; asks not yet
+        // sent named rows of the old one.
+        ...(isNewListing && {
+          selecting: selectionReducer(s.selecting, { type: "reset", cursor })
+            .next,
+          asks: [],
+        }),
       };
     }
-    case "cursor":
-      return { ...s, cursor: clampCursor(a.to, s.delta?.rowsInView ?? 0) };
+    case "cursor": {
+      const to = clampCursor(a.to, s.delta?.rowsInView ?? 0);
+      return a.how === "toggle"
+        ? selecting(s, to, { type: "toggle", row: to, cursor: s.cursor })
+        : selecting(s, to, {
+            type: "move",
+            how: a.how ?? "plain",
+            from: s.cursor,
+            to,
+          });
+    }
     // A cursor moved meanwhile (a key, a click) is where its owner put it.
     case "follow":
       return s.cursor === a.from
         ? { ...s, cursor: clampCursor(a.row, s.delta?.rowsInView ?? 0) }
         : s;
     // Relative to the cursor as it is now, so fast repeated keys never miss a step.
-    case "move":
+    case "move": {
+      const to = clampCursor(s.cursor + a.by, s.delta?.rowsInView ?? 0);
+      return selecting(s, to, {
+        type: "move",
+        how: a.how ?? "plain",
+        from: s.cursor,
+        to,
+      });
+    }
+    case "select":
+      switch (a.what) {
+        case "toggle":
+          return selecting(s, s.cursor, {
+            type: "toggle",
+            row: s.cursor,
+            cursor: s.cursor,
+          });
+        case "invert":
+          return selecting(s, s.cursor, { type: "invert", cursor: s.cursor });
+        default:
+          return selecting(s, s.cursor, { type: a.what });
+      }
+    case "flushed":
+      return { ...s, asks: s.asks.slice(a.count) };
+    // The rows renumber: a later Shift range starts from the top.
+    case "filter":
       return {
         ...s,
-        cursor: clampCursor(s.cursor + a.by, s.delta?.rowsInView ?? 0),
+        filter: a.text,
+        cursor: 0,
+        selecting: { ...s.selecting, anchor: 0 },
       };
-    case "filter":
-      return { ...s, filter: a.text, cursor: 0 };
     case "editPath":
       return { ...s, editingPath: a.on };
   }
@@ -143,6 +221,26 @@ export function usePane(
   // After a change on disk: the entry the cursor was on, until a window says where it
   // is now (final review I-4).
   const followRef = useRef<{ id: number; from: number } | null>(null);
+
+  // Selection changes reach Rust one after another, in the order the keys came: two
+  // commands sent at once may run in either order.
+  const sending = useRef(Promise.resolve());
+  useEffect(() => {
+    const asks = state.asks;
+    if (asks.length === 0) return;
+    dispatch({ type: "flushed", count: asks.length });
+    for (const change of asks) {
+      // A tab closed meanwhile has no selection left to change: its error says no more.
+      sending.current = sending.current.then(async () => {
+        try {
+          await commands.listingSelect({ tab, change });
+        } catch (e) {
+          console.error("A selection change didn't reach Rust:", e);
+        }
+      });
+    }
+  }, [state.asks, tab]);
+  const whenSelected = useCallback(() => sending.current, []);
 
   // Marks for the design-proving test (DESIGN 16): listing:open is set by `open`.
   useEffect(() => {
@@ -239,5 +337,6 @@ export function usePane(
     open,
     fetchRows,
     show,
+    whenSelected,
   };
 }

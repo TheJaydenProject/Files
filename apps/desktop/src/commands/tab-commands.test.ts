@@ -15,6 +15,8 @@ const frame: FrameControls = {
   tabs: (command, target) =>
     calls.push(`${command}${target ? ` ${target.pane}:${target.index}` : ""}`),
   jumpToTab: (n) => calls.push(`jump ${n}`),
+  tabPlace: () => null,
+  otherPlace: () => null,
   canReopenTab: () => false,
   swapPanes: () => calls.push("swap"),
   showFolderIn: (pane) => calls.push(`show ${pane}`),
@@ -44,6 +46,7 @@ beforeEach(() => {
     settingsFolder: () => {},
     keySheet: () => {},
     keysBack: () => {},
+    newWindow: () => {},
   });
   registerNavCommands(pane);
   registerFrameCommands(frame);

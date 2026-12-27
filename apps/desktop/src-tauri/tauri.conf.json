@@ -24,7 +24,8 @@
         "transparent": true,
         "shadow": true,
         "visible": false,
-        "browserAcceleratorKeys": false
+        "browserAcceleratorKeys": false,
+        "dragDropEnabled": false
       }
     ],
     "security": {

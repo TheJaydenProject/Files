@@ -1,9 +1,10 @@
-import type { SortSpec } from "../../bindings";
+import type { Items_Deserialize, SortSpec } from "../../bindings";
 import type { PaneControls } from "../../commands/nav-commands";
 import type { PaneViewControls } from "../../commands/pane-commands";
+import type { SelectControls } from "../../commands/select-commands";
 
 /** What a mounted pane offers to keys and to the frame. */
-export interface ActivePane extends PaneControls {
+export interface ActivePane extends PaneControls, SelectControls {
   /** A key the dispatcher didn't use, for the quick filter; true when it was used. */
   filterKey(key: string): boolean;
   /** Opens a folder here, as typing it into the address box would. */
@@ -18,6 +19,30 @@ export interface ActivePane extends PaneControls {
   /** The pane's zoom in percent, kept with the tab. */
   zoom(): number;
   setZoom(zoom: number): void;
+  /** The name of the row under the cursor; null when there is none. */
+  cursorName(): string | null;
+  /** Edits the name of the row under the cursor where it is (F2). */
+  rename(): void;
+  /**
+   * Reads the folder again and puts the cursor on `name` once it is listed; with
+   * `then: "rename"` its name opens for editing there, as a new item's does in Explorer.
+   */
+  reveal(name: string, then?: "rename"): Promise<void>;
+  /** Shows a message under the list, as a failed open does. */
+  notice(message: string): void;
+  /**
+   * What an operation acts on here: the chosen rows, or the row under the cursor while
+   * nothing is chosen, named for Rust by tab and listing; null before a listing.
+   */
+  chosenItems(): Items_Deserialize | null;
+  /** Resolves once Rust has every selection change made so far. */
+  whenSelected(): Promise<void>;
+  /** Why nothing here can go to the recycle bin; null when it can, or until Rust says. */
+  noBin(): string | null;
+  /** Files' menu for the cursor's row, or the pane's menu in an empty folder. */
+  openFilesMenu(): void;
+  /** Where the cursor's row is, in viewport pixels: a menu opened by key opens there. */
+  cursorPoint(): { x: number; y: number };
 }
 
 let active: ActivePane | null = null;
@@ -67,4 +92,13 @@ export const paneViewControls: PaneViewControls = {
   setSort: (sort) => active?.setSort(sort),
   zoom: () => active?.zoom() ?? null,
   setZoom: (zoom) => active?.setZoom(zoom),
+};
+
+/** The same, for the selecting keys. */
+export const selectControls: SelectControls = {
+  moveSelecting: (by, how) => active?.moveSelecting(by, how),
+  toggle: () => active?.toggle(),
+  all: () => active?.all(),
+  none: () => active?.none(),
+  invert: () => active?.invert(),
 };

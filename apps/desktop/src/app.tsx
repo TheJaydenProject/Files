@@ -3,12 +3,15 @@ import {
   commands,
   events,
   type Favourite,
+  type LeftPartial,
+  type PinnedEntry,
   type SettingsDto_Serialize,
   type Theme,
 } from "./bindings";
 import { createDispatcher, fieldKeepsKey } from "./commands/dispatcher";
 import { buildKeymap } from "./commands/keymap";
 import { menuEntries } from "./commands/menus";
+import { registerPinnedCommands } from "./commands/ops-commands";
 import {
   type Area,
   type Ctx,
@@ -21,12 +24,33 @@ import { ContextMenu } from "./components/context-menu";
 import { Frame } from "./features/frame/frame";
 import { tabTitle } from "./features/frame/tabs-model";
 import { Titlebar } from "./features/frame/titlebar";
+import { Toolbar } from "./features/frame/toolbar";
 import { useWindowTabs } from "./features/frame/use-window-tabs";
 import { WindowTabsBar } from "./features/frame/window-tab-strip";
 import { changeLayout } from "./features/frame/window-tabs-model";
+import { setNoticeSeconds } from "./features/notifications/notes";
+import { NotesList, PoppedNote } from "./features/notifications/notes-view";
+import { JobQuestion } from "./features/ops/clash-dialog";
+import { askToConfirm } from "./features/ops/confirm";
+import { ConfirmDialog } from "./features/ops/confirm-dialog";
+import { FinishedJobsDialog } from "./features/ops/finished-jobs";
+import { HeldDialog } from "./features/ops/held-dialog";
+import { JobCards } from "./features/ops/job-cards";
+import { NewFileDialog } from "./features/ops/new-file-dialog";
+import {
+  opsControls,
+  refreshClipboard,
+  setConfirmsDeletes,
+  targetModeNow,
+} from "./features/ops/ops-actions";
+import { quitQuestion } from "./features/ops/ops-model";
+import { PartialsDialog } from "./features/ops/partials-dialog";
+import { PropertiesDialog } from "./features/ops/properties-dialog";
+import { TargetDialog } from "./features/ops/target-dialog";
 import { Palette } from "./features/palette/palette";
 import type { PaletteItem } from "./features/palette/palette-model";
 import { activePane } from "./features/panes/active-pane";
+import { listenForDrags } from "./features/panes/drag";
 import { setFavourites } from "./features/places/favourites";
 import { FavouritesBar } from "./features/places/favourites-bar";
 import { GoToDialog } from "./features/places/goto-dialog";
@@ -49,6 +73,7 @@ import {
 
 const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
 const NO_FAVOURITES: readonly Favourite[] = [];
+const NO_PINNED: readonly PinnedEntry[] = [];
 const CTX: Ctx = { area: "main" };
 /** The palette's last commands kept, as state.toml's `[palette] commands` keeps them. */
 const RECENT_LIMIT = 50;
@@ -174,6 +199,23 @@ export function App() {
   useEffect(() => setFavourites(favourites), [favourites]);
   const scale = settings?.config.look.scale ?? 1;
   useEffect(() => setWindowScale(scale), [scale]);
+  // `[[context_menu.pinned]]`: Windows menu entries in Files' row menu, live.
+  const pinned = settings?.config.context_menu.pinned ?? NO_PINNED;
+  useEffect(() => registerPinnedCommands(opsControls, pinned), [pinned]);
+  const confirmsDeletes = settings?.config.deleting.confirm ?? true;
+  useEffect(() => setConfirmsDeletes(confirmsDeletes), [confirmsDeletes]);
+
+  // Files' drop target (Rust) asks where the panes are and hands drops to them.
+  useEffect(() => listenForDrags(), []);
+
+  // The clipboard changes while another program has the focus: asked again on coming
+  // back, so the Paste item reads right.
+  useEffect(() => {
+    const refresh = () => void refreshClipboard();
+    refresh();
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, []);
 
   const keymap = buildKeymap(listCommands(), settings?.config.keys ?? {});
 
@@ -216,6 +258,26 @@ export function App() {
   const conflicts = [
     ...new Set(keymap.conflicts.map((c) => describeConflict(c, commandTitle))),
   ];
+  // Partial files from copies Files never finished, listed once when it starts; and,
+  // with jobs still running, a question before quitting (final review I8).
+  const [leftPartials, setLeftPartials] = useState<LeftPartial[]>([]);
+  useEffect(() => {
+    void commands.partialsLeft().then((found) => {
+      if (found.length === 0) return;
+      setLeftPartials(found);
+      setOverlay("partials");
+    });
+    const asked = events.quitAsked.listen((e) => {
+      void askToConfirm(quitQuestion(e.payload.jobs)).then((isWanted) => {
+        if (isWanted) void commands.appQuitAnyway();
+      });
+    });
+    return () => {
+      void asked.then((stop) => stop());
+    };
+  }, []);
+  const noticeSeconds = settings?.config.window.notice_seconds;
+  useEffect(() => setNoticeSeconds(noticeSeconds), [noticeSeconds]);
   const problems = settings?.problems ?? [];
 
   return (
@@ -224,6 +286,10 @@ export function App() {
         {windowTabs !== null && (
           <WindowTabsBar windowTabs={windowTabs} update={updateWindowTabs} />
         )}
+        <Toolbar
+          showsFileButtons={settings?.config.window.buttons ?? true}
+          keysFor={(id) => keymap.keysFor(id)}
+        />
       </Titlebar>
       <main className="app">
         {problems.map((p) => (
@@ -301,6 +367,23 @@ export function App() {
           onClose={() => setOverlay(null)}
         />
       )}
+      {overlay === "held" && <HeldDialog onClose={() => setOverlay(null)} />}
+      {overlay === "notes" && <NotesList onClose={() => setOverlay(null)} />}
+      {overlay === "partials" && (
+        <PartialsDialog found={leftPartials} onClose={() => setOverlay(null)} />
+      )}
+      {overlay === "finished" && (
+        <FinishedJobsDialog onClose={() => setOverlay(null)} />
+      )}
+      {overlay === "target" && (
+        <TargetDialog mode={targetModeNow()} onClose={() => setOverlay(null)} />
+      )}
+      {overlay === "properties" && (
+        <PropertiesDialog onClose={() => setOverlay(null)} />
+      )}
+      {overlay === "newFile" && (
+        <NewFileDialog onClose={() => setOverlay(null)} />
+      )}
       {overlay === "recent" && (
         <RecentDialog onGo={goToPlace} onClose={() => setOverlay(null)} />
       )}
@@ -345,6 +428,13 @@ export function App() {
           onClose={() => setOverlay(null)}
         />
       )}
+      <JobQuestion />
+      <ConfirmDialog />
+      {/* The running jobs' cards, then the newest note, at the window's corner. */}
+      <div className="window-corner">
+        <JobCards />
+        <PoppedNote />
+      </div>
     </div>
   );
 }

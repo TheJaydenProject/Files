@@ -1,0 +1,415 @@
+import { expect, test } from "bun:test";
+import type {
+  IpcError_Serialize as IpcError,
+  ItemInfo_Serialize as ItemInfo,
+  JobProgress_Serialize as JobProgress,
+  Question_Serialize as Question,
+} from "../../bindings";
+import {
+  answersFor,
+  clashKey,
+  defaultAnswer,
+  deleteQuestion,
+  describeSide,
+  finishedRow,
+  heldAnswer,
+  heldTitle,
+  jobCard,
+  jobCardButtons,
+  jobEndText,
+  mayAnswer,
+  partialsQuestion,
+  propertiesRows,
+  propertiesTitle,
+  quitQuestion,
+  rowPath,
+} from "./ops-model";
+
+const now = Date.UTC(2026, 11, 23, 12, 0); // Wed 23 Dec 2026
+const at = (d: number, h: number, m: number) => Date.UTC(2026, 11, d, h, m);
+const file: ItemInfo = {
+  name: "a",
+  isDir: false,
+  size: 1_258_291,
+  modifiedMs: at(14, 9, 31),
+};
+const folder: ItemInfo = { ...file, isDir: true, size: null };
+
+const failure = (error: Partial<IpcError>): Question => ({
+  kind: "failed",
+  item: "a.txt",
+  error: {
+    code: "in_use",
+    message: "It's in use by another program.",
+    retryable: false,
+    adminWouldHelp: false,
+    ...error,
+  },
+});
+
+test("accelerators", () => {
+  expect(["r", "s", "k", "m", "t", "d", "w"].map(clashKey)).toEqual([
+    "replace",
+    "skip",
+    "keepBoth",
+    "merge",
+    "retry",
+    "retryAsAdmin",
+    "wait",
+  ]);
+  expect(clashKey("R")).toBe("replace");
+  expect(clashKey("x")).toBeNull();
+});
+
+test("side text", () => {
+  expect(describeSide(file, now, "UTC")).toBe("1.2 MB · 14 Dec 09:31");
+  expect(describeSide(folder, now, "UTC")).toBe("folder · 14 Dec 09:31");
+  expect(describeSide({ ...file, size: 4055 }, now, "UTC")).toBe(
+    "3.96 KB · 14 Dec 09:31",
+  );
+});
+
+test("a clash offers the answers that fit its two sides", () => {
+  const clash = (source: ItemInfo, target: ItemInfo): Question => ({
+    kind: "clash",
+    source,
+    target,
+  });
+  expect(answersFor(clash(file, file))).toEqual([
+    "replace",
+    "skip",
+    "keepBoth",
+  ]);
+  expect(answersFor(clash(folder, folder))).toEqual([
+    "skip",
+    "keepBoth",
+    "merge",
+  ]);
+  expect(answersFor(clash(file, folder))).toEqual(["skip", "keepBoth"]);
+});
+
+test("a failure offers Retry, Wait when it may pass, and admin when that helps", () => {
+  expect(answersFor(failure({}))).toEqual(["skip", "retry"]);
+  expect(answersFor(failure({ retryable: true }))).toEqual([
+    "skip",
+    "retry",
+    "wait",
+  ]);
+  expect(answersFor(failure({ adminWouldHelp: true }))).toEqual([
+    "skip",
+    "retry",
+    "retryAsAdmin",
+  ]);
+});
+
+test("the default answer is Retry for a failure that may pass, else Skip", () => {
+  expect(defaultAnswer(failure({ retryable: true }))).toBe("retry");
+  expect(defaultAnswer(failure({}))).toBe("skip");
+  expect(defaultAnswer({ kind: "clash", source: file, target: file })).toBe(
+    "skip",
+  );
+});
+
+test("Del asks about the bin in the item's own name", () => {
+  expect(deleteQuestion(1, "a.txt", false, null)).toEqual({
+    message: "Delete “a.txt”?",
+    detail: "It goes to the recycle bin.",
+    confirm: "Delete",
+  });
+  expect(deleteQuestion(1200, null, false, null)).toEqual({
+    message: "Delete these 1,200 items?",
+    detail: "They go to the recycle bin.",
+    confirm: "Delete",
+  });
+});
+
+test("a permanent delete says it can't be undone", () => {
+  expect(deleteQuestion(1, "a.txt", true, null)).toEqual({
+    message: "Delete “a.txt” permanently?",
+    detail: "This can't be undone.",
+    confirm: "Delete permanently",
+  });
+  expect(deleteQuestion(1, null, true, null).message).toBe(
+    "Delete this item permanently?",
+  );
+});
+
+test("where the place has no bin, Del offers a permanent delete and says why", () => {
+  const why = "only fixed drives have a recycle bin";
+  expect(deleteQuestion(2, null, false, why)).toEqual({
+    message: `These 2 items can't go to the recycle bin: ${why}. Delete them permanently?`,
+    detail: "This can't be undone.",
+    confirm: "Delete permanently",
+  });
+  expect(deleteQuestion(1, "a.txt", false, why).message).toBe(
+    `“a.txt” can't go to the recycle bin: ${why}. Delete it permanently?`,
+  );
+});
+
+test("Properties says where an item is, its size in bytes, what it holds and its dates", () => {
+  const folder = {
+    count: 1,
+    name: "docs",
+    isDir: true,
+    inFolder: String.raw`C:\work`,
+    address: String.raw`C:\work\docs`,
+    bytes: 209920,
+    folders: 3,
+    files: 23,
+    createdMs: Date.UTC(2026, 11, 14, 9, 31),
+    modifiedMs: Date.UTC(2026, 11, 20, 18, 5),
+    accessedMs: null,
+    stopped: null,
+  };
+  expect(propertiesTitle(folder)).toBe("docs");
+  expect(propertiesRows(folder, "UTC")).toEqual([
+    ["In", String.raw`C:\work`],
+    ["Address", String.raw`C:\work\docs`],
+    ["Size", "205 KB (209,920 bytes)"],
+    ["Contains", "3 folders, 23 files"],
+    ["Created", "2026-12-14 09:31"],
+    ["Modified", "2026-12-20 18:05"],
+  ]);
+});
+
+test("several items are counted together, and a small size is said once", () => {
+  const several = {
+    count: 2,
+    name: null,
+    isDir: false,
+    inFolder: String.raw`C:\work`,
+    address: null,
+    bytes: 7,
+    folders: 1,
+    files: 2,
+    createdMs: null,
+    modifiedMs: null,
+    accessedMs: null,
+    stopped: "Stopped at 16 levels deep",
+  };
+  expect(propertiesTitle(several)).toBe("2 items");
+  expect(propertiesRows(several, "UTC")).toEqual([
+    ["In", String.raw`C:\work`],
+    ["Size", "7 bytes"],
+    ["Contains", "1 folder, 2 files"],
+  ]);
+});
+
+test("What is holding this? names each program, or says how far the check went", () => {
+  expect(heldTitle(1, "a.txt")).toBe("What is holding “a.txt”?");
+  expect(heldTitle(1200, null)).toBe("What is holding 1,200 items?");
+  const held = (
+    checked: "files" | "folders" | "remote",
+    holders: { pid: number; name: string }[] = [],
+  ) => ({ checked, holders });
+  expect(
+    heldAnswer(held("files", [{ pid: 4120, name: "Excel" }]), 1, "a.txt"),
+  ).toEqual({
+    holders: ["Excel (PID 4120)"],
+    message: null,
+  });
+  const said = (
+    h: ReturnType<typeof held>,
+    count: number,
+    name: string | null,
+  ) => heldAnswer(h, count, name).message;
+  expect(said(held("files"), 1, "a.txt")).toBe("Nothing holds “a.txt”.");
+  expect(said(held("files"), 3, null)).toBe("Nothing holds these 3 items.");
+  expect(said(held("folders"), 1, "x")).toBe("No program found holding “x”.");
+  expect(said(held("folders"), 2, null)).toBe(
+    "No program found holding these 2 items.",
+  );
+  expect(said(held("remote"), 1, "x")).toBe(
+    "“x” is remote. Windows can't tell who holds it.",
+  );
+  expect(said(held("remote"), 2, null)).toBe(
+    "Some of these 2 items are remote. Windows can't tell who holds them.",
+  );
+});
+
+const progress = (over: Partial<JobProgress>): JobProgress => ({
+  job: 1,
+  seq: 2,
+  state: "running",
+  itemsDone: 0,
+  itemsTotal: 0,
+  bytesDone: 0,
+  bytesTotal: 0,
+  current: null,
+  question: null,
+  error: null,
+  summary: null,
+  listed: [],
+  listedMore: 0,
+  ...over,
+});
+
+test("a job card says where the job is, how far, and how many more it lists", () => {
+  expect(jobCard(progress({ state: "starting" })).state).toBe("Starting…");
+  expect(jobCard(progress({ state: "counting" })).state).toBe("Counting…");
+  expect(jobCard(progress({ state: "waitingForAnswer" })).state).toBe(
+    "Waiting for an answer",
+  );
+  const running = jobCard(
+    progress({
+      itemsDone: 3,
+      itemsTotal: 1200,
+      bytesDone: 425,
+      bytesTotal: 1000,
+      listedMore: 1150,
+    }),
+  );
+  expect(running).toEqual({
+    state: "42%",
+    counts: "3 of 1,200 items",
+    more: "and 1,150 more",
+  });
+  const full = progress({
+    state: "paused",
+    error: {
+      code: "too_big",
+      message: "Not enough space on E: (needs 4.2 GB, 1.1 GB free).",
+      retryable: false,
+      adminWouldHelp: false,
+    },
+  });
+  expect(jobCard(full).state).toBe(
+    "Paused: Not enough space on E: (needs 4.2 GB, 1.1 GB free).",
+  );
+});
+
+test("a finished job's note says how it went", () => {
+  const done = progress({
+    state: "done",
+    summary: { itemsDone: 3, itemsSkipped: 1, bytesDone: 0 },
+  });
+  expect(jobEndText(done, "Copy")).toBe(
+    "Copy finished: 3 items done, 1 skipped",
+  );
+  expect(
+    jobEndText(
+      progress({
+        state: "done",
+        summary: { itemsDone: 1, itemsSkipped: 0, bytesDone: 0 },
+      }),
+      "Move",
+    ),
+  ).toBe("Move finished: 1 item done");
+  const failed = progress({
+    state: "failed",
+    error: {
+      code: "access_denied",
+      message: "Windows refused access.",
+      retryable: false,
+      adminWouldHelp: true,
+    },
+  });
+  expect(jobEndText(failed, "Delete")).toBe(
+    "Delete failed: Windows refused access.",
+  );
+  expect(jobEndText(progress({ state: "cancelled" }), "Copy")).toBe(
+    "Copy cancelled",
+  );
+  expect(jobEndText(progress({ state: "running" }), "Copy")).toBeNull();
+});
+
+test("Finished jobs rows name what was done and how it went", () => {
+  const job = {
+    id: 1,
+    kind: "copy",
+    state: "done",
+    finishedMs: 0,
+    items: 3,
+    done: 2,
+    skipped: 1,
+    failed: null,
+    summary: "“a.txt” and 2 more",
+  };
+  expect(finishedRow(job)).toEqual({
+    what: "Copied “a.txt” and 2 more",
+    how: "3 items · 2 done · 1 skipped",
+  });
+  expect(
+    finishedRow({
+      ...job,
+      kind: "move",
+      state: "failed",
+      failed: "Windows refused access.",
+    }),
+  ).toEqual({
+    what: "Moved “a.txt” and 2 more",
+    how: "3 items · failed: Windows refused access.",
+  });
+  expect(
+    finishedRow({ ...job, kind: "delete permanently", state: "cancelled" }),
+  ).toEqual({
+    what: "Deleted permanently “a.txt” and 2 more",
+    how: "cancelled job",
+  });
+});
+
+test("a question takes one deliberate answer: no held key, no click from before it showed", () => {
+  const press = { isRepeat: false, shownMs: 400, isAnswered: false };
+  expect(mayAnswer(press)).toBe(true);
+  expect(mayAnswer({ ...press, isRepeat: true })).toBe(false);
+  expect(mayAnswer({ ...press, shownMs: 120 })).toBe(false);
+  expect(mayAnswer({ ...press, isAnswered: true })).toBe(false);
+});
+
+test("a running job can be paused, a paused one goes on, and any can be cancelled", () => {
+  expect(jobCardButtons(progress({ state: "running" }))).toEqual([
+    "pause",
+    "cancel",
+  ]);
+  expect(jobCardButtons(progress({ state: "counting" }))).toEqual([
+    "pause",
+    "cancel",
+  ]);
+  expect(jobCardButtons(progress({ state: "paused" }))).toEqual([
+    "goOn",
+    "cancel",
+  ]);
+  expect(jobCardButtons(progress({ state: "starting" }))).toEqual(["cancel"]);
+  expect(jobCardButtons(progress({ state: "waitingForAnswer" }))).toEqual([
+    "cancel",
+  ]);
+});
+
+test("a row's path is its folder's and its name, the root and shares included", () => {
+  expect(rowPath(String.raw`C:\Tools`, "setup.exe")).toBe(
+    String.raw`C:\Tools\setup.exe`,
+  );
+  expect(rowPath("C:\\", "setup.exe")).toBe(String.raw`C:\setup.exe`);
+  expect(rowPath(String.raw`\\server\share`, "a.bat")).toBe(
+    String.raw`\\server\share\a.bat`,
+  );
+});
+
+test("quitting with jobs running says how many stop", () => {
+  expect(quitQuestion(1)).toEqual({
+    message: "A job is still running. Quit anyway?",
+    detail:
+      "It stops where it is; an unfinished copy's partial file is listed when Files starts again.",
+    confirm: "Quit anyway",
+  });
+  expect(quitQuestion(3).message).toBe(
+    "3 jobs are still running. Quit anyway?",
+  );
+});
+
+test("partial files left from last time are counted, with their size", () => {
+  expect(
+    partialsQuestion([{ path: "C:\\t\\a.txt.files-partial", size: 1536 }])
+      .message,
+  ).toBe(
+    "A copy didn't finish last time: its partial file (1.50 KB) is still there.",
+  );
+  expect(
+    partialsQuestion([
+      { path: "a", size: 1024 },
+      { path: "b", size: 1024 },
+    ]).message,
+  ).toBe(
+    "2 copies didn't finish last time: their partial files (2.00 KB) are still there.",
+  );
+});

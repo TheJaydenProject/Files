@@ -69,6 +69,11 @@ export function registerCommand(cmd: Command): void {
   registry.set(cmd.id, cmd);
 }
 
+/** Takes a command out, as a settings change does for the ones made from settings. */
+export function unregisterCommand(id: string): void {
+  registry.delete(id);
+}
+
 export function getCommand(id: string): Command | undefined {
   return registry.get(id);
 }
