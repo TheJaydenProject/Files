@@ -45,6 +45,7 @@ beforeEach(() => {
     settingsFolder: () => {},
     keySheet: () => {},
     keysBack: () => {},
+    newWindow: () => {},
   });
   registerNavCommands(pane);
   registerFrameCommands(frame);

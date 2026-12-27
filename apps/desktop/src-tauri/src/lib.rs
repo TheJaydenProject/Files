@@ -43,6 +43,8 @@ pub struct AppState {
     pub journal: Arc<files_jobs::Journal>,
     /// Where each window's panes are, for the drag over it now (DESIGN Part II).
     pub drop_zones: Mutex<HashMap<String, Vec<commands::dragdrop::DropZone>>>,
+    /// Pinned Windows menu entries already reported as slow (B-9).
+    pub slow_pinned: Mutex<files_shell::SlowEntries>,
 }
 
 /// Keeps the `config.toml` watch running for as long as the app does.
@@ -110,6 +112,7 @@ pub fn run() {
             jobs: commands::ops::new_queue(),
             journal,
             drop_zones: Mutex::default(),
+            slow_pinned: Mutex::default(),
         })
         .on_window_event(|window, event| match event {
             // Closed by the user; Exit closes windows without asking, and keeps them all.

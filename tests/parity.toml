@@ -1943,4 +1943,5 @@ slice = 0
 
 [[dialog]]
 dialog = "palette.problem"
+command = "window.new"
 slice = 3

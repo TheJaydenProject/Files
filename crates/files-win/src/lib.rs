@@ -14,6 +14,7 @@ mod picture;
 mod seek;
 mod shell;
 mod shell_icon;
+mod shell_menu;
 mod shell_new;
 mod sort;
 mod space;
@@ -43,6 +44,7 @@ pub use picture::{PictureBytes, PictureFormat, encode_picture, picture_for_clipb
 pub use seek::{disk_of, seek_penalty};
 pub use shell::{open_with, shell_open, show_properties};
 pub use shell_icon::{ComApartment, ShellIcon, pump_messages, shell_icon_png, shell_type_name};
+pub use shell_menu::{ShellChosen, shell_invoke, shell_menu, shell_verbs};
 pub use shell_new::{ShellNewEntry, ShellNewKind, shell_new_entries};
 pub use sort::sort_key;
 pub use space::{free_space, same_volume, volume_root};

@@ -84,6 +84,9 @@ export const opsControls: OpsControls = {
   clipboardHolds: () => holds,
   properties: () => setOverlay("properties"),
   openWith: () => void withChosen((items) => commands.opsOpenWith({ items })),
+  filesMenu: () => activePane()?.openFilesMenu(),
+  windowsMenu: (at) => void showWindowsMenu(at),
+  runPinned: (verb, title) => void runPinned(verb, title),
   // SIMPLIFICATION: undo's words go to the pane's notice line until notifications arrive
   // (Task 3.13).
   undo: (onlyRename) =>
@@ -105,6 +108,40 @@ async function withChosen(
   const result = await run(items);
   if (result.status === "error") pane.notice(result.error.message);
   await refreshClipboard();
+}
+
+/**
+ * The Windows menu for what is selected (Shift+F10), at `at` or the cursor's row; its
+ * Rename comes back here, as Files renames in place.
+ */
+async function showWindowsMenu(at?: { x: number; y: number }): Promise<void> {
+  const pane = activePane();
+  if (pane === null) return;
+  await pane.whenSelected();
+  const items = pane.chosenItems();
+  if (items === null) return;
+  const point = at ?? pane.cursorPoint();
+  const ratio = window.devicePixelRatio;
+  const result = await commands.shellMenuShow({
+    items,
+    x: point.x * ratio,
+    y: point.y * ratio,
+  });
+  if (result.status === "error") pane.notice(result.error.message);
+  else if (result.data === "rename") pane.rename();
+}
+
+/** A pinned Windows menu entry on what is selected; a slow one is said (B-9). */
+async function runPinned(verb: string, title: string): Promise<void> {
+  const pane = activePane();
+  if (pane === null) return;
+  await pane.whenSelected();
+  const items = pane.chosenItems();
+  if (items === null) return;
+  const result = await commands.shellPinnedRun({ items, verb, title });
+  // SIMPLIFICATION: on the pane's notice line until notifications arrive (Task 3.13).
+  if (result.status === "error") pane.notice(result.error.message);
+  else if (result.data !== null) pane.notice(result.data);
 }
 
 /** Rows dragged out of the source pane: Windows' drag of what is selected. */

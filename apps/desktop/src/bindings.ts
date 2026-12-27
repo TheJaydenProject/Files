@@ -141,6 +141,16 @@ export const commands = {
 	propertiesWindows: (request: ItemsRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("properties_windows", { request }, options)),
 	/** Open with… (Ctrl+Shift+O): Windows' dialog for the file under the cursor or chosen. */
 	opsOpenWith: (request: ItemsRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("ops_open_with", { request }, options)),
+	/**
+	 * Shows the Windows menu for the selection and runs the entry picked; Rename comes back
+	 * for the page to do.
+	 */
+	shellMenuShow: (request: ShellMenuRequest_Deserialize, options?: InvokeOptions) => typedError<ShellMenuChoice, IpcError_Serialize>(__TAURI_INVOKE("shell_menu_show", { request }, options)),
+	/**
+	 * Runs a pinned Windows menu entry on the selection; the first time one takes longer than
+	 * `[context_menu] timeout_ms`, the words saying which and how long (B-9).
+	 */
+	shellPinnedRun: (request: PinnedRunRequest_Deserialize, options?: InvokeOptions) => typedError<string | null, IpcError_Serialize>(__TAURI_INVOKE("shell_pinned_run", { request }, options)),
 };
 
 /** Events */
@@ -236,6 +246,7 @@ export type Config_Deserialize = {
 	undo?: UndoConfig_Deserialize,
 	deleting?: DeletingConfig_Deserialize,
 	pasted_pictures?: PastedPicturesConfig_Deserialize,
+	context_menu?: ContextMenuConfig_Deserialize,
 	/**  `[[favourite]]` entries, in the order shown. */
 	favourite?: Favourite[],
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
@@ -256,10 +267,28 @@ export type Config_Serialize = {
 	undo: UndoConfig_Serialize,
 	deleting: DeletingConfig_Serialize,
 	pasted_pictures: PastedPicturesConfig_Serialize,
+	context_menu: ContextMenuConfig_Serialize,
 	/**  `[[favourite]]` entries, in the order shown. */
 	favourite: Favourite[],
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
 	keys: { [key in string]: KeyBinding },
+};
+
+/**  `[context_menu]`: Windows menu entries pinned into Files' row menu (DESIGN 8.2, B-9). */
+export type ContextMenuConfig = ContextMenuConfig_Serialize | ContextMenuConfig_Deserialize;
+
+/**  `[context_menu]`: Windows menu entries pinned into Files' row menu (DESIGN 8.2, B-9). */
+export type ContextMenuConfig_Deserialize = {
+	/**  A pinned entry slower than this is reported, not silently dropped. */
+	timeout_ms?: number,
+	pinned?: PinnedEntry[],
+};
+
+/**  `[context_menu]`: Windows menu entries pinned into Files' row menu (DESIGN 8.2, B-9). */
+export type ContextMenuConfig_Serialize = {
+	/**  A pinned entry slower than this is reported, not silently dropped. */
+	timeout_ms: number,
+	pinned: PinnedEntry[],
 };
 
 export type CopyMode = "copy" | "move";
@@ -993,6 +1022,26 @@ export type PastedPicturesConfig_Serialize = {
 /**  What a pasted picture is written as. */
 export type PictureType = "png" | "jpg";
 
+/**  `[[context_menu.pinned]]`: a Windows menu entry by its verb, and the title it shows. */
+export type PinnedEntry = {
+	verb: string,
+	title: string,
+};
+
+export type PinnedRunRequest = PinnedRunRequest_Serialize | PinnedRunRequest_Deserialize;
+
+export type PinnedRunRequest_Deserialize = {
+	items: Items_Deserialize,
+	verb: string,
+	title: string,
+};
+
+export type PinnedRunRequest_Serialize = {
+	items: Items_Serialize,
+	verb: string,
+	title: string,
+};
+
 /**  What Properties shows. The 64-bit counts are typed as numbers, as Row's are. */
 export type PropertiesDto = PropertiesDto_Serialize | PropertiesDto_Deserialize;
 
@@ -1257,6 +1306,27 @@ export type SettingsSetRequest = {
 	/**  The dotted name, such as `look.theme`. */
 	key: string,
 	value: SettingValue,
+};
+
+/**  What was picked in the Windows menu. */
+export type ShellMenuChoice = "nothing" | "ran" | 
+/**  Rename: the page renames in place. */
+"rename";
+
+export type ShellMenuRequest = ShellMenuRequest_Serialize | ShellMenuRequest_Deserialize;
+
+export type ShellMenuRequest_Deserialize = {
+	items: Items_Deserialize,
+	/**  Where it opens, in the window's client pixels (the page's times its pixel ratio). */
+	x: number | null,
+	y: number | null,
+};
+
+export type ShellMenuRequest_Serialize = {
+	items: Items_Serialize,
+	/**  Where it opens, in the window's client pixels (the page's times its pixel ratio). */
+	x: number | null,
+	y: number | null,
 };
 
 /**  One item of the New submenu. */

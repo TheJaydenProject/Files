@@ -8,5 +8,6 @@ pub mod ops;
 pub mod places;
 pub mod properties;
 pub mod settings;
+pub mod shell_menu;
 pub mod tree;
 pub mod window;

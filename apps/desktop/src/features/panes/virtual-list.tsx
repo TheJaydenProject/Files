@@ -98,8 +98,10 @@ interface VirtualListProps {
   onSort(field: SortField): void;
   /** The column titles were right-clicked: the sort menu opens at (x, y). */
   onSortMenu(x: number, y: number): void;
-  /** The list was right-clicked, or the menu key pressed: the pane menu opens. */
+  /** The list was right-clicked outside its rows: the pane menu opens at (x, y). */
   onPaneMenu(x: number, y: number): void;
+  /** Row `index` was right-clicked: its menu opens at (x, y). */
+  onRowMenu(index: number, x: number, y: number): void;
   /** The pane's zoom in percent: rows, text and icons grow with it. */
   zoom: number;
   /** The row whose name is being edited (F2), if any. */
@@ -130,6 +132,7 @@ export function VirtualList({
   onSort,
   onSortMenu,
   onPaneMenu,
+  onRowMenu,
   renaming,
   onRenameDone,
   zoom,
@@ -222,19 +225,6 @@ export function VirtualList({
       aria-activedescendant={rows > 0 ? `pane-row-${cursor}` : undefined}
       tabIndex={0}
       data-view={isPc ? "pc" : "details"}
-      onKeyDown={(e) => {
-        const isMenuKey =
-          e.key === "ContextMenu" || (e.shiftKey && e.key === "F10");
-        if (!isMenuKey) return;
-        e.preventDefault();
-        e.stopPropagation();
-        // At the cursor row, where the keyboard is.
-        const at = gridRef.current
-          ?.querySelector(`#pane-row-${cursor}`)
-          ?.getBoundingClientRect();
-        const box = gridRef.current?.getBoundingClientRect();
-        onPaneMenu(at?.left ?? box?.left ?? 0, at?.bottom ?? box?.top ?? 0);
-      }}
     >
       {/* biome-ignore lint/a11y/useFocusableInteractive: focus stays on the grid. */}
       {/* biome-ignore lint/a11y/useSemanticElements: a virtualised div grid; see DetailsRow. */}
@@ -295,11 +285,18 @@ export function VirtualList({
           press.current = null;
           if (pressed?.isDeferred) onPick(pressed.index, "plain");
         }}
-        // SIMPLIFICATION: a row's own menu comes with file operations (Slice 3); until
-        // then a right-click anywhere in the list opens the pane menu.
+        // A right-click on a row opens the row's menu; anywhere else, the pane's.
         onContextMenu={(e) => {
           e.preventDefault();
-          onPaneMenu(e.clientX, e.clientY);
+          const row = (e.target as HTMLElement).closest<HTMLElement>(
+            ".pane-row",
+          );
+          const index = Number(row?.id.replace("pane-row-", ""));
+          if (row !== null && Number.isInteger(index)) {
+            onRowMenu(index, e.clientX, e.clientY);
+          } else {
+            onPaneMenu(e.clientX, e.clientY);
+          }
         }}
       >
         <div

@@ -108,11 +108,14 @@ test("from a window tab's menu a command acts on that tab; from a key, on the sh
   ]);
 });
 
-test("the main menu offers a new window tab beside the command palette", () => {
+test("the main menu offers a new window tab after New window, by the command palette", () => {
   const items = menuEntries(listCommands(), "main", CTX, () => []).flatMap(
     (e) => (e.kind === "item" ? [e.title] : ["|"]),
   );
   const palette = items.indexOf("Command palette");
   expect(palette).toBeGreaterThanOrEqual(0);
-  expect(items[palette + 1]).toBe("New window tab");
+  expect(items.slice(palette + 1, palette + 3)).toEqual([
+    "New window",
+    "New window tab",
+  ]);
 });

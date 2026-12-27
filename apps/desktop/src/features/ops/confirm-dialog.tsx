@@ -38,9 +38,11 @@ function ConfirmQuestion({ question }: { question: Confirmation }) {
       <h2 id="confirm-message" className="job-question-title">
         {question.message}
       </h2>
-      <p id="confirm-detail" className="job-question-message">
-        {question.detail}
-      </p>
+      {question.detail !== "" && (
+        <p id="confirm-detail" className="job-question-message">
+          {question.detail}
+        </p>
+      )}
       <div className="job-question-buttons">
         <button
           ref={yesRef}
@@ -51,14 +53,16 @@ function ConfirmQuestion({ question }: { question: Confirmation }) {
         >
           {question.confirm}
         </button>
-        <button
-          type="button"
-          className="button"
-          aria-keyshortcuts="Escape"
-          onClick={() => answerConfirmation(false)}
-        >
-          Cancel
-        </button>
+        {question.isNotice !== true && (
+          <button
+            type="button"
+            className="button"
+            aria-keyshortcuts="Escape"
+            onClick={() => answerConfirmation(false)}
+          >
+            Cancel
+          </button>
+        )}
       </div>
     </dialog>
   );

@@ -186,6 +186,20 @@ export function Pane({
     });
   };
 
+  const grid = () =>
+    sectionRef.current?.querySelector<HTMLElement>(".pane-grid") ?? null;
+  // The row menu gets its own point as args: its Windows menu… opens there too.
+  const openRowMenu = (x: number, y: number) =>
+    openMenu({ area: "row", x, y, args: { x, y }, returnFocus: grid() });
+  const cursorPoint = () => {
+    const list = grid();
+    const row = list
+      ?.querySelector(`#pane-row-${state.cursor}`)
+      ?.getBoundingClientRect();
+    const box = list?.getBoundingClientRect();
+    return { x: row?.left ?? box?.left ?? 0, y: row?.bottom ?? box?.top ?? 0 };
+  };
+
   /** Moves the cursor plainly, extending the selection (Shift) or keeping it (Ctrl). */
   const moveTo = (by: CursorStep, how: "plain" | "extend" | "keep") => {
     switch (by) {
@@ -260,6 +274,12 @@ export function Pane({
     },
     whenSelected: pane.whenSelected,
     noBin: () => noBin,
+    openFilesMenu: () => {
+      const at = cursorPoint();
+      if (rows > 0) openRowMenu(at.x, at.y);
+      else openPaneMenu(at.x, at.y);
+    },
+    cursorPoint,
     zoom: () => zoom,
     setZoom: onZoomChange,
     sort: () => sort,
@@ -493,6 +513,15 @@ export function Pane({
             })
           }
           onPaneMenu={openPaneMenu}
+          onRowMenu={(index, x, y) => {
+            // A row outside the selection is selected alone first, as in Explorer.
+            const isChosenRow = state.selecting.isChosen
+              ? pane.rowAt(index)?.selected === true
+              : index === state.cursor;
+            if (!isChosenRow)
+              dispatch({ type: "cursor", to: index, how: "plain" });
+            openRowMenu(x, y);
+          }}
           zoom={zoom}
           renaming={renaming}
           onRenameDone={(text) => void finishRename(text)}

@@ -7,6 +7,8 @@ export interface Confirmation {
   detail: string;
   /** The button that says yes: "Delete", "Delete permanently". */
   confirm: string;
+  /** A problem to read, with its one button, not a question. */
+  isNotice?: boolean;
 }
 
 let pending: { question: Confirmation; answer(yes: boolean): void } | null =
@@ -55,4 +57,9 @@ function subscribe(listener: () => void): () => void {
 
 export function usePendingConfirmation(): Confirmation | null {
   return useSyncExternalStore(subscribe, pendingConfirmation);
+}
+
+/** Shows `message` over the window with OK alone (DESIGN Part II `palette.problem`). */
+export async function tellProblem(message: string): Promise<void> {
+  await askToConfirm({ message, detail: "", confirm: "OK", isNotice: true });
 }

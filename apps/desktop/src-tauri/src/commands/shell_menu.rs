@@ -1,0 +1,123 @@
+//! The Windows menu (DESIGN Part II: Shift+F10 shows "the Windows shell menu for the
+//! selection") and the Windows menu entries pinned into Files' row menu (B-9).
+
+use std::sync::mpsc;
+use std::time::Duration;
+
+use files_core::{ErrorCode, IpcError};
+use files_shell::Pinned;
+use files_win::ShellChosen;
+use serde::{Deserialize, Serialize};
+
+use crate::AppState;
+use crate::commands::ops::{Items, resolve};
+
+#[derive(Debug, Deserialize, specta::Type)]
+pub struct ShellMenuRequest {
+    pub items: Items,
+    /// Where it opens, in the window's client pixels (the page's times its pixel ratio).
+    pub x: f64,
+    pub y: f64,
+}
+
+#[derive(Debug, Deserialize, specta::Type)]
+pub struct PinnedRunRequest {
+    pub items: Items,
+    pub verb: String,
+    pub title: String,
+}
+
+/// What was picked in the Windows menu.
+#[derive(Debug, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub enum ShellMenuChoice {
+    Nothing,
+    Ran,
+    /// Rename: the page renames in place.
+    Rename,
+}
+
+/// Shows the Windows menu for the selection and runs the entry picked; Rename comes back
+/// for the page to do.
+#[tauri::command(async)]
+pub fn shell_menu_show(
+    window: tauri::Window,
+    state: tauri::State<'_, AppState>,
+    request: ShellMenuRequest,
+) -> Result<ShellMenuChoice, IpcError> {
+    let paths = resolve(request.items, &window, &state)?;
+    let origin = window.inner_position().map_err(window_error)?;
+    #[allow(clippy::cast_possible_truncation)] // client pixels fit an i32
+    let at = (
+        origin.x + request.x.round() as i32,
+        origin.y + request.y.round() as i32,
+    );
+    let chosen = on_window_thread(&window, move |hwnd| files_win::shell_menu(hwnd, &paths, at))?;
+    Ok(match chosen {
+        ShellChosen::Nothing => ShellMenuChoice::Nothing,
+        ShellChosen::Ran(_) => ShellMenuChoice::Ran,
+        ShellChosen::Rename => ShellMenuChoice::Rename,
+    })
+}
+
+/// Runs a pinned Windows menu entry on the selection; the first time one takes longer than
+/// `[context_menu] timeout_ms`, the words saying which and how long (B-9).
+#[tauri::command(async)]
+pub fn shell_pinned_run(
+    window: tauri::Window,
+    state: tauri::State<'_, AppState>,
+    request: PinnedRunRequest,
+) -> Result<Option<String>, IpcError> {
+    let paths = resolve(request.items, &window, &state)?;
+    let timeout = Duration::from_millis(u64::from(state.settings.config().context_menu.timeout_ms));
+    let pinned = Pinned {
+        verb: request.verb,
+        title: request.title,
+    };
+    let verb = pinned.verb.clone();
+    let mut slow = state
+        .slow_pinned
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let (ran, report) = slow.run(&pinned, timeout, || {
+        on_window_thread(&window, move |hwnd| {
+            files_win::shell_invoke(hwnd, &paths, &verb)
+        })
+        .map_err(|e| std::io::Error::other(e.message))
+    });
+    if let Some(report) = &report {
+        tracing::warn!(%report, "a pinned menu entry was slow");
+    }
+    ran?;
+    Ok(report)
+}
+
+/// Runs `show` with the window's handle on its own thread, where Windows' menus get their
+/// messages, and waits for its answer.
+fn on_window_thread<T: Send + 'static>(
+    window: &tauri::Window,
+    show: impl FnOnce(isize) -> std::io::Result<T> + Send + 'static,
+) -> Result<T, IpcError> {
+    let hwnd = window.hwnd().map_err(window_error)?.0 as isize;
+    let (tx, rx) = mpsc::channel();
+    window
+        .run_on_main_thread(move || {
+            let _ = tx.send(show(hwnd));
+        })
+        .map_err(window_error)?;
+    let shown = rx.recv().map_err(|_| {
+        IpcError::new(
+            ErrorCode::Internal,
+            "The window closed before the menu answered.",
+        )
+    })?;
+    Ok(shown?)
+}
+
+fn window_error(e: tauri::Error) -> IpcError {
+    IpcError::new(
+        ErrorCode::Internal,
+        "The window couldn't show the Windows menu.",
+    )
+    .with_detail(e.to_string())
+}

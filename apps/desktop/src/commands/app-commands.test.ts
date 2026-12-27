@@ -15,6 +15,7 @@ function openers(opened: string[] = []): AppOpeners {
     settingsFolder: () => opened.push("folder"),
     keySheet: () => opened.push("sheet"),
     keysBack: () => opened.push("back"),
+    newWindow: () => opened.push("newWindow"),
   };
 }
 
@@ -68,7 +69,7 @@ test("the open commands call their openers", async () => {
   ]);
 });
 
-test("the main menu has the settings items, then Exit, then the palette", () => {
+test("the main menu has the settings items, then Exit, then the palette and New window", () => {
   registerAppCommands(openers());
   const items = menuEntries(listCommands(), "main", { area: "main" }, () => []);
   expect(items.map((e) => (e.kind === "item" ? e.title : "|"))).toEqual([
@@ -80,5 +81,18 @@ test("the main menu has the settings items, then Exit, then the palette", () => 
     "Exit Files",
     "|",
     "Command palette",
+    "New window",
   ]);
+});
+
+test("New window is in the main menu, beside the command palette", async () => {
+  const opened: string[] = [];
+  registerAppCommands(openers(opened));
+  const command = getCommand("window.new");
+  expect(command?.title).toBe("New window");
+  expect(command?.menus).toEqual([
+    { area: "main", group: "palette", order: 41 },
+  ]);
+  await command?.run({ area: "main" });
+  expect(opened).toEqual(["newWindow"]);
 });

@@ -1,5 +1,5 @@
 import type { TabTarget } from "./frame-commands";
-import { registerCommand } from "./registry";
+import { registerCommand, unregisterCommand } from "./registry";
 import { tabTarget } from "./tab-commands";
 
 /** What the file-operation commands ask of the window. */
@@ -36,6 +36,45 @@ export interface OpsControls {
   openWith(): void;
   /** Undoes the newest operation, or with `onlyRename` the newest rename (DESIGN B-8). */
   undo(onlyRename: boolean): void;
+  /** Files' own menu for the row under the cursor (the ContextMenu key). */
+  filesMenu(): void;
+  /** The Windows menu for what is selected, at `at` (viewport pixels) or the cursor's row. */
+  windowsMenu(at?: { x: number; y: number }): void;
+  /** Runs a pinned Windows menu entry on what is selected. */
+  runPinned(verb: string, title: string): void;
+}
+
+/** A row menu's place for order in group (Part II: the row menu adds to the shared set). */
+const row = (group: string, order: number) => ({
+  area: "row" as const,
+  group,
+  order,
+});
+
+/** The ids of the pinned Windows menu entries registered now. */
+let pinnedIds: string[] = [];
+
+/**
+ * The Windows menu entries pinned into the row menu (`[[context_menu.pinned]]`), made
+ * anew whenever the settings change.
+ */
+export function registerPinnedCommands(
+  ops: OpsControls,
+  pinned: readonly { verb: string; title: string }[],
+): void {
+  for (const id of pinnedIds) unregisterCommand(id);
+  pinnedIds = pinned.map((entry, index) => {
+    const id = `shell.pinned.${index}`;
+    registerCommand({
+      id,
+      on: "tab",
+      areas: ["main"],
+      title: entry.title,
+      menus: [row("pinned", 50 + index)],
+      run: () => ops.runPinned(entry.verb, entry.title),
+    });
+    return id;
+  });
 }
 
 /**
@@ -54,7 +93,7 @@ export function registerOpsCommands(ops: OpsControls): void {
     areas: ["main"],
     title: "Rename",
     keys: ["F2"],
-    menus: main(110),
+    menus: [...main(110), row("files", 30)],
     bar: 30,
     enabled: () => ops.hasRow(),
     run: () => ops.rename(),
@@ -93,7 +132,7 @@ export function registerOpsCommands(ops: OpsControls): void {
     on: "tab",
     areas: ["main"],
     title: "Duplicate",
-    menus: main(114),
+    menus: [...main(114), row("files", 31)],
     enabled: () => ops.hasRow(),
     run: () => ops.duplicate(),
   });
@@ -105,7 +144,7 @@ export function registerOpsCommands(ops: OpsControls): void {
     areas: ["main"],
     title: "Cut",
     keys: ["Ctrl+X"],
-    menus: main(105),
+    menus: [...main(105), row("clipboard", 20)],
     when: () => ops.hasRow(),
     run: () => ops.copy(true),
   });
@@ -115,7 +154,7 @@ export function registerOpsCommands(ops: OpsControls): void {
     areas: ["main"],
     title: "Copy",
     keys: ["Ctrl+C"],
-    menus: main(106),
+    menus: [...main(106), row("clipboard", 21)],
     when: () => ops.hasRow(),
     run: () => ops.copy(false),
   });
@@ -137,6 +176,7 @@ export function registerOpsCommands(ops: OpsControls): void {
     areas: ["main"],
     title: "Copy the picture",
     keys: ["Ctrl+Alt+C"],
+    menus: [row("clipboard", 23)],
     enabled: () => ops.hasRow(),
     run: () => ops.copyPicture(),
   });
@@ -146,7 +186,10 @@ export function registerOpsCommands(ops: OpsControls): void {
     areas: ["main"],
     title: "Copy path",
     keys: ["Ctrl+Shift+C"],
-    menus: [{ area: "pane", group: "clipboard", order: 50 }],
+    menus: [
+      { area: "pane", group: "clipboard", order: 50 },
+      row("clipboard", 22),
+    ],
     enabled: () => ops.hasRow(),
     run: () => ops.copyPaths(),
   });
@@ -164,6 +207,7 @@ export function registerOpsCommands(ops: OpsControls): void {
     areas: ["main"],
     title: "Properties",
     keys: ["Alt+Enter"],
+    menus: [row("system", 61)],
     enabled: () => ops.hasRow(),
     run: () => ops.properties(),
   });
@@ -173,8 +217,30 @@ export function registerOpsCommands(ops: OpsControls): void {
     areas: ["main"],
     title: "Open with…",
     keys: ["Ctrl+Shift+O"],
+    menus: [row("open", 11)],
     enabled: () => ops.hasRow(),
     run: () => ops.openWith(),
+  });
+  // Part II: the ContextMenu key shows Files' menu, Shift+F10 the Windows menu.
+  registerCommand({
+    id: "menus.files",
+    on: "tab",
+    areas: ["main"],
+    title: "Files' menu",
+    keys: ["ContextMenu"],
+    palette: false,
+    run: () => ops.filesMenu(),
+  });
+  registerCommand({
+    id: "menus.windows",
+    on: "tab",
+    areas: ["main"],
+    title: "Windows menu…",
+    keys: ["Shift+F10"],
+    menus: [row("system", 60)],
+    enabled: () => ops.hasRow(),
+    // From a menu it opens where that menu was.
+    run: (_ctx, args) => ops.windowsMenu(pointOf(args)),
   });
   registerCommand({
     id: "ops.delete",
@@ -182,6 +248,7 @@ export function registerOpsCommands(ops: OpsControls): void {
     areas: ["main"],
     title: "Delete",
     keys: ["Del"],
+    menus: [row("delete", 40)],
     enabled: () => ops.hasRow(),
     run: () => ops.delete(false),
   });
@@ -191,6 +258,7 @@ export function registerOpsCommands(ops: OpsControls): void {
     areas: ["main"],
     title: "Delete permanently…",
     keys: ["Shift+Del"],
+    menus: [row("delete", 41)],
     enabled: () => ops.hasRow(),
     run: () => ops.delete(true),
   });
@@ -211,4 +279,11 @@ export function registerOpsCommands(ops: OpsControls): void {
     menus: main(115),
     run: () => ops.undo(true),
   });
+}
+
+/** A point a menu passes as its args ({ x, y } in viewport pixels), if any. */
+function pointOf(args: unknown): { x: number; y: number } | undefined {
+  if (typeof args !== "object" || args === null) return undefined;
+  const { x, y } = args as Record<string, unknown>;
+  return typeof x === "number" && typeof y === "number" ? { x, y } : undefined;
 }

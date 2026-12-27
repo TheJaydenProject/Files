@@ -39,6 +39,10 @@ export interface ActivePane extends PaneControls, SelectControls {
   whenSelected(): Promise<void>;
   /** Why nothing here can go to the recycle bin; null when it can, or until Rust says. */
   noBin(): string | null;
+  /** Files' menu for the cursor's row, or the pane's menu in an empty folder. */
+  openFilesMenu(): void;
+  /** Where the cursor's row is, in viewport pixels: a menu opened by key opens there. */
+  cursorPoint(): { x: number; y: number };
 }
 
 let active: ActivePane | null = null;

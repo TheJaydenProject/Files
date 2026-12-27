@@ -1,6 +1,17 @@
 import { beforeEach, expect, test } from "bun:test";
-import { type OpsControls, registerOpsCommands } from "./ops-commands";
-import { type Ctx, getCommand, resetRegistryForTests } from "./registry";
+import { menuEntries } from "./menus";
+import { registerNavCommands } from "./nav-commands";
+import {
+  type OpsControls,
+  registerOpsCommands,
+  registerPinnedCommands,
+} from "./ops-commands";
+import {
+  type Ctx,
+  getCommand,
+  listCommands,
+  resetRegistryForTests,
+} from "./registry";
 
 const CTX: Ctx = { area: "main" };
 let calls: string[] = [];
@@ -28,6 +39,9 @@ const controls: OpsControls = {
   clipboardHolds: () => holds,
   properties: () => calls.push("properties"),
   openWith: () => calls.push("openWith"),
+  filesMenu: () => calls.push("filesMenu"),
+  windowsMenu: () => calls.push("windowsMenu"),
+  runPinned: (verb) => calls.push(`pinned ${verb}`),
 };
 
 beforeEach(() => {
@@ -186,4 +200,55 @@ test("Alt+Enter shows Properties and Ctrl+Shift+O Open with", async () => {
   await command("ops.properties").run(CTX);
   await command("ops.open-with").run(CTX);
   expect(calls).toEqual(["properties", "openWith"]);
+});
+
+test("ContextMenu opens Files' menu and Shift+F10 the Windows menu", async () => {
+  expect(command("menus.files").keys).toEqual(["ContextMenu"]);
+  expect(command("menus.windows").keys).toEqual(["Shift+F10"]);
+  expect(command("menus.windows").title).toBe("Windows menu…");
+  await command("menus.files").run(CTX);
+  await command("menus.windows").run(CTX);
+  expect(calls).toEqual(["filesMenu", "windowsMenu"]);
+});
+
+test("a row's menu holds the shared commands, in their groups", () => {
+  const inert = new Proxy({}, { get: () => () => null });
+  registerNavCommands(inert as Parameters<typeof registerNavCommands>[0]);
+  const row = menuEntries(listCommands(), "row", CTX, () => []).map((e) =>
+    e.kind === "item" ? e.title : "—",
+  );
+  expect(row).toEqual([
+    "Open",
+    "Open with…",
+    "—",
+    "Cut",
+    "Copy",
+    "Copy path",
+    "Copy the picture",
+    "—",
+    "Rename",
+    "Duplicate",
+    "—",
+    "Delete",
+    "Delete permanently…",
+    "—",
+    "Windows menu…",
+    "Properties",
+  ]);
+});
+
+test("pinned Windows menu entries join the row menu, and a new list replaces the old", async () => {
+  registerPinnedCommands(controls, [
+    { verb: "scan", title: "Scan with Defender" },
+    { verb: "edit", title: "Edit" },
+  ]);
+  const titles = () =>
+    menuEntries(listCommands(), "row", CTX, () => [])
+      .filter((e) => e.kind === "item" && e.id.startsWith("shell.pinned."))
+      .map((e) => (e.kind === "item" ? e.title : ""));
+  expect(titles()).toEqual(["Scan with Defender", "Edit"]);
+  await command("shell.pinned.0").run(CTX);
+  expect(calls).toEqual(["pinned scan"]);
+  registerPinnedCommands(controls, [{ verb: "edit", title: "Edit" }]);
+  expect(titles()).toEqual(["Edit"]);
 });

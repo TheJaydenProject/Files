@@ -4,6 +4,7 @@
 //! themselves live in files-win.
 
 mod clipboard;
+mod contextmenu;
 mod dragdrop;
 mod icons;
 mod properties;
@@ -16,6 +17,7 @@ pub use clipboard::{
     ClipPicture, Clipboard, Pasting, SystemClipboard, copy_files, copy_paths, copy_picture,
     pasted_name, what_to_paste,
 };
+pub use contextmenu::{Pinned, SlowEntries};
 pub use dragdrop::{create_shortcuts, default_effect};
 pub use icons::{IconSpec, icon_png};
 pub use properties::{CAPS, Caps, Contents, count};

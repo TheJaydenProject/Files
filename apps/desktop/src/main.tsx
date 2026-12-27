@@ -5,6 +5,7 @@ import { commands } from "./bindings";
 import { registerAllCommands } from "./commands/register-all";
 import { frameControls } from "./features/frame/active-frame";
 import { windowTabControls } from "./features/frame/active-window-tabs";
+import { openNewWindow } from "./features/frame/new-window";
 import { opsControls } from "./features/ops/ops-actions";
 import {
   activePane,
@@ -22,6 +23,7 @@ import "./app.css";
 registerAllCommands({
   app: {
     palette: () => setOverlay("palette"),
+    newWindow: () => void openNewWindow(),
     settings: () => setOverlay("settings"),
     shortcuts: () => setOverlay("shortcuts"),
     settingsFolder: () =>

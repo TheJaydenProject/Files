@@ -3,12 +3,14 @@ import {
   commands,
   events,
   type Favourite,
+  type PinnedEntry,
   type SettingsDto_Serialize,
   type Theme,
 } from "./bindings";
 import { createDispatcher, fieldKeepsKey } from "./commands/dispatcher";
 import { buildKeymap } from "./commands/keymap";
 import { menuEntries } from "./commands/menus";
+import { registerPinnedCommands } from "./commands/ops-commands";
 import {
   type Area,
   type Ctx,
@@ -28,6 +30,7 @@ import { JobQuestion } from "./features/ops/clash-dialog";
 import { ConfirmDialog } from "./features/ops/confirm-dialog";
 import { NewFileDialog } from "./features/ops/new-file-dialog";
 import {
+  opsControls,
   refreshClipboard,
   setConfirmsDeletes,
 } from "./features/ops/ops-actions";
@@ -58,6 +61,7 @@ import {
 
 const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
 const NO_FAVOURITES: readonly Favourite[] = [];
+const NO_PINNED: readonly PinnedEntry[] = [];
 const CTX: Ctx = { area: "main" };
 /** The palette's last commands kept, as state.toml's `[palette] commands` keeps them. */
 const RECENT_LIMIT = 50;
@@ -183,6 +187,9 @@ export function App() {
   useEffect(() => setFavourites(favourites), [favourites]);
   const scale = settings?.config.look.scale ?? 1;
   useEffect(() => setWindowScale(scale), [scale]);
+  // `[[context_menu.pinned]]`: Windows menu entries in Files' row menu, live.
+  const pinned = settings?.config.context_menu.pinned ?? NO_PINNED;
+  useEffect(() => registerPinnedCommands(opsControls, pinned), [pinned]);
   const confirmsDeletes = settings?.config.deleting.confirm ?? true;
   useEffect(() => setConfirmsDeletes(confirmsDeletes), [confirmsDeletes]);
 

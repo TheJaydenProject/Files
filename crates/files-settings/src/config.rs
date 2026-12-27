@@ -15,6 +15,7 @@ pub struct Config {
     pub undo: UndoConfig,
     pub deleting: DeletingConfig,
     pub pasted_pictures: PastedPicturesConfig,
+    pub context_menu: ContextMenuConfig,
     /// `[[favourite]]` entries, in the order shown.
     #[serde(rename = "favourite")]
     pub favourites: Vec<Favourite>,
@@ -34,10 +35,36 @@ impl Default for Config {
             undo: UndoConfig::default(),
             deleting: DeletingConfig::default(),
             pasted_pictures: PastedPicturesConfig::default(),
+            context_menu: ContextMenuConfig::default(),
             favourites: Vec::new(),
             keys: IndexMap::new(),
         }
     }
+}
+
+/// `[context_menu]`: Windows menu entries pinned into Files' row menu (DESIGN 8.2, B-9).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct ContextMenuConfig {
+    /// A pinned entry slower than this is reported, not silently dropped.
+    pub timeout_ms: u32,
+    pub pinned: Vec<PinnedEntry>,
+}
+
+impl Default for ContextMenuConfig {
+    fn default() -> Self {
+        Self {
+            timeout_ms: 500,
+            pinned: Vec::new(),
+        }
+    }
+}
+
+/// `[[context_menu.pinned]]`: a Windows menu entry by its verb, and the title it shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+pub struct PinnedEntry {
+    pub verb: String,
+    pub title: String,
 }
 
 /// `[pasted_pictures]`: a picture pasted into a folder becomes a file (DESIGN 8.2).
@@ -273,5 +300,15 @@ mod tests {
         assert_eq!(pictures.name, "Pasted %Y-%m-%d %H-%M-%S");
         let config: Config = toml::from_str("[pasted_pictures]\nformat = \"jpg\"\n").unwrap();
         assert_eq!(config.pasted_pictures.format, PictureType::Jpg);
+    }
+
+    #[test]
+    fn context_menu_waits_half_a_second_and_pins_nothing_unless_told() {
+        let menu = Config::default().context_menu;
+        assert_eq!((menu.timeout_ms, menu.pinned.len()), (500, 0));
+        let text = "[[context_menu.pinned]]\nverb = \"scan\"\ntitle = \"Scan with Defender\"\n";
+        let config: Config = toml::from_str(text).unwrap();
+        assert_eq!(config.context_menu.pinned[0].title, "Scan with Defender");
+        assert_eq!(config.context_menu.timeout_ms, 500);
     }
 }
