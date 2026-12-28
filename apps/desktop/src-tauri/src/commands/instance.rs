@@ -64,7 +64,11 @@ fn this_launch() -> LaunchRequest {
 
 /// A later launch hands its work over; the process's exit code (DESIGN §7.1).
 pub fn hand_over(link: &SecondaryLink) -> i32 {
-    match link.forward(&this_launch(), ANSWER_WITHIN) {
+    let launch = this_launch();
+    if launch.args.iter().any(|arg| arg == "--exit") {
+        warn_on_exit();
+    }
+    match link.forward(&launch, ANSWER_WITHIN) {
         Ok(()) => 0,
         Err(e @ ForwardError::NoAnswer(_)) => {
             eprintln!("{e}");
@@ -74,6 +78,13 @@ pub fn hand_over(link: &SecondaryLink) -> i32 {
             eprintln!("{e}");
             1
         }
+    }
+}
+
+/// `--exit` while Files holds Win+E or folder opening: says they stay with Files.
+pub fn warn_on_exit() {
+    if let Some(warning) = crate::cli::exit_warning(crate::commands::explorer::takeover_is_on()) {
+        crate::cli::CliIo::out(&mut crate::cli::ConsoleIo::default(), warning);
     }
 }
 
@@ -107,8 +118,26 @@ pub fn perform(app: &tauri::AppHandle, request: &LaunchRequest) {
     match launch_action(&cli) {
         LaunchAction::Front => crate::window::bring_forward(app),
         LaunchAction::NewWindow(folder) => open_window_at(app, folder.as_deref()),
+        LaunchAction::WinE => open_win_e_window(app),
         LaunchAction::Quit => quit(app),
     }
+}
+
+/// Win+E, from the stub or the tray: a Files window at `[explorer] win_e_folder`, or at
+/// home. When Win+E is Explorer's again but the tray still holds it (until Explorer
+/// restarts), Explorer's own window.
+pub fn open_win_e_window(app: &tauri::AppHandle) {
+    let explorer = app.state::<AppState>().settings.config().explorer.clone();
+    if explorer.win_e_opens == files_settings::WinEOpens::Explorer {
+        if let Err(e) = std::process::Command::new("explorer.exe").spawn() {
+            tracing::warn!(error = %e, "Explorer didn't start for Win+E");
+        }
+        return;
+    }
+    let folder = explorer.win_e_folder;
+    let folder =
+        (!folder.eq_ignore_ascii_case("home") && !folder.trim().is_empty()).then_some(folder);
+    open_window_at(app, folder.as_deref());
 }
 
 /// A new window, at `folder` in its left pane when given (Explorer opens a window per

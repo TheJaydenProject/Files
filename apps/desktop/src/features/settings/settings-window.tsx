@@ -12,6 +12,7 @@ import { FoldersSection } from "./sections/folders-section";
 import { LookSection } from "./sections/look-section";
 import { SettingsFileSection } from "./sections/settings-file-section";
 import { WindowSection } from "./sections/window-section";
+import { WindowsSection } from "./sections/windows-section";
 import {
   ROW_WORDS,
   type SaveError,
@@ -78,6 +79,7 @@ export function SettingsWindow({
     window: SECTION_ROWS.window.some(isShown),
     keys: keyRows.length > 0,
     file: isShown(ROW_WORDS.file),
+    windows: SECTION_ROWS.windows.some(isShown),
   };
   const sectionProps: SectionProps | null =
     config === null
@@ -164,6 +166,7 @@ export function SettingsWindow({
       {settings !== null && shows.file && (
         <SettingsFileSection file={settings.file} onOpenFolder={onOpenFolder} />
       )}
+      {shows.windows && <WindowsSection isShown={isShown} />}
       {!Object.values(shows).some(Boolean) && (
         <p className="settings-empty" role="status">
           No setting matches "{filter.trim()}".

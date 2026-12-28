@@ -11,8 +11,9 @@ mod watch;
 
 pub use config::{
     ADMIN_MINUTES, AdminConfig, CapturesConfig, Config, ContextMenuConfig, DateStyle,
-    DeletingConfig, Favourite, FoldersConfig, KeyBinding, LookConfig, Material, NewMenuConfig,
-    PastedPicturesConfig, PictureType, PinnedEntry, Theme, TreeConfig, UndoConfig, WindowConfig,
+    DeletingConfig, ExplorerConfig, Favourite, FoldersConfig, KeyBinding, LookConfig, Material,
+    NewMenuConfig, PastedPicturesConfig, PictureType, PinnedEntry, Theme, TreeConfig, UndoConfig,
+    WinEOpens, WindowConfig,
 };
 pub use paths::{APP_ID, DataDir};
 pub use settings::{Settings, SettingsEvent};

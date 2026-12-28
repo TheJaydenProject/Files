@@ -3,13 +3,12 @@
 
 use std::io;
 
-use windows::Win32::Foundation::{
-    ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, WIN32_ERROR,
-};
+use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, WIN32_ERROR};
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_EXPAND_SZ, REG_OPTION_NON_VOLATILE,
     REG_SZ, REG_VALUE_TYPE, RRF_NOEXPAND, RRF_RT_ANY, RegCloseKey, RegCreateKeyExW,
-    RegDeleteKeyValueW, RegDeleteKeyW, RegDeleteTreeW, RegGetValueW, RegOpenKeyExW, RegSetValueExW,
+    RegDeleteKeyValueW, RegDeleteKeyW, RegDeleteTreeW, RegGetValueW, RegOpenKeyExW,
+    RegQueryInfoKeyW, RegSetValueExW,
 };
 use windows_core::PCWSTR;
 
@@ -175,14 +174,51 @@ pub fn hkcu_delete_tree(key: &str) -> io::Result<()> {
     checked(deleted)
 }
 
-/// Removes HKCU\`key` only when nothing is under it; one that holds keys stays, which
-/// is no error.
+/// Removes HKCU\`key` only when it holds no keys and no values; one that holds anything
+/// stays, which is no error. (RegDeleteKeyW alone would take a key's values with it.)
 pub fn hkcu_delete_key_if_empty(key: &str) -> io::Result<()> {
     let key = wide(key);
-    // SAFETY: `key` is NUL-terminated; RegDeleteKeyW refuses a key with subkeys.
+    let mut opened = HKEY::default();
+    // SAFETY: `key` is NUL-terminated; a key opened is closed by `Key`.
+    let found = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(key.as_ptr()),
+            None,
+            KEY_READ,
+            &mut opened,
+        )
+    };
+    if found == ERROR_FILE_NOT_FOUND {
+        return Ok(());
+    }
+    checked(found)?;
+    let opened = Key(opened);
+    let (mut subkeys, mut values) = (0u32, 0u32);
+    // SAFETY: the key is open for reading; only the two counts are written.
+    checked(unsafe {
+        RegQueryInfoKeyW(
+            opened.0,
+            None,
+            None,
+            None,
+            Some(&mut subkeys),
+            None,
+            None,
+            Some(&mut values),
+            None,
+            None,
+            None,
+            None,
+        )
+    })?;
+    drop(opened);
+    if subkeys > 0 || values > 0 {
+        return Ok(());
+    }
+    // SAFETY: `key` is NUL-terminated.
     let deleted = unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, PCWSTR(key.as_ptr())) };
-    if deleted == ERROR_SUCCESS || deleted == ERROR_FILE_NOT_FOUND || deleted == ERROR_ACCESS_DENIED
-    {
+    if deleted == ERROR_SUCCESS || deleted == ERROR_FILE_NOT_FOUND {
         return Ok(());
     }
     checked(deleted)
@@ -212,6 +248,25 @@ pub fn hkcu_key_exists(key: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_holding_a_value_is_not_empty() {
+        let sandbox = format!(
+            r"Software\TheJaydenProject\Files\Test\empty-{}",
+            std::process::id()
+        );
+        let key = format!(r"{sandbox}\held");
+        hkcu_set(&key, "kept", &RegValue::string("x")).unwrap();
+        hkcu_delete_key_if_empty(&key).unwrap();
+        assert!(hkcu_key_exists(&key), "a value keeps its key");
+        hkcu_delete_key_if_empty(&sandbox).unwrap();
+        assert!(hkcu_key_exists(&sandbox), "a subkey keeps its parent");
+        hkcu_delete_value(&key, "kept").unwrap();
+        hkcu_delete_key_if_empty(&key).unwrap();
+        assert!(!hkcu_key_exists(&key), "empty now, so it goes");
+        hkcu_delete_tree(&sandbox).unwrap();
+        hkcu_delete_key_if_empty(r"Software\TheJaydenProject\Files\Test").unwrap();
+    }
 
     #[test]
     fn values_go_in_and_come_back_with_their_type() {

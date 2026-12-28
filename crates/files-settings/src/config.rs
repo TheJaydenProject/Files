@@ -18,6 +18,7 @@ pub struct Config {
     pub context_menu: ContextMenuConfig,
     pub admin: AdminConfig,
     pub captures: CapturesConfig,
+    pub explorer: ExplorerConfig,
     /// `[[favourite]]` entries, in the order shown.
     #[serde(rename = "favourite")]
     pub favourites: Vec<Favourite>,
@@ -40,6 +41,7 @@ impl Default for Config {
             context_menu: ContextMenuConfig::default(),
             admin: AdminConfig::default(),
             captures: CapturesConfig::default(),
+            explorer: ExplorerConfig::default(),
             favourites: Vec::new(),
             keys: IndexMap::new(),
         }
@@ -58,6 +60,38 @@ impl Default for CapturesConfig {
     fn default() -> Self {
         Self { at_login: true }
     }
+}
+
+/// `[explorer]`: Explorer takeover (DESIGN 8.2, FR-1, B-4).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct ExplorerConfig {
+    /// Folders open in Files.
+    pub folders: bool,
+    pub win_e_opens: WinEOpens,
+    /// The folder Win+E opens in Files: `home`, or a full path.
+    pub win_e_folder: String,
+    /// The tray holds Win+E itself: instant, with no new process.
+    pub tray_holds_win_e: bool,
+}
+
+impl Default for ExplorerConfig {
+    fn default() -> Self {
+        Self {
+            folders: false,
+            win_e_opens: WinEOpens::Explorer,
+            win_e_folder: "home".into(),
+            tray_holds_win_e: false,
+        }
+    }
+}
+
+/// What Win+E opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "lowercase")]
+pub enum WinEOpens {
+    Explorer,
+    Files,
 }
 
 /// `[context_menu]`: Windows menu entries pinned into Files' row menu (DESIGN 8.2, B-9).
@@ -346,6 +380,18 @@ mod tests {
         assert_eq!(pictures.name, "Pasted %Y-%m-%d %H-%M-%S");
         let config: Config = toml::from_str("[pasted_pictures]\nformat = \"jpg\"\n").unwrap();
         assert_eq!(config.pasted_pictures.format, PictureType::Jpg);
+    }
+
+    #[test]
+    fn explorer_keeps_win_e_and_folders_until_told() {
+        let explorer = Config::default().explorer;
+        assert!(!explorer.folders && !explorer.tray_holds_win_e);
+        assert_eq!(explorer.win_e_opens, WinEOpens::Explorer);
+        assert_eq!(explorer.win_e_folder, "home");
+        let text = "[explorer]\nwin_e_opens = \"files\"\nwin_e_folder = 'D:\\work'\n";
+        let config: Config = toml::from_str(text).unwrap();
+        assert_eq!(config.explorer.win_e_opens, WinEOpens::Files);
+        assert_eq!(config.explorer.win_e_folder, r"D:\work");
     }
 
     #[test]

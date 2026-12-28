@@ -65,6 +65,26 @@ export const ROW_WORDS = {
   ],
   keys: ["Keyboard shortcuts", "keys", "shortcut", "keyboard", "hotkey"],
   file: ["Settings file", "config.toml", "Open the settings folder"],
+  explorerFolders: [
+    "Open folders in Files",
+    "explorer.folders",
+    "Windows",
+    "File Explorer",
+  ],
+  winE: [
+    "Win+E opens",
+    "explorer.win_e_opens",
+    "win_e_folder",
+    "Windows",
+    "File Explorer",
+  ],
+  trayWinE: [
+    "Hold Win+E in the tray",
+    "explorer.tray_holds_win_e",
+    "Windows",
+    "hotkey",
+  ],
+  restartExplorer: ["Restart File Explorer", "Windows"],
 } satisfies Record<string, readonly string[]>;
 
 /** The rows of each section, in the order Part II stacks the sections. */
@@ -72,4 +92,10 @@ export const SECTION_ROWS = {
   look: [ROW_WORDS.theme, ROW_WORDS.material, ROW_WORDS.scale],
   folders: [ROW_WORDS.hidden, ROW_WORDS.system],
   window: [ROW_WORDS.favourites, ROW_WORDS.treeFollow],
+  windows: [
+    ROW_WORDS.explorerFolders,
+    ROW_WORDS.winE,
+    ROW_WORDS.trayWinE,
+    ROW_WORDS.restartExplorer,
+  ],
 } satisfies Record<string, readonly (readonly string[])[]>;

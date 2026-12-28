@@ -31,6 +31,8 @@ pub enum TrayItem {
     NewWindow,
     /// "Exit Files": main quits, then tells the helper to exit.
     Exit,
+    /// Win+E, held by the tray (`wine.pressed`).
+    WinE,
 }
 
 impl TrayItem {
@@ -39,6 +41,7 @@ impl TrayItem {
             TrayItem::Show => "show",
             TrayItem::NewWindow => "new-window",
             TrayItem::Exit => "exit",
+            TrayItem::WinE => "win-e",
         }
     }
 
@@ -67,17 +70,21 @@ pub struct HelperEnd {
 
 impl HelperEnd {
     /// Serves main's connections to `pipe`, one at a time, on a thread of its own;
-    /// `on_exit` runs when main says to exit.
-    pub fn serve(pipe: &str, on_exit: impl Fn() + Send + Sync + 'static) -> io::Result<HelperEnd> {
+    /// `on_exit` runs when main says to exit, `on_hold` when it says whether to hold Win+E.
+    pub fn serve(
+        pipe: &str,
+        on_exit: impl Fn() + Send + Sync + 'static,
+        on_hold: impl Fn(bool) + Send + Sync + 'static,
+    ) -> io::Result<HelperEnd> {
         let mut listener = files_win::pipe_server(pipe)?;
         let end = HelperEnd::default();
-        let (connected, pipe, on_exit) =
-            (Arc::clone(&end.main), pipe.to_owned(), Arc::new(on_exit));
+        let (connected, pipe) = (Arc::clone(&end.main), pipe.to_owned());
+        let (on_exit, on_hold) = (Arc::new(on_exit), Arc::new(on_hold));
         thread::spawn(move || {
             loop {
                 if let Ok(client) = listener.accept() {
                     let (gone, hear_gone) = mpsc::channel();
-                    let on_exit = Arc::clone(&on_exit);
+                    let (on_exit, on_hold) = (Arc::clone(&on_exit), Arc::clone(&on_hold));
                     let peer = Peer::start(
                         client,
                         move |peer, m| match m.kind.as_str() {
@@ -85,6 +92,12 @@ impl HelperEnd {
                                 let _ = peer.send(&message(m.id, "pong", serde_json::Value::Null));
                             }
                             "exit" => on_exit(),
+                            "hotkeys.win_e" => {
+                                on_hold(
+                                    m.body.get("hold").and_then(serde_json::Value::as_bool)
+                                        == Some(true),
+                                );
+                            }
                             // Unknown kinds are left alone (DESIGN §10: logged and ignored).
                             _ => {}
                         },
@@ -108,10 +121,30 @@ impl HelperEnd {
 
     /// Passes `item` to main; false when no main is connected.
     pub fn send(&self, item: TrayItem) -> bool {
-        let body = serde_json::json!({ "action": item.name() });
+        let sent = match item {
+            TrayItem::WinE => message(0, "wine.pressed", serde_json::Value::Null),
+            _ => message(
+                0,
+                "tray.action",
+                serde_json::json!({ "action": item.name() }),
+            ),
+        };
+        self.send_message(&sent)
+    }
+
+    /// Tells main whether the tray holds Win+E now (`hotkeys.status`).
+    pub fn send_held(&self, held: bool) -> bool {
+        self.send_message(&message(
+            0,
+            "hotkeys.status",
+            serde_json::json!({ "held": held }),
+        ))
+    }
+
+    fn send_message(&self, sent: &Message) -> bool {
         lock(&self.main)
             .as_ref()
-            .is_some_and(|peer| peer.send(&message(0, "tray.action", body)).is_ok())
+            .is_some_and(|peer| peer.send(sent).is_ok())
     }
 }
 
@@ -124,11 +157,13 @@ pub struct MainEnd {
 
 impl MainEnd {
     /// Connects to the helper serving `pipe`: its pongs go to `on_pong`, its tray choices
-    /// to `on_tray`, and `on_closed` runs once it has gone.
+    /// and Win+E presses to `on_tray`, whether it holds Win+E to `on_held`, and
+    /// `on_closed` runs once it has gone.
     pub fn connect(
         pipe: &str,
         on_pong: impl Fn() + Send + 'static,
         on_tray: impl Fn(TrayItem) + Send + 'static,
+        on_held: impl Fn(bool) + Send + 'static,
         on_closed: impl FnOnce() + Send + 'static,
     ) -> io::Result<MainEnd> {
         let client = files_win::pipe_client(pipe)?;
@@ -143,11 +178,24 @@ impl MainEnd {
                         on_tray(item);
                     }
                 }
+                "wine.pressed" => on_tray(TrayItem::WinE),
+                "hotkeys.status" => {
+                    on_held(m.body.get("held").and_then(serde_json::Value::as_bool) == Some(true));
+                }
                 _ => {}
             },
             on_closed,
         );
         Ok(MainEnd { peer, helper_pid })
+    }
+
+    /// Asks the helper to hold Win+E, or to let it go.
+    pub fn hold_win_e(&self, hold: bool) -> io::Result<()> {
+        self.peer.send(&message(
+            1,
+            "hotkeys.win_e",
+            serde_json::json!({ "hold": hold }),
+        ))
     }
 
     pub fn ping(&self) -> io::Result<()> {
@@ -185,29 +233,40 @@ struct Shared {
     link: Mutex<Option<MainEnd>>,
     health: Mutex<Health>,
     stopped: AtomicBool,
+    /// Whether the helper should hold Win+E: told to every helper connected.
+    hold_win_e: AtomicBool,
 }
+
+type OnTray = Arc<dyn Fn(TrayItem) + Send + Sync>;
+type OnHeld = Arc<dyn Fn(bool) + Send + Sync>;
 
 /// Watches the helper on a thread of its own: connects, starting one when none runs;
 /// pings every 10 s; after three missed pings ends it and starts another, then calls
-/// `on_restart`. Tray choices go to `on_tray`.
+/// `on_restart`. Tray choices and Win+E presses go to `on_tray`; whether the tray holds
+/// Win+E to `on_held`.
 pub fn supervise(
     launch: HelperLaunch,
     on_tray: impl Fn(TrayItem) + Send + Sync + 'static,
+    on_held: impl Fn(bool) + Send + Sync + 'static,
     on_restart: impl Fn() + Send + Sync + 'static,
 ) -> Supervisor {
     let shared = Arc::new(Shared {
         link: Mutex::new(None),
         health: Mutex::new(Health::default()),
         stopped: AtomicBool::new(false),
+        hold_win_e: AtomicBool::new(false),
     });
     let watching = Arc::clone(&shared);
-    let on_tray = Arc::new(on_tray);
+    let (on_tray, on_held): (OnTray, OnHeld) = (Arc::new(on_tray), Arc::new(on_held));
     thread::spawn(move || {
         let mut next_beat = Instant::now() + PING_EVERY;
         while !watching.stopped.load(Ordering::SeqCst) {
             if lock(&watching.link).is_none() {
-                match connect_or_start(&launch, &watching, &on_tray) {
-                    Some(end) => *lock(&watching.link) = Some(end),
+                match connect_or_start(&launch, &watching, &on_tray, &on_held) {
+                    Some(end) => {
+                        let _ = end.hold_win_e(watching.hold_win_e.load(Ordering::SeqCst));
+                        *lock(&watching.link) = Some(end);
+                    }
                     None => {
                         thread::sleep(PING_EVERY);
                         continue;
@@ -246,14 +305,17 @@ pub fn supervise(
 fn connect_or_start(
     launch: &HelperLaunch,
     shared: &Arc<Shared>,
-    on_tray: &Arc<impl Fn(TrayItem) + Send + Sync + 'static>,
+    on_tray: &OnTray,
+    on_held: &OnHeld,
 ) -> Option<MainEnd> {
     let connect = || {
-        let (pongs, tray, closed) = (Arc::clone(shared), Arc::clone(on_tray), Arc::clone(shared));
+        let (pongs, closed) = (Arc::clone(shared), Arc::clone(shared));
+        let (tray, held) = (Arc::clone(on_tray), Arc::clone(on_held));
         MainEnd::connect(
             &launch.pipe,
             move || lock(&pongs.health).pong(),
             move |item| tray(item),
+            move |is_held| held(is_held),
             move || drop(lock(&closed.link).take()),
         )
     };
@@ -279,6 +341,14 @@ impl Supervisor {
     /// Whether a helper is connected now, so its tray icon is there.
     pub fn is_connected(&self) -> bool {
         lock(&self.shared.link).is_some()
+    }
+
+    /// Whether the helper should hold Win+E, now and after any restart.
+    pub fn hold_win_e(&self, hold: bool) {
+        self.shared.hold_win_e.store(hold, Ordering::SeqCst);
+        if let Some(end) = lock(&self.shared.link).as_ref() {
+            let _ = end.hold_win_e(hold);
+        }
     }
 
     /// Stops watching; the helper is told to exit when `helper_exits`, and otherwise left
@@ -307,10 +377,19 @@ mod tests {
         )
     }
 
+    /// Waits until the helper counts `main` as connected, sending `item` until it goes.
+    fn send_when_connected(helper: &HelperEnd, item: TrayItem) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !helper.send(item) {
+            assert!(Instant::now() < deadline, "main never counted as connected");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     #[test]
     fn tray_action_reaches_main() {
         let name = pipe("tray");
-        let helper = HelperEnd::serve(&name, || {}).unwrap();
+        let helper = HelperEnd::serve(&name, || {}, |_| {}).unwrap();
         assert!(!helper.send(TrayItem::Show), "no main connected yet");
         let (tray_heard, hear_tray) = mpsc::channel();
         let (pong_heard, hear_pong) = mpsc::channel();
@@ -318,16 +397,13 @@ mod tests {
             &name,
             move || pong_heard.send(()).unwrap(),
             move |item| tray_heard.send(item).unwrap(),
+            |_| {},
             || {},
         )
         .unwrap();
         assert_eq!(main.helper_pid(), std::process::id());
         let wait = Duration::from_secs(5);
-        let deadline = Instant::now() + wait;
-        while !helper.send(TrayItem::NewWindow) {
-            assert!(Instant::now() < deadline, "main never counted as connected");
-            thread::sleep(Duration::from_millis(10));
-        }
+        send_when_connected(&helper, TrayItem::NewWindow);
         assert_eq!(hear_tray.recv_timeout(wait).unwrap(), TrayItem::NewWindow);
         main.ping().unwrap();
         hear_pong
@@ -339,11 +415,43 @@ mod tests {
     fn main_tells_the_helper_to_exit() {
         let name = pipe("exit");
         let (exit_heard, hear_exit) = mpsc::channel();
-        let _helper = HelperEnd::serve(&name, move || exit_heard.send(()).unwrap()).unwrap();
-        let main = MainEnd::connect(&name, || {}, |_| {}, || {}).unwrap();
+        let _helper =
+            HelperEnd::serve(&name, move || exit_heard.send(()).unwrap(), |_| {}).unwrap();
+        let main = MainEnd::connect(&name, || {}, |_| {}, |_| {}, || {}).unwrap();
         main.tell_exit().unwrap();
         hear_exit
             .recv_timeout(Duration::from_secs(5))
             .expect("the helper hears exit");
+    }
+
+    #[test]
+    fn win_e_goes_to_the_tray_and_its_presses_reach_main() {
+        let name = pipe("win-e");
+        let (hold_heard, hear_hold) = mpsc::channel();
+        let helper =
+            HelperEnd::serve(&name, || {}, move |hold| hold_heard.send(hold).unwrap()).unwrap();
+        let (tray_heard, hear_tray) = mpsc::channel();
+        let (held_heard, hear_held) = mpsc::channel();
+        let main = MainEnd::connect(
+            &name,
+            || {},
+            move |item| tray_heard.send(item).unwrap(),
+            move |held| held_heard.send(held).unwrap(),
+            || {},
+        )
+        .unwrap();
+        let wait = Duration::from_secs(5);
+        main.hold_win_e(true).unwrap();
+        assert!(
+            hear_hold.recv_timeout(wait).unwrap(),
+            "the helper is asked to hold it"
+        );
+        send_when_connected(&helper, TrayItem::WinE);
+        assert_eq!(hear_tray.recv_timeout(wait).unwrap(), TrayItem::WinE);
+        assert!(helper.send_held(true));
+        assert!(
+            hear_held.recv_timeout(wait).unwrap(),
+            "main hears it's held"
+        );
     }
 }

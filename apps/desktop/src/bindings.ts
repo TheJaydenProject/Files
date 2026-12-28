@@ -193,6 +193,23 @@ export const commands = {
 	instanceSwitch: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("instance_switch", undefined, options)),
 	/** Keep: this Files does what the copy launched asked. */
 	instanceKeep: (options?: InvokeOptions) => __TAURI_INVOKE<void>("instance_keep", undefined, options),
+	/** What Files holds now, read from the registry itself. */
+	takeoverStatus: (options?: InvokeOptions) => __TAURI_INVOKE<TakeoverState_Serialize>("takeover_status", undefined, options),
+	/**
+	 * The Settings › Windows switches: takes over what `request` asks for and gives back
+	 * the rest, then keeps `[explorer]` in step. Another app's value changes nothing.
+	 * 
+	 * The tray's hold on Win+E changes only when Explorer restarts (`explorer_restart`):
+	 * until then the running Explorer still answers, or still ignores, Win+E as it did.
+	 */
+	takeoverSet: (request: TakeoverState_Deserialize, options?: InvokeOptions) => typedError<TakeoverState_Serialize, IpcError_Serialize>(__TAURI_INVOKE("takeover_set", { request }, options)),
+	/**
+	 * "Restart File Explorer (closes its windows)": Explorer reads DisabledHotkeys only as it
+	 * starts, so the tray's hold on Win+E changes here. The tray lets go before Explorer
+	 * restarts, so a restarted Explorer can take Win+E back, and takes it again after, once
+	 * the old Explorer is gone.
+	 */
+	explorerRestart: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("explorer_restart", undefined, options)),
 };
 
 /** Events */
@@ -360,6 +377,7 @@ export type Config_Deserialize = {
 	context_menu?: ContextMenuConfig_Deserialize,
 	admin?: AdminConfig_Deserialize,
 	captures?: CapturesConfig_Deserialize,
+	explorer?: ExplorerConfig_Deserialize,
 	/**  `[[favourite]]` entries, in the order shown. */
 	favourite?: Favourite[],
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
@@ -383,6 +401,7 @@ export type Config_Serialize = {
 	context_menu: ContextMenuConfig_Serialize,
 	admin: AdminConfig_Serialize,
 	captures: CapturesConfig_Serialize,
+	explorer: ExplorerConfig_Serialize,
 	/**  `[[favourite]]` entries, in the order shown. */
 	favourite: Favourite[],
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
@@ -504,6 +523,31 @@ export type EntryOpenRequest = {
 
 /**  What kind of failure crossed the IPC boundary (DESIGN 7.2). */
 export type ErrorCode = "not_found" | "access_denied" | "in_use" | "busy" | "cancelled" | "invalid" | "too_big" | "remote_down" | "needs_answer" | "unsupported" | "internal";
+
+/**  `[explorer]`: Explorer takeover (DESIGN 8.2, FR-1, B-4). */
+export type ExplorerConfig = ExplorerConfig_Serialize | ExplorerConfig_Deserialize;
+
+/**  `[explorer]`: Explorer takeover (DESIGN 8.2, FR-1, B-4). */
+export type ExplorerConfig_Deserialize = {
+	/**  Folders open in Files. */
+	folders?: boolean,
+	win_e_opens?: WinEOpens,
+	/**  The folder Win+E opens in Files: `home`, or a full path. */
+	win_e_folder?: string,
+	/**  The tray holds Win+E itself: instant, with no new process. */
+	tray_holds_win_e?: boolean,
+};
+
+/**  `[explorer]`: Explorer takeover (DESIGN 8.2, FR-1, B-4). */
+export type ExplorerConfig_Serialize = {
+	/**  Folders open in Files. */
+	folders: boolean,
+	win_e_opens: WinEOpens,
+	/**  The folder Win+E opens in Files: `home`, or a full path. */
+	win_e_folder: string,
+	/**  The tray holds Win+E itself: instant, with no new process. */
+	tray_holds_win_e: boolean,
+};
 
 /**  A favourite place: shown in the tree and the favourites bar. */
 export type Favourite = {
@@ -1609,6 +1653,27 @@ export type TabState_Serialize = {
 	columns: string[],
 };
 
+/**  What Files holds, as Settings shows it. */
+export type TakeoverState = TakeoverState_Serialize | TakeoverState_Deserialize;
+
+/**  What Files holds, as Settings shows it. */
+export type TakeoverState_Deserialize = {
+	folders: boolean,
+	winE: boolean,
+	trayHoldsWinE: boolean,
+	/**  The tray has Win+E now: Explorer let go of it (after "Restart File Explorer"). */
+	winEHeld?: boolean,
+};
+
+/**  What Files holds, as Settings shows it. */
+export type TakeoverState_Serialize = {
+	folders: boolean,
+	winE: boolean,
+	trayHoldsWinE: boolean,
+	/**  The tray has Win+E now: Explorer let go of it (after "Restart File Explorer"). */
+	winEHeld: boolean,
+};
+
 export type Theme = "dark" | "light" | "system";
 
 export type TreeChildrenRequest = {
@@ -1671,6 +1736,9 @@ export type UndoRequest = {
 export type VersionDto = {
 	version: number,
 };
+
+/**  What Win+E opens. */
+export type WinEOpens = "explorer" | "files";
 
 export type WindowButtonState = {
 	look: MaxButtonLook,

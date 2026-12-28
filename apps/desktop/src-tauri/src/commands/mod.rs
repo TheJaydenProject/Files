@@ -2,6 +2,7 @@ pub mod admin;
 pub mod app;
 pub mod clipboard;
 pub mod dragdrop;
+pub mod explorer;
 pub mod held;
 pub mod instance;
 pub mod keys;

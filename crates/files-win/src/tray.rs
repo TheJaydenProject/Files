@@ -10,6 +10,9 @@ use windows::Win32::Foundation::{
     ERROR_CLASS_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, WPARAM,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    MOD_NOREPEAT, MOD_WIN, RegisterHotKey, UnregisterHotKey,
+};
 use windows::Win32::UI::Shell::{
     ExtractIconExW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
     Shell_NotifyIconW,
@@ -20,12 +23,18 @@ use windows::Win32::UI::WindowsAndMessaging::{
     HICON, MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
     SetForegroundWindow, SetWindowLongPtrW, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
     TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY,
-    WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSEXW,
+    WM_HOTKEY, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSEXW,
 };
 use windows::core::{PCWSTR, w};
 
 /// The message the icon's clicks arrive as.
 const TRAY_MESSAGE: u32 = WM_APP + 1;
+/// Asks the tray's own thread to hold Win+E (wparam 1) or let it go (0): Windows ties a
+/// hotkey to the thread that owns the window it's registered on.
+const HOLD_WIN_E: u32 = WM_APP + 2;
+/// The id Win+E is registered under.
+const WIN_E_ID: i32 = 1;
+const VK_E: u32 = 0x45;
 
 /// What was done with the icon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +43,11 @@ pub enum TrayPick {
     Default,
     /// The menu's entry at this index.
     Item(usize),
+    /// Win+E was pressed, while the tray holds it.
+    WinE,
+    /// Whether the tray holds Win+E now, after it was asked to hold it or let it go
+    /// (Explorer keeps it until it restarts with `E` in DisabledHotkeys).
+    WinEHeld(bool),
 }
 
 /// Files' icon in the notification area, owned by the thread that made it.
@@ -169,6 +183,20 @@ impl Drop for Tray {
 }
 
 impl TrayQuitter {
+    /// Asks the tray to hold Win+E, or to let it go; its answer comes as
+    /// `TrayPick::WinEHeld`.
+    pub fn hold_win_e(&self, hold: bool) {
+        // SAFETY: posting to a window that's gone fails harmlessly.
+        unsafe {
+            let _ = PostMessageW(
+                Some(HWND(self.0 as *mut c_void)),
+                HOLD_WIN_E,
+                WPARAM(usize::from(hold)),
+                LPARAM(0),
+            );
+        }
+    }
+
     /// Ends the tray's `run`: its icon goes and its window closes.
     pub fn quit(&self) {
         // SAFETY: posting to a window that's gone fails harmlessly.
@@ -213,7 +241,21 @@ unsafe extern "system" fn tray_procedure(
                 let _ = Shell_NotifyIconW(NIM_ADD, &raw const (*live).data);
                 return LRESULT(0);
             }
+            if message == HOLD_WIN_E {
+                // Let go first: registering a key this window holds already fails, so a
+                // second ask to hold (after Explorer restarts) would read as "not held".
+                let _ = UnregisterHotKey(Some(hwnd), WIN_E_ID);
+                let held = wparam.0 == 1
+                    && RegisterHotKey(Some(hwnd), WIN_E_ID, MOD_WIN | MOD_NOREPEAT, VK_E).is_ok();
+                ((*live).on_pick)(TrayPick::WinEHeld(held));
+                return LRESULT(0);
+            }
+            if message == WM_HOTKEY && wparam.0 == WIN_E_ID as usize {
+                ((*live).on_pick)(TrayPick::WinE);
+                return LRESULT(0);
+            }
             if message == WM_CLOSE {
+                let _ = UnregisterHotKey(Some(hwnd), WIN_E_ID);
                 let _ = Shell_NotifyIconW(NIM_DELETE, &raw const (*live).data);
             }
         }

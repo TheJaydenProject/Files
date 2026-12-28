@@ -40,6 +40,9 @@ pub struct Cli {
     /// A files-app:// link, as Windows passes one (B-11).
     #[arg(long, hide = true)]
     pub uri: Option<String>,
+    /// Win+E, handed over by the stub or the tray: a window at Files' Win+E folder.
+    #[arg(long, hide = true)]
+    pub win_e: bool,
     /// The elevated helper (DESIGN §7.4).
     #[arg(long, hide = true)]
     pub files_admin: bool,
@@ -119,6 +122,8 @@ pub enum LaunchAction {
     Front,
     /// Opens a window, at the folder when given.
     NewWindow(Option<String>),
+    /// Win+E: a window at Files' Win+E folder (`[explorer] win_e_folder`).
+    WinE,
     /// Quits, asking first while jobs run.
     Quit,
 }
@@ -126,7 +131,7 @@ pub enum LaunchAction {
 impl Cli {
     /// Flags that print and end, with no Files running.
     pub fn is_print_only(&self) -> bool {
-        self.check_config || self.select_in_explorer.is_some()
+        self.check_config || self.select_in_explorer.is_some() || self.restore_explorer
     }
 }
 
@@ -157,7 +162,46 @@ pub fn run_cli(cli: Cli, io: &mut dyn CliIo) -> ExitCode {
     if let Some(path) = &cli.select_in_explorer {
         return select_in_explorer(path, io);
     }
+    if cli.restore_explorer {
+        return restore_explorer(io);
+    }
     ExitCode::Ok
+}
+
+/// `[explorer]` as `--restore-explorer` leaves it, so Settings and the tray agree.
+fn turn_switches_off(dir: DataDir) -> Result<(), files_settings::EditError> {
+    files_settings::Settings::load(dir)
+        .set_configs(vec![
+            ("explorer.folders", toml_edit::value(false)),
+            ("explorer.win_e_opens", toml_edit::value("explorer")),
+            ("explorer.tray_holds_win_e", toml_edit::value(false)),
+        ])
+        .map(drop)
+}
+
+/// `--restore-explorer`: Win+E and folder opening back to Explorer, the stub gone.
+fn restore_explorer(io: &mut dyn CliIo) -> ExitCode {
+    let switched_off = io
+        .data_dir()
+        .map_err(|e| e.to_string())
+        .and_then(|dir| turn_switches_off(dir).map_err(|e| e.to_string()));
+    if let Err(e) = switched_off {
+        io.err(&format!("Settings weren't changed: {e}"));
+    }
+    match crate::commands::explorer::restore_explorer() {
+        Ok(report) if report.values > 0 => {
+            io.out("Win+E and folder opening are Explorer's again.");
+            ExitCode::Ok
+        }
+        Ok(_) => {
+            io.out("Explorer has Win+E and folder opening already.");
+            ExitCode::Ok
+        }
+        Err(e) => {
+            io.err(&e.message);
+            ExitCode::Error
+        }
+    }
 }
 
 /// `--check-config` (B-5): the problem that stops config.toml loading, and every key Files
@@ -212,6 +256,9 @@ fn select_in_explorer(path: &str, io: &mut dyn CliIo) -> ExitCode {
 pub fn launch_action(cli: &Cli) -> LaunchAction {
     if cli.exit {
         return LaunchAction::Quit;
+    }
+    if cli.win_e {
+        return LaunchAction::WinE;
     }
     match cli.tray {
         Some(TrayAction::NewWindow) => return LaunchAction::NewWindow(None),
@@ -280,6 +327,21 @@ mod tests {
     }
 
     #[test]
+    fn restoring_explorer_turns_the_switches_off() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("config.toml"),
+            "[explorer]\nfolders = true\nwin_e_opens = \"files\"\ntray_holds_win_e = true\n",
+        )
+        .unwrap();
+        turn_switches_off(DataDir::at(dir.path().to_path_buf())).unwrap();
+        let settings = files_settings::Settings::load(DataDir::at(dir.path().to_path_buf()));
+        let explorer = &settings.config().explorer;
+        assert!(!explorer.folders && !explorer.tray_holds_win_e);
+        assert_eq!(explorer.win_e_opens, files_settings::WinEOpens::Explorer);
+    }
+
+    #[test]
     fn check_config_reports_line_and_column_and_exits_4() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("config.toml"), "[look]\ntheme = dark\n").unwrap();
@@ -332,6 +394,8 @@ mod tests {
             launch_action(&parse(&["--tray", "new-window"])),
             LaunchAction::NewWindow(None)
         );
+        assert_eq!(launch_action(&parse(&["--win-e"])), LaunchAction::WinE);
+        assert!(parse(&["--restore-explorer"]).is_print_only());
     }
 
     #[test]

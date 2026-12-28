@@ -39,6 +39,13 @@ impl RegRoot {
             return Ok(());
         }
         files_win::hkcu_delete_tree(self.prefix.trim_end_matches('\\'))?;
-        files_win::hkcu_delete_key_if_empty(SANDBOXES)
+        for parent in [
+            SANDBOXES,
+            r"Software\TheJaydenProject\Files",
+            r"Software\TheJaydenProject",
+        ] {
+            files_win::hkcu_delete_key_if_empty(parent)?;
+        }
+        Ok(())
     }
 }

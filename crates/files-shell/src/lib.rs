@@ -6,6 +6,7 @@
 mod clipboard;
 mod contextmenu;
 mod dragdrop;
+mod explorer;
 mod icons;
 mod login;
 mod properties;
@@ -21,6 +22,10 @@ pub use clipboard::{
 };
 pub use contextmenu::{Pinned, SlowEntries};
 pub use dragdrop::{create_shortcuts, default_effect};
+pub use explorer::{
+    ADVANCED, FOLDER_VERBS, HOTKEYS, RECORD, RestoreReport, Takeover, TakeoverError,
+    TakeoverOptions, TakeoverStatus, WIN_E,
+};
 pub use icons::{IconSpec, icon_png};
 pub use login::{helper_at_login, set_helper_at_login};
 pub use properties::{CAPS, Caps, Contents, count};

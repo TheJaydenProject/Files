@@ -37,7 +37,12 @@ pub fn run_helper(options: HelperOptions) -> i32 {
         return 1;
     };
     let quitter = tray.quitter();
-    let Ok(end) = HelperEnd::serve(&options.pipe, move || quitter.quit()) else {
+    let served = HelperEnd::serve(
+        &options.pipe,
+        move || quitter.quit(),
+        move |hold| quitter.hold_win_e(hold),
+    );
+    let Ok(end) = served else {
         return 1;
     };
     tray.run(|pick| {
@@ -45,6 +50,11 @@ pub fn run_helper(options: HelperOptions) -> i32 {
             TrayPick::Default | TrayPick::Item(0) => TrayItem::Show,
             TrayPick::Item(1) => TrayItem::NewWindow,
             TrayPick::Item(2) => TrayItem::Exit,
+            TrayPick::WinE => TrayItem::WinE,
+            TrayPick::WinEHeld(held) => {
+                end.send_held(held);
+                return;
+            }
             TrayPick::Item(_) => return,
         };
         if !end.send(item) {
@@ -61,6 +71,7 @@ fn act_alone(item: TrayItem, options: &HelperOptions, quitter: TrayQuitter) {
     match item {
         TrayItem::Show => drop(main.spawn()),
         TrayItem::NewWindow => drop(main.arg("--new-window").spawn()),
+        TrayItem::WinE => drop(main.arg("--win-e").spawn()),
         TrayItem::Exit => quitter.quit(),
     }
 }

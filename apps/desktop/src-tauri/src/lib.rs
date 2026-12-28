@@ -70,6 +70,8 @@ pub struct AppState {
     pub tray_exit: std::sync::atomic::AtomicBool,
     /// `[flags] tray_told`: the "still running in the tray" note was shown.
     pub tray_told: std::sync::atomic::AtomicBool,
+    /// The tray holds Win+E now, as the helper last said (DESIGN §7.3 `hotkeys.status`).
+    pub win_e_held: std::sync::atomic::AtomicBool,
 }
 
 /// `files.exe --capture`: the resident helper for this data folder (DESIGN §6.1).
@@ -117,6 +119,7 @@ pub fn run(cli: cli::Cli) {
     // Nothing is running to quit.
     if cli.exit {
         cli::CliIo::out(&mut cli::ConsoleIo::default(), "Files isn't running.");
+        commands::instance::warn_on_exit();
         return;
     }
     let first_launch = cli::launch_action(&cli);
@@ -201,6 +204,7 @@ pub fn run(cli: cli::Cli) {
             helper: Mutex::default(),
             tray_exit: std::sync::atomic::AtomicBool::new(false),
             tray_told: std::sync::atomic::AtomicBool::new(saved.flags.tray_told),
+            win_e_held: std::sync::atomic::AtomicBool::new(false),
         })
         .on_window_event(|window, event| match event {
             // Closed by the user; Exit closes windows without asking, and keeps them all.
@@ -260,9 +264,13 @@ pub fn run(cli: cli::Cli) {
                     app.state::<AppState>().windows.forget(label);
                 }
             }
-            // Started at a folder, or with --new-window: that window opens in front.
-            if let cli::LaunchAction::NewWindow(folder) = &first_launch {
-                commands::instance::open_window_at(app.handle(), folder.as_deref());
+            // Started at a folder, with --new-window or by Win+E: that window opens in front.
+            match &first_launch {
+                cli::LaunchAction::NewWindow(folder) => {
+                    commands::instance::open_window_at(app.handle(), folder.as_deref());
+                }
+                cli::LaunchAction::WinE => commands::instance::open_win_e_window(app.handle()),
+                cli::LaunchAction::Front | cli::LaunchAction::Quit => {}
             }
             // Later launches reach this one once its windows exist.
             let launches = app.handle().clone();
@@ -281,12 +289,19 @@ pub fn run(cli: cli::Cli) {
             if let (Ok(pipe), Ok(files_exe)) =
                 (commands::tray::helper_pipe(&helper_role), std::env::current_exe())
             {
-                let (tray, restarted) = (app.handle().clone(), app.handle().clone());
+                let (tray, held, restarted) =
+                    (app.handle().clone(), app.handle().clone(), app.handle().clone());
                 let supervisor = files_capture::supervise(
                     files_capture::HelperLaunch { files_exe, pipe },
                     move |item| commands::tray::tray_action(&tray, item),
+                    move |is_held| {
+                        held.state::<AppState>()
+                            .win_e_held
+                            .store(is_held, std::sync::atomic::Ordering::SeqCst);
+                    },
                     move || commands::tray::helper_restarted(&restarted),
                 );
+                supervisor.hold_win_e(settings.config().explorer.tray_holds_win_e);
                 *state.helper.lock().unwrap_or_else(PoisonError::into_inner) = Some(supervisor);
             }
             commands::tray::apply_at_login(&state.role, &settings.config());

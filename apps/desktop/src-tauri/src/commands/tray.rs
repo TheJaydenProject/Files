@@ -33,6 +33,7 @@ pub fn tray_action(app: &tauri::AppHandle, item: TrayItem) {
     match item {
         TrayItem::Show => crate::window::bring_forward(app),
         TrayItem::NewWindow => crate::commands::instance::open_window_at(app, None),
+        TrayItem::WinE => crate::commands::instance::open_win_e_window(app),
         TrayItem::Exit => {
             // Exit Files ends the helper too, once main has quit.
             app.state::<AppState>()
@@ -97,16 +98,23 @@ pub fn apply_at_login(role: &str, config: &Config) {
         return;
     };
     let root = files_shell::RegRoot::user();
-    if let Err(e) = files_shell::set_helper_at_login(&root, &files_exe, config.captures.at_login) {
+    if let Err(e) = files_shell::set_helper_at_login(&root, &files_exe, helper_is_resident(config))
+    {
         tracing::warn!(error = %e, "the helper's sign-in start wasn't changed");
     }
 }
 
-/// Whether the helper ends when main does: after Exit Files, when it isn't started at
-/// sign-in, or for a chosen data folder, which never is.
+/// Whether the helper runs from sign-in and stays when main quits: capture mode at
+/// login, or the tray holding Win+E, which Explorer then no longer answers.
+pub fn helper_is_resident(config: &Config) -> bool {
+    config.captures.at_login || config.explorer.tray_holds_win_e
+}
+
+/// Whether the helper ends when main does: after Exit Files, when it isn't resident, or
+/// for a chosen data folder, which never is.
 pub fn helper_exits_with_main(state: &AppState) -> bool {
     state.tray_exit.load(Ordering::SeqCst)
-        || !state.settings.config().captures.at_login
+        || !helper_is_resident(&state.settings.config())
         || state.role != "main"
 }
 
@@ -118,5 +126,17 @@ mod tests {
     fn the_helper_takes_mains_name() {
         assert_eq!(helper_role("main"), "capture");
         assert_eq!(helper_role("main-1a2b3c4d"), "capture-1a2b3c4d");
+    }
+
+    #[test]
+    fn holding_win_e_keeps_the_helper_resident() {
+        let mut config = Config::default();
+        config.captures.at_login = false;
+        assert!(!helper_is_resident(&config));
+        config.explorer.tray_holds_win_e = true;
+        assert!(
+            helper_is_resident(&config),
+            "with E in DisabledHotkeys only the helper answers Win+E"
+        );
     }
 }

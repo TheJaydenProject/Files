@@ -1,7 +1,7 @@
 use tauri_specta::{ErrorHandlingMode, collect_commands, collect_events};
 
 use crate::commands::{
-    admin, app, clipboard, dragdrop, held, instance, keys, layout, listing, ops, places,
+    admin, app, clipboard, dragdrop, explorer, held, instance, keys, layout, listing, ops, places,
     properties, settings, shell_menu, tray, tree, window,
 };
 
@@ -82,6 +82,9 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             admin::admin_run_as,
             instance::instance_switch,
             instance::instance_keep,
+            explorer::takeover_status,
+            explorer::takeover_set,
+            explorer::explorer_restart,
         ])
         .events(collect_events![
             settings::SettingsChanged,
