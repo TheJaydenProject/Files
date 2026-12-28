@@ -170,7 +170,22 @@ pub fn ops_undo(
         });
     };
     let what = describe(&step);
-    let works: Vec<Box<dyn JobWork>> = match files_jobs::undo(&step)? {
+    // One undo of a step at a time: Ctrl+Z again while this one's jobs run would take
+    // this same newest step, not yet marked undone, and start it again.
+    if !journal.claim_undo(id) {
+        return Ok(UndoOutcome {
+            message: format!("Still undoing {what}. Wait for it to finish."),
+            job: None,
+        });
+    }
+    let plan = match files_jobs::undo(&step) {
+        Ok(plan) => plan,
+        Err(e) => {
+            journal.release_undo(id);
+            return Err(e);
+        }
+    };
+    let works: Vec<Box<dyn JobWork>> = match plan {
         UndoPlan::Done => Vec::new(),
         UndoPlan::ToBin(paths) if paths.is_empty() => Vec::new(),
         UndoPlan::ToBin(paths) => vec![Box::new(DeleteJob::to_bin(paths))],
@@ -182,23 +197,39 @@ pub fn ops_undo(
             .collect(),
     };
     if works.is_empty() {
-        journal.mark_undone(id)?;
+        let marked = journal.mark_undone(id);
+        journal.release_undo(id);
+        marked?;
         return Ok(UndoOutcome {
             message: format!("Undid {what}."),
             job: None,
         });
     }
-    // Undone once every job the step needs is done.
+    // Undone once every job the step needs is done; free to try again once all have
+    // ended, however they ended.
     let left = Arc::new(AtomicUsize::new(works.len()));
+    let running = Arc::new(AtomicUsize::new(works.len()));
     let mut first = None;
     for work in works {
-        let (journal, left, channel) = (Arc::clone(journal), Arc::clone(&left), channel.clone());
+        let (journal, left, running, channel) = (
+            Arc::clone(journal),
+            Arc::clone(&left),
+            Arc::clone(&running),
+            channel.clone(),
+        );
         let sink = job_sink(&app, "Undo", channel, move |progress: &JobProgress| {
             if progress.state == JobState::Done
                 && left.fetch_sub(1, Ordering::SeqCst) == 1
                 && let Err(e) = journal.mark_undone(id)
             {
                 tracing::warn!(problem = %e.message, "an undo finished but couldn't be marked");
+            }
+            let ended = matches!(
+                progress.state,
+                JobState::Done | JobState::Failed | JobState::Cancelled
+            );
+            if ended && running.fetch_sub(1, Ordering::SeqCst) == 1 {
+                journal.release_undo(id);
             }
         });
         first.get_or_insert(state.jobs.start(work, sink));

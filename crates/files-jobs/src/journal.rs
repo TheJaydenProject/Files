@@ -1,6 +1,7 @@
 //! The undo journal and the finished jobs (DESIGN 8.5: `journal.db`, SQLite in WAL mode):
 //! an `ops` row per finished operation and an `undo` row saying how to reverse it.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -65,6 +66,8 @@ pub struct OpRecord {
 
 pub struct Journal {
     db: Mutex<Connection>,
+    /// The steps whose undo runs now. Kept in memory only: no undo outlives the run.
+    undoing: Mutex<HashSet<i64>>,
 }
 
 impl Journal {
@@ -84,7 +87,10 @@ impl Journal {
 
     fn with(db: Connection) -> Result<Self, IpcError> {
         db.execute_batch(SCHEMA).map_err(db_error)?;
-        Ok(Self { db: Mutex::new(db) })
+        Ok(Self {
+            db: Mutex::new(db),
+            undoing: Mutex::new(HashSet::new()),
+        })
     }
 
     fn lock(&self) -> MutexGuard<'_, Connection> {
@@ -227,6 +233,22 @@ impl Journal {
                 .with_detail(e.to_string())
         })?;
         Ok(Some((id, step)))
+    }
+
+    /// Starts undoing step `id`; false while an undo of it already runs.
+    pub fn claim_undo(&self, id: i64) -> bool {
+        self.undoing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id)
+    }
+
+    /// The undo of step `id` ended, finished or not.
+    pub fn release_undo(&self, id: i64) {
+        self.undoing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&id);
     }
 
     pub fn mark_undone(&self, id: i64) -> Result<(), IpcError> {
