@@ -21,6 +21,7 @@ import {
   titleOf,
 } from "./commands/registry";
 import { ContextMenu } from "./components/context-menu";
+import { DiagnosticsPage } from "./features/diagnostics/diagnostics-page";
 import { Frame } from "./features/frame/frame";
 import { tabTitle } from "./features/frame/tabs-model";
 import { Titlebar } from "./features/frame/titlebar";
@@ -308,6 +309,27 @@ export function App() {
     const updated = events.updateNotice.listen((e) => {
       notify(e.payload.message);
     });
+    // DESIGN 13: this window's first paint ends its open timing (the Diagnostics page).
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => void commands.diagnosticsWindowPainted()),
+    );
+    // B-22: a crash report Files hasn't asked about yet.
+    void commands.diagnosticsCrashedLastTime().then((report) => {
+      if (report === null) return;
+      void askToConfirm({
+        message: "Files closed unexpectedly last time. Copy diagnostics?",
+        detail:
+          "They hold no passwords and show your home folder as ~. Paste them wherever you report the problem.",
+        confirm: "Copy diagnostics",
+        cancel: "Not now",
+      }).then(async (isWanted) => {
+        if (!isWanted) return;
+        const copied = await commands.diagnosticsCopy();
+        notify(
+          copied.status === "ok" ? "Diagnostics copied." : copied.error.message,
+        );
+      });
+    });
     return () => {
       void asked.then((stop) => stop());
       void stale.then((stop) => stop());
@@ -409,6 +431,12 @@ export function App() {
       )}
       {overlay === "held" && <HeldDialog onClose={() => setOverlay(null)} />}
       {overlay === "notes" && <NotesList onClose={() => setOverlay(null)} />}
+      {overlay === "diagnostics" && (
+        <DiagnosticsPage
+          onClose={() => setOverlay(null)}
+          onOpenLogFolder={() => runCommand("app.open-log-folder")}
+        />
+      )}
       {overlay === "partials" && (
         <PartialsDialog found={leftPartials} onClose={() => setOverlay(null)} />
       )}

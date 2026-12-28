@@ -145,6 +145,8 @@ pub fn open_win_e_window(app: &tauri::AppHandle) {
 /// A new window, at `folder` in its left pane when given (Explorer opens a window per
 /// folder, and so does Files when handed one), cascaded from the front window.
 pub fn open_window_at(app: &tauri::AppHandle, folder: Option<&str>) {
+    // The Diagnostics page times the open from here to the window's first paint.
+    let asked_at = std::time::Instant::now();
     let state = app.state::<AppState>();
     let place = crate::window::cascaded_place(app);
     let layout = WindowLayoutDto {
@@ -158,6 +160,7 @@ pub fn open_window_at(app: &tauri::AppHandle, folder: Option<&str>) {
         active: 0,
     };
     let label = state.windows.open(layout, place.clone());
+    crate::diagnostics::opening(&state, &label, asked_at);
     let look = state.settings.config().look.clone();
     if let Err(e) = crate::window::build_window(app, &label, &look, place.as_ref()) {
         state.windows.forget(&label);

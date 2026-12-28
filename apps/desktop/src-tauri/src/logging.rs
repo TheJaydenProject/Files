@@ -39,23 +39,16 @@ impl DailyFile {
                 &mut self.open.insert((date, file)).1
             }
         };
-        file.write(buf)
+        // DESIGN 13: anything shaped like a password, token or private key never reaches
+        // the file. Each write is one whole event, so a secret isn't split across two.
+        let text = String::from_utf8_lossy(buf);
+        file.write_all(crate::diagnostics::redact_secrets(&text).as_bytes())?;
+        Ok(buf.len())
     }
 
     /// Names sort by date, so everything before the newest `keep` goes.
     fn prune(&self) {
-        let Ok(entries) = fs::read_dir(&self.dir) else {
-            return;
-        };
-        let mut logs: Vec<PathBuf> = entries
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| {
-                p.file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.starts_with("files.") && n.ends_with(".log"))
-            })
-            .collect();
-        logs.sort();
+        let logs = day_files(&self.dir);
         let excess = logs.len().saturating_sub(self.keep);
         for old in &logs[..excess] {
             let _ = fs::remove_file(old);
@@ -78,6 +71,38 @@ impl Write for DailyFile {
             None => Ok(()),
         }
     }
+}
+
+/// The day files in `dir`, oldest first: their names sort by date.
+fn day_files(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut logs: Vec<PathBuf> = entries
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("files.") && n.ends_with(".log"))
+        })
+        .collect();
+    logs.sort();
+    logs
+}
+
+/// The log's last `n` lines, oldest first, read across the newest day files.
+pub fn tail(logs_dir: &Path, n: usize) -> Vec<String> {
+    let mut lines = std::collections::VecDeque::with_capacity(n);
+    for file in day_files(logs_dir).iter().rev() {
+        let text = fs::read(file).map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+        for line in text.unwrap_or_default().lines().rev() {
+            if lines.len() == n {
+                return lines.into();
+            }
+            lines.push_front(line.to_owned());
+        }
+    }
+    lines.into()
 }
 
 /// Sends `tracing` output to one file per local day in `logs_dir`, keeping seven
@@ -153,6 +178,28 @@ mod tests {
         let read = |name: &str| std::fs::read_to_string(d.path().join(name)).unwrap();
         assert_eq!(read("files.2026-12-24.log"), "first\n");
         assert_eq!(read("files.2026-12-25.log"), "second\n");
+    }
+
+    #[test]
+    fn the_tail_runs_across_day_files() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("files.2026-12-24.log"), "a\nb\n").unwrap();
+        std::fs::write(d.path().join("files.2026-12-25.log"), "c\nd\n").unwrap();
+        std::fs::write(d.path().join("notes.txt"), "not a log\n").unwrap();
+        assert_eq!(tail(d.path(), 3), ["b", "c", "d"]);
+        assert_eq!(tail(d.path(), 10), ["a", "b", "c", "d"]);
+        assert!(tail(&d.path().join("missing"), 3).is_empty());
+    }
+
+    #[test]
+    fn secrets_never_reach_the_log_file() {
+        let d = tempfile::tempdir().unwrap();
+        DailyFile::new(d.path(), 7)
+            .write_on(day(26), b"signing in with password=hunter2 now\n")
+            .unwrap();
+        let written = std::fs::read_to_string(d.path().join("files.2026-12-26.log")).unwrap();
+        assert!(!written.contains("hunter2"), "{written}");
+        assert!(written.contains("password=<redacted>"), "{written}");
     }
 
     #[test]

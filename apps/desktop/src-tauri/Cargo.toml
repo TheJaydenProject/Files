@@ -39,6 +39,7 @@ tracing = "0.1"
 tracing-appender = "0.2.6"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "local-time"] }
 tauri-plugin-updater = "2"
+regex = "1"
 
 [dev-dependencies]
 minisign = "0.7"

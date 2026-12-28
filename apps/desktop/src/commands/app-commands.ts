@@ -17,6 +17,10 @@ export interface AppOpeners {
   keysBack(): void;
   /** Opens another window, both panes at home. */
   newWindow(): void;
+  /** The Diagnostics page (DESIGN 13). */
+  diagnostics(): void;
+  /** The log folder, in the source pane. */
+  logFolder(): void;
 }
 
 /** These work in the panes and in the Settings window alike. */
@@ -108,6 +112,21 @@ export function registerAppCommands(open: AppOpeners): void {
         console.error(`Exit failed: ${result.error.message}`);
       }
     },
+  });
+  // DESIGN 13: local only; nothing leaves the PC.
+  registerCommand({
+    id: "app.diagnostics",
+    on: "window",
+    areas: WINDOW_AREAS,
+    title: "Diagnostics",
+    run: () => open.diagnostics(),
+  });
+  registerCommand({
+    id: "app.open-log-folder",
+    on: "window",
+    areas: WINDOW_AREAS,
+    title: "Open log folder",
+    run: () => open.logFolder(),
   });
   // DESIGN D-32: an update installs when you restart for it, never while a job runs.
   registerCommand({

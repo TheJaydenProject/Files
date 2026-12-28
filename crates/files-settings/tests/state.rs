@@ -133,6 +133,7 @@ fn flags_save_and_keep_the_rest_of_state_toml() {
     let flags = Flags {
         tray_told: true,
         last_update_check: 1_800_000_000,
+        last_crash_seen: "2026-12-28_10-00-00.000.txt".into(),
     };
     save_flags(&dir, &flags).unwrap();
     let (state, problem) = State::load(&dir);

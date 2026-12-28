@@ -26,6 +26,8 @@ export type Overlay =
   | "finished"
   /** Partial files copies left when Files last stopped first. */
   | "partials"
+  /** Versions, window-open times and crash reports (DESIGN 13). */
+  | "diagnostics"
   | null;
 
 /** Whether the overlay is the Settings window, whose keys are the "settings" area's. */

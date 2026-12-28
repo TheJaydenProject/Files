@@ -89,6 +89,10 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             links::links_registered,
             links::links_register,
             crate::updates::update_restart,
+            crate::diagnostics::diagnostics_info,
+            crate::diagnostics::diagnostics_copy,
+            crate::diagnostics::diagnostics_window_painted,
+            crate::diagnostics::diagnostics_crashed_last_time,
         ])
         .events(collect_events![
             settings::SettingsChanged,

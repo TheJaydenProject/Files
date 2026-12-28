@@ -6,6 +6,8 @@ mod bindings;
 pub mod cli;
 mod coalesce;
 mod commands;
+mod crash;
+mod diagnostics;
 mod logging;
 mod open_windows;
 mod protocols;
@@ -79,6 +81,13 @@ pub struct AppState {
     pub last_update_check: std::sync::atomic::AtomicU64,
     /// A newer Files, downloaded and its signature checked, waiting to install (D-32).
     pub update_ready: Mutex<Option<updates::Ready>>,
+    /// Windows a launch opened, waiting for their first paint (the Diagnostics page).
+    pub opening: Mutex<HashMap<String, std::time::Instant>>,
+    pub open_times: Mutex<diagnostics::OpenTimes>,
+    /// The newest crash report, while Files hasn't asked about it yet (B-22).
+    pub crash_unseen: Mutex<Option<String>>,
+    /// `[flags] last_crash_seen`.
+    pub last_crash_seen: Mutex<String>,
 }
 
 impl AppState {
@@ -98,6 +107,11 @@ impl AppState {
         let flags = files_settings::Flags {
             tray_told: self.tray_told.load(SeqCst),
             last_update_check: self.last_update_check.load(SeqCst),
+            last_crash_seen: self
+                .last_crash_seen
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone(),
         };
         if let Err(e) = files_settings::save_flags(self.settings.dir(), &flags) {
             tracing::warn!(error = %e, "state.toml didn't keep its [flags]");
@@ -118,6 +132,9 @@ pub fn run_capture_helper() -> i32 {
     let main_role =
         commands::instance::instance_role(std::env::var("FILES_HOME").ok().as_deref(), dir.root());
     let role = commands::tray::helper_role(&main_role);
+    // The helper writes no log, so its crash reports carry none.
+    files_win::write_minidumps_to(dir.crashes());
+    crash::install_panic_hook(dir.crashes(), Vec::new);
     let (Ok(pipe), Ok(files_exe)) = (commands::tray::helper_pipe(&role), std::env::current_exe())
     else {
         return 1;
@@ -174,6 +191,14 @@ pub fn run(cli: cli::Cli) {
     }
     let first_launch = cli::launch_action(&cli);
     let log_guard = logging::init_logging(&dir.logs(), std::env::var("FILES_LOG").ok());
+    // DESIGN 13: a panic writes a report with the log's last lines; a crash the panic
+    // hook never sees leaves a minidump.
+    let crashes = dir.crashes();
+    files_win::write_minidumps_to(crashes.clone());
+    let logs = dir.logs();
+    crash::install_panic_hook(crashes.clone(), move || {
+        logging::tail(&logs, crash::LOG_LINES)
+    });
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
         data = %dir.root().display(),
@@ -191,6 +216,10 @@ pub fn run(cli: cli::Cli) {
     if let Some(problem) = problem {
         tracing::warn!(%problem, "state.toml can't be read; opening the default window");
     }
+    // A crash report newer than the last one asked about: "Files closed unexpectedly".
+    let crash_unseen = crash::newest(&crashes)
+        .and_then(|report| report.file_name()?.to_str().map(str::to_owned))
+        .filter(|newest| *newest > saved.flags.last_crash_seen);
     let journal = Arc::new(files_jobs::Journal::open(&journal_path).unwrap_or_else(|e| {
         tracing::warn!(problem = %e.detail.as_deref().unwrap_or(&e.message), "journal.db can't be opened; undo lasts this run only");
         files_jobs::Journal::in_memory().expect("an in-memory journal opens")
@@ -260,6 +289,10 @@ pub fn run(cli: cli::Cli) {
             pending_link: Mutex::new(None),
             last_update_check: std::sync::atomic::AtomicU64::new(saved.flags.last_update_check),
             update_ready: Mutex::new(None),
+            opening: Mutex::new(HashMap::new()),
+            open_times: Mutex::new(diagnostics::OpenTimes::default()),
+            crash_unseen: Mutex::new(crash_unseen),
+            last_crash_seen: Mutex::new(saved.flags.last_crash_seen.clone()),
         })
         .on_window_event(|window, event| match event {
             // Closed by the user; Exit closes windows without asking, and keeps them all.

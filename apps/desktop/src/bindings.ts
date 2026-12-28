@@ -224,6 +224,19 @@ export const commands = {
 	 * back as the new version. True while it waits for jobs to finish.
 	 */
 	updateRestart: (options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("update_restart", undefined, options)),
+	diagnosticsInfo: (options?: InvokeOptions) => __TAURI_INVOKE<DiagnosticsInfo_Serialize>("diagnostics_info", undefined, options),
+	/** "Copy diagnostics": puts the diagnostics text on the clipboard. */
+	diagnosticsCopy: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("diagnostics_copy", undefined, options)),
+	/**
+	 * A window's page painted for the first time; one a launch opened counts toward the
+	 * window-open times.
+	 */
+	diagnosticsWindowPainted: (options?: InvokeOptions) => __TAURI_INVOKE<void>("diagnostics_window_painted", undefined, options),
+	/**
+	 * The crash report Files hasn't asked about yet, once ("Files closed unexpectedly last
+	 * time. Copy diagnostics?"); later calls, and other windows, get none.
+	 */
+	diagnosticsCrashedLastTime: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("diagnostics_crashed_last_time", undefined, options),
 };
 
 /** Events */
@@ -462,6 +475,33 @@ export type DeletingConfig_Deserialize = {
 export type DeletingConfig_Serialize = {
 	/**  "Ask before deleting to the recycle bin - permanent deletes always ask". */
 	confirm: boolean,
+};
+
+/**  What the Diagnostics page shows. */
+export type DiagnosticsInfo = DiagnosticsInfo_Serialize | DiagnosticsInfo_Deserialize;
+
+/**  What the Diagnostics page shows. */
+export type DiagnosticsInfo_Deserialize = {
+	version: string,
+	windows: string,
+	webview2: string,
+	/**  The log folder, which "Open log folder" opens in the pane. */
+	logs: string,
+	/**  The newest crash report's or minidump's name. */
+	newestCrash?: string | null,
+	windowOpens?: OpenSummary | null,
+};
+
+/**  What the Diagnostics page shows. */
+export type DiagnosticsInfo_Serialize = {
+	version: string,
+	windows: string,
+	webview2: string,
+	/**  The log folder, which "Open log folder" opens in the pane. */
+	logs: string,
+	/**  The newest crash report's or minidump's name. */
+	newestCrash: string | null,
+	windowOpens: OpenSummary | null,
 };
 
 /**  A drag of files over the window, told to its page. */
@@ -1189,6 +1229,14 @@ export type OpenOutcome = OpenOutcome_Serialize | OpenOutcome_Deserialize;
 export type OpenOutcome_Deserialize = { kind: "navigated"; view: PaneView_Deserialize } | { kind: "launched" };
 
 export type OpenOutcome_Serialize = { kind: "navigated"; view: PaneView_Serialize } | { kind: "launched" };
+
+/**  `OpenTimes` in milliseconds. */
+export type OpenSummary = {
+	count: number,
+	medianMs: number,
+	p95Ms: number,
+	lastMs: number,
+};
 
 export type OpsAnswerRequest = {
 	job: JobId,

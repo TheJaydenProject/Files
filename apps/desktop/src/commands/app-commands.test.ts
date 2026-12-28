@@ -16,6 +16,8 @@ function openers(opened: string[] = []): AppOpeners {
     keySheet: () => opened.push("sheet"),
     keysBack: () => opened.push("back"),
     newWindow: () => opened.push("newWindow"),
+    diagnostics: () => opened.push("diagnostics"),
+    logFolder: () => opened.push("logs"),
   };
 }
 
@@ -56,6 +58,8 @@ test("the open commands call their openers", async () => {
     "settings.open-folder",
     "help.key-sheet",
     "frame.keys.back",
+    "app.diagnostics",
+    "app.open-log-folder",
   ]) {
     await getCommand(id)?.run({ area: "main" });
   }
@@ -66,6 +70,8 @@ test("the open commands call their openers", async () => {
     "folder",
     "sheet",
     "back",
+    "diagnostics",
+    "logs",
   ]);
 });
 

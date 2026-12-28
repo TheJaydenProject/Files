@@ -282,6 +282,8 @@ pub struct Flags {
     /// while a newer Files waits to install, so each start offers that again.
     #[specta(type = u32)]
     pub last_update_check: u64,
+    /// The newest crash report Files has asked about, so it asks once.
+    pub last_crash_seen: String,
 }
 
 /// Saves every window and its window tabs (`[[window]]`) and leaves the rest of
