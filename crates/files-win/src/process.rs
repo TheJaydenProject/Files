@@ -22,9 +22,9 @@ use windows::Win32::System::SystemServices::{
 };
 use windows::Win32::System::Threading::{
     GetCurrentProcess, GetExitCodeProcess, GetProcessId, GetProcessMitigationPolicy, OpenProcess,
-    OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
     ProcessRedirectionTrustPolicy, QueryFullProcessImageNameW, SetProcessMitigationPolicy,
-    WaitForSingleObject,
+    TerminateProcess, WaitForSingleObject,
 };
 use windows::Win32::UI::Shell::{
     SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
@@ -99,6 +99,16 @@ fn open_limited(pid: u32) -> io::Result<Owned> {
 }
 
 /// The program file `pid` runs, as Windows names it (`C:\…\files.exe`).
+/// Ends process `pid` at once: main ends a resident helper that stopped answering.
+pub fn terminate_process(pid: u32) -> io::Result<()> {
+    // SAFETY: the handle opened here is used for this one call and closed by `Owned`.
+    unsafe {
+        let process = Owned(OpenProcess(PROCESS_TERMINATE, false, pid)?);
+        TerminateProcess(process.0, 1)?;
+    }
+    Ok(())
+}
+
 pub fn image_path(pid: u32) -> io::Result<PathBuf> {
     let process = open_limited(pid)?;
     let mut buffer = vec![0u16; 32_768];
@@ -144,10 +154,20 @@ pub fn is_elevated(pid: u32) -> io::Result<bool> {
     Ok(elevation.TokenIsElevated != 0)
 }
 
+/// The user SID (`S-1-5-21-…`) the process `pid` runs as.
+pub fn process_user_sid(pid: u32) -> io::Result<String> {
+    let process = open_limited(pid)?;
+    sid_of(&token_of(process.0)?)
+}
+
 /// This process's user SID (`S-1-5-21-…`).
 pub fn user_sid() -> io::Result<String> {
     // SAFETY: the pseudo handle of this process needs no closing.
-    let token = token_of(unsafe { GetCurrentProcess() })?;
+    sid_of(&token_of(unsafe { GetCurrentProcess() })?)
+}
+
+/// The user SID `token` holds.
+fn sid_of(token: &Owned) -> io::Result<String> {
     let mut needed = 0u32;
     // SAFETY: a size query: no buffer, the size written through a valid pointer. It
     // "fails" with the size wanted, which is all it is asked for.
@@ -306,6 +326,14 @@ mod tests {
     #[test]
     fn the_user_has_a_sid() {
         assert!(user_sid().unwrap().starts_with("S-1-"));
+    }
+
+    #[test]
+    fn a_process_runs_as_its_own_user() {
+        let me = user_sid().unwrap();
+        assert_eq!(process_user_sid(std::process::id()).unwrap(), me);
+        // The System process: not this user, whether or not it may be looked at.
+        assert!(process_user_sid(4).map_or(true, |sid| sid != me));
     }
 
     #[test]

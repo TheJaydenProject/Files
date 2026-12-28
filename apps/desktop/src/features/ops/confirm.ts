@@ -7,6 +7,8 @@ export interface Confirmation {
   detail: string;
   /** The button that says yes: "Delete", "Delete permanently". */
   confirm: string;
+  /** The button that says no, when "Cancel" isn't the word: "Keep". */
+  cancel?: string;
   /** A problem to read, with its one button, not a question. */
   isNotice?: boolean;
 }

@@ -186,15 +186,70 @@ export const commands = {
 	 * UAC prompt. Files itself stays as it is: the helper has no "run a program".
 	 */
 	adminRunAs: (request: ItemsRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("admin_run_as", { request }, options)),
+	/**
+	 * Switch: the copy just launched starts once this one has quit. Refused while jobs run,
+	 * since quitting would stop them.
+	 */
+	instanceSwitch: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("instance_switch", undefined, options)),
+	/** Keep: this Files does what the copy launched asked. */
+	instanceKeep: (options?: InvokeOptions) => __TAURI_INVOKE<void>("instance_keep", undefined, options),
+	/** What Files holds now, read from the registry itself. */
+	takeoverStatus: (options?: InvokeOptions) => __TAURI_INVOKE<TakeoverState_Serialize>("takeover_status", undefined, options),
+	/**
+	 * The Settings › Windows switches: takes over what `request` asks for and gives back
+	 * the rest, then keeps `[explorer]` in step. Another app's value changes nothing.
+	 * 
+	 * The tray's hold on Win+E changes only when Explorer restarts (`explorer_restart`):
+	 * until then the running Explorer still answers, or still ignores, Win+E as it did.
+	 */
+	takeoverSet: (request: TakeoverState_Deserialize, options?: InvokeOptions) => typedError<TakeoverState_Serialize, IpcError_Serialize>(__TAURI_INVOKE("takeover_set", { request }, options)),
+	/**
+	 * "Restart File Explorer (closes its windows)": Explorer reads DisabledHotkeys only as it
+	 * starts, so the tray's hold on Win+E changes here. The tray lets go before Explorer
+	 * restarts, so a restarted Explorer can take Win+E back, and takes it again after, once
+	 * the old Explorer is gone.
+	 */
+	explorerRestart: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("explorer_restart", undefined, options)),
+	/** The link waiting for this window, if any; taking it leaves none. */
+	linkPending: (options?: InvokeOptions) => __TAURI_INVOKE<LinkAnswer | null>("link_pending", undefined, options),
+	/** Whether `files-app://` links open this Files now. */
+	linksRegistered: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("links_registered", undefined, options),
+	/**
+	 * "Register Files links": registers `files-app://` for this Files, or removes it while
+	 * it's Files' own. Another app's scheme changes nothing.
+	 */
+	linksRegister: (on: boolean, options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("links_register", { on }, options)),
+	/**
+	 * "Restart to update": installs the waiting update once no job runs; Files exits and comes
+	 * back as the new version. True while it waits for jobs to finish.
+	 */
+	updateRestart: (options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("update_restart", undefined, options)),
+	diagnosticsInfo: (options?: InvokeOptions) => __TAURI_INVOKE<DiagnosticsInfo_Serialize>("diagnostics_info", undefined, options),
+	/** "Copy diagnostics": puts the diagnostics text on the clipboard. */
+	diagnosticsCopy: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("diagnostics_copy", undefined, options)),
+	/**
+	 * A window's page painted for the first time; one a launch opened counts toward the
+	 * window-open times.
+	 */
+	diagnosticsWindowPainted: (options?: InvokeOptions) => __TAURI_INVOKE<void>("diagnostics_window_painted", undefined, options),
+	/**
+	 * The crash report Files hasn't asked about yet, once ("Files closed unexpectedly last
+	 * time. Copy diagnostics?"); later calls, and other windows, get none.
+	 */
+	diagnosticsCrashedLastTime: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("diagnostics_crashed_last_time", undefined, options),
 };
 
 /** Events */
 export const events = {
 	adminChanged: makeEvent<AdminChanged_Serialize, AdminChanged_Deserialize>("admin-changed"),
 	dragOverWindow: makeEvent<DragOverWindow, DragOverWindow>("drag-over-window"),
+	helperRestarted: makeEvent<HelperRestarted, HelperRestarted>("helper-restarted"),
 	jobChanged: makeEvent<JobChanged_Serialize, JobChanged_Deserialize>("job-changed"),
+	linkWaiting: makeEvent<LinkWaiting, LinkWaiting>("link-waiting"),
 	quitAsked: makeEvent<QuitAsked, QuitAsked>("quit-asked"),
 	settingsChanged: makeEvent<SettingsChanged_Serialize, SettingsChanged_Deserialize>("settings-changed"),
+	staleCopy: makeEvent<StaleCopy, StaleCopy>("stale-copy"),
+	updateNotice: makeEvent<UpdateNotice, UpdateNotice>("update-notice"),
 	windowButtonState: makeEvent<WindowButtonState, WindowButtonState>("window-button-state"),
 	windowStateChanged: makeEvent<WindowStateChanged, WindowStateChanged>("window-state-changed"),
 };
@@ -287,6 +342,21 @@ export type AnswerDto = {
 	forAll: boolean,
 };
 
+/**  `[captures]`: the resident helper, and screen captures from Slice 9 (DESIGN 8.2). */
+export type CapturesConfig = CapturesConfig_Serialize | CapturesConfig_Deserialize;
+
+/**  `[captures]`: the resident helper, and screen captures from Slice 9 (DESIGN 8.2). */
+export type CapturesConfig_Deserialize = {
+	/**  Windows starts the resident helper (the tray icon, the hotkeys) at sign-in. */
+	at_login?: boolean,
+};
+
+/**  `[captures]`: the resident helper, and screen captures from Slice 9 (DESIGN 8.2). */
+export type CapturesConfig_Serialize = {
+	/**  Windows starts the resident helper (the tray icon, the hotkeys) at sign-in. */
+	at_login: boolean,
+};
+
 /**
  *  How far an answer goes: files are checked fully; a folder's scan can't see programs
  *  Files may not look into (elevated ones); Windows can't say who holds a network item.
@@ -335,6 +405,9 @@ export type Config_Deserialize = {
 	pasted_pictures?: PastedPicturesConfig_Deserialize,
 	context_menu?: ContextMenuConfig_Deserialize,
 	admin?: AdminConfig_Deserialize,
+	captures?: CapturesConfig_Deserialize,
+	explorer?: ExplorerConfig_Deserialize,
+	updates?: UpdatesConfig_Deserialize,
 	/**  `[[favourite]]` entries, in the order shown. */
 	favourite?: Favourite[],
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
@@ -357,6 +430,9 @@ export type Config_Serialize = {
 	pasted_pictures: PastedPicturesConfig_Serialize,
 	context_menu: ContextMenuConfig_Serialize,
 	admin: AdminConfig_Serialize,
+	captures: CapturesConfig_Serialize,
+	explorer: ExplorerConfig_Serialize,
+	updates: UpdatesConfig_Serialize,
 	/**  `[[favourite]]` entries, in the order shown. */
 	favourite: Favourite[],
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
@@ -399,6 +475,33 @@ export type DeletingConfig_Deserialize = {
 export type DeletingConfig_Serialize = {
 	/**  "Ask before deleting to the recycle bin - permanent deletes always ask". */
 	confirm: boolean,
+};
+
+/**  What the Diagnostics page shows. */
+export type DiagnosticsInfo = DiagnosticsInfo_Serialize | DiagnosticsInfo_Deserialize;
+
+/**  What the Diagnostics page shows. */
+export type DiagnosticsInfo_Deserialize = {
+	version: string,
+	windows: string,
+	webview2: string,
+	/**  The log folder, which "Open log folder" opens in the pane. */
+	logs: string,
+	/**  The newest crash report's or minidump's name. */
+	newestCrash?: string | null,
+	windowOpens?: OpenSummary | null,
+};
+
+/**  What the Diagnostics page shows. */
+export type DiagnosticsInfo_Serialize = {
+	version: string,
+	windows: string,
+	webview2: string,
+	/**  The log folder, which "Open log folder" opens in the pane. */
+	logs: string,
+	/**  The newest crash report's or minidump's name. */
+	newestCrash: string | null,
+	windowOpens: OpenSummary | null,
 };
 
 /**  A drag of files over the window, told to its page. */
@@ -478,6 +581,31 @@ export type EntryOpenRequest = {
 
 /**  What kind of failure crossed the IPC boundary (DESIGN 7.2). */
 export type ErrorCode = "not_found" | "access_denied" | "in_use" | "busy" | "cancelled" | "invalid" | "too_big" | "remote_down" | "needs_answer" | "unsupported" | "internal";
+
+/**  `[explorer]`: Explorer takeover (DESIGN 8.2, FR-1, B-4). */
+export type ExplorerConfig = ExplorerConfig_Serialize | ExplorerConfig_Deserialize;
+
+/**  `[explorer]`: Explorer takeover (DESIGN 8.2, FR-1, B-4). */
+export type ExplorerConfig_Deserialize = {
+	/**  Folders open in Files. */
+	folders?: boolean,
+	win_e_opens?: WinEOpens,
+	/**  The folder Win+E opens in Files: `home`, or a full path. */
+	win_e_folder?: string,
+	/**  The tray holds Win+E itself: instant, with no new process. */
+	tray_holds_win_e?: boolean,
+};
+
+/**  `[explorer]`: Explorer takeover (DESIGN 8.2, FR-1, B-4). */
+export type ExplorerConfig_Serialize = {
+	/**  Folders open in Files. */
+	folders: boolean,
+	win_e_opens: WinEOpens,
+	/**  The folder Win+E opens in Files: `home`, or a full path. */
+	win_e_folder: string,
+	/**  The tray holds Win+E itself: instant, with no new process. */
+	tray_holds_win_e: boolean,
+};
 
 /**  A favourite place: shown in the tree and the favourites bar. */
 export type Favourite = {
@@ -604,6 +732,9 @@ export type HeldBy = {
 	pid: number,
 	name: string,
 };
+
+/**  Sent to the windows after main restarted a helper that stopped answering (§10). */
+export type HelperRestarted = null;
 
 /**  The one shape every failure takes when it reaches the UI (DESIGN 7.2). */
 export type IpcError = IpcError_Serialize | IpcError_Deserialize;
@@ -836,6 +967,19 @@ export type LeftPartial = {
 	path: string,
 	size: number,
 };
+
+/**  What a `files-app://` link asks of the window in front. */
+export type LinkAnswer = 
+/**  Run this command, as the palette would. */
+{ kind: "command"; id: string } | 
+/**  Say this. */
+{ kind: "notice"; message: string };
+
+/**
+ *  A link is waiting for the window in front, which takes it with `link_pending`. A window
+ *  that wasn't loaded yet takes it as it starts.
+ */
+export type LinkWaiting = null;
 
 /**
  *  What changed in a tab's listing; the UI fetches rows for the new version.
@@ -1085,6 +1229,14 @@ export type OpenOutcome = OpenOutcome_Serialize | OpenOutcome_Deserialize;
 export type OpenOutcome_Deserialize = { kind: "navigated"; view: PaneView_Deserialize } | { kind: "launched" };
 
 export type OpenOutcome_Serialize = { kind: "navigated"; view: PaneView_Serialize } | { kind: "launched" };
+
+/**  `OpenTimes` in milliseconds. */
+export type OpenSummary = {
+	count: number,
+	medianMs: number,
+	p95Ms: number,
+	lastMs: number,
+};
 
 export type OpsAnswerRequest = {
 	job: JobId,
@@ -1543,6 +1695,11 @@ export type SortSpec = {
 	foldersFirst: boolean,
 };
 
+/**  Sent to the windows when a different copy of Files was launched (B-3). */
+export type StaleCopy = {
+	message: string,
+};
+
 export type TabId = number;
 
 export type TabRequest = {
@@ -1573,6 +1730,27 @@ export type TabState_Serialize = {
 	group: string,
 	zoom: number,
 	columns: string[],
+};
+
+/**  What Files holds, as Settings shows it. */
+export type TakeoverState = TakeoverState_Serialize | TakeoverState_Deserialize;
+
+/**  What Files holds, as Settings shows it. */
+export type TakeoverState_Deserialize = {
+	folders: boolean,
+	winE: boolean,
+	trayHoldsWinE: boolean,
+	/**  The tray has Win+E now: Explorer let go of it (after "Restart File Explorer"). */
+	winEHeld?: boolean,
+};
+
+/**  What Files holds, as Settings shows it. */
+export type TakeoverState_Serialize = {
+	folders: boolean,
+	winE: boolean,
+	trayHoldsWinE: boolean,
+	/**  The tray has Win+E now: Explorer let go of it (after "Restart File Explorer"). */
+	winEHeld: boolean,
 };
 
 export type Theme = "dark" | "light" | "system";
@@ -1633,10 +1811,47 @@ export type UndoRequest = {
 	onlyRename: boolean,
 };
 
+/**  How often Files looks for a new version. */
+export type UpdateCheck = "daily" | "weekly" | "off";
+
+/**  Sent to the windows with a note about updates: one is ready, or installing it failed. */
+export type UpdateNotice = {
+	message: string,
+};
+
+/**
+ *  `[updates]`: automatic updates (DESIGN 8.2, B-2, D-32). The update public key is built
+ *  into the app, never set here.
+ */
+export type UpdatesConfig = UpdatesConfig_Serialize | UpdatesConfig_Deserialize;
+
+/**
+ *  `[updates]`: automatic updates (DESIGN 8.2, B-2, D-32). The update public key is built
+ *  into the app, never set here.
+ */
+export type UpdatesConfig_Deserialize = {
+	check?: UpdateCheck,
+	/**  Empty: the official latest.json on GitHub Releases. Set only for testing. */
+	feed?: string,
+};
+
+/**
+ *  `[updates]`: automatic updates (DESIGN 8.2, B-2, D-32). The update public key is built
+ *  into the app, never set here.
+ */
+export type UpdatesConfig_Serialize = {
+	check: UpdateCheck,
+	/**  Empty: the official latest.json on GitHub Releases. Set only for testing. */
+	feed: string,
+};
+
 /**  The listing's version after a sort or filter change. */
 export type VersionDto = {
 	version: number,
 };
+
+/**  What Win+E opens. */
+export type WinEOpens = "explorer" | "files";
 
 export type WindowButtonState = {
 	look: MaxButtonLook,

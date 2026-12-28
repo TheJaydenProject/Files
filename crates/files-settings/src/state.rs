@@ -278,6 +278,12 @@ impl Default for TabState {
 #[serde(default)]
 pub struct Flags {
     pub tray_told: bool,
+    /// When Files last asked for updates, in seconds since 1970 (0: never). It isn't set
+    /// while a newer Files waits to install, so each start offers that again.
+    #[specta(type = u32)]
+    pub last_update_check: u64,
+    /// The newest crash report Files has asked about, so it asks once.
+    pub last_crash_seen: String,
 }
 
 /// Saves every window and its window tabs (`[[window]]`) and leaves the rest of
@@ -313,6 +319,15 @@ pub fn save_palette(dir: &DataDir, palette: &PaletteState) -> Result<(), EditErr
         palette: &'a PaletteState,
     }
     save_keys(dir, &Palette { palette }, &["palette"])
+}
+
+/// Saves `[flags]` and keeps the rest of `state.toml`.
+pub fn save_flags(dir: &DataDir, flags: &Flags) -> Result<(), EditError> {
+    #[derive(Serialize)]
+    struct FlagsDoc<'a> {
+        flags: &'a Flags,
+    }
+    save_keys(dir, &FlagsDoc { flags }, &["flags"])
 }
 
 /// Writes `keys`, taken from `value` serialized as a TOML document, into `state.toml`

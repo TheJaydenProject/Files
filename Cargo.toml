@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "apps/desktop/src-tauri", "tests/fault"]
+members = ["crates/*", "apps/desktop/src-tauri", "apps/handoff", "tests/fault"]
 
 [workspace.package]
 edition = "2024"
@@ -9,6 +9,7 @@ publish = false
 rust-version = "1.100"
 
 [workspace.dependencies]
+files-capture = { path = "crates/files-capture" }
 files-core = { path = "crates/files-core" }
 files-ipc = { path = "crates/files-ipc" }
 files-jobs = { path = "crates/files-jobs" }

@@ -76,6 +76,11 @@ impl DataDir {
         self.root.join("logs")
     }
 
+    /// Crash reports and minidumps (DESIGN 8.1, B-22).
+    pub fn crashes(&self) -> PathBuf {
+        self.root.join("crashes")
+    }
+
     pub fn cache(&self) -> PathBuf {
         self.cache.clone()
     }

@@ -17,6 +17,9 @@ pub struct Config {
     pub pasted_pictures: PastedPicturesConfig,
     pub context_menu: ContextMenuConfig,
     pub admin: AdminConfig,
+    pub captures: CapturesConfig,
+    pub explorer: ExplorerConfig,
+    pub updates: UpdatesConfig,
     /// `[[favourite]]` entries, in the order shown.
     #[serde(rename = "favourite")]
     pub favourites: Vec<Favourite>,
@@ -38,10 +41,87 @@ impl Default for Config {
             pasted_pictures: PastedPicturesConfig::default(),
             context_menu: ContextMenuConfig::default(),
             admin: AdminConfig::default(),
+            captures: CapturesConfig::default(),
+            explorer: ExplorerConfig::default(),
+            updates: UpdatesConfig::default(),
             favourites: Vec::new(),
             keys: IndexMap::new(),
         }
     }
+}
+
+/// `[captures]`: the resident helper, and screen captures from Slice 9 (DESIGN 8.2).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct CapturesConfig {
+    /// Windows starts the resident helper (the tray icon, the hotkeys) at sign-in.
+    pub at_login: bool,
+}
+
+impl Default for CapturesConfig {
+    fn default() -> Self {
+        Self { at_login: true }
+    }
+}
+
+/// `[explorer]`: Explorer takeover (DESIGN 8.2, FR-1, B-4).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct ExplorerConfig {
+    /// Folders open in Files.
+    pub folders: bool,
+    pub win_e_opens: WinEOpens,
+    /// The folder Win+E opens in Files: `home`, or a full path.
+    pub win_e_folder: String,
+    /// The tray holds Win+E itself: instant, with no new process.
+    pub tray_holds_win_e: bool,
+}
+
+impl Default for ExplorerConfig {
+    fn default() -> Self {
+        Self {
+            folders: false,
+            win_e_opens: WinEOpens::Explorer,
+            win_e_folder: "home".into(),
+            tray_holds_win_e: false,
+        }
+    }
+}
+
+/// What Win+E opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "lowercase")]
+pub enum WinEOpens {
+    Explorer,
+    Files,
+}
+
+/// `[updates]`: automatic updates (DESIGN 8.2, B-2, D-32). The update public key is built
+/// into the app, never set here.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct UpdatesConfig {
+    pub check: UpdateCheck,
+    /// Empty: the official latest.json on GitHub Releases. Set only for testing.
+    pub feed: String,
+}
+
+impl Default for UpdatesConfig {
+    fn default() -> Self {
+        Self {
+            check: UpdateCheck::Daily,
+            feed: String::new(),
+        }
+    }
+}
+
+/// How often Files looks for a new version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "lowercase")]
+pub enum UpdateCheck {
+    Daily,
+    Weekly,
+    Off,
 }
 
 /// `[context_menu]`: Windows menu entries pinned into Files' row menu (DESIGN 8.2, B-9).
@@ -330,6 +410,37 @@ mod tests {
         assert_eq!(pictures.name, "Pasted %Y-%m-%d %H-%M-%S");
         let config: Config = toml::from_str("[pasted_pictures]\nformat = \"jpg\"\n").unwrap();
         assert_eq!(config.pasted_pictures.format, PictureType::Jpg);
+    }
+
+    #[test]
+    fn explorer_keeps_win_e_and_folders_until_told() {
+        let explorer = Config::default().explorer;
+        assert!(!explorer.folders && !explorer.tray_holds_win_e);
+        assert_eq!(explorer.win_e_opens, WinEOpens::Explorer);
+        assert_eq!(explorer.win_e_folder, "home");
+        let text = "[explorer]\nwin_e_opens = \"files\"\nwin_e_folder = 'D:\\work'\n";
+        let config: Config = toml::from_str(text).unwrap();
+        assert_eq!(config.explorer.win_e_opens, WinEOpens::Files);
+        assert_eq!(config.explorer.win_e_folder, r"D:\work");
+    }
+
+    #[test]
+    fn updates_are_checked_daily_from_the_official_feed_until_told() {
+        let updates = Config::default().updates;
+        assert_eq!(updates.check, UpdateCheck::Daily);
+        assert_eq!(updates.feed, "");
+        let text = "[updates]\ncheck = \"off\"\nfeed = \"http://127.0.0.1:8123/latest.json\"\n";
+        let config: Config = toml::from_str(text).unwrap();
+        assert_eq!(config.updates.check, UpdateCheck::Off);
+        assert_eq!(config.updates.feed, "http://127.0.0.1:8123/latest.json");
+        assert!(toml::from_str::<Config>("[updates]\ncheck = \"hourly\"\n").is_err());
+    }
+
+    #[test]
+    fn the_helper_starts_at_sign_in_unless_told_not_to() {
+        assert!(Config::default().captures.at_login);
+        let config: Config = toml::from_str("[captures]\nat_login = false\n").unwrap();
+        assert!(!config.captures.at_login);
     }
 
     #[test]

@@ -3,17 +3,21 @@
 
 mod caption;
 mod clipboard;
+mod console;
 mod copy;
+mod crash;
 mod delete;
 mod dir;
 mod dragdrop;
 mod file_op;
 mod fs;
 mod held;
+mod instance;
 mod link;
 mod picture;
 mod pipe;
 mod process;
+mod registry;
 mod seek;
 mod shell;
 mod shell_icon;
@@ -24,6 +28,7 @@ mod space;
 mod theme;
 mod time;
 mod toast;
+mod tray;
 mod volume;
 mod watch;
 mod window;
@@ -31,7 +36,9 @@ mod window_menu;
 
 pub use caption::{ButtonState, MaxButtonSink, SinkKind};
 pub use clipboard::{ClipFormat, clipboard_get, clipboard_has, clipboard_set};
+pub use console::attach_parent_console;
 pub use copy::{CopyControl, copy_file, move_path, move_replacing};
+pub use crash::write_minidumps_to;
 pub use delete::{delete_permanently, delete_permanently_with};
 pub use dir::{
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM, RawEntry,
@@ -44,14 +51,21 @@ pub use dragdrop::{
 pub use file_op::{BinItem, Recycled, recycle};
 pub use fs::{file_id, replace_file};
 pub use held::{Holder, folder_holders, holders};
+pub use instance::{NamedMutex, allow_set_foreground, create_named_mutex};
 pub use link::copy_link;
 pub use picture::{PictureBytes, PictureFormat, encode_picture, picture_for_clipboard};
 pub use pipe::{
-    PipeListener, pipe_client, pipe_client_pid, pipe_server, pipe_server_pid, pipe_wake,
+    PipeListener, pipe_client, pipe_client_pid, pipe_server, pipe_server_pid, pipe_waiting_bytes,
+    pipe_wake,
 };
 pub use process::{
     Elevated, StartWindow, enforce_redirection_trust, enforces_redirection_trust, image_path,
-    is_elevated, run_elevated, set_attributes, sha256, user_sid,
+    is_elevated, process_user_sid, run_elevated, set_attributes, sha256, terminate_process,
+    user_sid,
+};
+pub use registry::{
+    RegValue, hkcu_delete_key_if_empty, hkcu_delete_tree, hkcu_delete_value, hkcu_get,
+    hkcu_key_exists, hkcu_set,
 };
 pub use seek::{disk_of, seek_penalty};
 pub use shell::{open_with, shell_open, show_properties};
@@ -63,6 +77,7 @@ pub use space::{free_space, same_volume, volume_root};
 pub use theme::apps_use_light_theme;
 pub use time::{LocalTime, local_now};
 pub use toast::{register_app_id, show_toast};
+pub use tray::{Tray, TrayPick, TrayQuitter};
 pub use volume::{DriveInfo, DriveKind, can_be_ejected, drive_info, drive_kind, drives};
 pub use watch::{WatchEvent, WatchHandle, watch_dir};
 pub use window::{Rect, visible_rect};

@@ -117,6 +117,39 @@ pub fn apply_look_everywhere(app: &tauri::AppHandle, look: &LookConfig) {
 
 /// The material behind the page, the webview's own background (clear wherever a
 /// material should show) and the window's theme, which tints the material.
+/// The window a launch comes to: the main window if it's open, else any.
+pub fn front_window(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
+    let mut windows = app.webview_windows();
+    windows
+        .remove("main")
+        .or_else(|| windows.into_values().next())
+}
+
+/// Brings Files to the front for a launch it was handed (DESIGN §7.3): the front window,
+/// shown, and restored if it was minimized.
+pub fn bring_forward(app: &tauri::AppHandle) {
+    let Some(window) = front_window(app) else {
+        return;
+    };
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
+}
+
+/// Where a new window opens: down and right of the front window, on its monitor, as
+/// Explorer cascades its windows; None when no window is open.
+pub fn cascaded_place(app: &tauri::AppHandle) -> Option<WindowGeometry> {
+    const STEP: i32 = 32;
+    let front = front_window(app)?;
+    let now = geometry_of(&front.as_ref().window())?;
+    Some(WindowGeometry {
+        x: now.x + STEP,
+        y: now.y + STEP,
+        maximized: false,
+        ..now
+    })
+}
+
 fn apply_look(window: &tauri::WebviewWindow, look: &LookConfig) {
     let is_dark = starts_dark(look.theme, files_win::apps_use_light_theme);
     let theme = match look.theme {

@@ -66,6 +66,20 @@ fn check_process(found: u32, expected: u32) -> Result<(), IdentityError> {
     check_peer(found, expected, &files_win::image_path(found)?, &own)
 }
 
+/// The pipe's server, when it runs as this user. A pipe Files made keeps other accounts
+/// out by its DACL, but another account could make one by the same name first.
+pub fn same_user_server(pipe: &File) -> io::Result<u32> {
+    let pid = files_win::pipe_server_pid(pipe)?;
+    if files_win::process_user_sid(pid)? == files_win::user_sid()? {
+        Ok(pid)
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "another account's program holds Files' pipe",
+        ))
+    }
+}
+
 /// The helper's check (step 2): the pipe's server is `parent`, running this program.
 pub fn verify_server(pipe: &File, parent: u32) -> Result<(), IdentityError> {
     check_process(files_win::pipe_server_pid(pipe)?, parent)

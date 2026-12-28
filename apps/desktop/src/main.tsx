@@ -40,6 +40,14 @@ registerAllCommands({
         pane?.openPlace(result.data.folder);
         pane?.focusList();
       }),
+    diagnostics: () => setOverlay("diagnostics"),
+    logFolder: () =>
+      void commands.diagnosticsInfo().then((info) => {
+        setOverlay(null);
+        const pane = activePane();
+        pane?.openPlace(info.logs);
+        pane?.focusList();
+      }),
     keySheet: () => setOverlay("keys"),
     keysBack: () => {
       setOverlay(null);

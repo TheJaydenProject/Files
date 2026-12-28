@@ -3,13 +3,17 @@
 
 mod admin_main;
 mod bindings;
+pub mod cli;
 mod coalesce;
 mod commands;
+mod crash;
+mod diagnostics;
 mod logging;
 mod open_windows;
 mod protocols;
 #[cfg(test)]
 mod tests;
+mod updates;
 mod window;
 
 use std::collections::HashMap;
@@ -55,6 +59,98 @@ pub struct AppState {
     /// Where copies that never ended were going, from journal.db at the start: looked
     /// through for partial files once, when the window asks.
     pub leftovers: Mutex<Vec<std::path::PathBuf>>,
+    /// This Files' hold on its instance (DESIGN §7.3): None when it couldn't tell.
+    pub instance: Mutex<Option<files_ipc::PrimaryGuard>>,
+    /// A different copy launched, until Switch or Keep is chosen (B-3).
+    pub stale_launch: Mutex<Option<files_ipc::LaunchRequest>>,
+    /// Switch was chosen: the copy to start once this one has quit.
+    pub switch_to: Mutex<Option<files_ipc::LaunchRequest>>,
+    /// `main`, or `main-<hash>` for a data folder chosen with FILES_HOME (DESIGN §7.3).
+    pub role: String,
+    /// The resident helper's watch (DESIGN §6.1): None until the windows are up.
+    pub helper: Mutex<Option<files_capture::Supervisor>>,
+    /// Exit Files was chosen in the tray: the helper ends with main.
+    pub tray_exit: std::sync::atomic::AtomicBool,
+    /// `[flags] tray_told`: the "still running in the tray" note was shown.
+    pub tray_told: std::sync::atomic::AtomicBool,
+    /// The tray holds Win+E now, as the helper last said (DESIGN §7.3 `hotkeys.status`).
+    pub win_e_held: std::sync::atomic::AtomicBool,
+    /// A `files-app://` link waiting for the window in front (B-11).
+    pub pending_link: Mutex<Option<commands::links::LinkAnswer>>,
+    /// `[flags] last_update_check`, in seconds since 1970 (0: never).
+    pub last_update_check: std::sync::atomic::AtomicU64,
+    /// A newer Files, downloaded and its signature checked, waiting to install (D-32).
+    pub update_ready: Mutex<Option<updates::Ready>>,
+    /// Windows a launch opened, waiting for their first paint (the Diagnostics page).
+    pub opening: Mutex<HashMap<String, std::time::Instant>>,
+    pub open_times: Mutex<diagnostics::OpenTimes>,
+    /// The newest crash report, while Files hasn't asked about it yet (B-22).
+    pub crash_unseen: Mutex<Option<String>>,
+    /// `[flags] last_crash_seen`.
+    pub last_crash_seen: Mutex<String>,
+}
+
+impl AppState {
+    /// What every way out of Files does first: an exit, and an update's installer, which
+    /// ends Files at once.
+    pub fn save_before_exit(&self) {
+        // Changes from the last half second would otherwise be lost.
+        self.windows.flush();
+        self.recents_saver.flush();
+        // Closing the pipe ends the elevated helper, if it runs.
+        self.admin.turn_off();
+    }
+
+    /// Saves `[flags]` as they stand now: each flag goes in whole, so none is lost.
+    pub fn save_flags(&self) {
+        use std::sync::atomic::Ordering::SeqCst;
+        let flags = files_settings::Flags {
+            tray_told: self.tray_told.load(SeqCst),
+            last_update_check: self.last_update_check.load(SeqCst),
+            last_crash_seen: self
+                .last_crash_seen
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone(),
+        };
+        if let Err(e) = files_settings::save_flags(self.settings.dir(), &flags) {
+            tracing::warn!(error = %e, "state.toml didn't keep its [flags]");
+        }
+    }
+}
+
+/// The app's config and assets, built into files.exe once for every use.
+fn context() -> tauri::Context<tauri::Wry> {
+    tauri::generate_context!()
+}
+
+/// `files.exe --capture`: the resident helper for this data folder (DESIGN §6.1).
+pub fn run_capture_helper() -> i32 {
+    let Ok(dir) = DataDir::resolve() else {
+        return 1;
+    };
+    let main_role =
+        commands::instance::instance_role(std::env::var("FILES_HOME").ok().as_deref(), dir.root());
+    let role = commands::tray::helper_role(&main_role);
+    // The helper writes no log, so its crash reports carry none.
+    files_win::write_minidumps_to(dir.crashes());
+    crash::install_panic_hook(dir.crashes(), Vec::new);
+    let (Ok(pipe), Ok(files_exe)) = (commands::tray::helper_pipe(&role), std::env::current_exe())
+    else {
+        return 1;
+    };
+    // Only the everyday Files' helper holds Win+E, and only while takeover says the tray
+    // holds it: at sign-in it starts before any main does.
+    let hold_win_e = role == "capture"
+        && files_shell::Takeover::new(files_shell::RegRoot::user())
+            .status()
+            .tray_holds_win_e;
+    files_capture::run_helper(files_capture::HelperOptions {
+        role,
+        pipe,
+        files_exe,
+        hold_win_e,
+    })
 }
 
 /// Keeps the `config.toml` watch running for as long as the app does.
@@ -64,9 +160,52 @@ struct SettingsWatch {
 
 pub use admin_main::run_admin_helper;
 
-pub fn run() {
+pub fn run(cli: cli::Cli) {
     let dir = DataDir::resolve().expect("Files needs a home folder: set USERPROFILE or FILES_HOME");
+    // One Files per data folder (DESIGN §7.3): a later launch hands its work over and ends.
+    let role =
+        commands::instance::instance_role(std::env::var("FILES_HOME").ok().as_deref(), dir.root());
+    let instance = match files_ipc::acquire(&role) {
+        Ok(files_ipc::Instance::Primary(guard)) => Some(guard),
+        Ok(files_ipc::Instance::Secondary(link)) => {
+            std::process::exit(commands::instance::hand_over(&link))
+        }
+        // Without the check, this Files runs as if it were the only one.
+        Err(e) => {
+            eprintln!("Files couldn't check for another running copy: {e}");
+            None
+        }
+    };
+    // Nothing is running to quit.
+    if cli.exit {
+        cli::CliIo::out(&mut cli::ConsoleIo::default(), "Files isn't running.");
+        commands::instance::warn_on_exit();
+        return;
+    }
+    // Nothing is running to wait for, so --update checks and installs now (DESIGN §7.1).
+    if cli.update {
+        let updater_only = tauri::Builder::default()
+            .plugin(tauri_plugin_updater::Builder::new().build())
+            .build(context());
+        let code = match updater_only {
+            Ok(app) => updates::update_from_cli(app.handle(), &mut cli::ConsoleIo::default()),
+            Err(e) => {
+                cli::CliIo::err(&mut cli::ConsoleIo::default(), &e.to_string());
+                cli::ExitCode::Error
+            }
+        };
+        std::process::exit(code as i32);
+    }
+    let first_launch = cli::launch_action(&cli);
     let log_guard = logging::init_logging(&dir.logs(), std::env::var("FILES_LOG").ok());
+    // DESIGN 13: a panic writes a report with the log's last lines; a crash the panic
+    // hook never sees leaves a minidump.
+    let crashes = dir.crashes();
+    files_win::write_minidumps_to(crashes.clone());
+    let logs = dir.logs();
+    crash::install_panic_hook(crashes.clone(), move || {
+        logging::tail(&logs, crash::LOG_LINES)
+    });
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
         data = %dir.root().display(),
@@ -84,6 +223,10 @@ pub fn run() {
     if let Some(problem) = problem {
         tracing::warn!(%problem, "state.toml can't be read; opening the default window");
     }
+    // A crash report newer than the last one asked about: "Files closed unexpectedly".
+    let crash_unseen = crash::newest(&crashes)
+        .and_then(|report| report.file_name()?.to_str().map(str::to_owned))
+        .filter(|newest| *newest > saved.flags.last_crash_seen);
     let journal = Arc::new(files_jobs::Journal::open(&journal_path).unwrap_or_else(|e| {
         tracing::warn!(problem = %e.detail.as_deref().unwrap_or(&e.message), "journal.db can't be opened; undo lasts this run only");
         files_jobs::Journal::in_memory().expect("an in-memory journal opens")
@@ -102,11 +245,39 @@ pub fn run() {
     panes.set_visibility(folders.hidden, folders.system);
     let specta = bindings::specta_builder();
     let windows_dir = settings.clone();
-    let windows = OpenWindows::new(saved.windows, SAVE_EVERY, move |w: &Vec<SavedWindow>| {
+    // Started for a folder (a double-click, Win+E): just that window, as Explorer opens
+    // one, not every window from last time as well.
+    let explorer_config = settings.config().explorer.clone();
+    let just_its_window = cli::opens_just_its_window(
+        &first_launch,
+        explorer_config.win_e_opens == files_settings::WinEOpens::Files,
+    );
+    // Where Files' main window was last time, for that one window.
+    let last_place = saved.windows.first().map(|w| w.geometry.clone());
+    let first_windows = if just_its_window {
+        Vec::new()
+    } else {
+        saved.windows
+    };
+    let windows = OpenWindows::new(first_windows, SAVE_EVERY, move |w: &Vec<SavedWindow>| {
         if let Err(e) = files_settings::save_windows(windows_dir.dir(), w) {
             tracing::warn!(error = %e, "the windows and their tabs weren't saved");
         }
     });
+    if just_its_window {
+        let folder = match &first_launch {
+            cli::LaunchAction::NewWindow(folder) => {
+                let cwd = std::env::current_dir().unwrap_or_default();
+                folder.as_deref().map(|f| cli::resolve_folder(f, &cwd))
+            }
+            _ => commands::instance::win_e_folder(&explorer_config),
+        };
+        windows.set_layout("main", commands::instance::layout_at(folder.as_deref()));
+        // Where Files was last time, not wherever Windows puts a new window.
+        if let Some(place) = last_place {
+            windows.moved("main", place);
+        }
+    }
     let starts = windows.starts();
     let recents_dir = settings.clone();
     let recents_saver = Coalescer::new(SAVE_EVERY, move |r: &files_settings::RecentState| {
@@ -119,6 +290,8 @@ pub fn run() {
     jobs.set_elevator(admin.clone());
     let app = tauri::Builder::default()
         .invoke_handler(specta.invoke_handler())
+        // Its JavaScript commands stay unreachable: no capability grants them.
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .register_asynchronous_uri_scheme_protocol("files-icon", protocols::serve_icon)
         .manage(AppState {
             settings: settings.clone(),
@@ -140,13 +313,34 @@ pub fn run() {
             running_jobs: commands::ops::RunningJobs::default(),
             quit_anyway: std::sync::atomic::AtomicBool::new(false),
             leftovers: Mutex::new(leftovers),
+            instance: Mutex::new(instance),
+            stale_launch: Mutex::default(),
+            switch_to: Mutex::default(),
+            role: role.clone(),
+            helper: Mutex::default(),
+            tray_exit: std::sync::atomic::AtomicBool::new(false),
+            tray_told: std::sync::atomic::AtomicBool::new(saved.flags.tray_told),
+            win_e_held: std::sync::atomic::AtomicBool::new(false),
+            pending_link: Mutex::new(None),
+            last_update_check: std::sync::atomic::AtomicU64::new(saved.flags.last_update_check),
+            update_ready: Mutex::new(None),
+            opening: Mutex::new(HashMap::new()),
+            open_times: Mutex::new(diagnostics::OpenTimes::default()),
+            crash_unseen: Mutex::new(crash_unseen),
+            last_crash_seen: Mutex::new(saved.flags.last_crash_seen.clone()),
         })
         .on_window_event(|window, event| match event {
             // Closed by the user; Exit closes windows without asking, and keeps them all.
             tauri::WindowEvent::CloseRequested { api, .. } => {
                 let state = window.state::<AppState>();
-                // The last window closing quits Files: with jobs running, it asks first.
                 let is_last = window.app_handle().webview_windows().len() <= 1;
+                // close_to_tray: the last window hides, and Files runs on in the tray.
+                if commands::tray::hides_to_tray(&state, is_last) {
+                    api.prevent_close();
+                    commands::tray::hide_to_tray(window, &state);
+                    return;
+                }
+                // The last window closing quits Files: with jobs running, it asks first.
                 let running = state.running_jobs.list().len();
                 let confirmed = state.quit_anyway.load(std::sync::atomic::Ordering::SeqCst);
                 if commands::app::asks_before_quitting(is_last, running, confirmed) {
@@ -193,6 +387,61 @@ pub fn run() {
                     app.state::<AppState>().windows.forget(label);
                 }
             }
+            // Started at a folder, with --new-window or by Win+E: that window opens in front.
+            match &first_launch {
+                // Its window is the main one, opened above.
+                _ if just_its_window => {}
+                cli::LaunchAction::NewWindow(folder) => {
+                    commands::instance::open_window_at(app.handle(), folder.as_deref());
+                }
+                cli::LaunchAction::WinE => commands::instance::open_win_e_window(app.handle()),
+                cli::LaunchAction::OpenLink(uri) => commands::links::open_link(app.handle(), uri),
+                // --update with no Files running ended before the app was built.
+                cli::LaunchAction::Front | cli::LaunchAction::Quit | cli::LaunchAction::Update => {}
+            }
+            // Later launches reach this one once its windows exist.
+            let launches = app.handle().clone();
+            let state = app.state::<AppState>();
+            let instance = state.instance.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(guard) = instance.as_ref()
+                && let Err(e) = guard.serve(move |request| {
+                    commands::instance::take_launch(&launches, request);
+                })
+            {
+                tracing::warn!(error = %e, "later launches can't reach this Files: its pipe's name is taken");
+            }
+            drop(instance);
+            // The resident helper: the tray icon, kept running while Files runs (§6.1).
+            let helper_role = commands::tray::helper_role(&state.role);
+            if let (Ok(pipe), Ok(files_exe)) =
+                (commands::tray::helper_pipe(&helper_role), std::env::current_exe())
+            {
+                let (tray, held, restarted) =
+                    (app.handle().clone(), app.handle().clone(), app.handle().clone());
+                let supervisor = files_capture::supervise(
+                    files_capture::HelperLaunch { files_exe, pipe },
+                    move |item| commands::tray::tray_action(&tray, item),
+                    move |is_held| {
+                        held.state::<AppState>()
+                            .win_e_held
+                            .store(is_held, std::sync::atomic::Ordering::SeqCst);
+                    },
+                    move || commands::tray::helper_restarted(&restarted),
+                );
+                // Never "let go" at start: the helper may hold Win+E for an Explorer that
+                // ignores it until it restarts.
+                if settings.config().explorer.tray_holds_win_e {
+                    supervisor.hold_win_e(true);
+                }
+                *state.helper.lock().unwrap_or_else(PoisonError::into_inner) = Some(supervisor);
+            }
+            commands::tray::apply_at_login(&state.role, &settings.config());
+            updates::watch_for_updates(app.handle(), &state.role);
+            // Folder opening needs the stub while takeover is on; its folder counts as
+            // rebuildable. Only the everyday Files' release build rewrites it.
+            if !cfg!(debug_assertions) && state.role == "main" {
+                commands::explorer::ensure_stub_now();
+            }
             let handle = app.handle().clone();
             let source = settings.clone();
             match settings.watch(move |event| broadcast(&handle, &source, &event)) {
@@ -207,7 +456,7 @@ pub fn run() {
             }
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context())
         .expect("Files could not start its window");
     // App::run never returns: it ends the process with std::process::exit, so nothing on
     // this stack is dropped. Drop the log guard here, which waits for queued lines.
@@ -215,12 +464,17 @@ pub fn run() {
     app.run(move |handle, event| {
         if let tauri::RunEvent::Exit = event {
             tracing::info!("Files is exiting");
-            // Changes from the last half second would otherwise be lost.
             let state = handle.state::<AppState>();
-            state.windows.flush();
-            state.recents_saver.flush();
-            // Closing the pipe ends the elevated helper, if it runs.
-            state.admin.turn_off();
+            state.save_before_exit();
+            let helper = state
+                .helper
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            if let Some(helper) = helper {
+                helper.stop(commands::tray::helper_exits_with_main(&state));
+            }
+            commands::instance::finish_switch(&state);
             drop(log_guard.take());
         }
     });
@@ -249,6 +503,7 @@ fn broadcast(handle: &tauri::AppHandle, settings: &Settings, event: &SettingsEve
                 .state::<AppState>()
                 .admin
                 .set_minutes(config.admin.minutes);
+            commands::tray::apply_at_login(&handle.state::<AppState>().role, config);
         }
         SettingsEvent::Problem(problem) => {
             tracing::warn!(%problem, "config.toml has a problem; keeping the last good values");

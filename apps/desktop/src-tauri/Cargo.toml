@@ -17,6 +17,8 @@ path = "src/main.rs"
 tauri-build = { version = "2.6", features = [] }
 
 [dependencies]
+clap = { version = "4.5", features = ["derive"] }
+files-capture.workspace = true
 files-core.workspace = true
 files-ipc.workspace = true
 files-jobs.workspace = true
@@ -25,6 +27,8 @@ files-shell.workspace = true
 files-vfs.workspace = true
 files-win.workspace = true
 serde.workspace = true
+# tauri::generate_context! writes the plugins config as serde_json values.
+serde_json.workspace = true
 specta.workspace = true
 specta-typescript = "=0.0.16"
 tauri = { version = "2.13", features = [] }
@@ -34,7 +38,13 @@ time = { version = "0.3", features = ["formatting", "local-offset", "parsing"] }
 tracing = "0.1"
 tracing-appender = "0.2.6"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "local-time"] }
+tauri-plugin-updater = "2"
+regex = "1"
 
 [dev-dependencies]
-serde_json.workspace = true
+minisign = "0.7"
+# A mock app for the updater tests (src/updates.rs).
+tauri = { version = "2.13", features = ["test"] }
 tempfile.workspace = true
+tiny_http = "0.12"
+base64 = "0.23"

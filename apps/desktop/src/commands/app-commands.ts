@@ -1,4 +1,5 @@
 import { commands } from "../bindings";
+import { notify } from "../features/notifications/notes";
 import type { Area } from "./registry";
 import { registerCommand } from "./registry";
 
@@ -16,6 +17,10 @@ export interface AppOpeners {
   keysBack(): void;
   /** Opens another window, both panes at home. */
   newWindow(): void;
+  /** The Diagnostics page (DESIGN 13). */
+  diagnostics(): void;
+  /** The log folder, in the source pane. */
+  logFolder(): void;
 }
 
 /** These work in the panes and in the Settings window alike. */
@@ -105,6 +110,35 @@ export function registerAppCommands(open: AppOpeners): void {
       const result = await commands.appExit();
       if (result.status === "error") {
         console.error(`Exit failed: ${result.error.message}`);
+      }
+    },
+  });
+  // DESIGN 13: local only; nothing leaves the PC.
+  registerCommand({
+    id: "app.diagnostics",
+    on: "window",
+    areas: WINDOW_AREAS,
+    title: "Diagnostics",
+    run: () => open.diagnostics(),
+  });
+  registerCommand({
+    id: "app.open-log-folder",
+    on: "window",
+    areas: WINDOW_AREAS,
+    title: "Open log folder",
+    run: () => open.logFolder(),
+  });
+  // DESIGN D-32: an update installs when you restart for it, never while a job runs.
+  registerCommand({
+    id: "app.update-restart",
+    on: "window",
+    areas: WINDOW_AREAS,
+    title: "Restart to update",
+    run: async () => {
+      const result = await commands.updateRestart();
+      if (result.status === "error") notify(result.error.message);
+      else if (result.data) {
+        notify("Files restarts to update once its jobs finish.");
       }
     },
   });

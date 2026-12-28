@@ -1,0 +1,306 @@
+//! One Files per data folder (DESIGN §7.3, B-3): a later launch hands its work to the
+//! running instance and exits; a different copy of Files is asked about first.
+
+use std::path::Path;
+use std::sync::PoisonError;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use files_core::{ErrorCode, IpcError};
+use files_ipc::{ForwardError, LaunchRequest, SecondaryLink};
+use files_settings::{FrameState, PaneState};
+use tauri::Manager;
+use tauri_specta::Event;
+
+use crate::AppState;
+use crate::cli::{Cli, LaunchAction, launch_action, resolve_folder};
+use crate::commands::app::QuitAsked;
+use crate::commands::layout::{LayoutDto, WindowLayoutDto};
+
+/// How long a later launch waits for the running instance (DESIGN §7.1: exit code 3).
+const ANSWER_WITHIN: Duration = Duration::from_secs(5);
+
+/// Sent to the windows when a different copy of Files was launched (B-3).
+#[derive(Debug, Clone, serde::Serialize, specta::Type, tauri_specta::Event)]
+pub struct StaleCopy {
+    pub message: String,
+}
+
+/// Which instance this Files is: `main` for the usual data folder. A folder chosen with
+/// FILES_HOME is a Files of its own, named by the folder's hash, so a scratch or portable
+/// copy never hands its launches to the one you use every day.
+pub fn instance_role(files_home: Option<&str>, root: &Path) -> String {
+    if files_home.is_none_or(|home| home.trim().is_empty()) {
+        return "main".to_owned();
+    }
+    let folder = root.to_string_lossy().to_lowercase();
+    let hash: String = files_win::sha256(folder.as_bytes())[..4]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!("main-{hash}")
+}
+
+fn own_exe() -> String {
+    std::env::current_exe()
+        .map(|exe| exe.display().to_string())
+        .unwrap_or_default()
+}
+
+/// This process's launch, as the running instance takes it.
+fn this_launch() -> LaunchRequest {
+    LaunchRequest {
+        args: std::env::args_os()
+            .skip(1)
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect(),
+        cwd: std::env::current_dir()
+            .map(|dir| dir.display().to_string())
+            .unwrap_or_default(),
+        exe_path: own_exe(),
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+    }
+}
+
+/// A later launch hands its work over; the process's exit code (DESIGN §7.1).
+pub fn hand_over(link: &SecondaryLink) -> i32 {
+    let launch = this_launch();
+    if launch.args.iter().any(|arg| arg == "--exit") {
+        warn_on_exit();
+    }
+    match link.forward(&launch, ANSWER_WITHIN) {
+        Ok(()) => 0,
+        Err(e @ ForwardError::NoAnswer(_)) => {
+            eprintln!("{e}");
+            3
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
+    }
+}
+
+/// `--exit` while Files holds Win+E or folder opening: says they stay with Files.
+pub fn warn_on_exit() {
+    if let Some(warning) = crate::cli::exit_warning(crate::commands::explorer::takeover_is_on()) {
+        crate::cli::CliIo::out(&mut crate::cli::ConsoleIo::default(), warning);
+    }
+}
+
+/// The running instance takes a later launch and does what it asks; a different copy of
+/// Files is asked about first.
+pub fn take_launch(app: &tauri::AppHandle, request: LaunchRequest) {
+    let notice = files_ipc::stale_notice(
+        (&own_exe(), env!("CARGO_PKG_VERSION")),
+        (&request.exe_path, &request.version),
+    );
+    let Some(message) = notice else {
+        perform(app, &request);
+        return;
+    };
+    crate::window::bring_forward(app);
+    let state = app.state::<AppState>();
+    *state
+        .stale_launch
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some(request);
+    if let Err(e) = (StaleCopy { message }).emit(app) {
+        tracing::warn!(error = %e, "the windows weren't told of a different copy of Files");
+    }
+}
+
+/// Does what a launch asks: brings Files forward, opens a window, or quits.
+pub fn perform(app: &tauri::AppHandle, request: &LaunchRequest) {
+    // A later launch parsed its arguments before handing them over.
+    let args = std::iter::once("files".to_owned()).chain(request.args.iter().cloned());
+    let cli = <Cli as clap::Parser>::try_parse_from(args).unwrap_or_default();
+    match launch_action(&cli) {
+        LaunchAction::Front => crate::window::bring_forward(app),
+        LaunchAction::NewWindow(folder) => {
+            let folder = folder.map(|f| resolve_folder(&f, Path::new(&request.cwd)));
+            open_window_at(app, folder.as_deref());
+        }
+        LaunchAction::WinE => open_win_e_window(app),
+        LaunchAction::OpenLink(uri) => crate::commands::links::open_link(app, &uri),
+        LaunchAction::Update => crate::updates::update_now(app),
+        LaunchAction::Quit => quit(app),
+    }
+}
+
+/// Win+E, from the stub or the tray: a Files window at `[explorer] win_e_folder`, or at
+/// home. When Win+E is Explorer's again but the tray still holds it (until Explorer
+/// restarts), Explorer's own window.
+pub fn open_win_e_window(app: &tauri::AppHandle) {
+    let explorer = app.state::<AppState>().settings.config().explorer.clone();
+    if explorer.win_e_opens == files_settings::WinEOpens::Explorer {
+        // A place, never bare explorer.exe: that goes through the Win+E verb takeover
+        // replaced, and would come straight back here.
+        if let Err(e) = std::process::Command::new("explorer.exe")
+            .arg(THIS_PC)
+            .spawn()
+        {
+            tracing::warn!(error = %e, "Explorer didn't start for Win+E");
+        }
+        return;
+    }
+    open_window_at(app, win_e_folder(&explorer).as_deref());
+}
+
+/// This PC, where Win+E opens Explorer from Files.
+const THIS_PC: &str = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
+
+/// The folder Files' Win+E opens: `[explorer] win_e_folder`, or None for home.
+pub fn win_e_folder(explorer: &files_settings::ExplorerConfig) -> Option<String> {
+    let folder = explorer.win_e_folder.trim();
+    (!folder.eq_ignore_ascii_case("home") && !folder.is_empty()).then(|| folder.to_owned())
+}
+
+/// One window tab with `folder` in its left pane (home when None).
+pub fn layout_at(folder: Option<&str>) -> WindowLayoutDto {
+    WindowLayoutDto {
+        tabs: vec![LayoutDto {
+            frame: FrameState::default(),
+            panes: vec![
+                folder.map_or_else(PaneState::default, PaneState::at),
+                PaneState::default(),
+            ],
+        }],
+        active: 0,
+    }
+}
+
+/// A new window, at `folder` in its left pane when given (Explorer opens a window per
+/// folder, and so does Files when handed one), cascaded from the front window.
+pub fn open_window_at(app: &tauri::AppHandle, folder: Option<&str>) {
+    // The Diagnostics page times the open from here to the window's first paint.
+    let asked_at = std::time::Instant::now();
+    let state = app.state::<AppState>();
+    let place = crate::window::cascaded_place(app);
+    let label = state.windows.open(layout_at(folder), place.clone());
+    crate::diagnostics::opening(&state, &label, asked_at);
+    let look = state.settings.config().look.clone();
+    if let Err(e) = crate::window::build_window(app, &label, &look, place.as_ref()) {
+        state.windows.forget(&label);
+        tracing::warn!(error = %e, "the window a launch asked for didn't open");
+    }
+}
+
+/// Quits as Exit does: while jobs run, the front window asks first.
+pub fn quit(app: &tauri::AppHandle) {
+    let state = app.state::<AppState>();
+    let running = state.running_jobs.list().len();
+    let confirmed = state.quit_anyway.load(Ordering::SeqCst);
+    if !crate::commands::app::asks_before_quitting(true, running, confirmed) {
+        app.exit(0);
+        return;
+    }
+    crate::window::bring_forward(app);
+    let asked = QuitAsked {
+        jobs: u32::try_from(running).unwrap_or(u32::MAX),
+    };
+    if let Err(e) = asked.emit(app) {
+        tracing::warn!(error = %e, "the windows weren't asked before quitting");
+    }
+}
+
+/// Keep: this Files does what the copy launched asked.
+#[tauri::command]
+pub fn instance_keep(app: tauri::AppHandle, state: tauri::State<'_, AppState>) {
+    let pending = state
+        .stale_launch
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
+    if let Some(request) = pending {
+        perform(&app, &request);
+    }
+}
+
+/// Switch: the copy just launched starts once this one has quit. Refused while jobs run,
+/// since quitting would stop them.
+#[tauri::command]
+pub fn instance_switch(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), IpcError> {
+    if !state.running_jobs.list().is_empty() {
+        return Err(IpcError::new(
+            ErrorCode::Invalid,
+            "Jobs are still running. Let them finish, or cancel them, then switch.",
+        ));
+    }
+    let pending = state
+        .stale_launch
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
+    let Some(next) = pending else {
+        return Ok(());
+    };
+    *state
+        .switch_to
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some(next);
+    tracing::info!("switching to the copy of Files just launched");
+    app.exit(0);
+    Ok(())
+}
+
+/// At exit, after Switch: lets go of the instance, then starts the copy launched with the
+/// arguments it was given.
+pub fn finish_switch(state: &AppState) {
+    let Some(next) = state
+        .switch_to
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+    else {
+        return;
+    };
+    drop(
+        state
+            .instance
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take(),
+    );
+    let mut command = std::process::Command::new(&next.exe_path);
+    command.args(&next.args);
+    if Path::new(&next.cwd).is_dir() {
+        command.current_dir(&next.cwd);
+    }
+    if let Err(e) = command.spawn() {
+        tracing::warn!(error = %e, exe = %next.exe_path, "the copy switched to didn't start");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_chosen_data_folder_is_an_instance_of_its_own() {
+        let usual = Path::new(r"C:\Users\me\.files");
+        assert_eq!(instance_role(None, usual), "main");
+        assert_eq!(
+            instance_role(Some("  "), usual),
+            "main",
+            "a blank FILES_HOME is no choice"
+        );
+        let scratch = instance_role(Some(r"D:\scratch"), Path::new(r"D:\scratch"));
+        assert!(
+            scratch.starts_with("main-") && scratch.len() == "main-".len() + 8,
+            "{scratch}"
+        );
+        assert_eq!(
+            scratch,
+            instance_role(Some(r"d:\SCRATCH"), Path::new(r"d:\SCRATCH")),
+            "one folder, however it's spelled"
+        );
+        assert_ne!(
+            scratch,
+            instance_role(Some(r"D:\other"), Path::new(r"D:\other"))
+        );
+    }
+}
