@@ -289,9 +289,14 @@ export function App() {
         if (switched.status === "error") notify(switched.error.message);
       });
     });
+    // The resident helper stopped answering and main restarted it (DESIGN §10).
+    const restarted = events.helperRestarted.listen(() => {
+      notify("Capture mode restarted.");
+    });
     return () => {
       void asked.then((stop) => stop());
       void stale.then((stop) => stop());
+      void restarted.then((stop) => stop());
     };
   }, []);
   const noticeSeconds = settings?.config.window.notice_seconds;

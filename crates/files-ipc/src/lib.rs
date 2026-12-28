@@ -9,6 +9,7 @@ mod identity;
 mod instance;
 mod launch;
 mod names;
+mod peer;
 
 pub use admin::{
     ADMIN_KINDS, AdminDone, AdminRequest, admin_path, checked_path, read_reply, reply_to,
@@ -19,3 +20,4 @@ pub use identity::{IdentityError, check_peer, same_program, verify_client, verif
 pub use instance::{ForwardError, Instance, PrimaryGuard, SecondaryLink, acquire};
 pub use launch::{LaunchRequest, stale_notice};
 pub use names::{is_admin_pipe, pipe_name, sid_hash};
+pub use peer::Peer;

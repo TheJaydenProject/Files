@@ -17,6 +17,7 @@ pub struct Config {
     pub pasted_pictures: PastedPicturesConfig,
     pub context_menu: ContextMenuConfig,
     pub admin: AdminConfig,
+    pub captures: CapturesConfig,
     /// `[[favourite]]` entries, in the order shown.
     #[serde(rename = "favourite")]
     pub favourites: Vec<Favourite>,
@@ -38,9 +39,24 @@ impl Default for Config {
             pasted_pictures: PastedPicturesConfig::default(),
             context_menu: ContextMenuConfig::default(),
             admin: AdminConfig::default(),
+            captures: CapturesConfig::default(),
             favourites: Vec::new(),
             keys: IndexMap::new(),
         }
+    }
+}
+
+/// `[captures]`: the resident helper, and screen captures from Slice 9 (DESIGN 8.2).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct CapturesConfig {
+    /// Windows starts the resident helper (the tray icon, the hotkeys) at sign-in.
+    pub at_login: bool,
+}
+
+impl Default for CapturesConfig {
+    fn default() -> Self {
+        Self { at_login: true }
     }
 }
 
@@ -330,6 +346,13 @@ mod tests {
         assert_eq!(pictures.name, "Pasted %Y-%m-%d %H-%M-%S");
         let config: Config = toml::from_str("[pasted_pictures]\nformat = \"jpg\"\n").unwrap();
         assert_eq!(config.pasted_pictures.format, PictureType::Jpg);
+    }
+
+    #[test]
+    fn the_helper_starts_at_sign_in_unless_told_not_to() {
+        assert!(Config::default().captures.at_login);
+        let config: Config = toml::from_str("[captures]\nat_login = false\n").unwrap();
+        assert!(!config.captures.at_login);
     }
 
     #[test]

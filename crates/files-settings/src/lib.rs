@@ -10,16 +10,16 @@ mod time;
 mod watch;
 
 pub use config::{
-    ADMIN_MINUTES, AdminConfig, Config, ContextMenuConfig, DateStyle, DeletingConfig, Favourite,
-    FoldersConfig, KeyBinding, LookConfig, Material, NewMenuConfig, PastedPicturesConfig,
-    PictureType, PinnedEntry, Theme, TreeConfig, UndoConfig, WindowConfig,
+    ADMIN_MINUTES, AdminConfig, CapturesConfig, Config, ContextMenuConfig, DateStyle,
+    DeletingConfig, Favourite, FoldersConfig, KeyBinding, LookConfig, Material, NewMenuConfig,
+    PastedPicturesConfig, PictureType, PinnedEntry, Theme, TreeConfig, UndoConfig, WindowConfig,
 };
 pub use paths::{APP_ID, DataDir};
 pub use settings::{Settings, SettingsEvent};
 pub use state::{
     Flags, FrameState, PaletteState, PaneState, RecentFolder, RecentState, STATE_VERSION,
-    SavedWindow, State, TabState, WindowGeometry, WindowTabState, save_palette, save_recent,
-    save_windows,
+    SavedWindow, State, TabState, WindowGeometry, WindowTabState, save_flags, save_palette,
+    save_recent, save_windows,
 };
 pub use store::{EditError, SettingsProblem, TomlStore};
 pub use time::{datetime_from_unix_ms, unix_ms_of};

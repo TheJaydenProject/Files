@@ -1,0 +1,250 @@
+//! The current user's registry (HKCU), as Files changes it (DESIGN §6.1, §7.11): values
+//! read and written raw, with their type, so a value put back is the value that was there.
+
+use std::io;
+
+use windows::Win32::Foundation::{
+    ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, WIN32_ERROR,
+};
+use windows::Win32::System::Registry::{
+    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_EXPAND_SZ, REG_OPTION_NON_VOLATILE,
+    REG_SZ, REG_VALUE_TYPE, RRF_NOEXPAND, RRF_RT_ANY, RegCloseKey, RegCreateKeyExW,
+    RegDeleteKeyValueW, RegDeleteKeyW, RegDeleteTreeW, RegGetValueW, RegOpenKeyExW, RegSetValueExW,
+};
+use windows_core::PCWSTR;
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+fn checked(e: WIN32_ERROR) -> io::Result<()> {
+    if e == ERROR_SUCCESS {
+        Ok(())
+    } else {
+        Err(io::Error::from_raw_os_error(e.0 as i32))
+    }
+}
+
+/// A registry value as stored: its type (REG_SZ is 1) and its bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegValue {
+    pub kind: u32,
+    pub data: Vec<u8>,
+}
+
+impl RegValue {
+    /// A REG_SZ string, as Windows stores one: UTF-16 with its NUL.
+    pub fn string(text: &str) -> RegValue {
+        RegValue {
+            kind: REG_SZ.0,
+            data: wide(text)
+                .iter()
+                .flat_map(|unit| unit.to_le_bytes())
+                .collect(),
+        }
+    }
+
+    /// The text of a REG_SZ or REG_EXPAND_SZ value, unexpanded; None for other types.
+    pub fn as_text(&self) -> Option<String> {
+        if self.kind != REG_SZ.0 && self.kind != REG_EXPAND_SZ.0 {
+            return None;
+        }
+        let units: Vec<u16> = self
+            .data
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u16::from_le_bytes(*pair))
+            .take_while(|&unit| unit != 0)
+            .collect();
+        Some(String::from_utf16_lossy(&units))
+    }
+}
+
+/// Closes a key on drop.
+struct Key(HKEY);
+
+impl Drop for Key {
+    fn drop(&mut self) {
+        // SAFETY: the key was opened here and is closed once.
+        unsafe {
+            let _ = RegCloseKey(self.0);
+        }
+    }
+}
+
+/// The value `name` under HKCU\`key` ("" is the key's default value); None when the key
+/// or the value isn't there.
+pub fn hkcu_get(key: &str, name: &str) -> io::Result<Option<RegValue>> {
+    let (key, name) = (wide(key), wide(name));
+    let (mut kind, mut size) = (REG_VALUE_TYPE::default(), 0u32);
+    // SAFETY: both strings are NUL-terminated; this call writes only the type and size.
+    let asked = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(key.as_ptr()),
+            PCWSTR(name.as_ptr()),
+            RRF_RT_ANY | RRF_NOEXPAND,
+            Some(&mut kind),
+            None,
+            Some(&mut size),
+        )
+    };
+    if asked == ERROR_FILE_NOT_FOUND {
+        return Ok(None);
+    }
+    checked(asked)?;
+    let mut data = vec![0u8; size as usize];
+    // SAFETY: `data` holds `size` bytes.
+    let read = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(key.as_ptr()),
+            PCWSTR(name.as_ptr()),
+            RRF_RT_ANY | RRF_NOEXPAND,
+            Some(&mut kind),
+            Some(data.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    };
+    if read == ERROR_FILE_NOT_FOUND {
+        return Ok(None);
+    }
+    checked(read)?;
+    data.truncate(size as usize);
+    Ok(Some(RegValue { kind: kind.0, data }))
+}
+
+/// Sets the value `name` under HKCU\`key`, making the key when it isn't there.
+pub fn hkcu_set(key: &str, name: &str, value: &RegValue) -> io::Result<()> {
+    let (path, name) = (wide(key), wide(name));
+    let mut opened = HKEY::default();
+    // SAFETY: `path` is NUL-terminated; the handle is written through a valid pointer and
+    // closed by `Key`.
+    checked(unsafe {
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(path.as_ptr()),
+            None,
+            PCWSTR::null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE,
+            None,
+            &mut opened,
+            None,
+        )
+    })?;
+    let opened = Key(opened);
+    // SAFETY: the key is open for setting values; `name` and the data outlive the call.
+    checked(unsafe {
+        RegSetValueExW(
+            opened.0,
+            PCWSTR(name.as_ptr()),
+            None,
+            REG_VALUE_TYPE(value.kind),
+            Some(&value.data),
+        )
+    })
+}
+
+/// Removes the value `name` under HKCU\`key`; a value already gone is no error.
+pub fn hkcu_delete_value(key: &str, name: &str) -> io::Result<()> {
+    let (key, name) = (wide(key), wide(name));
+    // SAFETY: both strings are NUL-terminated.
+    let deleted = unsafe {
+        RegDeleteKeyValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(key.as_ptr()),
+            PCWSTR(name.as_ptr()),
+        )
+    };
+    if deleted == ERROR_FILE_NOT_FOUND {
+        return Ok(());
+    }
+    checked(deleted)
+}
+
+/// Removes HKCU\`key` with everything under it; a key already gone is no error.
+pub fn hkcu_delete_tree(key: &str) -> io::Result<()> {
+    let key = wide(key);
+    // SAFETY: `key` is NUL-terminated.
+    let deleted = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(key.as_ptr())) };
+    if deleted == ERROR_FILE_NOT_FOUND {
+        return Ok(());
+    }
+    checked(deleted)
+}
+
+/// Removes HKCU\`key` only when nothing is under it; one that holds keys stays, which
+/// is no error.
+pub fn hkcu_delete_key_if_empty(key: &str) -> io::Result<()> {
+    let key = wide(key);
+    // SAFETY: `key` is NUL-terminated; RegDeleteKeyW refuses a key with subkeys.
+    let deleted = unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, PCWSTR(key.as_ptr())) };
+    if deleted == ERROR_SUCCESS || deleted == ERROR_FILE_NOT_FOUND || deleted == ERROR_ACCESS_DENIED
+    {
+        return Ok(());
+    }
+    checked(deleted)
+}
+
+/// Whether HKCU\`key` is there.
+pub fn hkcu_key_exists(key: &str) -> bool {
+    let key = wide(key);
+    let mut opened = HKEY::default();
+    // SAFETY: `key` is NUL-terminated; a key opened is closed by `Key`.
+    let found = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(key.as_ptr()),
+            None,
+            KEY_READ,
+            &mut opened,
+        )
+    };
+    if found != ERROR_SUCCESS {
+        return false;
+    }
+    drop(Key(opened));
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn values_go_in_and_come_back_with_their_type() {
+        let sandbox = format!(
+            r"Software\TheJaydenProject\Files\Test\registry-{}",
+            std::process::id()
+        );
+        let key = format!(r"{sandbox}\a\b");
+        assert_eq!(hkcu_get(&key, "").unwrap(), None, "nothing there yet");
+        assert!(!hkcu_key_exists(&key));
+        hkcu_set(&key, "", &RegValue::string(r#""C:\x\files.exe" --capture"#)).unwrap();
+        let expand = RegValue {
+            kind: REG_EXPAND_SZ.0,
+            data: RegValue::string(r"%LOCALAPPDATA%\x").data,
+        };
+        hkcu_set(&key, "expand", &expand).unwrap();
+        assert!(hkcu_key_exists(&key));
+        let default = hkcu_get(&key, "").unwrap().unwrap();
+        assert_eq!(
+            default.as_text().as_deref(),
+            Some(r#""C:\x\files.exe" --capture"#)
+        );
+        assert_eq!(
+            hkcu_get(&key, "expand").unwrap(),
+            Some(expand),
+            "unexpanded, its type kept"
+        );
+        hkcu_delete_value(&key, "expand").unwrap();
+        hkcu_delete_value(&key, "expand").unwrap();
+        assert_eq!(hkcu_get(&key, "expand").unwrap(), None);
+        hkcu_delete_tree(&sandbox).unwrap();
+        hkcu_delete_tree(&sandbox).unwrap();
+        assert!(!hkcu_key_exists(&sandbox));
+        hkcu_delete_key_if_empty(r"Software\TheJaydenProject\Files\Test").unwrap();
+    }
+}

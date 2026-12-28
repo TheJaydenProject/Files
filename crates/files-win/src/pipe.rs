@@ -20,6 +20,7 @@ use windows::Win32::Storage::FileSystem::{
 use windows::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, GetNamedPipeServerProcessId,
     NAMED_PIPE_MODE, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
+    PeekNamedPipe,
 };
 use windows_core::PCWSTR;
 
@@ -120,6 +121,25 @@ pub fn pipe_client(name: &str) -> io::Result<File> {
 /// Connects to `name` and lets go at once, which ends a listener's wait.
 pub fn pipe_wake(name: &str) {
     drop(pipe_client(name));
+}
+
+/// How many bytes wait to be read on `pipe`, without waiting for any. Windows lets one
+/// synchronous call at a time use a pipe handle, so an end that must also write reads
+/// only what's already there.
+pub fn pipe_waiting_bytes(pipe: &File) -> io::Result<u32> {
+    let mut waiting = 0u32;
+    // SAFETY: the pipe handle is open; only the count is written, through a valid pointer.
+    unsafe {
+        PeekNamedPipe(
+            HANDLE(pipe.as_raw_handle()),
+            None,
+            0,
+            None,
+            Some(&mut waiting),
+            None,
+        )
+    }?;
+    Ok(waiting)
 }
 
 /// The process that made the pipe `pipe` is a client of.

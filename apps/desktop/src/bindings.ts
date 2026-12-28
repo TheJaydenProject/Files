@@ -199,6 +199,7 @@ export const commands = {
 export const events = {
 	adminChanged: makeEvent<AdminChanged_Serialize, AdminChanged_Deserialize>("admin-changed"),
 	dragOverWindow: makeEvent<DragOverWindow, DragOverWindow>("drag-over-window"),
+	helperRestarted: makeEvent<HelperRestarted, HelperRestarted>("helper-restarted"),
 	jobChanged: makeEvent<JobChanged_Serialize, JobChanged_Deserialize>("job-changed"),
 	quitAsked: makeEvent<QuitAsked, QuitAsked>("quit-asked"),
 	settingsChanged: makeEvent<SettingsChanged_Serialize, SettingsChanged_Deserialize>("settings-changed"),
@@ -295,6 +296,21 @@ export type AnswerDto = {
 	forAll: boolean,
 };
 
+/**  `[captures]`: the resident helper, and screen captures from Slice 9 (DESIGN 8.2). */
+export type CapturesConfig = CapturesConfig_Serialize | CapturesConfig_Deserialize;
+
+/**  `[captures]`: the resident helper, and screen captures from Slice 9 (DESIGN 8.2). */
+export type CapturesConfig_Deserialize = {
+	/**  Windows starts the resident helper (the tray icon, the hotkeys) at sign-in. */
+	at_login?: boolean,
+};
+
+/**  `[captures]`: the resident helper, and screen captures from Slice 9 (DESIGN 8.2). */
+export type CapturesConfig_Serialize = {
+	/**  Windows starts the resident helper (the tray icon, the hotkeys) at sign-in. */
+	at_login: boolean,
+};
+
 /**
  *  How far an answer goes: files are checked fully; a folder's scan can't see programs
  *  Files may not look into (elevated ones); Windows can't say who holds a network item.
@@ -343,6 +359,7 @@ export type Config_Deserialize = {
 	pasted_pictures?: PastedPicturesConfig_Deserialize,
 	context_menu?: ContextMenuConfig_Deserialize,
 	admin?: AdminConfig_Deserialize,
+	captures?: CapturesConfig_Deserialize,
 	/**  `[[favourite]]` entries, in the order shown. */
 	favourite?: Favourite[],
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
@@ -365,6 +382,7 @@ export type Config_Serialize = {
 	pasted_pictures: PastedPicturesConfig_Serialize,
 	context_menu: ContextMenuConfig_Serialize,
 	admin: AdminConfig_Serialize,
+	captures: CapturesConfig_Serialize,
 	/**  `[[favourite]]` entries, in the order shown. */
 	favourite: Favourite[],
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
@@ -612,6 +630,9 @@ export type HeldBy = {
 	pid: number,
 	name: string,
 };
+
+/**  Sent to the windows after main restarted a helper that stopped answering (§10). */
+export type HelperRestarted = null;
 
 /**  The one shape every failure takes when it reaches the UI (DESIGN 7.2). */
 export type IpcError = IpcError_Serialize | IpcError_Deserialize;

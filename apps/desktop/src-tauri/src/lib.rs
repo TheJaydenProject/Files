@@ -62,6 +62,33 @@ pub struct AppState {
     pub stale_launch: Mutex<Option<files_ipc::LaunchRequest>>,
     /// Switch was chosen: the copy to start once this one has quit.
     pub switch_to: Mutex<Option<files_ipc::LaunchRequest>>,
+    /// `main`, or `main-<hash>` for a data folder chosen with FILES_HOME (DESIGN §7.3).
+    pub role: String,
+    /// The resident helper's watch (DESIGN §6.1): None until the windows are up.
+    pub helper: Mutex<Option<files_capture::Supervisor>>,
+    /// Exit Files was chosen in the tray: the helper ends with main.
+    pub tray_exit: std::sync::atomic::AtomicBool,
+    /// `[flags] tray_told`: the "still running in the tray" note was shown.
+    pub tray_told: std::sync::atomic::AtomicBool,
+}
+
+/// `files.exe --capture`: the resident helper for this data folder (DESIGN §6.1).
+pub fn run_capture_helper() -> i32 {
+    let Ok(dir) = DataDir::resolve() else {
+        return 1;
+    };
+    let main_role =
+        commands::instance::instance_role(std::env::var("FILES_HOME").ok().as_deref(), dir.root());
+    let role = commands::tray::helper_role(&main_role);
+    let (Ok(pipe), Ok(files_exe)) = (commands::tray::helper_pipe(&role), std::env::current_exe())
+    else {
+        return 1;
+    };
+    files_capture::run_helper(files_capture::HelperOptions {
+        role,
+        pipe,
+        files_exe,
+    })
 }
 
 /// Keeps the `config.toml` watch running for as long as the app does.
@@ -170,13 +197,23 @@ pub fn run(cli: cli::Cli) {
             instance: Mutex::new(instance),
             stale_launch: Mutex::default(),
             switch_to: Mutex::default(),
+            role: role.clone(),
+            helper: Mutex::default(),
+            tray_exit: std::sync::atomic::AtomicBool::new(false),
+            tray_told: std::sync::atomic::AtomicBool::new(saved.flags.tray_told),
         })
         .on_window_event(|window, event| match event {
             // Closed by the user; Exit closes windows without asking, and keeps them all.
             tauri::WindowEvent::CloseRequested { api, .. } => {
                 let state = window.state::<AppState>();
-                // The last window closing quits Files: with jobs running, it asks first.
                 let is_last = window.app_handle().webview_windows().len() <= 1;
+                // close_to_tray: the last window hides, and Files runs on in the tray.
+                if commands::tray::hides_to_tray(&state, is_last) {
+                    api.prevent_close();
+                    commands::tray::hide_to_tray(window, &state);
+                    return;
+                }
+                // The last window closing quits Files: with jobs running, it asks first.
                 let running = state.running_jobs.list().len();
                 let confirmed = state.quit_anyway.load(std::sync::atomic::Ordering::SeqCst);
                 if commands::app::asks_before_quitting(is_last, running, confirmed) {
@@ -239,6 +276,20 @@ pub fn run(cli: cli::Cli) {
                 tracing::warn!(error = %e, "later launches can't reach this Files: its pipe's name is taken");
             }
             drop(instance);
+            // The resident helper: the tray icon, kept running while Files runs (§6.1).
+            let helper_role = commands::tray::helper_role(&state.role);
+            if let (Ok(pipe), Ok(files_exe)) =
+                (commands::tray::helper_pipe(&helper_role), std::env::current_exe())
+            {
+                let (tray, restarted) = (app.handle().clone(), app.handle().clone());
+                let supervisor = files_capture::supervise(
+                    files_capture::HelperLaunch { files_exe, pipe },
+                    move |item| commands::tray::tray_action(&tray, item),
+                    move || commands::tray::helper_restarted(&restarted),
+                );
+                *state.helper.lock().unwrap_or_else(PoisonError::into_inner) = Some(supervisor);
+            }
+            commands::tray::apply_at_login(&state.role, &settings.config());
             let handle = app.handle().clone();
             let source = settings.clone();
             match settings.watch(move |event| broadcast(&handle, &source, &event)) {
@@ -267,6 +318,14 @@ pub fn run(cli: cli::Cli) {
             state.recents_saver.flush();
             // Closing the pipe ends the elevated helper, if it runs.
             state.admin.turn_off();
+            let helper = state
+                .helper
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            if let Some(helper) = helper {
+                helper.stop(commands::tray::helper_exits_with_main(&state));
+            }
             commands::instance::finish_switch(&state);
             drop(log_guard.take());
         }
@@ -296,6 +355,7 @@ fn broadcast(handle: &tauri::AppHandle, settings: &Settings, event: &SettingsEve
                 .state::<AppState>()
                 .admin
                 .set_minutes(config.admin.minutes);
+            commands::tray::apply_at_login(&handle.state::<AppState>().role, config);
         }
         SettingsEvent::Problem(problem) => {
             tracing::warn!(%problem, "config.toml has a problem; keeping the last good values");

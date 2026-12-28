@@ -22,9 +22,9 @@ use windows::Win32::System::SystemServices::{
 };
 use windows::Win32::System::Threading::{
     GetCurrentProcess, GetExitCodeProcess, GetProcessId, GetProcessMitigationPolicy, OpenProcess,
-    OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+    OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
     ProcessRedirectionTrustPolicy, QueryFullProcessImageNameW, SetProcessMitigationPolicy,
-    WaitForSingleObject,
+    TerminateProcess, WaitForSingleObject,
 };
 use windows::Win32::UI::Shell::{
     SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
@@ -99,6 +99,16 @@ fn open_limited(pid: u32) -> io::Result<Owned> {
 }
 
 /// The program file `pid` runs, as Windows names it (`C:\…\files.exe`).
+/// Ends process `pid` at once: main ends a resident helper that stopped answering.
+pub fn terminate_process(pid: u32) -> io::Result<()> {
+    // SAFETY: the handle opened here is used for this one call and closed by `Owned`.
+    unsafe {
+        let process = Owned(OpenProcess(PROCESS_TERMINATE, false, pid)?);
+        TerminateProcess(process.0, 1)?;
+    }
+    Ok(())
+}
+
 pub fn image_path(pid: u32) -> io::Result<PathBuf> {
     let process = open_limited(pid)?;
     let mut buffer = vec![0u16; 32_768];

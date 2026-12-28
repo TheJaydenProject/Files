@@ -135,7 +135,7 @@ pub fn open_window_at(app: &tauri::AppHandle, folder: Option<&str>) {
 }
 
 /// Quits as Exit does: while jobs run, the front window asks first.
-fn quit(app: &tauri::AppHandle) {
+pub fn quit(app: &tauri::AppHandle) {
     let state = app.state::<AppState>();
     let running = state.running_jobs.list().len();
     let confirmed = state.quit_anyway.load(Ordering::SeqCst);

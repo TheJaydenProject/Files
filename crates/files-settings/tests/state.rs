@@ -1,7 +1,7 @@
 use files_settings::{
-    DataDir, FrameState, PaletteState, PaneState, RecentFolder, RecentState, SavedWindow, State,
-    WindowGeometry, WindowTabState, datetime_from_unix_ms, save_palette, save_recent, save_windows,
-    unix_ms_of,
+    DataDir, Flags, FrameState, PaletteState, PaneState, RecentFolder, RecentState, SavedWindow,
+    State, WindowGeometry, WindowTabState, datetime_from_unix_ms, save_flags, save_palette,
+    save_recent, save_windows, unix_ms_of,
 };
 
 /// One window tab: its frame and its two panes.
@@ -120,6 +120,21 @@ fn saving_windows_replaces_the_old_layout_keys() {
     assert!(problem.is_none(), "{problem:?}");
     assert_eq!(again.windows, state.windows);
     assert!(again.flags.tray_told, "other sections stay");
+}
+
+#[test]
+fn flags_save_and_keep_the_rest_of_state_toml() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = DataDir::at(d.path());
+    let palette = PaletteState {
+        commands: vec!["frame.swap-panes".into()],
+    };
+    save_palette(&dir, &palette).unwrap();
+    save_flags(&dir, &Flags { tray_told: true }).unwrap();
+    let (state, problem) = State::load(&dir);
+    assert_eq!(problem, None);
+    assert!(state.flags.tray_told, "the note was shown");
+    assert_eq!(state.palette, palette, "other sections stay");
 }
 
 #[test]

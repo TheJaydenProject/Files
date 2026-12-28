@@ -315,6 +315,15 @@ pub fn save_palette(dir: &DataDir, palette: &PaletteState) -> Result<(), EditErr
     save_keys(dir, &Palette { palette }, &["palette"])
 }
 
+/// Saves `[flags]` and keeps the rest of `state.toml`.
+pub fn save_flags(dir: &DataDir, flags: &Flags) -> Result<(), EditError> {
+    #[derive(Serialize)]
+    struct FlagsDoc<'a> {
+        flags: &'a Flags,
+    }
+    save_keys(dir, &FlagsDoc { flags }, &["flags"])
+}
+
 /// Writes `keys`, taken from `value` serialized as a TOML document, into `state.toml`
 /// and changes nothing else there.
 fn save_keys(dir: &DataDir, value: &impl Serialize, keys: &[&str]) -> Result<(), EditError> {

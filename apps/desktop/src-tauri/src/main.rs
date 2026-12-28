@@ -15,6 +15,10 @@ fn main() {
     if cli.files_admin {
         std::process::exit(files_desktop_lib::run_admin_helper());
     }
+    // The resident helper: the tray icon, no window (DESIGN §6.1).
+    if cli.capture {
+        std::process::exit(files_desktop_lib::run_capture_helper());
+    }
     if cli.is_print_only() {
         std::process::exit(cli::run_cli(cli, &mut io) as i32);
     }
