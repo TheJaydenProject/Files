@@ -20,6 +20,7 @@ pub struct Config {
     pub captures: CapturesConfig,
     pub explorer: ExplorerConfig,
     pub updates: UpdatesConfig,
+    pub thumbs: ThumbsConfig,
     /// `[[favourite]]` entries, in the order shown.
     #[serde(rename = "favourite")]
     pub favourites: Vec<Favourite>,
@@ -44,6 +45,7 @@ impl Default for Config {
             captures: CapturesConfig::default(),
             explorer: ExplorerConfig::default(),
             updates: UpdatesConfig::default(),
+            thumbs: ThumbsConfig::default(),
             favourites: Vec::new(),
             keys: IndexMap::new(),
         }
@@ -112,6 +114,20 @@ impl Default for UpdatesConfig {
             check: UpdateCheck::Daily,
             feed: String::new(),
         }
+    }
+}
+
+/// `[thumbs]`: Files' own thumbnail cache, `cache\thumbs.db` (DESIGN 8.5, NFR-16).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct ThumbsConfig {
+    /// The cache's cap in GiB; past it the least recently used thumbnails go. 0 keeps none.
+    pub max_cache_gib: u32,
+}
+
+impl Default for ThumbsConfig {
+    fn default() -> Self {
+        Self { max_cache_gib: 1 }
     }
 }
 

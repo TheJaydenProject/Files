@@ -76,6 +76,17 @@ pub struct DriveColumns {
     pub filesystem: String,
 }
 
+/// An entry as a thumbnail's cache key needs it (DESIGN 8.5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntryFacts {
+    pub name: String,
+    pub is_dir: bool,
+    pub size: u64,
+    pub modified_ms: i64,
+    /// 0 when the drive doesn't give one.
+    pub file_id: u128,
+}
+
 /// A change to an open folder, as watching reports it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Change {
@@ -290,6 +301,18 @@ impl Listing {
     pub fn entry(&self, id: EntryId) -> Option<Row> {
         let record = self.records.get(usize::try_from(id.0).ok()?)?;
         (!record.is_gone).then(|| self.row(id.0))
+    }
+
+    /// What names an entry's thumbnail in the cache; None when it is gone.
+    pub fn facts(&self, id: EntryId) -> Option<EntryFacts> {
+        let record = self.records.get(usize::try_from(id.0).ok()?)?;
+        (!record.is_gone).then(|| EntryFacts {
+            name: self.name_of(id.0),
+            is_dir: record.is_dir(),
+            size: record.size,
+            modified_ms: record.modified_ms,
+            file_id: record.file_id,
+        })
     }
 
     pub fn selection(&self) -> &Selection {
@@ -803,6 +826,26 @@ mod tests {
             .into_iter()
             .map(|r| r.name)
             .collect()
+    }
+
+    #[test]
+    fn facts_carry_the_file_id_and_times() {
+        let mut l = Listing::new(SortSpec::default());
+        let mut photo = raw("photo.jpg", false, 2048, 1_700_000_000_000);
+        photo.file_id = 0xABCD;
+        l.push_batch(&[photo]);
+        let id = l.window(0, 1)[0].id;
+        assert_eq!(
+            l.facts(id),
+            Some(EntryFacts {
+                name: "photo.jpg".into(),
+                is_dir: false,
+                size: 2048,
+                modified_ms: 1_700_000_000_000,
+                file_id: 0xABCD,
+            })
+        );
+        assert_eq!(l.facts(EntryId(99)), None);
     }
 
     #[test]

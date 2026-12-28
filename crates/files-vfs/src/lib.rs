@@ -10,7 +10,7 @@ mod tree;
 mod watch;
 
 pub use files_core::SortField;
-pub use listing::{Change, DriveColumns, EntryId, Listing, Row, SortSpec};
+pub use listing::{Change, DriveColumns, EntryFacts, EntryId, Listing, Row, SortSpec};
 pub use local::{ListingEvent, read_local};
 pub use pane::PaneSession;
 pub use pc::{drive_label, kind_name, pc_entries, pc_name_key, percent_full};

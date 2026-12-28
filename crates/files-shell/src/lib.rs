@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! File icons and type names from the Windows shell (DESIGN 6), and the clipboard: a pool of COM threads to
+//! File icons, thumbnails and type names from the Windows shell (DESIGN 6), and the clipboard: a pool of COM threads to
 //! ask on, caches, and the `files-icon` URLs the window loads icons from. The Win32 calls
 //! themselves live in files-win.
 
@@ -13,6 +13,7 @@ mod properties;
 mod registry;
 mod shellnew;
 mod sta;
+mod thumbs;
 mod types;
 mod uri;
 mod url;
@@ -33,6 +34,10 @@ pub use properties::{CAPS, Caps, Contents, count};
 pub use registry::RegRoot;
 pub use shellnew::{ShellNewItem, shellnew_items, template_path};
 pub use sta::StaPool;
+pub use thumbs::{
+    ShellThumbs, THUMB_TIMEOUT, Thumb, ThumbCache, ThumbError, ThumbFormat, ThumbKey, ThumbRequest,
+    ThumbSource, ThumbStats, Thumbnails,
+};
 pub use types::{type_name, type_name_of};
 pub use uri::{
     AppLink, LinkError, parse_files_app, register_scheme, requires_confirmation, scheme_is_ours,

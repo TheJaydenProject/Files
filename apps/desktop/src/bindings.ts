@@ -408,6 +408,7 @@ export type Config_Deserialize = {
 	captures?: CapturesConfig_Deserialize,
 	explorer?: ExplorerConfig_Deserialize,
 	updates?: UpdatesConfig_Deserialize,
+	thumbs?: ThumbsConfig_Deserialize,
 	/**  `[[favourite]]` entries, in the order shown. */
 	favourite?: Favourite[],
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
@@ -433,6 +434,7 @@ export type Config_Serialize = {
 	captures: CapturesConfig_Serialize,
 	explorer: ExplorerConfig_Serialize,
 	updates: UpdatesConfig_Serialize,
+	thumbs: ThumbsConfig_Serialize,
 	/**  `[[favourite]]` entries, in the order shown. */
 	favourite: Favourite[],
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
@@ -490,6 +492,8 @@ export type DiagnosticsInfo_Deserialize = {
 	/**  The newest crash report's or minidump's name. */
 	newestCrash?: string | null,
 	windowOpens?: OpenSummary | null,
+	/**  None until a view first shows a thumbnail. */
+	thumbnails?: ThumbSummary_Deserialize | null,
 };
 
 /**  What the Diagnostics page shows. */
@@ -502,6 +506,8 @@ export type DiagnosticsInfo_Serialize = {
 	/**  The newest crash report's or minidump's name. */
 	newestCrash: string | null,
 	windowOpens: OpenSummary | null,
+	/**  None until a view first shows a thumbnail. */
+	thumbnails: ThumbSummary_Serialize | null,
 };
 
 /**  A drag of files over the window, told to its page. */
@@ -1754,6 +1760,46 @@ export type TakeoverState_Serialize = {
 };
 
 export type Theme = "dark" | "light" | "system";
+
+/**  Thumbnails since Files started (DESIGN 13): waiting, made, timings, cache trouble. */
+export type ThumbSummary = ThumbSummary_Serialize | ThumbSummary_Deserialize;
+
+/**  Thumbnails since Files started (DESIGN 13): waiting, made, timings, cache trouble. */
+export type ThumbSummary_Deserialize = {
+	queued: number,
+	made: number,
+	timedOut: number,
+	medianMs: number,
+	p95Ms: number,
+	/**  The thumbnail cache's latest error. */
+	problem?: string | null,
+};
+
+/**  Thumbnails since Files started (DESIGN 13): waiting, made, timings, cache trouble. */
+export type ThumbSummary_Serialize = {
+	queued: number,
+	made: number,
+	timedOut: number,
+	medianMs: number,
+	p95Ms: number,
+	/**  The thumbnail cache's latest error. */
+	problem: string | null,
+};
+
+/**  `[thumbs]`: Files' own thumbnail cache, `cache\thumbs.db` (DESIGN 8.5, NFR-16). */
+export type ThumbsConfig = ThumbsConfig_Serialize | ThumbsConfig_Deserialize;
+
+/**  `[thumbs]`: Files' own thumbnail cache, `cache\thumbs.db` (DESIGN 8.5, NFR-16). */
+export type ThumbsConfig_Deserialize = {
+	/**  The cache's cap in GiB; past it the least recently used thumbnails go. 0 keeps none. */
+	max_cache_gib?: number,
+};
+
+/**  `[thumbs]`: Files' own thumbnail cache, `cache\thumbs.db` (DESIGN 8.5, NFR-16). */
+export type ThumbsConfig_Serialize = {
+	/**  The cache's cap in GiB; past it the least recently used thumbnails go. 0 keeps none. */
+	max_cache_gib: number,
+};
 
 export type TreeChildrenRequest = {
 	/**  A folder, as an address the panes accept. */

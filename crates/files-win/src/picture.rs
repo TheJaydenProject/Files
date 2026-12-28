@@ -214,7 +214,7 @@ fn dib_v5(width: u32, height: u32, top_down: &[u8]) -> Vec<u8> {
 ///
 /// # Safety
 /// `wic` and `source` must be live WIC interfaces, used on this thread.
-unsafe fn encode(
+pub(crate) unsafe fn encode(
     wic: &IWICImagingFactory,
     source: &IWICBitmapSource,
     format: PictureFormat,

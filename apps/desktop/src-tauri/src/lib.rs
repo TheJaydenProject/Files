@@ -88,9 +88,34 @@ pub struct AppState {
     pub crash_unseen: Mutex<Option<String>>,
     /// `[flags] last_crash_seen`.
     pub last_crash_seen: Mutex<String>,
+    /// Rows' thumbnails (the `files-thumb` protocol): set up by the first one asked for,
+    /// so the cache isn't opened until a view shows pictures.
+    pub thumbs: std::sync::OnceLock<files_shell::Thumbnails>,
 }
 
 impl AppState {
+    /// Thumbnails, from `cache\thumbs.db` up to `[thumbs] max_cache_gib`, else the shell.
+    pub fn thumbnails(&self) -> &files_shell::Thumbnails {
+        self.thumbs.get_or_init(|| {
+            let gib = u64::from(self.settings.config().thumbs.max_cache_gib);
+            let file = self.settings.dir().cache().join("thumbs.db");
+            let cache = match files_shell::ThumbCache::open(&file, gib << 30) {
+                Ok(cache) => Some(cache),
+                Err(e) => {
+                    tracing::warn!(error = %e, "thumbnails go uncached");
+                    None
+                }
+            };
+            // Four COM threads, as DESIGN 12's thumbnail budget assumes.
+            files_shell::Thumbnails::new(
+                Arc::new(files_shell::ShellThumbs),
+                cache,
+                4,
+                files_shell::THUMB_TIMEOUT,
+            )
+        })
+    }
+
     /// What every way out of Files does first: an exit, and an update's installer, which
     /// ends Files at once.
     pub fn save_before_exit(&self) {
@@ -293,6 +318,7 @@ pub fn run(cli: cli::Cli) {
         // Its JavaScript commands stay unreachable: no capability grants them.
         .plugin(tauri_plugin_updater::Builder::new().build())
         .register_asynchronous_uri_scheme_protocol("files-icon", protocols::serve_icon)
+        .register_asynchronous_uri_scheme_protocol("files-thumb", protocols::serve_thumb)
         .manage(AppState {
             settings: settings.clone(),
             panes,
@@ -328,6 +354,7 @@ pub fn run(cli: cli::Cli) {
             open_times: Mutex::new(diagnostics::OpenTimes::default()),
             crash_unseen: Mutex::new(crash_unseen),
             last_crash_seen: Mutex::new(saved.flags.last_crash_seen.clone()),
+            thumbs: std::sync::OnceLock::new(),
         })
         .on_window_event(|window, event| match event {
             // Closed by the user; Exit closes windows without asking, and keeps them all.

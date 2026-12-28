@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 
 use files_core::{Address, ErrorCode, IpcError};
 use files_vfs::{
-    DriveColumns, EntryId, Listing, ListingEvent, PaneSession, Row, SortSpec, read_and_watch,
+    DriveColumns, EntryFacts, EntryId, Listing, ListingEvent, PaneSession, Row, SortSpec,
+    read_and_watch,
 };
 use files_win::DriveInfo;
 use serde::{Deserialize, Serialize};
@@ -19,6 +20,9 @@ use crate::AppState;
 
 /// After the first batch, deltas go out at most once per 60 Hz frame.
 const DELTA_EVERY: Duration = Duration::from_millis(16);
+
+/// The most rows a window asked for counts as the rows on screen.
+const SHOWN_MAX: u32 = 1000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
 pub struct TabId(pub u32);
@@ -224,6 +228,18 @@ struct PaneEntry {
     select_name: Option<String>,
     /// In This PC: each drive by its row's name; empty elsewhere.
     drives: HashMap<String, DriveInfo>,
+    /// The entries of the rows the window asked for last: the ones on screen, whose
+    /// thumbnails go first.
+    shown: Vec<EntryId>,
+}
+
+/// Where a row's thumbnail comes from.
+#[derive(Debug)]
+pub struct ThumbTarget {
+    pub path: PathBuf,
+    pub facts: EntryFacts,
+    /// Its row is on screen.
+    pub visible: bool,
 }
 
 /// Every open pane tab, in every window.
@@ -273,6 +289,7 @@ impl Panes {
                     error: None,
                     select_name: None,
                     drives: HashMap::new(),
+                    shown: Vec::new(),
                 };
                 let next = begin_read(&mut entry)?;
                 let shared = Arc::new(Mutex::new(entry));
@@ -318,14 +335,19 @@ impl Panes {
     ) -> Result<WindowDto, IpcError> {
         let shared = self.tab(key)?;
         let (version, mut rows, drives, follow_row) = {
-            let entry = lock(&shared);
+            let mut entry = lock(&shared);
             let listing = &entry.session.listing;
-            (
+            let answer = (
                 listing.version(),
                 listing.window(first_row as usize, count as usize),
                 entry.drives.clone(),
                 follow.and_then(|id| listing.row_of(id)).map(self::count),
-            )
+            );
+            // A screenful, not a whole folder read in one go.
+            if count <= SHOWN_MAX {
+                entry.shown = answer.1.iter().map(|row| row.id).collect();
+            }
+            answer
         };
         // After the tab's lock: a type the cache doesn't know yet asks the shell.
         for row in &mut rows {
@@ -495,6 +517,25 @@ impl Panes {
         let entry = lock(&shared);
         let (target, is_dir) = entry_target(&entry, id, generation)?;
         Ok(is_dir.then(|| target.display()))
+    }
+
+    /// A row's file, for its thumbnail: a file of a local folder, in the listing shown
+    /// now. None for folders, drives and rows of another listing.
+    pub fn thumb_target(&self, key: &TabKey, generation: u64, id: EntryId) -> Option<ThumbTarget> {
+        let shared = self.tab(key).ok()?;
+        let entry = lock(&shared);
+        let listing = &entry.session.listing;
+        if listing.first_version() != generation
+            || !matches!(entry.session.address, Address::Local(_))
+        {
+            return None;
+        }
+        let facts = listing.facts(id).filter(|facts| !facts.is_dir)?;
+        Some(ThumbTarget {
+            path: PathBuf::from(entry.session.address.join(&facts.name).display()),
+            visible: entry.shown.contains(&id),
+            facts,
+        })
     }
 
     pub fn back(&self, key: &TabKey) -> Result<PaneView, IpcError> {
@@ -943,6 +984,43 @@ mod tests {
             std::fs::write(d.path().join(n), "x").unwrap();
         }
         d
+    }
+
+    #[test]
+    fn a_thumbnail_comes_only_from_a_file_of_the_listing_shown() {
+        let d = folder_with(&["a.png", "b.txt"]);
+        std::fs::create_dir(d.path().join("sub")).unwrap();
+        let panes = Panes::default();
+        let done = last(&open(&panes, &tab(1), &d.path().display().to_string()));
+        let rows = panes.window(&tab(1), 0, 10).unwrap().rows;
+        let id = |name: &str| rows.iter().find(|r| r.name == name).unwrap().id;
+        let target = panes
+            .thumb_target(&tab(1), done.generation, id("a.png"))
+            .unwrap();
+        assert_eq!(
+            std::fs::canonicalize(&target.path).unwrap(),
+            std::fs::canonicalize(d.path().join("a.png")).unwrap()
+        );
+        assert_eq!(target.facts.size, 1);
+        assert!(target.visible, "its row was in the window asked for");
+        assert!(
+            panes
+                .thumb_target(&tab(1), done.generation, id("sub"))
+                .is_none(),
+            "folders keep their icons"
+        );
+        assert!(
+            panes
+                .thumb_target(&tab(1), done.generation + 1, id("a.png"))
+                .is_none(),
+            "another listing's ids name nothing"
+        );
+        // Scrolled so only the first row (the folder) shows: still served, behind.
+        panes.window(&tab(1), 0, 1).unwrap();
+        let behind = panes
+            .thumb_target(&tab(1), done.generation, id("b.txt"))
+            .unwrap();
+        assert!(!behind.visible);
     }
 
     #[test]
