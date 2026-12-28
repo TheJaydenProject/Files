@@ -281,7 +281,10 @@ export function App() {
         confirm: "Switch",
         cancel: "Keep",
       }).then(async (isWanted) => {
-        if (!isWanted) return;
+        if (!isWanted) {
+          await commands.instanceKeep();
+          return;
+        }
         const switched = await commands.instanceSwitch();
         if (switched.status === "error") notify(switched.error.message);
       });

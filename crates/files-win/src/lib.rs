@@ -3,6 +3,7 @@
 
 mod caption;
 mod clipboard;
+mod console;
 mod copy;
 mod delete;
 mod dir;
@@ -32,6 +33,7 @@ mod window_menu;
 
 pub use caption::{ButtonState, MaxButtonSink, SinkKind};
 pub use clipboard::{ClipFormat, clipboard_get, clipboard_has, clipboard_set};
+pub use console::attach_parent_console;
 pub use copy::{CopyControl, copy_file, move_path, move_replacing};
 pub use delete::{delete_permanently, delete_permanently_with};
 pub use dir::{

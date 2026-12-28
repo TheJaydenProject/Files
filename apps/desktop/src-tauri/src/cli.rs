@@ -1,0 +1,342 @@
+//! The command line (DESIGN §7.1): its flags, the exit codes, the flags that only print,
+//! and what the running Files does with a launch it's handed.
+
+use std::ffi::OsString;
+use std::io;
+
+use clap::{Parser, ValueEnum};
+use files_settings::DataDir;
+
+/// Files, a file manager for Windows.
+#[derive(Debug, Default, Parser)]
+#[command(name = "files", version, about = "Files, a file manager for Windows.")]
+pub struct Cli {
+    /// Open a window, at this folder when given.
+    pub folder: Option<String>,
+    /// Another window in the running Files.
+    #[arg(long)]
+    pub new_window: bool,
+    /// Reveal a file, selected, in Windows Explorer.
+    #[arg(long, value_name = "PATH", alias = "select")]
+    pub select_in_explorer: Option<String>,
+    /// Start or serve the resident helper (the tray icon and hotkeys).
+    #[arg(long)]
+    pub capture: bool,
+    /// A tray action in the running Files.
+    #[arg(long, value_name = "ACTION")]
+    pub tray: Option<TrayAction>,
+    /// Ask the running Files to quit.
+    #[arg(long)]
+    pub exit: bool,
+    /// Check GitHub Releases now, and install a newer version.
+    #[arg(long)]
+    pub update: bool,
+    /// Give Win+E and folder opening back to Explorer.
+    #[arg(long)]
+    pub restore_explorer: bool,
+    /// Check config.toml; problems are printed as file:line:column.
+    #[arg(long)]
+    pub check_config: bool,
+    /// A files-app:// link, as Windows passes one (B-11).
+    #[arg(long, hide = true)]
+    pub uri: Option<String>,
+    /// The elevated helper (DESIGN §7.4).
+    #[arg(long, hide = true)]
+    pub files_admin: bool,
+    #[arg(long, hide = true)]
+    pub pipe: Option<String>,
+    #[arg(long, hide = true)]
+    pub parent: Option<u32>,
+}
+
+/// What `--tray` asks of the running Files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum TrayAction {
+    Show,
+    NewWindow,
+    Disconnect,
+    ServeOn,
+    ServeOff,
+    KeepAwakeOn,
+    KeepAwakeOff,
+}
+
+/// DESIGN §7.1's exit codes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExitCode {
+    Ok = 0,
+    Error = 1,
+    Usage = 2,
+    NoAnswer = 3,
+    ConfigProblems = 4,
+    UpdateRefused = 5,
+    ElevationRefused = 6,
+}
+
+/// Where the print-only flags print (results to stdout, errors to stderr), and the data
+/// folder they read.
+pub trait CliIo {
+    fn out(&mut self, text: &str);
+    fn err(&mut self, text: &str);
+    fn data_dir(&self) -> io::Result<DataDir>;
+}
+
+/// The terminal Files was started from, joined at the first line printed.
+#[derive(Default)]
+pub struct ConsoleIo {
+    joined: bool,
+}
+
+impl ConsoleIo {
+    fn join(&mut self) {
+        if !self.joined {
+            self.joined = true;
+            files_win::attach_parent_console();
+        }
+    }
+}
+
+impl CliIo for ConsoleIo {
+    fn out(&mut self, text: &str) {
+        self.join();
+        println!("{text}");
+    }
+
+    fn err(&mut self, text: &str) {
+        self.join();
+        eprintln!("{text}");
+    }
+
+    fn data_dir(&self) -> io::Result<DataDir> {
+        DataDir::resolve()
+    }
+}
+
+/// What the running Files does with a launch: its own first, or one it was handed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LaunchAction {
+    /// Brings Files to the front.
+    Front,
+    /// Opens a window, at the folder when given.
+    NewWindow(Option<String>),
+    /// Quits, asking first while jobs run.
+    Quit,
+}
+
+impl Cli {
+    /// Flags that print and end, with no Files running.
+    pub fn is_print_only(&self) -> bool {
+        self.check_config || self.select_in_explorer.is_some()
+    }
+}
+
+/// Parses `args`, the program first. Help, the version and mistakes are printed, with the
+/// exit code to end on.
+pub fn parse_or_print<I, T>(args: I, io: &mut dyn CliIo) -> Result<Cli, ExitCode>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString> + Clone,
+{
+    Cli::try_parse_from(args).map_err(|e| {
+        let text = e.to_string();
+        if e.use_stderr() {
+            io.err(text.trim_end());
+            ExitCode::Usage
+        } else {
+            io.out(text.trim_end());
+            ExitCode::Ok
+        }
+    })
+}
+
+/// Runs the print-only flags.
+pub fn run_cli(cli: Cli, io: &mut dyn CliIo) -> ExitCode {
+    if cli.check_config {
+        return check_config(io);
+    }
+    if let Some(path) = &cli.select_in_explorer {
+        return select_in_explorer(path, io);
+    }
+    ExitCode::Ok
+}
+
+/// `--check-config` (B-5): the problem that stops config.toml loading, and every key Files
+/// doesn't know (a typo, as often as not), each as file:line:column.
+fn check_config(io: &mut dyn CliIo) -> ExitCode {
+    let dir = match io.data_dir() {
+        Ok(dir) => dir,
+        Err(e) => {
+            io.err(&e.to_string());
+            return ExitCode::Error;
+        }
+    };
+    let path = dir.config();
+    let settings = files_settings::Settings::load(dir);
+    let found: Vec<_> = settings
+        .problems()
+        .into_iter()
+        .chain(settings.notes())
+        .collect();
+    for problem in &found {
+        io.err(&problem.to_string());
+    }
+    if found.is_empty() {
+        io.out(&format!("{} is fine.", path.display()));
+        ExitCode::Ok
+    } else {
+        ExitCode::ConfigProblems
+    }
+}
+
+/// `--select-in-explorer`: Windows Explorer shows the folder with `path` selected.
+fn select_in_explorer(path: &str, io: &mut dyn CliIo) -> ExitCode {
+    use std::os::windows::process::CommandExt;
+    if !std::path::Path::new(path).exists() {
+        io.err(&format!("There's nothing at “{path}”."));
+        return ExitCode::Error;
+    }
+    // Explorer reads `/select,` and then the path as one quoted argument.
+    let started = std::process::Command::new("explorer.exe")
+        .raw_arg(format!("/select,\"{path}\""))
+        .spawn();
+    match started {
+        Ok(_) => ExitCode::Ok,
+        Err(e) => {
+            io.err(&format!("Windows Explorer didn't start: {e}"));
+            ExitCode::Error
+        }
+    }
+}
+
+/// What a launch asks the running Files to do.
+pub fn launch_action(cli: &Cli) -> LaunchAction {
+    if cli.exit {
+        return LaunchAction::Quit;
+    }
+    match cli.tray {
+        Some(TrayAction::NewWindow) => return LaunchAction::NewWindow(None),
+        // The Link actions arrive with Link (Slice 11); until then Files just comes forward.
+        Some(_) => return LaunchAction::Front,
+        None => {}
+    }
+    if cli.new_window || cli.folder.is_some() {
+        return LaunchAction::NewWindow(cli.folder.clone());
+    }
+    LaunchAction::Front
+}
+
+/// What `--exit` adds while Files holds Win+E and folder opening (Gotcha 7, for Files and
+/// its handoff stub).
+pub fn exit_warning(takeover_on: bool) -> Option<&'static str> {
+    takeover_on.then_some(
+        "Files still opens Win+E and folders after it quits, through its handoff stub. To give them back to Explorer, run files.exe --restore-explorer, or turn it off in Settings > Windows.",
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::*;
+
+    #[derive(Default)]
+    struct Captured {
+        out: String,
+        err: String,
+        dir: Option<PathBuf>,
+    }
+
+    impl CliIo for Captured {
+        fn out(&mut self, text: &str) {
+            self.out.push_str(text);
+            self.out.push('\n');
+        }
+
+        fn err(&mut self, text: &str) {
+            self.err.push_str(text);
+            self.err.push('\n');
+        }
+
+        fn data_dir(&self) -> io::Result<DataDir> {
+            Ok(DataDir::at(self.dir.clone().expect("a data folder")))
+        }
+    }
+
+    fn parse(args: &[&str]) -> Cli {
+        let all = std::iter::once("files").chain(args.iter().copied());
+        parse_or_print(all, &mut Captured::default()).expect("parses")
+    }
+
+    #[test]
+    fn select_equals_form_is_accepted() {
+        let both = [r"--select-in-explorer=C:\x", r"--select=C:\x"];
+        for written in both {
+            assert_eq!(
+                parse(&[written]).select_in_explorer.as_deref(),
+                Some(r"C:\x"),
+                "{written}"
+            );
+        }
+    }
+
+    #[test]
+    fn check_config_reports_line_and_column_and_exits_4() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("config.toml"), "[look]\ntheme = dark\n").unwrap();
+        let mut io = Captured {
+            dir: Some(dir.path().to_path_buf()),
+            ..Captured::default()
+        };
+        assert_eq!(
+            run_cli(parse(&["--check-config"]), &mut io),
+            ExitCode::ConfigProblems
+        );
+        assert!(io.err.contains("config.toml:2:9"), "{}", io.err);
+        assert!(io.out.is_empty(), "{}", io.out);
+    }
+
+    #[test]
+    fn version_prints_to_stdout() {
+        let mut io = Captured::default();
+        let ended = parse_or_print(["files", "--version"], &mut io).unwrap_err();
+        assert_eq!(ended, ExitCode::Ok);
+        assert!(io.out.contains(env!("CARGO_PKG_VERSION")), "{}", io.out);
+        assert!(io.err.is_empty(), "{}", io.err);
+    }
+
+    #[test]
+    fn unknown_flag_exits_2() {
+        let mut io = Captured::default();
+        let ended = parse_or_print(["files", "--frobnicate"], &mut io).unwrap_err();
+        assert_eq!(ended, ExitCode::Usage);
+        assert!(io.err.contains("--frobnicate"), "{}", io.err);
+    }
+
+    #[test]
+    fn a_handed_launch_opens_what_it_names() {
+        assert_eq!(launch_action(&parse(&[])), LaunchAction::Front);
+        assert_eq!(
+            launch_action(&parse(&[r"D:\photos"])),
+            LaunchAction::NewWindow(Some(r"D:\photos".to_owned()))
+        );
+        assert_eq!(
+            launch_action(&parse(&["--new-window"])),
+            LaunchAction::NewWindow(None)
+        );
+        assert_eq!(launch_action(&parse(&["--exit"])), LaunchAction::Quit);
+        assert_eq!(
+            launch_action(&parse(&["--tray", "show"])),
+            LaunchAction::Front
+        );
+        assert_eq!(
+            launch_action(&parse(&["--tray", "new-window"])),
+            LaunchAction::NewWindow(None)
+        );
+    }
+
+    #[test]
+    fn exit_warns_while_files_holds_win_e() {
+        assert!(exit_warning(true).is_some_and(|w| w.contains("--restore-explorer")));
+        assert_eq!(exit_warning(false), None);
+    }
+}

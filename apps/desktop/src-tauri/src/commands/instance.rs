@@ -3,14 +3,19 @@
 
 use std::path::Path;
 use std::sync::PoisonError;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use files_core::{ErrorCode, IpcError};
 use files_ipc::{ForwardError, LaunchRequest, SecondaryLink};
+use files_settings::{FrameState, PaneState};
 use tauri::Manager;
 use tauri_specta::Event;
 
 use crate::AppState;
+use crate::cli::{Cli, LaunchAction, launch_action};
+use crate::commands::app::QuitAsked;
+use crate::commands::layout::{LayoutDto, WindowLayoutDto};
 
 /// How long a later launch waits for the running instance (DESIGN §7.1: exit code 3).
 const ANSWER_WITHIN: Duration = Duration::from_secs(5);
@@ -45,7 +50,10 @@ fn own_exe() -> String {
 /// This process's launch, as the running instance takes it.
 fn this_launch() -> LaunchRequest {
     LaunchRequest {
-        args: std::env::args().skip(1).collect(),
+        args: std::env::args_os()
+            .skip(1)
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect(),
         cwd: std::env::current_dir()
             .map(|dir| dir.display().to_string())
             .unwrap_or_default(),
@@ -69,17 +77,18 @@ pub fn hand_over(link: &SecondaryLink) -> i32 {
     }
 }
 
-/// The running instance takes a later launch: its window comes forward, and a different
-/// copy of Files is asked about.
+/// The running instance takes a later launch and does what it asks; a different copy of
+/// Files is asked about first.
 pub fn take_launch(app: &tauri::AppHandle, request: LaunchRequest) {
-    crate::window::bring_forward(app);
     let notice = files_ipc::stale_notice(
         (&own_exe(), env!("CARGO_PKG_VERSION")),
         (&request.exe_path, &request.version),
     );
     let Some(message) = notice else {
+        perform(app, &request);
         return;
     };
+    crate::window::bring_forward(app);
     let state = app.state::<AppState>();
     *state
         .stale_launch
@@ -87,6 +96,72 @@ pub fn take_launch(app: &tauri::AppHandle, request: LaunchRequest) {
         .unwrap_or_else(PoisonError::into_inner) = Some(request);
     if let Err(e) = (StaleCopy { message }).emit(app) {
         tracing::warn!(error = %e, "the windows weren't told of a different copy of Files");
+    }
+}
+
+/// Does what a launch asks: brings Files forward, opens a window, or quits.
+pub fn perform(app: &tauri::AppHandle, request: &LaunchRequest) {
+    // A later launch parsed its arguments before handing them over.
+    let args = std::iter::once("files".to_owned()).chain(request.args.iter().cloned());
+    let cli = <Cli as clap::Parser>::try_parse_from(args).unwrap_or_default();
+    match launch_action(&cli) {
+        LaunchAction::Front => crate::window::bring_forward(app),
+        LaunchAction::NewWindow(folder) => open_window_at(app, folder.as_deref()),
+        LaunchAction::Quit => quit(app),
+    }
+}
+
+/// A new window, at `folder` in its left pane when given (Explorer opens a window per
+/// folder, and so does Files when handed one), cascaded from the front window.
+pub fn open_window_at(app: &tauri::AppHandle, folder: Option<&str>) {
+    let state = app.state::<AppState>();
+    let place = crate::window::cascaded_place(app);
+    let layout = WindowLayoutDto {
+        tabs: vec![LayoutDto {
+            frame: FrameState::default(),
+            panes: vec![
+                folder.map_or_else(PaneState::default, PaneState::at),
+                PaneState::default(),
+            ],
+        }],
+        active: 0,
+    };
+    let label = state.windows.open(layout, place.clone());
+    let look = state.settings.config().look.clone();
+    if let Err(e) = crate::window::build_window(app, &label, &look, place.as_ref()) {
+        state.windows.forget(&label);
+        tracing::warn!(error = %e, "the window a launch asked for didn't open");
+    }
+}
+
+/// Quits as Exit does: while jobs run, the front window asks first.
+fn quit(app: &tauri::AppHandle) {
+    let state = app.state::<AppState>();
+    let running = state.running_jobs.list().len();
+    let confirmed = state.quit_anyway.load(Ordering::SeqCst);
+    if !crate::commands::app::asks_before_quitting(true, running, confirmed) {
+        app.exit(0);
+        return;
+    }
+    crate::window::bring_forward(app);
+    let asked = QuitAsked {
+        jobs: u32::try_from(running).unwrap_or(u32::MAX),
+    };
+    if let Err(e) = asked.emit(app) {
+        tracing::warn!(error = %e, "the windows weren't asked before quitting");
+    }
+}
+
+/// Keep: this Files does what the copy launched asked.
+#[tauri::command]
+pub fn instance_keep(app: tauri::AppHandle, state: tauri::State<'_, AppState>) {
+    let pending = state
+        .stale_launch
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
+    if let Some(request) = pending {
+        perform(&app, &request);
     }
 }
 

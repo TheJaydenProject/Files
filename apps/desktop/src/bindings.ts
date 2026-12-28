@@ -191,6 +191,8 @@ export const commands = {
 	 * since quitting would stop them.
 	 */
 	instanceSwitch: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("instance_switch", undefined, options)),
+	/** Keep: this Files does what the copy launched asked. */
+	instanceKeep: (options?: InvokeOptions) => __TAURI_INVOKE<void>("instance_keep", undefined, options),
 };
 
 /** Events */

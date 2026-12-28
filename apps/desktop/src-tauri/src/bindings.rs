@@ -81,6 +81,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             admin::admin_toggle,
             admin::admin_run_as,
             instance::instance_switch,
+            instance::instance_keep,
         ])
         .events(collect_events![
             settings::SettingsChanged,

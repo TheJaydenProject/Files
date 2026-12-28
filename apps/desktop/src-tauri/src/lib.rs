@@ -3,6 +3,7 @@
 
 mod admin_main;
 mod bindings;
+pub mod cli;
 mod coalesce;
 mod commands;
 mod logging;
@@ -70,7 +71,7 @@ struct SettingsWatch {
 
 pub use admin_main::run_admin_helper;
 
-pub fn run() {
+pub fn run(cli: cli::Cli) {
     let dir = DataDir::resolve().expect("Files needs a home folder: set USERPROFILE or FILES_HOME");
     // One Files per data folder (DESIGN §7.3): a later launch hands its work over and ends.
     let role =
@@ -86,6 +87,12 @@ pub fn run() {
             None
         }
     };
+    // Nothing is running to quit.
+    if cli.exit {
+        cli::CliIo::out(&mut cli::ConsoleIo::default(), "Files isn't running.");
+        return;
+    }
+    let first_launch = cli::launch_action(&cli);
     let log_guard = logging::init_logging(&dir.logs(), std::env::var("FILES_LOG").ok());
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
@@ -215,6 +222,10 @@ pub fn run() {
                     tracing::warn!(error = %e, window = label, "a window from last time didn't open");
                     app.state::<AppState>().windows.forget(label);
                 }
+            }
+            // Started at a folder, or with --new-window: that window opens in front.
+            if let cli::LaunchAction::NewWindow(folder) = &first_launch {
+                commands::instance::open_window_at(app.handle(), folder.as_deref());
             }
             // Later launches reach this one once its windows exist.
             let launches = app.handle().clone();
