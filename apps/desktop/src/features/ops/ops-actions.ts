@@ -106,7 +106,7 @@ export const opsControls: OpsControls = {
   openWith: () => void withChosen((items) => commands.opsOpenWith({ items })),
   filesMenu: () => activePane()?.openFilesMenu(),
   windowsMenu: (at) => void showWindowsMenu(at),
-  runPinned: (verb, title) => void runPinned(verb, title),
+  runPinned: (verb) => void runPinned(verb),
   toOtherPane: (mode) => void toOtherPane(mode),
   toFolder: (mode) => {
     targetMode = mode;
@@ -173,13 +173,13 @@ async function showWindowsMenu(at?: { x: number; y: number }): Promise<void> {
 }
 
 /** A pinned Windows menu entry on what is selected; a slow one is said (B-9). */
-async function runPinned(verb: string, title: string): Promise<void> {
+async function runPinned(verb: string): Promise<void> {
   const pane = activePane();
   if (pane === null) return;
   await pane.whenSelected();
   const items = pane.chosenItems();
   if (items === null) return;
-  const result = await commands.shellPinnedRun({ items, verb, title });
+  const result = await commands.shellPinnedRun({ items, verb });
   // SIMPLIFICATION: on the pane's notice line until notifications arrive (Task 3.13).
   if (result.status === "error") pane.notice(result.error.message);
   else if (result.data !== null) pane.notice(result.data);

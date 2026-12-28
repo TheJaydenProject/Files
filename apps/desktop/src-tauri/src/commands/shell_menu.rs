@@ -5,6 +5,7 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use files_core::{ErrorCode, IpcError};
+use files_settings::ContextMenuConfig;
 use files_shell::Pinned;
 use files_win::ShellChosen;
 use serde::{Deserialize, Serialize};
@@ -23,8 +24,8 @@ pub struct ShellMenuRequest {
 #[derive(Debug, Deserialize, specta::Type)]
 pub struct PinnedRunRequest {
     pub items: Items,
+    /// One of `[[context_menu.pinned]]`'s verbs.
     pub verb: String,
-    pub title: String,
 }
 
 /// What was picked in the Windows menu.
@@ -68,12 +69,10 @@ pub fn shell_pinned_run(
     state: tauri::State<'_, AppState>,
     request: PinnedRunRequest,
 ) -> Result<Option<String>, IpcError> {
+    let config = state.settings.config();
+    let pinned = pinned_for(&config.context_menu, &request.verb)?;
     let paths = resolve(request.items, &window, &state)?;
-    let timeout = Duration::from_millis(u64::from(state.settings.config().context_menu.timeout_ms));
-    let pinned = Pinned {
-        verb: request.verb,
-        title: request.title,
-    };
+    let timeout = Duration::from_millis(u64::from(config.context_menu.timeout_ms));
     let verb = pinned.verb.clone();
     let mut slow = state
         .slow_pinned
@@ -90,6 +89,25 @@ pub fn shell_pinned_run(
     }
     ran?;
     Ok(report)
+}
+
+/// The pinned entry `verb` names, as the settings pin it (B-9): the page may ask only for
+/// an entry the settings pin, never for any verb Windows knows.
+fn pinned_for(config: &ContextMenuConfig, verb: &str) -> Result<Pinned, IpcError> {
+    config
+        .pinned
+        .iter()
+        .find(|entry| entry.verb == verb)
+        .map(|entry| Pinned {
+            verb: entry.verb.clone(),
+            title: entry.title.clone(),
+        })
+        .ok_or_else(|| {
+            IpcError::new(
+                ErrorCode::Invalid,
+                format!("“{verb}” isn't a Windows menu entry pinned in the settings."),
+            )
+        })
 }
 
 /// Runs `show` with the window's handle on its own thread, where Windows' menus get their
@@ -120,4 +138,27 @@ fn window_error(e: tauri::Error) -> IpcError {
         "The window couldn't show the Windows menu.",
     )
     .with_detail(e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use files_settings::PinnedEntry;
+
+    use super::*;
+
+    #[test]
+    fn only_an_entry_the_settings_pin_runs() {
+        let config = ContextMenuConfig {
+            pinned: vec![PinnedEntry {
+                verb: "scan".to_owned(),
+                title: "Scan with Defender".to_owned(),
+            }],
+            ..ContextMenuConfig::default()
+        };
+        let scan = pinned_for(&config, "scan").unwrap();
+        assert_eq!(scan.title, "Scan with Defender", "the settings' own title");
+        // The page may ask for any verb Windows knows; only the pinned ones run.
+        let refused = pinned_for(&config, "delete").unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Invalid);
+    }
 }

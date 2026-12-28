@@ -1201,14 +1201,14 @@ export type PinnedRunRequest = PinnedRunRequest_Serialize | PinnedRunRequest_Des
 
 export type PinnedRunRequest_Deserialize = {
 	items: Items_Deserialize,
+	/**  One of `[[context_menu.pinned]]`'s verbs. */
 	verb: string,
-	title: string,
 };
 
 export type PinnedRunRequest_Serialize = {
 	items: Items_Serialize,
+	/**  One of `[[context_menu.pinned]]`'s verbs. */
 	verb: string,
-	title: string,
 };
 
 /**  What Properties shows. The 64-bit counts are typed as numbers, as Row's are. */

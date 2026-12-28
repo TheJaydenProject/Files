@@ -65,7 +65,7 @@ export interface OpsControls {
   /** The Windows menu for what is selected, at `at` (viewport pixels) or the cursor's row. */
   windowsMenu(at?: { x: number; y: number }): void;
   /** Runs a pinned Windows menu entry on what is selected. */
-  runPinned(verb: string, title: string): void;
+  runPinned(verb: string): void;
 }
 
 /** A row menu's place for order in group (Part II: the row menu adds to the shared set). */
@@ -95,7 +95,7 @@ export function registerPinnedCommands(
       areas: ["main"],
       title: entry.title,
       menus: [row("pinned", 50 + index)],
-      run: () => ops.runPinned(entry.verb, entry.title),
+      run: () => ops.runPinned(entry.verb),
     });
     return id;
   });
