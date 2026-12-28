@@ -12,7 +12,7 @@ use tauri_specta::Event;
 use crate::AppState;
 
 /// The scheme "Register Files links" registers.
-const SCHEME: &str = "files-app";
+pub const SCHEME: &str = "files-app";
 pub const UNKNOWN_LINK: &str = "Files didn't open that link: it isn't one Files knows.";
 pub const LINK_NOT_BUILT: &str =
     "That link is for Link, which isn't part of Files yet, so nothing changed.";

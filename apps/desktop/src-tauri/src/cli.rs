@@ -3,6 +3,7 @@
 
 use std::ffi::OsString;
 use std::io;
+use std::path::Path;
 
 use clap::{Parser, ValueEnum};
 use files_settings::DataDir;
@@ -43,6 +44,9 @@ pub struct Cli {
     /// Win+E, handed over by the stub or the tray: a window at Files' Win+E folder.
     #[arg(long, hide = true)]
     pub win_e: bool,
+    /// What the uninstaller runs: gives back everything Files registered with Windows.
+    #[arg(long, hide = true)]
+    pub uninstall: bool,
     /// The elevated helper (DESIGN §7.4).
     #[arg(long, hide = true)]
     pub files_admin: bool,
@@ -133,7 +137,10 @@ pub enum LaunchAction {
 impl Cli {
     /// Flags that print and end, with no Files running.
     pub fn is_print_only(&self) -> bool {
-        self.check_config || self.select_in_explorer.is_some() || self.restore_explorer
+        self.check_config
+            || self.select_in_explorer.is_some()
+            || self.restore_explorer
+            || self.uninstall
     }
 }
 
@@ -167,18 +174,50 @@ pub fn run_cli(cli: Cli, io: &mut dyn CliIo) -> ExitCode {
     if cli.restore_explorer {
         return restore_explorer(io);
     }
+    if cli.uninstall {
+        return uninstall(io);
+    }
     ExitCode::Ok
 }
 
 /// `[explorer]` as `--restore-explorer` leaves it, so Settings and the tray agree.
 fn turn_switches_off(dir: DataDir) -> Result<(), files_settings::EditError> {
-    files_settings::Settings::load(dir)
+    let settings = files_settings::Settings::load(dir);
+    let explorer = &settings.config().explorer;
+    let is_off = !explorer.folders
+        && explorer.win_e_opens == files_settings::WinEOpens::Explorer
+        && !explorer.tray_holds_win_e;
+    // Off already: writing would make a config.toml (and a settings folder) for nothing.
+    if is_off {
+        return Ok(());
+    }
+    settings
         .set_configs(vec![
             ("explorer.folders", toml_edit::value(false)),
             ("explorer.win_e_opens", toml_edit::value("explorer")),
             ("explorer.tray_holds_win_e", toml_edit::value(false)),
         ])
         .map(drop)
+}
+
+/// What `--uninstall` removes besides the takeover: the files-app link (only while it's
+/// Files' own) and the helper's sign-in start.
+fn remove_registrations(root: &files_shell::RegRoot) -> Result<(), String> {
+    files_shell::unregister_scheme(root, crate::commands::links::SCHEME)
+        .map_err(|e| e.to_string())?;
+    // Which exe it named doesn't matter when it goes.
+    files_shell::set_helper_at_login(root, Path::new(""), false).map_err(|e| e.to_string())
+}
+
+/// `--uninstall`, which the uninstaller runs once Files is closed: what `--restore-explorer`
+/// does, then the files-app link and the helper's sign-in start removed.
+fn uninstall(io: &mut dyn CliIo) -> ExitCode {
+    let restored = restore_explorer(io);
+    if let Err(e) = remove_registrations(&files_shell::RegRoot::user()) {
+        io.err(&format!("Windows refused a registry change: {e}"));
+        return ExitCode::Error;
+    }
+    restored
 }
 
 /// `--restore-explorer`: Win+E and folder opening back to Explorer, the stub gone.
@@ -332,6 +371,38 @@ mod tests {
     }
 
     #[test]
+    fn uninstalling_takes_out_the_link_and_the_sign_in_start() {
+        /// Removes the test's sandbox however the test ends.
+        struct Sandbox(files_shell::RegRoot);
+        impl Drop for Sandbox {
+            fn drop(&mut self) {
+                let _ = self.0.remove_sandbox();
+            }
+        }
+        let sandbox = Sandbox(files_shell::RegRoot::sandbox(&format!(
+            "uninstall-{}",
+            std::process::id()
+        )));
+        let root = &sandbox.0;
+        let files = std::path::Path::new(r"C:\Users\me\AppData\Local\Files\files.exe");
+        files_shell::register_scheme(root, "files-app", files).unwrap();
+        files_shell::set_helper_at_login(root, files, true).unwrap();
+        remove_registrations(root).unwrap();
+        assert!(!files_shell::scheme_is_ours(root, "files-app"));
+        assert_eq!(files_shell::helper_at_login(root).unwrap(), None);
+    }
+
+    #[test]
+    fn restoring_explorer_writes_no_settings_it_does_not_need() {
+        let dir = tempfile::tempdir().unwrap();
+        turn_switches_off(DataDir::at(dir.path().to_path_buf())).unwrap();
+        assert!(
+            !dir.path().join("config.toml").exists(),
+            "the switches are off already: nothing to write"
+        );
+    }
+
+    #[test]
     fn restoring_explorer_turns_the_switches_off() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
@@ -409,6 +480,7 @@ mod tests {
         );
         assert_eq!(launch_action(&parse(&["--win-e"])), LaunchAction::WinE);
         assert!(parse(&["--restore-explorer"]).is_print_only());
+        assert!(parse(&["--uninstall"]).is_print_only());
     }
 
     #[test]
