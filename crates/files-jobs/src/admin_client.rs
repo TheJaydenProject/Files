@@ -224,6 +224,14 @@ impl AdminHelper {
         if lock(&self.live).is_some() {
             return Ok(());
         }
+        // A bare name is looked for along the search path, where a planted files.exe could
+        // be the program Windows runs elevated.
+        if !self.exe.is_absolute() {
+            return Err(IpcError::new(
+                ErrorCode::Internal,
+                "Files can't tell where its own program is, so it won't start the administrator helper.",
+            ));
+        }
         let _starting = lock(&self.starting);
         if lock(&self.live).is_some() {
             return Ok(());

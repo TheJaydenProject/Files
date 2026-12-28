@@ -148,7 +148,12 @@ pub fn checked_path(text: &str) -> Result<PathBuf, IpcError> {
         Some(share) => {
             let mut names = share.splitn(3, '\\');
             let (server, share_name) = (names.next().unwrap_or(""), names.next().unwrap_or(""));
-            if server.is_empty() || share_name.is_empty() {
+            // `.` and `?` name no computer: they're the device namespaces again.
+            if server.is_empty()
+                || share_name.is_empty()
+                || server == "."
+                || server.contains(['?', '*'])
+            {
                 return Err(refuse());
             }
             share
@@ -247,6 +252,20 @@ pub fn read_reply(message: Message) -> Result<AdminDone, IpcError> {
 mod tests {
     use super::*;
     use crate::frame::VERSION;
+
+    #[test]
+    fn helper_rejects_shares_whose_server_names_no_computer() {
+        // `.` and `?` are the device namespaces `\\.\` and `\\?\`; a wildcard is no name.
+        for refused in [
+            r"\\?\UNC\.\C:\a.txt",
+            r"\\?\UNC\?\C:\a.txt",
+            r"\\?\UNC\?\GLOBALROOT\Device\HarddiskVolume1",
+            r"\\?\UNC\*\share\a.txt",
+        ] {
+            let refusal = checked_path(refused).expect_err(refused);
+            assert_eq!(refusal.code, ErrorCode::Invalid, "{refused}");
+        }
+    }
 
     #[test]
     fn helper_rejects_relative_and_device_paths() {
