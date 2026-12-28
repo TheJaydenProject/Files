@@ -453,17 +453,23 @@ mod tests {
         (public, pair)
     }
 
-    /// `data` signed by `pair`, as latest.json carries it.
-    fn sign(pair: &minisign::KeyPair, data: &[u8]) -> String {
+    /// `data` signed by `pair` for `version`, as latest.json carries it; the Tauri CLI puts
+    /// the version in the trusted comment the same way.
+    fn sign_for(pair: &minisign::KeyPair, data: &[u8], version: &str) -> String {
+        let trusted = format!("timestamp:0\tfile:files-setup.exe\tversion:{version}");
         let signature = minisign::sign(
             Some(&pair.pk),
             &pair.sk,
             Cursor::new(data),
-            Some("timestamp:0\tfile:files-setup.exe"),
+            Some(&trusted),
             None,
         )
         .unwrap();
         BASE64.encode(signature.to_string())
+    }
+
+    fn sign(pair: &minisign::KeyPair, data: &[u8]) -> String {
+        sign_for(pair, data, "99.0.0")
     }
 
     struct Feed {
@@ -504,13 +510,19 @@ mod tests {
         }
     }
 
-    /// A mock Files whose built-in update key is `public`.
+    /// A mock Files with the app's own updater settings (tauri.conf.json), but whose built-in
+    /// update key is `public`.
     fn app_trusting(public: &str) -> tauri::App<MockRuntime> {
+        let app_config: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let mut updater = app_config["plugins"]["updater"].clone();
+        updater["pubkey"] = serde_json::Value::String(BASE64.encode(public));
         let mut context = tauri::test::mock_context(tauri::test::noop_assets());
-        context.config_mut().plugins.0.insert(
-            "updater".into(),
-            serde_json::json!({ "pubkey": BASE64.encode(public) }),
-        );
+        context
+            .config_mut()
+            .plugins
+            .0
+            .insert("updater".into(), updater);
         tauri::test::mock_builder()
             .plugin(tauri_plugin_updater::Builder::new().build())
             .build(context)
@@ -544,6 +556,45 @@ mod tests {
         let updater = Updater::new(app.handle().clone(), &feed.url).unwrap();
         assert!(updater.check_now().unwrap().is_some());
         assert_eq!(updater.download().unwrap().version(), "99.0.0");
+    }
+
+    #[test]
+    fn update_signed_for_another_version_is_refused() {
+        // A genuine older release passed off as a newer one: a downgrade.
+        let (trusted, pair) = keypair();
+        let feed = serve("99.0.0", sign_for(&pair, INSTALLER, "1.0.0"));
+        let app = app_trusting(&trusted);
+        let updater = Updater::new(app.handle().clone(), &feed.url).unwrap();
+        assert!(updater.check_now().unwrap().is_some());
+        let refused = updater
+            .download()
+            .err()
+            .expect("a signature for another version is refused");
+        assert_eq!(refused.message, REFUSED);
+    }
+
+    #[test]
+    fn update_signed_without_a_version_is_refused() {
+        // Every Files release is signed for its version (the CLI writes it), so a signature
+        // without one, even from the right key, isn't one of them.
+        let (trusted, pair) = keypair();
+        let signature = minisign::sign(
+            Some(&pair.pk),
+            &pair.sk,
+            Cursor::new(INSTALLER),
+            Some("timestamp:0\tfile:files-setup.exe"),
+            None,
+        )
+        .unwrap();
+        let feed = serve("99.0.0", BASE64.encode(signature.to_string()));
+        let app = app_trusting(&trusted);
+        let updater = Updater::new(app.handle().clone(), &feed.url).unwrap();
+        assert!(updater.check_now().unwrap().is_some());
+        let refused = updater
+            .download()
+            .err()
+            .expect("a signature that names no version is refused");
+        assert_eq!(refused.message, REFUSED);
     }
 
     #[test]

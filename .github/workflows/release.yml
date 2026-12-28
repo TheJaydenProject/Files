@@ -1,0 +1,55 @@
+name: Release
+
+# A tag such as v1.2.0 builds the installer, signs the update with the update key, and
+# publishes a GitHub Release holding the installer and latest.json, which installed
+# copies read once a day (DESIGN D-32).
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+concurrency: release
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      # A tag that doesn't match the app's version would publish an installer that calls
+      # itself something else, and without the update key's public half in the app no
+      # installed copy could check this release's signature.
+      - name: Check the tag, the version and the update key
+        shell: pwsh
+        run: |
+          $config = Get-Content apps/desktop/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
+          if ("v$($config.version)" -ne $env:GITHUB_REF_NAME) {
+            throw "The tag $env:GITHUB_REF_NAME doesn't match the version in tauri.conf.json ($($config.version))."
+          }
+          if ([string]::IsNullOrWhiteSpace($config.plugins.updater.pubkey)) {
+            throw "plugins.updater.pubkey in tauri.conf.json is empty: put the update key's public half there."
+          }
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.9
+      # Reads rust-toolchain.toml and caches the cargo build (Swatinem/rust-cache).
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: apps/desktop
+          tauriScript: bunx tauri
+          # Signs the update; only release builds need the private key.
+          args: --config src-tauri/tauri.release.conf.json
+          tagName: ${{ github.ref_name }}
+          releaseName: Files ${{ github.ref_name }}
+          generateReleaseNotes: true
+          releaseDraft: false
+          prerelease: false
+          uploadUpdaterJson: true
