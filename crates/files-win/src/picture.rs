@@ -62,8 +62,8 @@ pub fn encode_picture(picture: PictureBytes<'_>, format: PictureFormat) -> io::R
 /// Windows can read. Call it inside a COM apartment.
 pub fn picture_for_clipboard(path: &Path) -> io::Result<(Vec<u8>, Vec<u8>)> {
     let name = HSTRING::from(path.as_os_str());
-    // SAFETY (whole block): as in `encode_picture`; `pixels` is exactly `stride * height`
-    // bytes for CopyPixels.
+    // SAFETY (whole block): as in `encode_picture`; `pixels` is exactly the
+    // `width * 4 * height` bytes CopyPixels writes, a size pixel_bytes checked.
     unsafe {
         let wic: IWICImagingFactory =
             CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
@@ -82,13 +82,42 @@ pub fn picture_for_clipboard(path: &Path) -> io::Result<(Vec<u8>, Vec<u8>)> {
         )?;
         let (mut width, mut height) = (0u32, 0u32);
         converter.GetSize(&raw mut width, &raw mut height)?;
-        let stride = width * 4;
-        let mut pixels = vec![0u8; stride as usize * height as usize];
-        converter.CopyPixels(std::ptr::null(), stride, &mut pixels)?;
+        let len = pixel_bytes(width, height)?;
+        let mut pixels = Vec::new();
+        pixels.try_reserve_exact(len).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::OutOfMemory,
+                "There isn't enough memory for the picture.",
+            )
+        })?;
+        pixels.resize(len, 0);
+        // Fits: pixel_bytes checked the whole picture's sum.
+        converter.CopyPixels(std::ptr::null(), width * 4, &mut pixels)?;
         let dib = dib_v5(width, height, &pixels);
         let png = encode(&wic, &converter.cast()?, PictureFormat::Png)?;
         Ok((dib, png))
     }
+}
+
+/// The most a picture may take on the clipboard: 512 MiB of pixels, about 134 million at
+/// four bytes each, more than any camera makes. A few bytes of file can claim a picture
+/// of any size, so the claim is checked before anything is allocated.
+const CLIPBOARD_PIXELS_MAX: u64 = 512 * 1024 * 1024;
+
+/// The bytes `width` x `height` pixels take at four bytes each; FileTooLarge past
+/// CLIPBOARD_PIXELS_MAX.
+fn pixel_bytes(width: u32, height: u32) -> io::Result<usize> {
+    u64::from(width)
+        .checked_mul(u64::from(height))
+        .and_then(|pixels| pixels.checked_mul(4))
+        .filter(|&bytes| bytes <= CLIPBOARD_PIXELS_MAX)
+        .and_then(|bytes| usize::try_from(bytes).ok())
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                format!("{width} x {height} pixels is more than the clipboard takes."),
+            )
+        })
 }
 
 fn not_a_picture(e: windows::core::Error) -> io::Error {
@@ -128,7 +157,15 @@ fn bmp_file(dib: &[u8]) -> io::Result<Vec<u8>> {
     } else {
         0
     };
-    let offset = 14 + header + masks + colours * 4;
+    // Each size is the bitmap's own claim: summed with overflow checks, and the pixels
+    // must start inside the bitmap.
+    let offset = colours
+        .checked_mul(4)
+        .and_then(|bytes| bytes.checked_add(masks))
+        .and_then(|bytes| bytes.checked_add(header))
+        .and_then(|bytes| bytes.checked_add(14))
+        .filter(|&offset| offset as usize <= 14 + dib.len())
+        .ok_or_else(short)?;
     let size = u32::try_from(14 + dib.len()).map_err(|_| short())?;
     let mut file = Vec::with_capacity(14 + dib.len());
     file.extend_from_slice(b"BM");
@@ -263,6 +300,47 @@ mod tests {
         dib.extend_from_slice(&[255, 0, 0, 0, 255, 0, 0, 0]);
         dib.extend_from_slice(&[0, 0, 255, 255, 255, 255, 0, 0]);
         dib
+    }
+
+    #[test]
+    fn a_picture_too_big_for_the_clipboard_is_refused_before_allocating() {
+        // A few bytes of file can claim a picture of any size.
+        assert_eq!(pixel_bytes(2, 2).unwrap(), 16);
+        assert_eq!(pixel_bytes(8192, 8192).unwrap(), 256 * 1024 * 1024);
+        for (width, height) in [(100_000, 100_000), (1 << 30, 1), (u32::MAX, u32::MAX)] {
+            let refused = pixel_bytes(width, height).unwrap_err();
+            assert_eq!(
+                refused.kind(),
+                io::ErrorKind::FileTooLarge,
+                "{width} x {height}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_clipboard_bitmap_claiming_impossible_sizes_is_refused() {
+        // A header 4 GB long, a billion colours, and colours past the bitmap's end.
+        for (header, bits, used) in [
+            (0xFFFF_FFF0u32, 32u16, 0u32),
+            (40, 8, 0x4000_0000),
+            (40, 8, 1000),
+        ] {
+            let mut dib = Vec::new();
+            for field in [header, 2, 2] {
+                dib.extend_from_slice(&field.to_le_bytes());
+            }
+            dib.extend_from_slice(&1u16.to_le_bytes());
+            dib.extend_from_slice(&bits.to_le_bytes());
+            for field in [0u32, 0, 0, 0, used, 0] {
+                dib.extend_from_slice(&field.to_le_bytes());
+            }
+            let refused = bmp_file(&dib).unwrap_err();
+            assert_eq!(
+                refused.kind(),
+                io::ErrorKind::InvalidData,
+                "header {header}, {used} colours"
+            );
+        }
     }
 
     #[test]
