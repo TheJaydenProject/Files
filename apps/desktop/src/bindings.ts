@@ -210,6 +210,15 @@ export const commands = {
 	 * the old Explorer is gone.
 	 */
 	explorerRestart: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("explorer_restart", undefined, options)),
+	/** The link waiting for this window, if any; taking it leaves none. */
+	linkPending: (options?: InvokeOptions) => __TAURI_INVOKE<LinkAnswer | null>("link_pending", undefined, options),
+	/** Whether `files-app://` links open this Files now. */
+	linksRegistered: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("links_registered", undefined, options),
+	/**
+	 * "Register Files links": registers `files-app://` for this Files, or removes it while
+	 * it's Files' own. Another app's scheme changes nothing.
+	 */
+	linksRegister: (on: boolean, options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("links_register", { on }, options)),
 };
 
 /** Events */
@@ -218,6 +227,7 @@ export const events = {
 	dragOverWindow: makeEvent<DragOverWindow, DragOverWindow>("drag-over-window"),
 	helperRestarted: makeEvent<HelperRestarted, HelperRestarted>("helper-restarted"),
 	jobChanged: makeEvent<JobChanged_Serialize, JobChanged_Deserialize>("job-changed"),
+	linkWaiting: makeEvent<LinkWaiting, LinkWaiting>("link-waiting"),
 	quitAsked: makeEvent<QuitAsked, QuitAsked>("quit-asked"),
 	settingsChanged: makeEvent<SettingsChanged_Serialize, SettingsChanged_Deserialize>("settings-changed"),
 	staleCopy: makeEvent<StaleCopy, StaleCopy>("stale-copy"),
@@ -909,6 +919,19 @@ export type LeftPartial = {
 	path: string,
 	size: number,
 };
+
+/**  What a `files-app://` link asks of the window in front. */
+export type LinkAnswer = 
+/**  Run this command, as the palette would. */
+{ kind: "command"; id: string } | 
+/**  Say this. */
+{ kind: "notice"; message: string };
+
+/**
+ *  A link is waiting for the window in front, which takes it with `link_pending`. A window
+ *  that wasn't loaded yet takes it as it starts.
+ */
+export type LinkWaiting = null;
 
 /**
  *  What changed in a tab's listing; the UI fetches rows for the new version.

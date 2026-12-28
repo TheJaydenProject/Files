@@ -293,10 +293,22 @@ export function App() {
     const restarted = events.helperRestarted.listen(() => {
       notify("Capture mode restarted.");
     });
+    // A files-app:// link (B-11), taken as this window starts (Files may have been
+    // started by the link) and whenever Files says one is waiting for this window.
+    const takeLink = () => {
+      void commands.linkPending().then((link) => {
+        if (link === null) return;
+        if (link.kind === "command") runCommand(link.id);
+        else notify(link.message);
+      });
+    };
+    takeLink();
+    const linked = events.linkWaiting.listen(takeLink);
     return () => {
       void asked.then((stop) => stop());
       void stale.then((stop) => stop());
       void restarted.then((stop) => stop());
+      void linked.then((stop) => stop());
     };
   }, []);
   const noticeSeconds = settings?.config.window.notice_seconds;

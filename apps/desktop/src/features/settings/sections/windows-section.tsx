@@ -14,11 +14,13 @@ const WIN_E_CHOICES = [
  */
 export function WindowsSection({ isShown }: Pick<SectionProps, "isShown">) {
   const [state, setState] = useState<TakeoverState_Serialize | null>(null);
+  const [isLinksOn, setIsLinksOn] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isBusy, setIsBusy] = useState(false);
 
   useEffect(() => {
     void commands.takeoverStatus().then(setState);
+    void commands.linksRegistered().then(setIsLinksOn);
   }, []);
 
   if (state === null) return null;
@@ -28,6 +30,15 @@ export function WindowsSection({ isShown }: Pick<SectionProps, "isShown">) {
     setError(null);
     const result = await commands.takeoverSet(next);
     if (result.status === "ok") setState(result.data);
+    else setError(result.error.message);
+    setIsBusy(false);
+  };
+
+  const changeLinks = async (on: boolean) => {
+    setIsBusy(true);
+    setError(null);
+    const result = await commands.linksRegister(on);
+    if (result.status === "ok") setIsLinksOn(result.data);
     else setError(result.error.message);
     setIsBusy(false);
   };
@@ -117,6 +128,28 @@ export function WindowsSection({ isShown }: Pick<SectionProps, "isShown">) {
           >
             Win+E opens Files at once, with no new program starting. Needs Win+E
             to open Files, and works once File Explorer restarts.
+          </p>
+        </div>
+      )}
+      {isShown(ROW_WORDS.links) && (
+        <div className="settings-row">
+          <label className="settings-choice">
+            <input
+              type="checkbox"
+              checked={isLinksOn}
+              disabled={isBusy}
+              aria-describedby="settings-help-files-links"
+              onChange={(e) => void changeLinks(e.target.checked)}
+            />
+            Register Files links
+          </label>
+          <p
+            id="settings-help-files-links"
+            className="settings-help settings-help-tight"
+          >
+            Lets web pages and other apps open Files with files-app:// links,
+            such as files-app://settings. Links that would change something ask
+            you first.
           </p>
         </div>
       )}

@@ -7,6 +7,7 @@ pub mod held;
 pub mod instance;
 pub mod keys;
 pub mod layout;
+pub mod links;
 pub mod listing;
 pub mod ops;
 pub mod places;

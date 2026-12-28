@@ -84,6 +84,7 @@ export const ROW_WORDS = {
     "Windows",
     "hotkey",
   ],
+  links: ["Register Files links", "files-app", "Windows", "URL", "deep link"],
   restartExplorer: ["Restart File Explorer", "Windows"],
 } satisfies Record<string, readonly string[]>;
 
@@ -96,6 +97,7 @@ export const SECTION_ROWS = {
     ROW_WORDS.explorerFolders,
     ROW_WORDS.winE,
     ROW_WORDS.trayWinE,
+    ROW_WORDS.links,
     ROW_WORDS.restartExplorer,
   ],
 } satisfies Record<string, readonly (readonly string[])[]>;

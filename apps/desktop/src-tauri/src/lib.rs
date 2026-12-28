@@ -72,6 +72,8 @@ pub struct AppState {
     pub tray_told: std::sync::atomic::AtomicBool,
     /// The tray holds Win+E now, as the helper last said (DESIGN §7.3 `hotkeys.status`).
     pub win_e_held: std::sync::atomic::AtomicBool,
+    /// A `files-app://` link waiting for the window in front (B-11).
+    pub pending_link: Mutex<Option<commands::links::LinkAnswer>>,
 }
 
 /// `files.exe --capture`: the resident helper for this data folder (DESIGN §6.1).
@@ -205,6 +207,7 @@ pub fn run(cli: cli::Cli) {
             tray_exit: std::sync::atomic::AtomicBool::new(false),
             tray_told: std::sync::atomic::AtomicBool::new(saved.flags.tray_told),
             win_e_held: std::sync::atomic::AtomicBool::new(false),
+            pending_link: Mutex::new(None),
         })
         .on_window_event(|window, event| match event {
             // Closed by the user; Exit closes windows without asking, and keeps them all.
@@ -270,6 +273,7 @@ pub fn run(cli: cli::Cli) {
                     commands::instance::open_window_at(app.handle(), folder.as_deref());
                 }
                 cli::LaunchAction::WinE => commands::instance::open_win_e_window(app.handle()),
+                cli::LaunchAction::OpenLink(uri) => commands::links::open_link(app.handle(), uri),
                 cli::LaunchAction::Front | cli::LaunchAction::Quit => {}
             }
             // Later launches reach this one once its windows exist.

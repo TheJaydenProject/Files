@@ -46,7 +46,7 @@ fn takeover() -> Takeover {
     Takeover::new(RegRoot::user())
 }
 
-fn takeover_error(e: TakeoverError) -> IpcError {
+pub(crate) fn takeover_error(e: TakeoverError) -> IpcError {
     match e {
         TakeoverError::OwnedByOther { .. } => IpcError::new(ErrorCode::InUse, e.to_string()),
         TakeoverError::Registry(e) => IpcError::from(e),

@@ -124,6 +124,8 @@ pub enum LaunchAction {
     NewWindow(Option<String>),
     /// Win+E: a window at Files' Win+E folder (`[explorer] win_e_folder`).
     WinE,
+    /// A `files-app://` link (`--uri`), read strictly by the running Files.
+    OpenLink(String),
     /// Quits, asking first while jobs run.
     Quit,
 }
@@ -260,6 +262,9 @@ pub fn launch_action(cli: &Cli) -> LaunchAction {
     if cli.win_e {
         return LaunchAction::WinE;
     }
+    if let Some(uri) = &cli.uri {
+        return LaunchAction::OpenLink(uri.clone());
+    }
     match cli.tray {
         Some(TrayAction::NewWindow) => return LaunchAction::NewWindow(None),
         // The Link actions arrive with Link (Slice 11); until then Files just comes forward.
@@ -372,6 +377,14 @@ mod tests {
         let ended = parse_or_print(["files", "--frobnicate"], &mut io).unwrap_err();
         assert_eq!(ended, ExitCode::Usage);
         assert!(io.err.contains("--frobnicate"), "{}", io.err);
+    }
+
+    #[test]
+    fn a_link_launch_hands_over_the_link_as_given() {
+        assert_eq!(
+            launch_action(&parse(&["--uri", "files-app://settings"])),
+            LaunchAction::OpenLink("files-app://settings".to_owned())
+        );
     }
 
     #[test]

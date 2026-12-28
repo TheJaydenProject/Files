@@ -14,6 +14,7 @@ mod registry;
 mod shellnew;
 mod sta;
 mod types;
+mod uri;
 mod url;
 
 pub use clipboard::{
@@ -33,4 +34,8 @@ pub use registry::RegRoot;
 pub use shellnew::{ShellNewItem, shellnew_items, template_path};
 pub use sta::StaPool;
 pub use types::{type_name, type_name_of};
+pub use uri::{
+    AppLink, LinkError, parse_files_app, register_scheme, requires_confirmation, scheme_is_ours,
+    unregister_scheme,
+};
 pub use url::parse_icon_url;
