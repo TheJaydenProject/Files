@@ -13,7 +13,7 @@ use windows::Win32::Foundation::{DRAGDROP_E_INVALIDHWND, HWND, LPARAM, POINT, PO
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree, DVASPECT_CONTENT, FORMATETC,
-    IDataObject, IPersistFile, STGM_READ, TYMED_HGLOBAL,
+    IDataObject, IPersistFile, STGM_READ, STGMEDIUM, TYMED_HGLOBAL,
 };
 use windows::Win32::System::Ole::{
     CF_HDROP, DROPEFFECT, IDropTarget, IDropTarget_Impl, OleInitialize, RegisterDragDrop,
@@ -344,15 +344,7 @@ pub(crate) fn paths_in(data: &IDataObject) -> Vec<PathBuf> {
     // is read only before the release.
     unsafe {
         if let Ok(mut medium) = data.GetData(&raw const format) {
-            let drop = HDROP(medium.u.hGlobal.0);
-            let count = DragQueryFileW(drop, u32::MAX, None);
-            let mut paths = Vec::new();
-            for i in 0..count {
-                let len = DragQueryFileW(drop, i, None) as usize;
-                let mut name = vec![0u16; len + 1];
-                DragQueryFileW(drop, i, Some(&mut name));
-                paths.push(PathBuf::from(OsString::from_wide(&name[..len])));
-            }
+            let paths = hdrop_paths(&medium);
             ReleaseStgMedium(&raw mut medium);
             if !paths.is_empty() {
                 return paths;
@@ -373,6 +365,30 @@ pub(crate) fn paths_in(data: &IDataObject) -> Vec<PathBuf> {
                 paths.push(PathBuf::from(OsString::from_wide(name.as_wide())));
                 CoTaskMemFree(Some(name.0.cast()));
             }
+        }
+        paths
+    }
+}
+
+/// The paths in a CF_HDROP medium; none when the source answered with another kind of
+/// medium, whose union then holds something else entirely.
+///
+/// # Safety
+/// `medium` must be one GetData filled and not yet released.
+unsafe fn hdrop_paths(medium: &STGMEDIUM) -> Vec<PathBuf> {
+    if medium.tymed != TYMED_HGLOBAL.0 as u32 {
+        return Vec::new();
+    }
+    // SAFETY: as the function's contract says; an HGLOBAL medium holds `hGlobal`.
+    unsafe {
+        let drop = HDROP(medium.u.hGlobal.0);
+        let count = DragQueryFileW(drop, u32::MAX, None);
+        let mut paths = Vec::new();
+        for i in 0..count {
+            let len = DragQueryFileW(drop, i, None) as usize;
+            let mut name = vec![0u16; len + 1];
+            DragQueryFileW(drop, i, Some(&mut name));
+            paths.push(PathBuf::from(OsString::from_wide(&name[..len])));
         }
         paths
     }
@@ -574,6 +590,44 @@ mod tests {
     }
     impl<T: ?Sized> AmbiguousIfSend<()> for T {}
     impl<T: ?Sized + Send> AmbiguousIfSend<u8> for T {}
+
+    #[test]
+    fn a_drop_medium_that_isnt_an_hglobal_gives_no_paths() {
+        use windows::Win32::Foundation::GlobalFree;
+        use windows::Win32::System::Com::{STGMEDIUM_0, TYMED, TYMED_NULL};
+
+        // DROPFILES: where the names start, a point, whether that's in the non-client
+        // area, and wide names; then one name, and the empty one ending the list.
+        let mut list = Vec::new();
+        for field in [20u32, 0, 0, 0, 1] {
+            list.extend_from_slice(&field.to_le_bytes());
+        }
+        list.extend(
+            r"C:\a.txt"
+                .encode_utf16()
+                .chain([0, 0])
+                .flat_map(u16::to_le_bytes),
+        );
+        let memory = crate::clipboard::global_copy(&list).unwrap();
+        let medium = |tymed: TYMED| STGMEDIUM {
+            tymed: tymed.0 as u32,
+            u: STGMEDIUM_0 { hGlobal: memory },
+            pUnkForRelease: std::mem::ManuallyDrop::new(None),
+        };
+        // SAFETY: both media hold the live block above, freed once after both reads.
+        let (as_hglobal, mislabelled) = unsafe {
+            (
+                hdrop_paths(&medium(TYMED_HGLOBAL)),
+                hdrop_paths(&medium(TYMED_NULL)),
+            )
+        };
+        // SAFETY: the block was allocated above and is freed once, here.
+        let _ = unsafe { GlobalFree(Some(memory)) };
+        assert_eq!(as_hglobal, [PathBuf::from(r"C:\a.txt")]);
+        // A confused source answers CF_HDROP with another kind of medium; the union then
+        // holds whatever that kind holds, so it's never read as a list of files.
+        assert_eq!(mislabelled, Vec::<PathBuf>::new());
+    }
 
     #[test]
     fn on_thread_promises_send_only_for_the_drop_targets_state() {
