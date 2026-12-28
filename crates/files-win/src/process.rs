@@ -154,10 +154,20 @@ pub fn is_elevated(pid: u32) -> io::Result<bool> {
     Ok(elevation.TokenIsElevated != 0)
 }
 
+/// The user SID (`S-1-5-21-…`) the process `pid` runs as.
+pub fn process_user_sid(pid: u32) -> io::Result<String> {
+    let process = open_limited(pid)?;
+    sid_of(&token_of(process.0)?)
+}
+
 /// This process's user SID (`S-1-5-21-…`).
 pub fn user_sid() -> io::Result<String> {
     // SAFETY: the pseudo handle of this process needs no closing.
-    let token = token_of(unsafe { GetCurrentProcess() })?;
+    sid_of(&token_of(unsafe { GetCurrentProcess() })?)
+}
+
+/// The user SID `token` holds.
+fn sid_of(token: &Owned) -> io::Result<String> {
     let mut needed = 0u32;
     // SAFETY: a size query: no buffer, the size written through a valid pointer. It
     // "fails" with the size wanted, which is all it is asked for.
@@ -316,6 +326,14 @@ mod tests {
     #[test]
     fn the_user_has_a_sid() {
         assert!(user_sid().unwrap().starts_with("S-1-"));
+    }
+
+    #[test]
+    fn a_process_runs_as_its_own_user() {
+        let me = user_sid().unwrap();
+        assert_eq!(process_user_sid(std::process::id()).unwrap(), me);
+        // The System process: not this user, whether or not it may be looked at.
+        assert!(process_user_sid(4).map_or(true, |sid| sid != me));
     }
 
     #[test]

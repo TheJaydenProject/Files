@@ -74,13 +74,8 @@ impl PrimaryGuard {
                 {
                     on_launch(request);
                 }
-                // One instance at a time: the next is made once this one has closed. A
-                // program that takes the name in between stops the serving, loudly
-                // refused rather than answered by a stranger.
-                match files_win::pipe_server(&pipe) {
-                    Ok(next) => listener = next,
-                    Err(_) => return,
-                }
+                // One instance at a time: the next is made once this one has closed.
+                listener = listen_again(&pipe);
             }
         });
         Ok(())
@@ -92,6 +87,20 @@ impl PrimaryGuard {
 const HELD_ERRORS: [i32; 2] = [5, 231];
 /// How long the first instance waits for a held name to free.
 const NAME_FREES_WITHIN: Duration = Duration::from_secs(2);
+
+/// The next listener, once the last one's gone. It keeps trying, a little less often each
+/// time, for as long as it takes: the serving must never end while Files runs, and a
+/// program holding the name meanwhile gets no answer (clients check who serves).
+pub fn listen_again(pipe: &str) -> files_win::PipeListener {
+    let mut wait = Duration::from_millis(10);
+    loop {
+        if let Ok(listener) = files_win::pipe_server(pipe) {
+            return listener;
+        }
+        thread::sleep(wait);
+        wait = (wait * 2).min(Duration::from_secs(1));
+    }
+}
 
 /// The pipe's first listener, once its name is free.
 fn first_listener(pipe: &str) -> io::Result<files_win::PipeListener> {
@@ -163,10 +172,10 @@ fn exchange(pipe: &str, message: &Message, deadline: Instant) -> Result<(), Forw
             Err(e) => return Err(e.into()),
         }
     };
-    // The launch came from you, so its window may come to the front in the running one.
-    if let Ok(pid) = files_win::pipe_server_pid(&server) {
-        files_win::allow_set_foreground(pid);
-    }
+    // Only to a Files running as this user; then the launch came from you, so its window
+    // may come to the front in the running one.
+    let pid = crate::same_user_server(&server)?;
+    files_win::allow_set_foreground(pid);
     write_frame(&mut server, message)?;
     match read_frame(&mut server)?.kind.as_str() {
         "launched" => Ok(()),
@@ -210,6 +219,63 @@ mod tests {
             request(),
             "the primary's handler got the launch"
         );
+    }
+
+    #[test]
+    fn a_launch_that_lingers_after_its_answer_doesnt_stop_the_serving() {
+        // The launch closes its end only after reading the answer: the serving thread,
+        // making the next listener at once, can find the name still held.
+        let role = format!("test-linger-{}", std::process::id());
+        let Instance::Primary(primary) = acquire(&role).unwrap() else {
+            panic!("the first launch is the primary");
+        };
+        let (heard, hear) = mpsc::channel();
+        primary
+            .serve(move |request| {
+                let _ = heard.send(request);
+            })
+            .unwrap();
+        let mut first = files_win::pipe_client(&primary.pipe).unwrap();
+        let launch = Message {
+            v: VERSION,
+            id: 1,
+            kind: "launch".to_owned(),
+            body: serde_json::to_value(request()).unwrap(),
+        };
+        write_frame(&mut first, &launch).unwrap();
+        assert_eq!(read_frame(&mut first).unwrap().kind, "launched");
+        thread::sleep(Duration::from_millis(300));
+        drop(first);
+        let link = SecondaryLink {
+            pipe: primary.pipe.clone(),
+        };
+        link.forward(&request(), Duration::from_secs(5))
+            .expect("the second launch is answered");
+        assert_eq!(
+            hear.recv_timeout(Duration::from_secs(5)).unwrap(),
+            request()
+        );
+        assert_eq!(
+            hear.recv_timeout(Duration::from_secs(5)).unwrap(),
+            request()
+        );
+    }
+
+    #[test]
+    fn serving_never_gives_up_while_the_name_is_held() {
+        let pipe = format!(
+            r"\\.\pipe\io.github.thejaydenproject.files.test-held-{}",
+            std::process::id()
+        );
+        let held = files_win::pipe_server(&pipe).unwrap();
+        // Longer than a first start waits: the serving thread keeps trying.
+        let letting_go = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(2500));
+            drop(held);
+        });
+        let listener = listen_again(&pipe);
+        letting_go.join().unwrap();
+        drop(listener);
     }
 
     #[test]

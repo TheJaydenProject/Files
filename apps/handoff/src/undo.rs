@@ -15,6 +15,51 @@ use windows_sys::Win32::System::Registry::{
 pub const RECORD: &str = r"Software\TheJaydenProject\Files\WinE";
 const ADVANCED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
 const HOTKEYS: &str = "DisabledHotkeys";
+/// Win+E's command and folder opening's, as files-shell's WIN_E and FOLDER_VERBS name them.
+const TARGETS: [&str; 4] = [
+    r"Software\Classes\CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\opennewwindow\command",
+    r"Software\Classes\Folder\shell\open\command",
+    r"Software\Classes\Directory\shell\open\command",
+    r"Software\Classes\Drive\shell\open\command",
+];
+
+fn names_stub(text: &str) -> bool {
+    text.to_ascii_lowercase().contains("files-open.exe")
+}
+
+/// Whether the value takeover wrote as `name` is still its own: the stub's command, or its
+/// empty DelegateExecute. Gone is fine too.
+fn still_files(path: &str, name: &str) -> bool {
+    match text(path, name) {
+        None => true,
+        Some(now) if name.is_empty() => names_stub(&now),
+        Some(now) if name.eq_ignore_ascii_case("DelegateExecute") => now.is_empty(),
+        Some(_) => true,
+    }
+}
+
+/// Restore without a record: the commands that name the stub go, with the empty
+/// DelegateExecute beside them, then their keys while empty.
+fn repair(root: &str) {
+    for key in TARGETS {
+        let path = format!("{root}{key}");
+        if !text(&path, "").is_some_and(|now| names_stub(&now)) {
+            continue;
+        }
+        delete_value(&path, "");
+        if text(&path, "DelegateExecute").is_some_and(|now| now.is_empty()) {
+            delete_value(&path, "DelegateExecute");
+        }
+        let mut emptied = key;
+        while !matches!(emptied, r"Software\Classes" | r"Software\Classes\CLSID") {
+            delete_if_empty(&format!("{root}{emptied}"));
+            match emptied.rsplit_once('\\') {
+                Some((parent, _)) => emptied = parent,
+                None => break,
+            }
+        }
+    }
+}
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
@@ -157,6 +202,9 @@ fn delete_tree(key: &str) {
 /// keys takeover made and the hotkey letters it added, and forgets the record.
 pub fn restore(root: &str) {
     let record = format!("{root}{RECORD}");
+    if get(&record, "count").is_none() {
+        return repair(root);
+    }
     for i in 0..number(&record, "count") {
         let key = text(&record, &format!("v{i}.key"));
         let name = text(&record, &format!("v{i}.name"));
@@ -164,6 +212,10 @@ pub fn restore(root: &str) {
             continue;
         };
         let path = format!("{root}{key}");
+        // A value another app has taken since stays theirs.
+        if !still_files(&path, &name) {
+            continue;
+        }
         if number(&record, &format!("v{i}.had")) == 1 {
             let data = get(&record, &format!("v{i}.data")).map_or_else(Vec::new, |(_, d)| d);
             set(&path, &name, number(&record, &format!("v{i}.kind")), &data);
@@ -262,5 +314,65 @@ mod tests {
         assert_eq!(text(&root.path(ADVANCED), HOTKEYS).as_deref(), Some("S"));
         assert!(!files_win::hkcu_key_exists(&root.path(WIN_E)));
         assert!(!files_win::hkcu_key_exists(&root.path(RECORD)));
+    }
+
+    fn enable_all(root: &RegRoot) {
+        let options = TakeoverOptions {
+            folders: true,
+            win_e: true,
+            tray_holds_win_e: false,
+        };
+        Takeover::new(root.clone())
+            .enable(
+                options,
+                Path::new(r"C:\x\files-open.exe"),
+                Path::new(r"C:\x\files.exe"),
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn the_stub_knows_the_keys_takeover_writes() {
+        assert_eq!(TARGETS[0], WIN_E);
+        assert_eq!(TARGETS[1..], FOLDER_VERBS);
+    }
+
+    #[test]
+    fn the_stub_leaves_values_another_app_took_since() {
+        let sandbox = Sandbox(RegRoot::sandbox(&format!(
+            "stub-taken-{}",
+            std::process::id()
+        )));
+        let root = &sandbox.0;
+        enable_all(root);
+        let directory = FOLDER_VERBS[1];
+        let other = RegValue::string(r#""C:\Other\fm.exe" "%1""#);
+        files_win::hkcu_set(&root.path(directory), "", &other).unwrap();
+        restore(&root.path(""));
+        assert_eq!(
+            files_win::hkcu_get(&root.path(directory), "").unwrap(),
+            Some(other)
+        );
+        assert!(!files_win::hkcu_key_exists(&root.path(WIN_E)));
+    }
+
+    #[test]
+    fn the_stub_repairs_what_points_at_it_without_a_record() {
+        let sandbox = Sandbox(RegRoot::sandbox(&format!(
+            "stub-norecord-{}",
+            std::process::id()
+        )));
+        let root = &sandbox.0;
+        enable_all(root);
+        files_win::hkcu_delete_tree(&root.path(RECORD)).unwrap();
+        restore(&root.path(""));
+        assert!(!Takeover::new(root.clone()).status().is_on());
+        for key in std::iter::once(WIN_E).chain(FOLDER_VERBS) {
+            assert_eq!(
+                files_win::hkcu_get(&root.path(key), "").unwrap(),
+                None,
+                "{key}"
+            );
+        }
     }
 }

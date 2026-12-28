@@ -249,12 +249,36 @@ pub fn hkcu_key_exists(key: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// A key of the test's own under ...\Files\Test, removed however the test ends, with
+    /// the parents it leaves empty, so no test run leaves keys in the registry.
+    struct Sandbox(String);
+
+    impl Sandbox {
+        fn new(test: &str) -> Sandbox {
+            Sandbox(format!(
+                r"Software\TheJaydenProject\Files\Test\{test}-{}",
+                std::process::id()
+            ))
+        }
+    }
+
+    impl Drop for Sandbox {
+        fn drop(&mut self) {
+            let _ = hkcu_delete_tree(&self.0);
+            for parent in [
+                r"Software\TheJaydenProject\Files\Test",
+                r"Software\TheJaydenProject\Files",
+                r"Software\TheJaydenProject",
+            ] {
+                let _ = hkcu_delete_key_if_empty(parent);
+            }
+        }
+    }
+
     #[test]
     fn a_key_holding_a_value_is_not_empty() {
-        let sandbox = format!(
-            r"Software\TheJaydenProject\Files\Test\empty-{}",
-            std::process::id()
-        );
+        let guard = Sandbox::new("empty");
+        let sandbox = guard.0.clone();
         let key = format!(r"{sandbox}\held");
         hkcu_set(&key, "kept", &RegValue::string("x")).unwrap();
         hkcu_delete_key_if_empty(&key).unwrap();
@@ -264,16 +288,12 @@ mod tests {
         hkcu_delete_value(&key, "kept").unwrap();
         hkcu_delete_key_if_empty(&key).unwrap();
         assert!(!hkcu_key_exists(&key), "empty now, so it goes");
-        hkcu_delete_tree(&sandbox).unwrap();
-        hkcu_delete_key_if_empty(r"Software\TheJaydenProject\Files\Test").unwrap();
     }
 
     #[test]
     fn values_go_in_and_come_back_with_their_type() {
-        let sandbox = format!(
-            r"Software\TheJaydenProject\Files\Test\registry-{}",
-            std::process::id()
-        );
+        let guard = Sandbox::new("registry");
+        let sandbox = guard.0.clone();
         let key = format!(r"{sandbox}\a\b");
         assert_eq!(hkcu_get(&key, "").unwrap(), None, "nothing there yet");
         assert!(!hkcu_key_exists(&key));
@@ -300,6 +320,5 @@ mod tests {
         hkcu_delete_tree(&sandbox).unwrap();
         hkcu_delete_tree(&sandbox).unwrap();
         assert!(!hkcu_key_exists(&sandbox));
-        hkcu_delete_key_if_empty(r"Software\TheJaydenProject\Files\Test").unwrap();
     }
 }

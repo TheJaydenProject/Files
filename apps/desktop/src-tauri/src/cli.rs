@@ -38,8 +38,9 @@ pub struct Cli {
     /// Check config.toml; problems are printed as file:line:column.
     #[arg(long)]
     pub check_config: bool,
-    /// A files-app:// link, as Windows passes one (B-11).
-    #[arg(long, hide = true)]
+    /// A files-app:// link, as Windows passes one (B-11). Nothing may come with it: a
+    /// launcher that doesn't escape the link could otherwise append flags.
+    #[arg(long, hide = true, exclusive = true)]
     pub uri: Option<String>,
     /// Win+E, handed over by the stub or the tray: a window at Files' Win+E folder.
     #[arg(long, hide = true)]
@@ -316,9 +317,40 @@ pub fn launch_action(cli: &Cli) -> LaunchAction {
         None => {}
     }
     if cli.new_window || cli.folder.is_some() {
-        return LaunchAction::NewWindow(cli.folder.clone());
+        return LaunchAction::NewWindow(cli.folder.as_deref().map(shell_folder));
     }
     LaunchAction::Front
+}
+
+/// A folder from the command line, made absolute from `cwd`, the launch's working folder.
+pub fn resolve_folder(folder: &str, cwd: &Path) -> String {
+    let path = Path::new(folder);
+    if path.is_absolute() {
+        return folder.to_owned();
+    }
+    // GetFullPathNameW folds the `.` and `..` away.
+    std::path::absolute(cwd.join(path))
+        .map_or_else(|_| folder.to_owned(), |full| full.display().to_string())
+}
+
+/// `folder` as the shell meant it: `"C:\"` reaches Files as `C:"`, its backslash having
+/// escaped the closing quote.
+fn shell_folder(folder: &str) -> String {
+    match folder.strip_suffix('"') {
+        Some(rest) if !rest.contains('"') && !rest.ends_with('\\') => format!("{rest}\\"),
+        Some(rest) if !rest.contains('"') => rest.to_owned(),
+        _ => folder.to_owned(),
+    }
+}
+
+/// Whether a first launch opens just the window it asks for (a folder, or Win+E when it
+/// opens Files) rather than last time's windows as well.
+pub fn opens_just_its_window(action: &LaunchAction, win_e_opens_files: bool) -> bool {
+    match action {
+        LaunchAction::NewWindow(_) => true,
+        LaunchAction::WinE => win_e_opens_files,
+        _ => false,
+    }
 }
 
 /// What `--exit` adds while Files holds Win+E and folder opening (Gotcha 7, for Files and
@@ -453,6 +485,56 @@ mod tests {
         let ended = parse_or_print(["files", "--frobnicate"], &mut io).unwrap_err();
         assert_eq!(ended, ExitCode::Usage);
         assert!(io.err.contains("--frobnicate"), "{}", io.err);
+    }
+
+    #[test]
+    fn a_quoted_drive_root_from_a_terminal_arrives_whole() {
+        // `files "C:\"` reaches Files as `C:"`: the backslash escaped the quote.
+        assert_eq!(
+            launch_action(&parse(&[r#"C:""#])),
+            LaunchAction::NewWindow(Some(r"C:\".to_owned()))
+        );
+    }
+
+    #[test]
+    fn relative_folders_open_from_where_the_launch_was_made() {
+        let cwd = Path::new(r"C:\work");
+        assert_eq!(resolve_folder(".", cwd), r"C:\work");
+        assert_eq!(resolve_folder("src", cwd), r"C:\work\src");
+        assert_eq!(resolve_folder(r"..\other", cwd), r"C:\other");
+        assert_eq!(resolve_folder(r"D:\y", cwd), r"D:\y");
+        assert_eq!(resolve_folder(r"\\server\share", cwd), r"\\server\share");
+    }
+
+    #[test]
+    fn a_cold_start_for_a_folder_opens_just_that_window() {
+        assert!(opens_just_its_window(
+            &LaunchAction::NewWindow(Some(r"D:\x".into())),
+            true
+        ));
+        assert!(opens_just_its_window(&LaunchAction::WinE, true));
+        assert!(
+            !opens_just_its_window(&LaunchAction::WinE, false),
+            "Win+E is Explorer's"
+        );
+        assert!(
+            !opens_just_its_window(&LaunchAction::Front, true),
+            "a plain start"
+        );
+        assert!(!opens_just_its_window(
+            &LaunchAction::OpenLink("files-app://settings".into()),
+            true
+        ));
+    }
+
+    #[test]
+    fn a_link_carries_nothing_but_itself() {
+        // A launcher that doesn't escape the link could append flags to `--uri "%1"`.
+        for smuggled in ["--uninstall", "--restore-explorer", "--exit", "--update"] {
+            let args = ["files", "--uri", "files-app://settings", smuggled];
+            assert!(Cli::try_parse_from(args).is_err(), "{smuggled}");
+        }
+        assert!(Cli::try_parse_from(["files", "--uri", "files-app://settings"]).is_ok());
     }
 
     #[test]

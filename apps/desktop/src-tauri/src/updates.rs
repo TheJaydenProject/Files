@@ -2,6 +2,7 @@
 //! GitHub Releases. An update installs only once its signature checks out against the
 //! public key built into Files, and only while no job is running.
 
+use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -131,6 +132,38 @@ const NOT_SET_UP: &str = "Updates aren't set up in this build of Files.";
 /// How often the background watch looks whether a check is due.
 const LOOK_EVERY: Duration = Duration::from_secs(60 * 60);
 
+/// Whether a failed check is worth a note in the windows: a refused update is (DESIGN 13
+/// alerts); being offline isn't, and the next period tries again.
+fn tells_the_windows(e: &IpcError) -> bool {
+    e.message == REFUSED
+}
+
+/// Whether `exe` is the installed Files: a copy elsewhere doesn't update itself (DESIGN
+/// 6.6). `install_dir` is where the installer put Files.
+fn is_installed_copy(exe: &Path, install_dir: Option<&Path>) -> bool {
+    install_dir.is_some_and(|dir| {
+        exe.parent()
+            .is_some_and(|folder| files_ipc::same_program(folder, dir))
+    })
+}
+
+/// Where the installer put Files: it records that as its vendor key's default value.
+fn install_dir() -> Option<std::path::PathBuf> {
+    files_win::hkcu_get(r"Software\TheJaydenProject\Files", "")
+        .ok()
+        .flatten()
+        .and_then(|value| value.as_text())
+        .map(std::path::PathBuf::from)
+}
+
+/// Whether this running files.exe is the installed one.
+fn this_is_installed() -> bool {
+    std::env::current_exe().is_ok_and(|exe| is_installed_copy(&exe, install_dir().as_deref()))
+}
+
+const NOT_INSTALLED: &str =
+    "This copy of Files isn't the installed one, so it doesn't update itself.";
+
 /// Whether this build carries an update key: without one, Files never looks for updates.
 pub fn has_update_key<R: Runtime>(app: &AppHandle<R>) -> bool {
     app.config()
@@ -146,7 +179,7 @@ pub fn has_update_key<R: Runtime>(app: &AppHandle<R>) -> bool {
 /// feed when a check is due and downloads a newer Files. Only the everyday Files does, in a
 /// release build with an update key: a test copy never updates itself.
 pub fn watch_for_updates(app: &AppHandle, role: &str) {
-    if cfg!(debug_assertions) || role != "main" || !has_update_key(app) {
+    if cfg!(debug_assertions) || role != "main" || !has_update_key(app) || !this_is_installed() {
         return;
     }
     let app = app.clone();
@@ -182,6 +215,9 @@ fn check_once(app: &AppHandle) {
         Round::Ready(ready) => return offer(app, *ready),
         Round::Newest => {}
         Round::Failed(e) => {
+            if tells_the_windows(&e) {
+                notice(app, e.message.clone());
+            }
             tracing::warn!(error = %e, detail = ?e.detail, "the update check didn't finish; the next one tries again");
         }
     }
@@ -253,6 +289,9 @@ pub fn update_now(app: &AppHandle) {
         let found = match waiting {
             Some(ready) => Ok(Some(ready)),
             None if !has_update_key(&app) => Err(IpcError::new(ErrorCode::Unsupported, NOT_SET_UP)),
+            None if !this_is_installed() => {
+                Err(IpcError::new(ErrorCode::Unsupported, NOT_INSTALLED))
+            }
             None => Updater::new(app.clone(), &state.settings.config().updates.feed).and_then(
                 |updater| match updater.check_now()? {
                     Some(_) => updater.download().map(Some),
@@ -283,6 +322,10 @@ pub fn update_now(app: &AppHandle) {
 pub fn update_from_cli<R: Runtime>(app: &AppHandle<R>, io: &mut dyn CliIo) -> ExitCode {
     if !has_update_key(app) {
         io.err(NOT_SET_UP);
+        return ExitCode::Error;
+    }
+    if !this_is_installed() {
+        io.err(NOT_INSTALLED);
         return ExitCode::Error;
     }
     let feed = io
@@ -479,6 +522,11 @@ mod tests {
 
     /// A local feed: latest.json announcing `version`, and the installer it names.
     fn serve(version: &str, signature: String) -> Feed {
+        serve_bytes(version, signature, INSTALLER.to_vec())
+    }
+
+    /// `serve`, with `installer` as the download.
+    fn serve_bytes(version: &str, signature: String, installer: Vec<u8>) -> Feed {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let port = server.server_addr().to_ip().unwrap().port();
         let base = format!("http://127.0.0.1:{port}");
@@ -499,7 +547,7 @@ mod tests {
                 let body = if request.url() == "/latest.json" {
                     latest.clone().into_bytes()
                 } else {
-                    INSTALLER.to_vec()
+                    installer.clone()
                 };
                 let _ = request.respond(tiny_http::Response::from_data(body));
             }
@@ -595,6 +643,49 @@ mod tests {
             .err()
             .expect("a signature that names no version is refused");
         assert_eq!(refused.message, REFUSED);
+    }
+
+    #[test]
+    fn a_cut_off_download_is_refused() {
+        let (trusted, pair) = keypair();
+        let half = INSTALLER[..INSTALLER.len() / 2].to_vec();
+        let feed = serve_bytes("99.0.0", sign(&pair, INSTALLER), half);
+        let app = app_trusting(&trusted);
+        let updater = Updater::new(app.handle().clone(), &feed.url).unwrap();
+        assert!(updater.check_now().unwrap().is_some());
+        let refused = updater
+            .download()
+            .err()
+            .expect("half an installer is refused");
+        assert_eq!(refused.message, REFUSED);
+    }
+
+    #[test]
+    fn a_refused_update_is_told_and_an_offline_one_isnt() {
+        let refused = IpcError::new(ErrorCode::Invalid, REFUSED);
+        let offline = IpcError::new(ErrorCode::RemoteDown, "Files couldn't reach GitHub.");
+        assert!(tells_the_windows(&refused));
+        assert!(
+            !tells_the_windows(&offline),
+            "skipped quietly, tried next period"
+        );
+    }
+
+    #[test]
+    fn only_the_installed_copy_updates_itself() {
+        let installed = Path::new(r"C:\Users\me\AppData\Local\Files");
+        assert!(is_installed_copy(
+            &installed.join("files.exe"),
+            Some(installed)
+        ));
+        assert!(!is_installed_copy(
+            Path::new(r"D:\Downloads\files.exe"),
+            Some(installed)
+        ));
+        assert!(
+            !is_installed_copy(&installed.join("files.exe"), None),
+            "never installed"
+        );
     }
 
     #[test]

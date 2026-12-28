@@ -111,9 +111,20 @@ pub fn helper_is_resident(config: &Config) -> bool {
 /// Whether the helper ends when main does: after Exit Files, when it isn't resident, or
 /// for a chosen data folder, which never is.
 pub fn helper_exits_with_main(state: &AppState) -> bool {
-    state.tray_exit.load(Ordering::SeqCst)
-        || !helper_is_resident(&state.settings.config())
-        || state.role != "main"
+    helper_exits(
+        state.tray_exit.load(Ordering::SeqCst),
+        &state.settings.config(),
+        &state.role,
+    )
+}
+
+/// `helper_exits_with_main`, over what it reads. While the tray holds Win+E, Explorer
+/// doesn't answer it, so the helper stays even after Exit Files.
+fn helper_exits(tray_exit: bool, config: &Config, role: &str) -> bool {
+    if role != "main" {
+        return true;
+    }
+    !config.explorer.tray_holds_win_e && (tray_exit || !helper_is_resident(config))
 }
 
 #[cfg(test)]
@@ -124,6 +135,22 @@ mod tests {
     fn the_helper_takes_mains_name() {
         assert_eq!(helper_role("main"), "capture");
         assert_eq!(helper_role("main-1a2b3c4d"), "capture-1a2b3c4d");
+    }
+
+    #[test]
+    fn the_helper_stays_while_it_holds_win_e() {
+        let mut config = Config::default();
+        assert!(!helper_exits(false, &config, "main"), "at_login: resident");
+        assert!(helper_exits(true, &config, "main"), "Exit Files ends it");
+        config.explorer.tray_holds_win_e = true;
+        assert!(
+            !helper_exits(true, &config, "main"),
+            "Explorer ignores Win+E then, so the helper stays"
+        );
+        assert!(
+            helper_exits(false, &config, "main-1a2b3c4d"),
+            "a chosen data folder's helper never stays"
+        );
     }
 
     #[test]

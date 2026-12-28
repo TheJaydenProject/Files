@@ -13,7 +13,7 @@ use tauri::Manager;
 use tauri_specta::Event;
 
 use crate::AppState;
-use crate::cli::{Cli, LaunchAction, launch_action};
+use crate::cli::{Cli, LaunchAction, launch_action, resolve_folder};
 use crate::commands::app::QuitAsked;
 use crate::commands::layout::{LayoutDto, WindowLayoutDto};
 
@@ -117,7 +117,10 @@ pub fn perform(app: &tauri::AppHandle, request: &LaunchRequest) {
     let cli = <Cli as clap::Parser>::try_parse_from(args).unwrap_or_default();
     match launch_action(&cli) {
         LaunchAction::Front => crate::window::bring_forward(app),
-        LaunchAction::NewWindow(folder) => open_window_at(app, folder.as_deref()),
+        LaunchAction::NewWindow(folder) => {
+            let folder = folder.map(|f| resolve_folder(&f, Path::new(&request.cwd)));
+            open_window_at(app, folder.as_deref());
+        }
         LaunchAction::WinE => open_win_e_window(app),
         LaunchAction::OpenLink(uri) => crate::commands::links::open_link(app, &uri),
         LaunchAction::Update => crate::updates::update_now(app),
@@ -131,15 +134,40 @@ pub fn perform(app: &tauri::AppHandle, request: &LaunchRequest) {
 pub fn open_win_e_window(app: &tauri::AppHandle) {
     let explorer = app.state::<AppState>().settings.config().explorer.clone();
     if explorer.win_e_opens == files_settings::WinEOpens::Explorer {
-        if let Err(e) = std::process::Command::new("explorer.exe").spawn() {
+        // A place, never bare explorer.exe: that goes through the Win+E verb takeover
+        // replaced, and would come straight back here.
+        if let Err(e) = std::process::Command::new("explorer.exe")
+            .arg(THIS_PC)
+            .spawn()
+        {
             tracing::warn!(error = %e, "Explorer didn't start for Win+E");
         }
         return;
     }
-    let folder = explorer.win_e_folder;
-    let folder =
-        (!folder.eq_ignore_ascii_case("home") && !folder.trim().is_empty()).then_some(folder);
-    open_window_at(app, folder.as_deref());
+    open_window_at(app, win_e_folder(&explorer).as_deref());
+}
+
+/// This PC, where Win+E opens Explorer from Files.
+const THIS_PC: &str = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
+
+/// The folder Files' Win+E opens: `[explorer] win_e_folder`, or None for home.
+pub fn win_e_folder(explorer: &files_settings::ExplorerConfig) -> Option<String> {
+    let folder = explorer.win_e_folder.trim();
+    (!folder.eq_ignore_ascii_case("home") && !folder.is_empty()).then(|| folder.to_owned())
+}
+
+/// One window tab with `folder` in its left pane (home when None).
+pub fn layout_at(folder: Option<&str>) -> WindowLayoutDto {
+    WindowLayoutDto {
+        tabs: vec![LayoutDto {
+            frame: FrameState::default(),
+            panes: vec![
+                folder.map_or_else(PaneState::default, PaneState::at),
+                PaneState::default(),
+            ],
+        }],
+        active: 0,
+    }
 }
 
 /// A new window, at `folder` in its left pane when given (Explorer opens a window per
@@ -149,17 +177,7 @@ pub fn open_window_at(app: &tauri::AppHandle, folder: Option<&str>) {
     let asked_at = std::time::Instant::now();
     let state = app.state::<AppState>();
     let place = crate::window::cascaded_place(app);
-    let layout = WindowLayoutDto {
-        tabs: vec![LayoutDto {
-            frame: FrameState::default(),
-            panes: vec![
-                folder.map_or_else(PaneState::default, PaneState::at),
-                PaneState::default(),
-            ],
-        }],
-        active: 0,
-    };
-    let label = state.windows.open(layout, place.clone());
+    let label = state.windows.open(layout_at(folder), place.clone());
     crate::diagnostics::opening(&state, &label, asked_at);
     let look = state.settings.config().look.clone();
     if let Err(e) = crate::window::build_window(app, &label, &look, place.as_ref()) {

@@ -139,10 +139,17 @@ pub fn run_capture_helper() -> i32 {
     else {
         return 1;
     };
+    // Only the everyday Files' helper holds Win+E, and only while takeover says the tray
+    // holds it: at sign-in it starts before any main does.
+    let hold_win_e = role == "capture"
+        && files_shell::Takeover::new(files_shell::RegRoot::user())
+            .status()
+            .tray_holds_win_e;
     files_capture::run_helper(files_capture::HelperOptions {
         role,
         pipe,
         files_exe,
+        hold_win_e,
     })
 }
 
@@ -238,11 +245,39 @@ pub fn run(cli: cli::Cli) {
     panes.set_visibility(folders.hidden, folders.system);
     let specta = bindings::specta_builder();
     let windows_dir = settings.clone();
-    let windows = OpenWindows::new(saved.windows, SAVE_EVERY, move |w: &Vec<SavedWindow>| {
+    // Started for a folder (a double-click, Win+E): just that window, as Explorer opens
+    // one, not every window from last time as well.
+    let explorer_config = settings.config().explorer.clone();
+    let just_its_window = cli::opens_just_its_window(
+        &first_launch,
+        explorer_config.win_e_opens == files_settings::WinEOpens::Files,
+    );
+    // Where Files' main window was last time, for that one window.
+    let last_place = saved.windows.first().map(|w| w.geometry.clone());
+    let first_windows = if just_its_window {
+        Vec::new()
+    } else {
+        saved.windows
+    };
+    let windows = OpenWindows::new(first_windows, SAVE_EVERY, move |w: &Vec<SavedWindow>| {
         if let Err(e) = files_settings::save_windows(windows_dir.dir(), w) {
             tracing::warn!(error = %e, "the windows and their tabs weren't saved");
         }
     });
+    if just_its_window {
+        let folder = match &first_launch {
+            cli::LaunchAction::NewWindow(folder) => {
+                let cwd = std::env::current_dir().unwrap_or_default();
+                folder.as_deref().map(|f| cli::resolve_folder(f, &cwd))
+            }
+            _ => commands::instance::win_e_folder(&explorer_config),
+        };
+        windows.set_layout("main", commands::instance::layout_at(folder.as_deref()));
+        // Where Files was last time, not wherever Windows puts a new window.
+        if let Some(place) = last_place {
+            windows.moved("main", place);
+        }
+    }
     let starts = windows.starts();
     let recents_dir = settings.clone();
     let recents_saver = Coalescer::new(SAVE_EVERY, move |r: &files_settings::RecentState| {
@@ -354,6 +389,8 @@ pub fn run(cli: cli::Cli) {
             }
             // Started at a folder, with --new-window or by Win+E: that window opens in front.
             match &first_launch {
+                // Its window is the main one, opened above.
+                _ if just_its_window => {}
                 cli::LaunchAction::NewWindow(folder) => {
                     commands::instance::open_window_at(app.handle(), folder.as_deref());
                 }
@@ -391,11 +428,20 @@ pub fn run(cli: cli::Cli) {
                     },
                     move || commands::tray::helper_restarted(&restarted),
                 );
-                supervisor.hold_win_e(settings.config().explorer.tray_holds_win_e);
+                // Never "let go" at start: the helper may hold Win+E for an Explorer that
+                // ignores it until it restarts.
+                if settings.config().explorer.tray_holds_win_e {
+                    supervisor.hold_win_e(true);
+                }
                 *state.helper.lock().unwrap_or_else(PoisonError::into_inner) = Some(supervisor);
             }
             commands::tray::apply_at_login(&state.role, &settings.config());
             updates::watch_for_updates(app.handle(), &state.role);
+            // Folder opening needs the stub while takeover is on; its folder counts as
+            // rebuildable. Only the everyday Files' release build rewrites it.
+            if !cfg!(debug_assertions) && state.role == "main" {
+                commands::explorer::ensure_stub_now();
+            }
             let handle = app.handle().clone();
             let source = settings.clone();
             match settings.watch(move |event| broadcast(&handle, &source, &event)) {

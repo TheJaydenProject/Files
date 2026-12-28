@@ -12,18 +12,22 @@ mod undo;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, Instant};
 
-use decide::{Action, decide};
+use decide::{Action, decide, explorer_target, falls_back, shell_arg};
 
 /// CREATE_NO_WINDOW: the stub's helpers show no console.
 const NO_WINDOW: u32 = 0x0800_0000;
 /// ASFW_ANY: whatever this launch opens may come to the front, as Explorer would have.
 const ASFW_ANY: u32 = u32::MAX;
+/// How long the stub watches the files.exe it handed the work to: longer than a launch
+/// waits for Files' answer (5 s), so a launch nobody answered still opens in Explorer.
+const WATCH_FOR: Duration = Duration::from_secs(6);
 
 fn main() {
     let arg = std::env::args_os()
         .nth(1)
-        .map(|arg| arg.to_string_lossy().into_owned())
+        .map(|arg| shell_arg(&arg.to_string_lossy()))
         .unwrap_or_default();
     let files = undo::text(undo::RECORD, "files").map(PathBuf::from);
     // SAFETY: a plain call; when it fails, the window opened just doesn't come forward.
@@ -34,27 +38,27 @@ fn main() {
         Action::ExplorerNamespace => open_explorer(&arg),
         Action::ForwardToFiles(files) => forward(&files, &arg),
         Action::RestoreAndExplorer => {
-            open_explorer(&arg);
             let stub = undo::text(undo::RECORD, "stub");
+            // Restored first, so Explorer opening finds its own verbs again.
             undo::restore("");
+            open_explorer(explorer_target(&arg));
+            tell("Files wasn't found, so Explorer is back.");
             if let Some(stub) = stub {
                 delete_later(&stub);
             }
-            tell("Files wasn't found, so Explorer is back.");
         }
     }
 }
 
-/// Explorer opens `arg` (nothing for Win+E: its own first page).
-fn open_explorer(arg: &str) {
-    let mut explorer = Command::new("explorer.exe");
-    if !arg.is_empty() && arg != "--wine" {
-        explorer.raw_arg(format!("\"{}\"", arg.trim_matches('"')));
-    }
-    let _ = explorer.spawn();
+/// Explorer opens `target`.
+fn open_explorer(target: &str) {
+    let _ = Command::new("explorer.exe")
+        .raw_arg(format!("\"{}\"", target.trim_matches('"')))
+        .spawn();
 }
 
 /// Files takes it: a folder as it is; Win+E as --win-e, which opens Files' Win+E folder.
+/// When that files.exe ends without taking it (Files didn't answer), Explorer opens it.
 fn forward(files: &Path, arg: &str) {
     let mut main = Command::new(files);
     if arg == "--wine" {
@@ -62,11 +66,30 @@ fn forward(files: &Path, arg: &str) {
     } else {
         main.arg(arg);
     }
-    let _ = main.spawn();
+    let Ok(mut child) = main.spawn() else {
+        return open_explorer(explorer_target(arg));
+    };
+    let deadline = Instant::now() + WATCH_FOR;
+    while Instant::now() < deadline {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if falls_back(status.code()) {
+                    open_explorer(explorer_target(arg));
+                }
+                return;
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+            Err(_) => return,
+        }
+    }
 }
 
-/// Deletes the stub once it has ended.
+/// Deletes the stub once it has ended. A path with `%` in it is left: cmd would read it
+/// as a variable.
 fn delete_later(stub: &str) {
+    if stub.contains('%') {
+        return;
+    }
     let _ = Command::new("cmd.exe")
         .raw_arg(format!(
             "/c ping 127.0.0.1 -n 3 >nul & del /f /q \"{stub}\""

@@ -117,16 +117,20 @@ impl Takeover {
         // Every value is checked before any is written.
         let mut before = Vec::with_capacity(targets.len());
         for target in &targets {
-            let now = files_win::hkcu_get(&self.root.path(target.key), target.name)?;
+            let path = self.root.path(target.key);
+            let now = files_win::hkcu_get(&path, target.name)?;
             if let Some(value) = &now
                 && !is_free(target.name, value)
             {
                 return Err(TakeoverError::OwnedByOther {
-                    key: self.root.path(target.key),
+                    key: path,
                     value: value.as_text().unwrap_or_default(),
                 });
             }
-            before.push(now);
+            // A key whose command names the stub holds a takeover's leftovers (its record
+            // lost): recorded as nothing, so a restore never puts the stub back.
+            let leftover = files_win::hkcu_get(&path, "")?.is_some_and(|v| names_stub(&v));
+            before.push(now.filter(|_| !leftover));
         }
         let hotkeys = files_win::hkcu_get(&self.root.path(ADVANCED), HOTKEYS)?;
         let hotkeys_now = hotkeys
@@ -177,11 +181,12 @@ impl Takeover {
     }
 
     /// Puts back what the record says, removes the keys Files made and the hotkey letters
-    /// it added, and forgets the record.
+    /// it added, and forgets the record. A value another app has taken since stays theirs.
+    /// With no record, it removes whatever still points at the stub.
     pub fn restore(&self) -> Result<RestoreReport, TakeoverError> {
         let record = self.root.path(RECORD);
         if !files_win::hkcu_key_exists(&record) {
-            return Ok(RestoreReport::default());
+            return self.repair();
         }
         let text = |name: &str| -> io::Result<Option<String>> {
             Ok(files_win::hkcu_get(&record, name)?.and_then(|v| v.as_text()))
@@ -200,6 +205,9 @@ impl Takeover {
                 continue;
             };
             let path = self.root.path(&key);
+            if !still_files(&name, files_win::hkcu_get(&path, &name)?.as_ref()) {
+                continue;
+            }
             if number(&format!("v{i}.had"))? == 1 {
                 let data = files_win::hkcu_get(&record, &format!("v{i}.data"))?
                     .map(|v| v.data)
@@ -242,6 +250,38 @@ impl Takeover {
             r"Software\TheJaydenProject",
         ] {
             files_win::hkcu_delete_key_if_empty(&self.root.path(vendor))?;
+        }
+        Ok(report)
+    }
+
+    /// Restore without a record: commands that name the stub go, with the empty
+    /// DelegateExecute Files writes beside them, then their keys while empty (an empty
+    /// one would hide Windows' own default). DisabledHotkeys is left: whose letters are
+    /// there can't be told.
+    fn repair(&self) -> Result<RestoreReport, TakeoverError> {
+        let mut report = RestoreReport::default();
+        for key in std::iter::once(WIN_E).chain(FOLDER_VERBS) {
+            let path = self.root.path(key);
+            if !files_win::hkcu_get(&path, "")?.is_some_and(|v| names_stub(&v)) {
+                continue;
+            }
+            files_win::hkcu_delete_value(&path, "")?;
+            let delegate = files_win::hkcu_get(&path, "DelegateExecute")?;
+            if delegate
+                .and_then(|v| v.as_text())
+                .is_some_and(|t| t.is_empty())
+            {
+                files_win::hkcu_delete_value(&path, "DelegateExecute")?;
+            }
+            report.values += 1;
+            let mut emptied = key;
+            while !matches!(emptied, r"Software\Classes" | r"Software\Classes\CLSID") {
+                files_win::hkcu_delete_key_if_empty(&self.root.path(emptied))?;
+                match emptied.rsplit_once('\\') {
+                    Some((parent, _)) => emptied = parent,
+                    None => break,
+                }
+            }
         }
         Ok(report)
     }
@@ -373,6 +413,28 @@ fn targets(options: TakeoverOptions, stub: &Path) -> Vec<Target> {
         }
     }
     targets
+}
+
+/// A command that runs the stub.
+fn names_stub(value: &RegValue) -> bool {
+    value
+        .as_text()
+        .is_some_and(|text| text.to_ascii_lowercase().contains("files-open.exe"))
+}
+
+/// Whether the value Files wrote as `name` is still Files' own, so a restore may change it:
+/// its command, or its empty DelegateExecute. Gone is fine too.
+fn still_files(name: &str, now: Option<&RegValue>) -> bool {
+    let Some(value) = now else {
+        return true;
+    };
+    if name.is_empty() {
+        names_stub(value)
+    } else if name.eq_ignore_ascii_case("DelegateExecute") {
+        value.as_text().is_some_and(|text| text.is_empty())
+    } else {
+        true
+    }
 }
 
 /// A value Files may replace: nothing at all, Explorer's own, or Files' own.
@@ -563,5 +625,54 @@ mod tests {
             files_win::hkcu_get(&root.path(folder), "").unwrap(),
             Some(other)
         );
+    }
+
+    #[test]
+    fn restore_leaves_values_another_app_took_since() {
+        let (sandbox, takeover) = sandbox("taken-since");
+        let root = &sandbox.0;
+        takeover
+            .enable(all(), Path::new(STUB), Path::new(FILES))
+            .unwrap();
+        // Another file manager takes folders after Files did.
+        let directory = FOLDER_VERBS[1];
+        let other = RegValue::string(r#""C:\Other\fm.exe" "%1""#);
+        files_win::hkcu_set(&root.path(directory), "", &other).unwrap();
+        takeover.restore().unwrap();
+        assert_eq!(
+            files_win::hkcu_get(&root.path(directory), "").unwrap(),
+            Some(other),
+            "the other app's value stays"
+        );
+        assert_eq!(text(root, WIN_E, ""), None, "Files' own values went");
+    }
+
+    #[test]
+    fn a_leftover_stub_value_is_never_put_back() {
+        // A takeover whose record was lost left the stub's command behind.
+        let (sandbox, takeover) = sandbox("leftover");
+        let root = &sandbox.0;
+        let leftover = format!("\"{STUB}\" --wine");
+        files_win::hkcu_set(&root.path(WIN_E), "", &RegValue::string(&leftover)).unwrap();
+        takeover
+            .enable(all(), Path::new(STUB), Path::new(FILES))
+            .unwrap();
+        takeover.restore().unwrap();
+        assert_eq!(text(root, WIN_E, ""), None, "Windows' own Win+E again");
+    }
+
+    #[test]
+    fn restore_repairs_stub_values_left_without_a_record() {
+        let (sandbox, takeover) = sandbox("no-record");
+        let root = &sandbox.0;
+        takeover
+            .enable(all(), Path::new(STUB), Path::new(FILES))
+            .unwrap();
+        files_win::hkcu_delete_tree(&root.path(RECORD)).unwrap();
+        takeover.restore().unwrap();
+        assert!(!takeover.status().is_on(), "nothing points at the stub");
+        for key in std::iter::once(WIN_E).chain(FOLDER_VERBS) {
+            assert_eq!(text(root, key, ""), None, "{key}");
+        }
     }
 }

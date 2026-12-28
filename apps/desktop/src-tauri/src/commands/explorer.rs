@@ -119,14 +119,20 @@ fn write_stub(stub: &Path) -> std::io::Result<()> {
     if let Some(folder) = stub.parent() {
         std::fs::create_dir_all(folder)?;
     }
-    std::fs::write(stub, STUB)
+    // Written aside, then moved into place: a crash mid-write never leaves half an exe.
+    let aside = stub.with_extension("exe.new");
+    std::fs::write(&aside, STUB)?;
+    std::fs::rename(&aside, stub)
 }
 
 /// Gives Win+E and folder opening back to Explorer and deletes the stub
 /// (`--restore-explorer`, the switches off, and uninstalling).
 pub fn restore_explorer() -> Result<RestoreReport, IpcError> {
     let report = takeover().restore().map_err(takeover_error)?;
-    if let Some(stub) = report.stub.clone().or_else(stub_path) {
+    // Never while anything still runs it: that would break folder opening.
+    if !takeover_is_on()
+        && let Some(stub) = report.stub.clone().or_else(stub_path)
+    {
         let _ = std::fs::remove_file(stub);
     }
     Ok(report)
@@ -204,9 +210,47 @@ fn pids_in_tasklist(csv: &str) -> Vec<u32> {
         .collect()
 }
 
+/// Puts the stub back when takeover is on and it's missing or damaged: every folder
+/// opening needs it, and its folder counts as rebuildable. True when it wrote one.
+pub fn ensure_stub(takeover_on: bool, stub: &Path) -> std::io::Result<bool> {
+    if !takeover_on || std::fs::read(stub).is_ok_and(|now| now == STUB) {
+        return Ok(false);
+    }
+    write_stub(stub)?;
+    Ok(true)
+}
+
+/// `ensure_stub` for this user's takeover, as Files starts.
+pub fn ensure_stub_now() {
+    let Some(stub) = stub_path() else {
+        return;
+    };
+    match ensure_stub(takeover_is_on(), &stub) {
+        Ok(true) => {
+            tracing::warn!(stub = %stub.display(), "the handoff stub was missing or damaged; written again")
+        }
+        Ok(false) => {}
+        Err(e) => tracing::warn!(error = %e, "the handoff stub couldn't be written again"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_stub_comes_back_while_takeover_is_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let stub = dir.path().join("files-open.exe");
+        assert!(!ensure_stub(false, &stub).unwrap());
+        assert!(!stub.exists(), "takeover off: no stub");
+        assert!(ensure_stub(true, &stub).unwrap(), "missing: written");
+        assert_eq!(std::fs::read(&stub).unwrap(), STUB);
+        assert!(!ensure_stub(true, &stub).unwrap(), "already right");
+        std::fs::write(&stub, b"half an exe").unwrap();
+        assert!(ensure_stub(true, &stub).unwrap(), "damaged: written again");
+        assert_eq!(std::fs::read(&stub).unwrap(), STUB);
+    }
 
     #[test]
     fn the_tray_holds_win_e_only_while_win_e_opens_files() {

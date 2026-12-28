@@ -60,7 +60,8 @@ pub use pipe::{
 };
 pub use process::{
     Elevated, StartWindow, enforce_redirection_trust, enforces_redirection_trust, image_path,
-    is_elevated, run_elevated, set_attributes, sha256, terminate_process, user_sid,
+    is_elevated, process_user_sid, run_elevated, set_attributes, sha256, terminate_process,
+    user_sid,
 };
 pub use registry::{
     RegValue, hkcu_delete_key_if_empty, hkcu_delete_tree, hkcu_delete_value, hkcu_get,

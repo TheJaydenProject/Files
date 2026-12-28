@@ -43,6 +43,8 @@ pub fn ask_before_quitting(window: &tauri::Window, jobs: usize) {
 /// Quits Files (`app.exit`); with jobs still running, the window asks first.
 #[tauri::command]
 pub fn app_exit(window: tauri::Window, state: tauri::State<'_, AppState>) -> Result<(), IpcError> {
+    // Not Exit Files from the tray: a tray exit asked for earlier, then cancelled, is gone.
+    state.tray_exit.store(false, Ordering::SeqCst);
     let running = state.running_jobs.list().len();
     if asks_before_quitting(true, running, state.quit_anyway.load(Ordering::SeqCst)) {
         ask_before_quitting(&window, running);

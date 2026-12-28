@@ -22,16 +22,28 @@ const NO_WINDOW: u32 = 0x0800_0000;
 pub const LOG_LINES: usize = 500;
 const HIDDEN: &str = "<redacted>";
 
-/// `name=value`, `name: value` and `"name": "value"`, for names that hold secrets.
+/// `name=value`, `name: value` and `"name": "value"`, for names that end in a secret's
+/// word: `password`, but also `DB_PASSWORD`, `GITHUB_TOKEN` and `sessionToken`.
 static NAMED_SECRET: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r#"(?i)\b(password|passwd|pwd|passphrase|secret|client[_-]?secret|token|access[_-]?token|refresh[_-]?token|api[_-]?key|access[_-]?key|private[_-]?key)("?\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s,;&"']+)"#,
+        r#"(?i)([A-Za-z0-9_.-]*(?:password|passwd|pwd|passphrase|secret|token|api[_-]?key|access[_-]?key|private[_-]?key))("?\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s,;&"']+)"#,
     )
     .expect("a valid pattern")
 });
-/// `Authorization: Bearer …` and `Basic …`.
+/// The credentials in an `Authorization:` header, whatever their scheme.
+static AUTH_HEADER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)\b((?:proxy-)?authorization)(\s*[:=]\s*)(?:(?:bearer|basic|token|digest)\s+)?\S+",
+    )
+    .expect("a valid pattern")
+});
+/// A bearer token on its own: long enough not to be an ordinary word.
 static SCHEME_SECRET: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}").expect("a valid pattern")
+    Regex::new(r"(?i)\b(bearer)\s+[A-Za-z0-9._~+/=-]{16,}").expect("a valid pattern")
+});
+/// The password in `scheme://user:password@host`.
+static URL_SECRET: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b([a-z][a-z0-9+.-]*://[^\s:/@]+):[^\s@/]+@").expect("a valid pattern")
 });
 static PRIVATE_KEY: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -44,13 +56,25 @@ static PRIVATE_KEY: LazyLock<Regex> = LazyLock::new(|| {
 /// through this, and so is everything "Copy diagnostics" puts on the clipboard.
 pub fn redact_secrets(text: &str) -> Cow<'_, str> {
     // Most lines hold nothing secret: those go through untouched, with no copy.
-    if !(PRIVATE_KEY.is_match(text) || SCHEME_SECRET.is_match(text) || NAMED_SECRET.is_match(text))
-    {
+    let patterns = [
+        &PRIVATE_KEY,
+        &AUTH_HEADER,
+        &SCHEME_SECRET,
+        &URL_SECRET,
+        &NAMED_SECRET,
+    ];
+    if !patterns.iter().any(|pattern| pattern.is_match(text)) {
         return Cow::Borrowed(text);
     }
     let text = PRIVATE_KEY.replace_all(text, "<private key redacted>");
+    let text = AUTH_HEADER
+        .replace_all(&text, format!("$1$2{HIDDEN}").as_str())
+        .into_owned();
     let text = SCHEME_SECRET
         .replace_all(&text, format!("$1 {HIDDEN}").as_str())
+        .into_owned();
+    let text = URL_SECRET
+        .replace_all(&text, format!("$1:{HIDDEN}@").as_str())
         .into_owned();
     let text = NAMED_SECRET
         .replace_all(&text, format!("$1$2{HIDDEN}").as_str())
@@ -323,6 +347,33 @@ mod tests {
         let key = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXk\n-----END OPENSSH PRIVATE KEY-----";
         assert!(!redact(key, HOME).contains("b3BlbnNzaC1rZXk"));
         assert_eq!(redact("nothing to hide here", HOME), "nothing to hide here");
+    }
+
+    #[test]
+    fn common_secret_shapes_are_hidden() {
+        for (line, secret) in [
+            ("DB_PASSWORD=hunter2", "hunter2"),
+            ("GITHUB_TOKEN=ghp_abc123", "ghp_abc123"),
+            ("AWS_SECRET_ACCESS_KEY=wJalrXUt", "wJalrXUt"),
+            ("sessionToken=s3ss10n", "s3ss10n"),
+            ("my_client_secret: shh", "shh"),
+            ("cloning ssh://jay:p4ss@host/repo", "p4ss"),
+            ("Authorization: token abc123def456", "abc123def456"),
+        ] {
+            let shown = redact_secrets(line);
+            assert!(!shown.contains(secret), "{line} -> {shown}");
+        }
+    }
+
+    #[test]
+    fn ordinary_log_text_comes_through_whole() {
+        for line in [
+            "basic settings saved",
+            "token refreshed for the session",
+            "the keyword list has 12 tokens: fine",
+        ] {
+            assert_eq!(redact_secrets(line), line);
+        }
     }
 
     #[test]

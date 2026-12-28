@@ -25,6 +25,35 @@ pub fn decide(arg: &str, recorded: Option<&Path>, exists: &dyn Fn(&Path) -> bool
     }
 }
 
+/// This PC, where Win+E opens Explorer when the stub opens it.
+pub const THIS_PC: &str = "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}";
+
+/// `arg` as the shell meant it: `"C:\"` reaches a Rust program as `C:"`, its backslash
+/// having escaped the closing quote.
+pub fn shell_arg(raw: &str) -> String {
+    match raw.strip_suffix('"') {
+        Some(rest) if !rest.contains('"') && !rest.ends_with('\\') => format!("{rest}\\"),
+        Some(rest) if !rest.contains('"') => rest.to_owned(),
+        _ => raw.to_owned(),
+    }
+}
+
+/// What Explorer is asked to open for `arg`: always a place, since bare explorer.exe goes
+/// through the very Win+E verb takeover replaced.
+pub fn explorer_target(arg: &str) -> &str {
+    if arg.is_empty() || arg == "--wine" {
+        THIS_PC
+    } else {
+        arg
+    }
+}
+
+/// Whether the files.exe handed the work ended without taking it (3: Files didn't answer;
+/// 1: an error), so Explorer opens it instead. Still running: it's Files itself.
+pub fn falls_back(exit_code: Option<i32>) -> bool {
+    matches!(exit_code, Some(code) if code != 0)
+}
+
 /// `::{GUID}` paths (This PC, Control Panel, Libraries) and `shell:` folders.
 fn is_namespace(arg: &str) -> bool {
     let arg = arg.trim().trim_matches('"').to_ascii_lowercase();
@@ -61,6 +90,31 @@ mod tests {
                 "{target}"
             );
         }
+    }
+
+    #[test]
+    fn a_drive_root_arrives_whole() {
+        // `"C:\"` reaches a Rust program as `C:"`: its backslash escaped the quote.
+        assert_eq!(shell_arg(r#"C:""#), r"C:\");
+        assert_eq!(shell_arg(r#"D:\Work""#), r"D:\Work\");
+        assert_eq!(shell_arg(r"D:\Work"), r"D:\Work");
+        assert_eq!(shell_arg("--wine"), "--wine");
+    }
+
+    #[test]
+    fn explorer_takes_over_when_files_doesnt_answer() {
+        assert!(falls_back(Some(3)), "Files didn't answer");
+        assert!(falls_back(Some(1)));
+        assert!(!falls_back(Some(0)), "handed over");
+        assert!(!falls_back(None), "still running: Files itself");
+    }
+
+    #[test]
+    fn explorer_opens_an_explicit_place_for_win_e() {
+        // Bare explorer.exe goes through the Win+E verb takeover replaced: never that.
+        assert_eq!(explorer_target("--wine"), THIS_PC);
+        assert_eq!(explorer_target(""), THIS_PC);
+        assert_eq!(explorer_target(r"D:\x"), r"D:\x");
     }
 
     #[test]

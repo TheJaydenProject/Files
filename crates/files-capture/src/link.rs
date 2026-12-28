@@ -65,7 +65,8 @@ fn message(id: u64, kind: &str, body: serde_json::Value) -> Message {
 /// now.
 #[derive(Clone, Default)]
 pub struct HelperEnd {
-    main: Arc<Mutex<Option<Peer>>>,
+    /// The main connected now, and its process.
+    main: Arc<Mutex<Option<(Peer, u32)>>>,
 }
 
 impl HelperEnd {
@@ -83,6 +84,7 @@ impl HelperEnd {
         thread::spawn(move || {
             loop {
                 if let Ok(client) = listener.accept() {
+                    let main_pid = files_win::pipe_client_pid(&client).unwrap_or(0);
                     let (gone, hear_gone) = mpsc::channel();
                     let (on_exit, on_hold) = (Arc::clone(&on_exit), Arc::clone(&on_hold));
                     let peer = Peer::start(
@@ -105,15 +107,12 @@ impl HelperEnd {
                             let _ = gone.send(());
                         },
                     );
-                    *lock(&connected) = Some(peer);
+                    *lock(&connected) = Some((peer, main_pid));
                     let _ = hear_gone.recv();
                     *lock(&connected) = None;
                 }
                 // One main at a time: the next listener once this one has gone.
-                match files_win::pipe_server(&pipe) {
-                    Ok(next) => listener = next,
-                    Err(_) => return,
-                }
+                listener = files_ipc::listen_again(&pipe);
             }
         });
         Ok(end)
@@ -142,9 +141,14 @@ impl HelperEnd {
     }
 
     fn send_message(&self, sent: &Message) -> bool {
-        lock(&self.main)
-            .as_ref()
-            .is_some_and(|peer| peer.send(sent).is_ok())
+        lock(&self.main).as_ref().is_some_and(|(peer, main_pid)| {
+            // A tray click or Win+E gave the helper the right to bring a window to the
+            // front; main opens the window, so it gets the right too.
+            if *main_pid != 0 {
+                files_win::allow_set_foreground(*main_pid);
+            }
+            peer.send(sent).is_ok()
+        })
     }
 }
 
@@ -167,7 +171,8 @@ impl MainEnd {
         on_closed: impl FnOnce() + Send + 'static,
     ) -> io::Result<MainEnd> {
         let client = files_win::pipe_client(pipe)?;
-        let helper_pid = files_win::pipe_server_pid(&client).unwrap_or(0);
+        // Only a helper running as this user: another account could take the name first.
+        let helper_pid = files_ipc::same_user_server(&client)?;
         let peer = Peer::start(
             client,
             move |_, m| match m.kind.as_str() {
@@ -264,7 +269,11 @@ pub fn supervise(
             if lock(&watching.link).is_none() {
                 match connect_or_start(&launch, &watching, &on_tray, &on_held) {
                     Some(end) => {
-                        let _ = end.hold_win_e(watching.hold_win_e.load(Ordering::SeqCst));
+                        // Never a "let go" here: a helper may hold Win+E for an Explorer
+                        // that ignores it; only restarting Explorer lets go.
+                        if watching.hold_win_e.load(Ordering::SeqCst) {
+                            let _ = end.hold_win_e(true);
+                        }
                         *lock(&watching.link) = Some(end);
                     }
                     None => {
