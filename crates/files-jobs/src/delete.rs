@@ -226,9 +226,17 @@ impl DeleteJob {
                     &mut for_all,
                     ctx,
                     &label,
-                    |_| {
+                    |ctx| {
                         check_free(path, &label)?;
-                        Ok(files_win::delete_permanently(path)?)
+                        // A big folder takes a while: the card names each entry as it
+                        // goes, and pause and cancel reach the job between entries.
+                        let parent = path.parent().unwrap_or(path);
+                        files_win::delete_permanently_with(path, |entry| {
+                            ctx.checkpoint()?;
+                            let inside = entry.strip_prefix(parent).unwrap_or(entry);
+                            ctx.progress(processed, 0, Some(&inside.to_string_lossy()));
+                            Ok::<(), IpcError>(())
+                        })
                     },
                     || AdminRequest::DeletePermanently {
                         path: admin_path(path),
