@@ -5,7 +5,7 @@ use std::sync::PoisonError;
 use std::sync::atomic::Ordering;
 
 use files_capture::TrayItem;
-use files_settings::{Config, Flags};
+use files_settings::Config;
 use tauri::Manager;
 use tauri_specta::Event;
 
@@ -71,9 +71,7 @@ pub fn hide_to_tray(window: &tauri::Window, state: &AppState) {
     if state.tray_told.swap(true, Ordering::SeqCst) {
         return;
     }
-    if let Err(e) = files_settings::save_flags(state.settings.dir(), &Flags { tray_told: true }) {
-        tracing::warn!(error = %e, "state.toml didn't keep that the tray note was shown");
-    }
+    state.save_flags();
     std::thread::spawn(|| {
         let _com = files_win::ComApartment::enter();
         let shown = files_win::show_toast(

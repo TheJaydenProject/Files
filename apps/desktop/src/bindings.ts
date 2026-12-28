@@ -219,6 +219,11 @@ export const commands = {
 	 * it's Files' own. Another app's scheme changes nothing.
 	 */
 	linksRegister: (on: boolean, options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("links_register", { on }, options)),
+	/**
+	 * "Restart to update": installs the waiting update once no job runs; Files exits and comes
+	 * back as the new version. True while it waits for jobs to finish.
+	 */
+	updateRestart: (options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("update_restart", undefined, options)),
 };
 
 /** Events */
@@ -231,6 +236,7 @@ export const events = {
 	quitAsked: makeEvent<QuitAsked, QuitAsked>("quit-asked"),
 	settingsChanged: makeEvent<SettingsChanged_Serialize, SettingsChanged_Deserialize>("settings-changed"),
 	staleCopy: makeEvent<StaleCopy, StaleCopy>("stale-copy"),
+	updateNotice: makeEvent<UpdateNotice, UpdateNotice>("update-notice"),
 	windowButtonState: makeEvent<WindowButtonState, WindowButtonState>("window-button-state"),
 	windowStateChanged: makeEvent<WindowStateChanged, WindowStateChanged>("window-state-changed"),
 };
@@ -388,6 +394,7 @@ export type Config_Deserialize = {
 	admin?: AdminConfig_Deserialize,
 	captures?: CapturesConfig_Deserialize,
 	explorer?: ExplorerConfig_Deserialize,
+	updates?: UpdatesConfig_Deserialize,
 	/**  `[[favourite]]` entries, in the order shown. */
 	favourite?: Favourite[],
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
@@ -412,6 +419,7 @@ export type Config_Serialize = {
 	admin: AdminConfig_Serialize,
 	captures: CapturesConfig_Serialize,
 	explorer: ExplorerConfig_Serialize,
+	updates: UpdatesConfig_Serialize,
 	/**  `[[favourite]]` entries, in the order shown. */
 	favourite: Favourite[],
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
@@ -1753,6 +1761,40 @@ export type UndoOutcome_Serialize = {
 export type UndoRequest = {
 	/**  "Undo rename": the newest rename only; otherwise the newest of anything (Ctrl+Z). */
 	onlyRename: boolean,
+};
+
+/**  How often Files looks for a new version. */
+export type UpdateCheck = "daily" | "weekly" | "off";
+
+/**  Sent to the windows with a note about updates: one is ready, or installing it failed. */
+export type UpdateNotice = {
+	message: string,
+};
+
+/**
+ *  `[updates]`: automatic updates (DESIGN 8.2, B-2, D-32). The update public key is built
+ *  into the app, never set here.
+ */
+export type UpdatesConfig = UpdatesConfig_Serialize | UpdatesConfig_Deserialize;
+
+/**
+ *  `[updates]`: automatic updates (DESIGN 8.2, B-2, D-32). The update public key is built
+ *  into the app, never set here.
+ */
+export type UpdatesConfig_Deserialize = {
+	check?: UpdateCheck,
+	/**  Empty: the official latest.json on GitHub Releases. Set only for testing. */
+	feed?: string,
+};
+
+/**
+ *  `[updates]`: automatic updates (DESIGN 8.2, B-2, D-32). The update public key is built
+ *  into the app, never set here.
+ */
+export type UpdatesConfig_Serialize = {
+	check: UpdateCheck,
+	/**  Empty: the official latest.json on GitHub Releases. Set only for testing. */
+	feed: string,
 };
 
 /**  The listing's version after a sort or filter change. */

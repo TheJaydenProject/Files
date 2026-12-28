@@ -120,6 +120,7 @@ pub fn perform(app: &tauri::AppHandle, request: &LaunchRequest) {
         LaunchAction::NewWindow(folder) => open_window_at(app, folder.as_deref()),
         LaunchAction::WinE => open_win_e_window(app),
         LaunchAction::OpenLink(uri) => crate::commands::links::open_link(app, &uri),
+        LaunchAction::Update => crate::updates::update_now(app),
         LaunchAction::Quit => quit(app),
     }
 }

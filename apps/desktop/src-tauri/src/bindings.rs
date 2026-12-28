@@ -88,6 +88,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             links::link_pending,
             links::links_registered,
             links::links_register,
+            crate::updates::update_restart,
         ])
         .events(collect_events![
             settings::SettingsChanged,
@@ -99,7 +100,8 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             app::QuitAsked,
             instance::StaleCopy,
             tray::HelperRestarted,
-            links::LinkWaiting
+            links::LinkWaiting,
+            crate::updates::UpdateNotice
         ])
         // Commands resolve to { status: "ok", data } or { status: "error", error: IpcError },
         // so the UI sees typed errors (DESIGN 7.2) instead of a thrown unknown.

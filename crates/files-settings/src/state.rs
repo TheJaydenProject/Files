@@ -278,6 +278,10 @@ impl Default for TabState {
 #[serde(default)]
 pub struct Flags {
     pub tray_told: bool,
+    /// When Files last asked for updates, in seconds since 1970 (0: never). It isn't set
+    /// while a newer Files waits to install, so each start offers that again.
+    #[specta(type = u32)]
+    pub last_update_check: u64,
 }
 
 /// Saves every window and its window tabs (`[[window]]`) and leaves the rest of

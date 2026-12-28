@@ -130,10 +130,17 @@ fn flags_save_and_keep_the_rest_of_state_toml() {
         commands: vec!["frame.swap-panes".into()],
     };
     save_palette(&dir, &palette).unwrap();
-    save_flags(&dir, &Flags { tray_told: true }).unwrap();
+    let flags = Flags {
+        tray_told: true,
+        last_update_check: 1_800_000_000,
+    };
+    save_flags(&dir, &flags).unwrap();
     let (state, problem) = State::load(&dir);
     assert_eq!(problem, None);
-    assert!(state.flags.tray_told, "the note was shown");
+    assert_eq!(
+        state.flags, flags,
+        "the note was shown, and when updates were asked for"
+    );
     assert_eq!(state.palette, palette, "other sections stay");
 }
 

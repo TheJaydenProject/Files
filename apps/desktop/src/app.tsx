@@ -304,11 +304,16 @@ export function App() {
     };
     takeLink();
     const linked = events.linkWaiting.listen(takeLink);
+    // DESIGN D-32: an update is ready ("restart to update"), or didn't install.
+    const updated = events.updateNotice.listen((e) => {
+      notify(e.payload.message);
+    });
     return () => {
       void asked.then((stop) => stop());
       void stale.then((stop) => stop());
       void restarted.then((stop) => stop());
       void linked.then((stop) => stop());
+      void updated.then((stop) => stop());
     };
   }, []);
   const noticeSeconds = settings?.config.window.notice_seconds;

@@ -130,6 +130,8 @@ pub enum LaunchAction {
     WinE,
     /// A `files-app://` link (`--uri`), read strictly by the running Files.
     OpenLink(String),
+    /// `--update`: the running Files checks now, and installs a newer one once no job runs.
+    Update,
     /// Quits, asking first while jobs run.
     Quit,
 }
@@ -297,6 +299,9 @@ fn select_in_explorer(path: &str, io: &mut dyn CliIo) -> ExitCode {
 pub fn launch_action(cli: &Cli) -> LaunchAction {
     if cli.exit {
         return LaunchAction::Quit;
+    }
+    if cli.update {
+        return LaunchAction::Update;
     }
     if cli.win_e {
         return LaunchAction::WinE;
@@ -481,6 +486,7 @@ mod tests {
         assert_eq!(launch_action(&parse(&["--win-e"])), LaunchAction::WinE);
         assert!(parse(&["--restore-explorer"]).is_print_only());
         assert!(parse(&["--uninstall"]).is_print_only());
+        assert_eq!(launch_action(&parse(&["--update"])), LaunchAction::Update);
     }
 
     #[test]

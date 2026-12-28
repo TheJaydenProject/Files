@@ -19,6 +19,7 @@ pub struct Config {
     pub admin: AdminConfig,
     pub captures: CapturesConfig,
     pub explorer: ExplorerConfig,
+    pub updates: UpdatesConfig,
     /// `[[favourite]]` entries, in the order shown.
     #[serde(rename = "favourite")]
     pub favourites: Vec<Favourite>,
@@ -42,6 +43,7 @@ impl Default for Config {
             admin: AdminConfig::default(),
             captures: CapturesConfig::default(),
             explorer: ExplorerConfig::default(),
+            updates: UpdatesConfig::default(),
             favourites: Vec::new(),
             keys: IndexMap::new(),
         }
@@ -92,6 +94,34 @@ impl Default for ExplorerConfig {
 pub enum WinEOpens {
     Explorer,
     Files,
+}
+
+/// `[updates]`: automatic updates (DESIGN 8.2, B-2, D-32). The update public key is built
+/// into the app, never set here.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct UpdatesConfig {
+    pub check: UpdateCheck,
+    /// Empty: the official latest.json on GitHub Releases. Set only for testing.
+    pub feed: String,
+}
+
+impl Default for UpdatesConfig {
+    fn default() -> Self {
+        Self {
+            check: UpdateCheck::Daily,
+            feed: String::new(),
+        }
+    }
+}
+
+/// How often Files looks for a new version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "lowercase")]
+pub enum UpdateCheck {
+    Daily,
+    Weekly,
+    Off,
 }
 
 /// `[context_menu]`: Windows menu entries pinned into Files' row menu (DESIGN 8.2, B-9).
@@ -392,6 +422,18 @@ mod tests {
         let config: Config = toml::from_str(text).unwrap();
         assert_eq!(config.explorer.win_e_opens, WinEOpens::Files);
         assert_eq!(config.explorer.win_e_folder, r"D:\work");
+    }
+
+    #[test]
+    fn updates_are_checked_daily_from_the_official_feed_until_told() {
+        let updates = Config::default().updates;
+        assert_eq!(updates.check, UpdateCheck::Daily);
+        assert_eq!(updates.feed, "");
+        let text = "[updates]\ncheck = \"off\"\nfeed = \"http://127.0.0.1:8123/latest.json\"\n";
+        let config: Config = toml::from_str(text).unwrap();
+        assert_eq!(config.updates.check, UpdateCheck::Off);
+        assert_eq!(config.updates.feed, "http://127.0.0.1:8123/latest.json");
+        assert!(toml::from_str::<Config>("[updates]\ncheck = \"hourly\"\n").is_err());
     }
 
     #[test]

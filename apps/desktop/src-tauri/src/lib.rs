@@ -11,6 +11,7 @@ mod open_windows;
 mod protocols;
 #[cfg(test)]
 mod tests;
+mod updates;
 mod window;
 
 use std::collections::HashMap;
@@ -74,6 +75,39 @@ pub struct AppState {
     pub win_e_held: std::sync::atomic::AtomicBool,
     /// A `files-app://` link waiting for the window in front (B-11).
     pub pending_link: Mutex<Option<commands::links::LinkAnswer>>,
+    /// `[flags] last_update_check`, in seconds since 1970 (0: never).
+    pub last_update_check: std::sync::atomic::AtomicU64,
+    /// A newer Files, downloaded and its signature checked, waiting to install (D-32).
+    pub update_ready: Mutex<Option<updates::Ready>>,
+}
+
+impl AppState {
+    /// What every way out of Files does first: an exit, and an update's installer, which
+    /// ends Files at once.
+    pub fn save_before_exit(&self) {
+        // Changes from the last half second would otherwise be lost.
+        self.windows.flush();
+        self.recents_saver.flush();
+        // Closing the pipe ends the elevated helper, if it runs.
+        self.admin.turn_off();
+    }
+
+    /// Saves `[flags]` as they stand now: each flag goes in whole, so none is lost.
+    pub fn save_flags(&self) {
+        use std::sync::atomic::Ordering::SeqCst;
+        let flags = files_settings::Flags {
+            tray_told: self.tray_told.load(SeqCst),
+            last_update_check: self.last_update_check.load(SeqCst),
+        };
+        if let Err(e) = files_settings::save_flags(self.settings.dir(), &flags) {
+            tracing::warn!(error = %e, "state.toml didn't keep its [flags]");
+        }
+    }
+}
+
+/// The app's config and assets, built into files.exe once for every use.
+fn context() -> tauri::Context<tauri::Wry> {
+    tauri::generate_context!()
 }
 
 /// `files.exe --capture`: the resident helper for this data folder (DESIGN §6.1).
@@ -123,6 +157,20 @@ pub fn run(cli: cli::Cli) {
         cli::CliIo::out(&mut cli::ConsoleIo::default(), "Files isn't running.");
         commands::instance::warn_on_exit();
         return;
+    }
+    // Nothing is running to wait for, so --update checks and installs now (DESIGN §7.1).
+    if cli.update {
+        let updater_only = tauri::Builder::default()
+            .plugin(tauri_plugin_updater::Builder::new().build())
+            .build(context());
+        let code = match updater_only {
+            Ok(app) => updates::update_from_cli(app.handle(), &mut cli::ConsoleIo::default()),
+            Err(e) => {
+                cli::CliIo::err(&mut cli::ConsoleIo::default(), &e.to_string());
+                cli::ExitCode::Error
+            }
+        };
+        std::process::exit(code as i32);
     }
     let first_launch = cli::launch_action(&cli);
     let log_guard = logging::init_logging(&dir.logs(), std::env::var("FILES_LOG").ok());
@@ -178,6 +226,8 @@ pub fn run(cli: cli::Cli) {
     jobs.set_elevator(admin.clone());
     let app = tauri::Builder::default()
         .invoke_handler(specta.invoke_handler())
+        // Its JavaScript commands stay unreachable: no capability grants them.
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .register_asynchronous_uri_scheme_protocol("files-icon", protocols::serve_icon)
         .manage(AppState {
             settings: settings.clone(),
@@ -208,6 +258,8 @@ pub fn run(cli: cli::Cli) {
             tray_told: std::sync::atomic::AtomicBool::new(saved.flags.tray_told),
             win_e_held: std::sync::atomic::AtomicBool::new(false),
             pending_link: Mutex::new(None),
+            last_update_check: std::sync::atomic::AtomicU64::new(saved.flags.last_update_check),
+            update_ready: Mutex::new(None),
         })
         .on_window_event(|window, event| match event {
             // Closed by the user; Exit closes windows without asking, and keeps them all.
@@ -274,7 +326,8 @@ pub fn run(cli: cli::Cli) {
                 }
                 cli::LaunchAction::WinE => commands::instance::open_win_e_window(app.handle()),
                 cli::LaunchAction::OpenLink(uri) => commands::links::open_link(app.handle(), uri),
-                cli::LaunchAction::Front | cli::LaunchAction::Quit => {}
+                // --update with no Files running ended before the app was built.
+                cli::LaunchAction::Front | cli::LaunchAction::Quit | cli::LaunchAction::Update => {}
             }
             // Later launches reach this one once its windows exist.
             let launches = app.handle().clone();
@@ -309,6 +362,7 @@ pub fn run(cli: cli::Cli) {
                 *state.helper.lock().unwrap_or_else(PoisonError::into_inner) = Some(supervisor);
             }
             commands::tray::apply_at_login(&state.role, &settings.config());
+            updates::watch_for_updates(app.handle(), &state.role);
             let handle = app.handle().clone();
             let source = settings.clone();
             match settings.watch(move |event| broadcast(&handle, &source, &event)) {
@@ -323,7 +377,7 @@ pub fn run(cli: cli::Cli) {
             }
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context())
         .expect("Files could not start its window");
     // App::run never returns: it ends the process with std::process::exit, so nothing on
     // this stack is dropped. Drop the log guard here, which waits for queued lines.
@@ -331,12 +385,8 @@ pub fn run(cli: cli::Cli) {
     app.run(move |handle, event| {
         if let tauri::RunEvent::Exit = event {
             tracing::info!("Files is exiting");
-            // Changes from the last half second would otherwise be lost.
             let state = handle.state::<AppState>();
-            state.windows.flush();
-            state.recents_saver.flush();
-            // Closing the pipe ends the elevated helper, if it runs.
-            state.admin.turn_off();
+            state.save_before_exit();
             let helper = state
                 .helper
                 .lock()
