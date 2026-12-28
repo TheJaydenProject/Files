@@ -215,13 +215,19 @@ pub fn undo(step: &UndoStep) -> Result<UndoPlan, IpcError> {
 }
 
 /// Moves back within a volume at once, and leaves the rest to a move job. Every item is
-/// checked first, so an undo never stops halfway.
+/// checked first, so an undo never stops halfway on a check. An item back in its place
+/// already, put there by an undo that then stopped, is passed over so the undo can finish.
 fn undo_move(moved: &[Moved]) -> Result<UndoPlan, IpcError> {
+    let mut left = Vec::new();
     for m in moved {
+        if is_back(m) {
+            continue;
+        }
         check_back(&m.to, &m.from)?;
+        left.push(m);
     }
     let mut away: Vec<(Vec<PathBuf>, PathBuf)> = Vec::new();
-    for m in moved {
+    for m in left {
         let folder = m.from.parent().unwrap_or(&m.from).to_path_buf();
         if files_win::same_volume(&m.to, &folder) {
             files_win::move_path(&m.to, &m.from)?;
@@ -236,6 +242,12 @@ fn undo_move(moved: &[Moved]) -> Result<UndoPlan, IpcError> {
     } else {
         UndoPlan::MoveBack(away)
     })
+}
+
+/// Gone from where it was moved to, with its old place filled: back already. Passing it
+/// over touches nothing, whoever filled the place.
+fn is_back(m: &Moved) -> bool {
+    fs::symlink_metadata(&m.to).is_err() && fs::symlink_metadata(&m.from).is_ok()
 }
 
 /// `now_at` must still be there and `back_to` free.

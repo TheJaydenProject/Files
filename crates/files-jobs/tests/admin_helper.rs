@@ -33,6 +33,9 @@ fn fake_helper(tag: &str) -> File {
     listener.accept().unwrap()
 }
 
+/// Where Files would be: the stand-in launchers never start it.
+const INSTALLED: &str = r"C:\Program Files\Files\files.exe";
+
 static QUICK_LAUNCHES: AtomicUsize = AtomicUsize::new(0);
 
 fn quick_launch(_: &Path) -> Result<LaunchedHelper, IpcError> {
@@ -52,6 +55,26 @@ fn slow_launch(_: &Path) -> Result<LaunchedHelper, IpcError> {
     })
 }
 
+static COUNTED_LAUNCHES: AtomicUsize = AtomicUsize::new(0);
+
+fn counted_launch(_: &Path) -> Result<LaunchedHelper, IpcError> {
+    COUNTED_LAUNCHES.fetch_add(1, Ordering::SeqCst);
+    Ok(LaunchedHelper {
+        pipe: fake_helper("counted"),
+        keep: Box::new(()),
+    })
+}
+
+#[test]
+fn the_helper_starts_only_from_a_full_path() {
+    // A bare name is looked for along the search path, where a planted files.exe could
+    // be the program Windows runs elevated.
+    let helper = AdminHelper::with_launcher("files.exe".into(), 5, |_| {}, counted_launch);
+    assert!(helper.turn_on().is_err(), "a bare name was started");
+    assert_eq!(COUNTED_LAUNCHES.load(Ordering::SeqCst), 0, "nothing ran");
+    assert!(!helper.is_on());
+}
+
 fn a_folder(place: &Path) -> AdminRequest {
     AdminRequest::MakeFolder {
         path: files_ipc::admin_path(&place.join("made")),
@@ -61,7 +84,7 @@ fn a_folder(place: &Path) -> AdminRequest {
 #[test]
 fn retry_as_admin_reuses_the_helper_but_leaves_admin_mode_off() {
     let place = tempfile::tempdir().unwrap();
-    let helper = AdminHelper::with_launcher("files.exe".into(), 5, |_| {}, quick_launch);
+    let helper = AdminHelper::with_launcher(INSTALLED.into(), 5, |_| {}, quick_launch);
     let before = QUICK_LAUNCHES.load(Ordering::SeqCst);
     helper.run(a_folder(place.path())).unwrap();
     helper.run(a_folder(place.path())).unwrap();
@@ -86,7 +109,7 @@ fn retry_as_admin_reuses_the_helper_but_leaves_admin_mode_off() {
 
 #[test]
 fn admin_mode_reads_at_once_while_a_helper_starts() {
-    let helper = AdminHelper::with_launcher("files.exe".into(), 5, |_| {}, slow_launch);
+    let helper = AdminHelper::with_launcher(INSTALLED.into(), 5, |_| {}, slow_launch);
     let starting = {
         let helper = helper.clone();
         thread::spawn(move || helper.turn_on())

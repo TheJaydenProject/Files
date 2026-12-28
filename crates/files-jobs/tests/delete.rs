@@ -55,6 +55,39 @@ fn finish(job: DeleteJob) -> (JobProgress, Vec<Question>) {
     }
 }
 
+#[test]
+fn a_permanent_delete_inside_one_big_folder_names_each_entry_and_can_be_cancelled() {
+    let dir = tempfile::tempdir().unwrap();
+    let tree = dir.path().join("tree");
+    fs::create_dir(&tree).unwrap();
+    for i in 0..6000 {
+        fs::write(tree.join(format!("f{i:04}.txt")), "x").unwrap();
+    }
+    let queue = Queue::new(|_| false);
+    let rec = Recorder::new();
+    let id = queue.start(
+        Box::new(DeleteJob::permanently(vec![tree.clone()])),
+        rec.sink(),
+    );
+    let inside = rec.wait_after(id, 0, |p| {
+        ended(p.state)
+            || p.current
+                .as_deref()
+                .is_some_and(|c| c.starts_with(r"tree\"))
+    });
+    assert!(
+        !ended(inside.state),
+        "the folder went with no word of what was going inside it"
+    );
+    queue.cancel(id);
+    let last = rec.wait_after(id, inside.seq, |p| ended(p.state));
+    assert_eq!(last.state, JobState::Cancelled);
+    assert!(
+        fs::read_dir(&tree).unwrap().count() > 0,
+        "Cancel stopped nothing: the whole folder went"
+    );
+}
+
 /// A bin that only pretends: it removes the file and says where it would be.
 fn pretend_bin(path: &Path) -> io::Result<Recycled> {
     fs::remove_file(path)?;

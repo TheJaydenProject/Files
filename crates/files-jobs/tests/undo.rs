@@ -85,6 +85,51 @@ fn a_move_undoes_after_a_restart() {
 }
 
 #[test]
+fn a_step_being_undone_isnt_undone_again_until_that_undo_ends() {
+    // Ctrl+Z again while an undo's jobs still run would take the same newest step, not
+    // yet marked undone, and start it a second time.
+    let journal = Journal::in_memory().unwrap();
+    let step = UndoStep::MakeFolder {
+        path: PathBuf::from(r"C:\x\New folder"),
+    };
+    journal.record(&op("mkdir", 1), &[step]).unwrap();
+    let (id, _) = journal.newest_undoable().unwrap().expect("a step to undo");
+    assert!(journal.claim_undo(id), "the first Ctrl+Z starts its undo");
+    assert!(!journal.claim_undo(id), "the second waits for it");
+    journal.release_undo(id);
+    assert!(
+        journal.claim_undo(id),
+        "an undo that ended without finishing can be tried again"
+    );
+}
+
+#[test]
+fn a_move_whose_undo_stopped_part_way_undoes_the_rest() {
+    // An undo that put some items back and then stopped (a file held open, its move job
+    // cancelled) is tried again: what's back stays, and the rest goes back.
+    let dir = tempfile::tempdir().unwrap();
+    let (from_a, to_a) = (dir.path().join("x/a.txt"), dir.path().join("y/a.txt"));
+    let (from_b, to_b) = (dir.path().join("x/b.txt"), dir.path().join("y/b.txt"));
+    write(&from_a, "a");
+    write(&to_b, "b");
+    let step = UndoStep::Move {
+        moved: vec![
+            Moved {
+                from: from_a.clone(),
+                to: to_a.clone(),
+            },
+            Moved {
+                from: from_b.clone(),
+                to: to_b.clone(),
+            },
+        ],
+    };
+    assert_eq!(undo(&step).unwrap(), UndoPlan::Done);
+    assert!(from_a.exists() && !to_a.exists(), "a stays back");
+    assert!(from_b.exists() && !to_b.exists(), "b goes back too");
+}
+
+#[test]
 fn a_copy_undoes_by_sending_what_it_made_to_the_bin() {
     let dir = tempfile::tempdir().unwrap();
     let made = dir.path().join("a.txt");

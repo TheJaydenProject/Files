@@ -21,11 +21,21 @@ use windows::Win32::Storage::FileSystem::{
 
 /// Deletes `path` and, for a folder, everything in it, deepest first.
 pub fn delete_permanently(path: &Path) -> io::Result<()> {
+    delete_permanently_with(path, |_| Ok::<(), io::Error>(()))
+}
+
+/// As `delete_permanently`, telling `before_each` of every file, link and folder just
+/// before it goes. An error from it stops the delete there; what went stays gone.
+pub fn delete_permanently_with<E: From<io::Error>>(
+    path: &Path,
+    mut before_each: impl FnMut(&Path) -> Result<(), E>,
+) -> Result<(), E> {
     // (path, whether its contents are queued already): a folder goes once they've gone.
     let mut stack: Vec<(PathBuf, bool)> = vec![(path.to_path_buf(), false)];
     while let Some((path, emptied)) = stack.pop() {
         let meta = fs::symlink_metadata(&path)?;
         if emptied || !meta.is_dir() || meta.file_type().is_symlink() {
+            before_each(&path)?;
             delete_one(&path)?;
             continue;
         }
@@ -192,6 +202,32 @@ mod tests {
         delete_permanently(&tree).unwrap();
         assert!(!tree.exists(), "gone at once, though a file was still open");
         drop(held);
+    }
+
+    #[test]
+    fn a_delete_told_to_stop_leaves_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let tree = dir.path().join("tree");
+        fs::create_dir(&tree).unwrap();
+        for i in 0..10 {
+            fs::write(tree.join(format!("{i}.txt")), "x").unwrap();
+        }
+        let mut told = Vec::new();
+        let stopped = delete_permanently_with(&tree, |entry| {
+            told.push(entry.to_path_buf());
+            if told.len() == 4 {
+                return Err(io::Error::from(io::ErrorKind::Interrupted));
+            }
+            Ok(())
+        });
+        assert_eq!(stopped.unwrap_err().kind(), io::ErrorKind::Interrupted);
+        assert_eq!(told.len(), 4, "told of each entry just before it went");
+        assert!(told[3].exists(), "the entry it stopped at stays");
+        assert_eq!(
+            fs::read_dir(&tree).unwrap().count(),
+            7,
+            "three went before it stopped"
+        );
     }
 
     #[test]

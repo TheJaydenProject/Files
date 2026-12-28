@@ -94,14 +94,18 @@ pub fn clipboard_copy_picture(
     };
     let _com = ComApartment::enter();
     files_shell::copy_picture(&SystemClipboard, path).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::InvalidData {
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            IpcError::new(
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        match e.kind() {
+            std::io::ErrorKind::InvalidData => IpcError::new(
                 ErrorCode::Unsupported,
                 format!("“{name}” isn't a picture Windows can read."),
+            ),
+            std::io::ErrorKind::FileTooLarge | std::io::ErrorKind::OutOfMemory => IpcError::new(
+                ErrorCode::TooBig,
+                format!("“{name}” is too big to copy as a picture. Copy the file instead."),
             )
-        } else {
-            e.into()
+            .with_detail(e.to_string()),
+            _ => e.into(),
         }
     })
 }

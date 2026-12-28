@@ -107,7 +107,7 @@ pub fn clipboard_set(items: &[(ClipFormat, Vec<u8>)]) -> io::Result<()> {
 }
 
 /// A movable global block holding `bytes`, as the clipboard takes data.
-fn global_copy(bytes: &[u8]) -> io::Result<HGLOBAL> {
+pub(crate) fn global_copy(bytes: &[u8]) -> io::Result<HGLOBAL> {
     // SAFETY: allocates at least one byte (a zero-size block can't be locked) and copies
     // `bytes` into it while it is locked.
     unsafe {

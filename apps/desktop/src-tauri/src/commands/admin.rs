@@ -36,9 +36,11 @@ const ERROR_CANCELLED: i32 = 1223;
 /// Where AdminChanged goes, once the app runs.
 static WINDOWS: OnceLock<tauri::AppHandle> = OnceLock::new();
 
-/// The helper the app's jobs use: this program, run with `--files-admin`.
+/// The helper the app's jobs use: this program, run with `--files-admin`, by its full
+/// path. Without one the helper refuses to start, rather than run whatever files.exe the
+/// search path finds.
 pub fn new_helper(minutes: u32) -> Arc<AdminHelper> {
-    let exe = std::env::current_exe().unwrap_or_else(|_| "files.exe".into());
+    let exe = std::env::current_exe().unwrap_or_default();
     AdminHelper::new(exe, minutes, |until_ms| {
         if let Some(handle) = WINDOWS.get()
             && let Err(e) = (AdminChanged { until_ms }).emit(handle)

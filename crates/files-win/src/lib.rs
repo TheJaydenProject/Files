@@ -32,7 +32,7 @@ mod window_menu;
 pub use caption::{ButtonState, MaxButtonSink, SinkKind};
 pub use clipboard::{ClipFormat, clipboard_get, clipboard_has, clipboard_set};
 pub use copy::{CopyControl, copy_file, move_path, move_replacing};
-pub use delete::delete_permanently;
+pub use delete::{delete_permanently, delete_permanently_with};
 pub use dir::{
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM, RawEntry,
     read_dir_batches, stat_entry,
