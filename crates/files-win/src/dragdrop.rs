@@ -172,10 +172,11 @@ struct OnThread<T>(T);
 
 // SAFETY: OLE calls a drop target registered with RegisterDragDrop only on the thread
 // that registered it (a single-threaded apartment), and Files never hands one to another
-// thread; windows-rs asks every object it implements to be Send and Sync regardless.
-unsafe impl<T> Send for OnThread<T> {}
+// thread; windows-rs asks every object it implements to be Send and Sync regardless. The
+// promise covers the drop target's state alone, never whatever else OnThread might wrap.
+unsafe impl Send for OnThread<TargetState> {}
 // SAFETY: as for Send: one thread only.
-unsafe impl<T> Sync for OnThread<T> {}
+unsafe impl Sync for OnThread<TargetState> {}
 
 #[implement(IDropTarget)]
 struct Target(OnThread<TargetState>);
@@ -566,6 +567,20 @@ mod tests {
         let effect = drag_out_while(0, &[file], || false).unwrap();
         assert_eq!(effect, DropEffect::None);
     }
+    /// Compiles only while `T` isn't Send: with Send both impls apply and the call is
+    /// ambiguous (how a missing auto trait is asserted without a crate).
+    trait AmbiguousIfSend<A> {
+        fn check() {}
+    }
+    impl<T: ?Sized> AmbiguousIfSend<()> for T {}
+    impl<T: ?Sized + Send> AmbiguousIfSend<u8> for T {}
+
+    #[test]
+    fn on_thread_promises_send_only_for_the_drop_targets_state() {
+        // OnThread's unsafe Send and Sync hold for the drop target's state alone.
+        <OnThread<Rc<()>> as AmbiguousIfSend<_>>::check();
+    }
+
     #[test]
     fn a_drag_of_files_reaches_the_handler_with_its_paths() {
         let _com = ComApartment::enter();
