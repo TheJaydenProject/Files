@@ -2,13 +2,14 @@
 //! Windows shows its name on a toast without a Start menu shortcut, and the toast itself.
 
 use std::io;
+use std::path::Path;
 
 use windows::Data::Xml::Dom::XmlDocument;
 use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
 use windows::Win32::Foundation::{ERROR_SUCCESS, WIN32_ERROR};
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,
-    RegCreateKeyExW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ,
+    RRF_RT_REG_SZ, RegCloseKey, RegCreateKeyExW, RegGetValueW, RegSetValueExW,
 };
 use windows_core::{HSTRING, PCWSTR};
 
@@ -39,8 +40,10 @@ impl Drop for Key {
     }
 }
 
-/// Registers `app_id` under HKCU\Software\Classes\AppUserModelId with `display_name`.
-pub fn register_app_id(app_id: &str, display_name: &str) -> io::Result<()> {
+/// Registers `app_id` under HKCU\Software\Classes\AppUserModelId with `display_name` and
+/// the picture at `icon` (IconUri), which Windows shows on the app's toasts. Only a value
+/// that differs is written; whether any was.
+pub fn register_app_id(app_id: &str, display_name: &str, icon: Option<&Path>) -> io::Result<bool> {
     let path = wide(&format!(r"{APP_IDS}\{app_id}"));
     let mut key = HKEY::default();
     // SAFETY: `path` is NUL-terminated; the key handle is written through a valid pointer
@@ -52,21 +55,79 @@ pub fn register_app_id(app_id: &str, display_name: &str) -> io::Result<()> {
             None,
             PCWSTR::null(),
             REG_OPTION_NON_VOLATILE,
-            KEY_SET_VALUE,
+            KEY_QUERY_VALUE | KEY_SET_VALUE,
             None,
             &mut key,
             None,
         )
     })?;
     let key = Key(key);
-    let value = wide("DisplayName");
-    let data: Vec<u8> = wide(display_name)
+    let icon = icon.map(Path::to_string_lossy);
+    let mut wrote = false;
+    for (name, value) in [
+        ("DisplayName", Some(display_name)),
+        ("IconUri", icon.as_deref()),
+    ] {
+        let Some(value) = value else {
+            continue;
+        };
+        if string_value(&key, name).as_deref() != Some(value) {
+            set_string(&key, name, value)?;
+            wrote = true;
+        }
+    }
+    Ok(wrote)
+}
+
+/// The REG_SZ value `name` under `key`; None when it's missing or not a string.
+fn string_value(key: &Key, name: &str) -> Option<String> {
+    let name = wide(name);
+    let mut size = 0u32;
+    // SAFETY: the key is open for queries; this call only writes the value's size.
+    let asked = unsafe {
+        RegGetValueW(
+            key.0,
+            PCWSTR::null(),
+            PCWSTR(name.as_ptr()),
+            RRF_RT_REG_SZ,
+            None,
+            None,
+            Some(&mut size),
+        )
+    };
+    if asked != ERROR_SUCCESS {
+        return None;
+    }
+    let mut buffer = vec![0u16; (size as usize).div_ceil(2)];
+    // SAFETY: `buffer` holds at least `size` bytes.
+    let read = unsafe {
+        RegGetValueW(
+            key.0,
+            PCWSTR::null(),
+            PCWSTR(name.as_ptr()),
+            RRF_RT_REG_SZ,
+            None,
+            Some(buffer.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    };
+    if read != ERROR_SUCCESS {
+        return None;
+    }
+    let units = (size as usize / 2).saturating_sub(1);
+    Some(String::from_utf16_lossy(&buffer[..units]))
+}
+
+/// Sets the REG_SZ value `name` under `key` to `value`.
+fn set_string(key: &Key, name: &str, value: &str) -> io::Result<()> {
+    let name = wide(name);
+    let data: Vec<u8> = wide(value)
         .iter()
         .flat_map(|unit| unit.to_le_bytes())
         .collect();
-    // SAFETY: the key is open for setting values; `value` and `data` (a NUL-terminated
+    // SAFETY: the key is open for setting values; `name` and `data` (a NUL-terminated
     // UTF-16 string, as REG_SZ wants) outlive the call.
-    checked(unsafe { RegSetValueExW(key.0, PCWSTR(value.as_ptr()), None, REG_SZ, Some(&data)) })
+    checked(unsafe { RegSetValueExW(key.0, PCWSTR(name.as_ptr()), None, REG_SZ, Some(&data)) })
 }
 
 /// Shows a toast from `app_id`: `title` on the first line, `body` under it. The thread
@@ -97,12 +158,12 @@ fn toast_xml(title: &str, body: &str) -> String {
 }
 
 #[cfg(test)]
-use windows::Win32::System::Registry::{RRF_RT_REG_SZ, RegDeleteTreeW, RegGetValueW};
+use windows::Win32::System::Registry::RegDeleteTreeW;
 
 #[cfg(test)]
-fn read_display_name(app_id: &str) -> Option<String> {
+fn read_value(app_id: &str, name: &str) -> Option<String> {
     let path = wide(&format!(r"{APP_IDS}\{app_id}"));
-    let value = wide("DisplayName");
+    let value = wide(name);
     let mut buffer = [0u16; 256];
     let mut size = (buffer.len() * 2) as u32;
     // SAFETY: the strings are NUL-terminated; `buffer` holds `size` bytes.
@@ -154,9 +215,42 @@ mod tests {
             "io.github.thejaydenproject.files.test-{}",
             std::process::id()
         );
-        register_app_id(&id, "Files test").unwrap();
-        assert_eq!(read_display_name(&id).as_deref(), Some("Files test"));
+        register_app_id(&id, "Files test", None).unwrap();
+        assert_eq!(
+            read_value(&id, "DisplayName").as_deref(),
+            Some("Files test")
+        );
         remove_app_id(&id);
-        assert_eq!(read_display_name(&id), None);
+        assert_eq!(read_value(&id, "DisplayName"), None);
+    }
+
+    #[test]
+    fn an_app_id_carries_its_icon_and_is_left_alone_once_registered() {
+        let id = format!(
+            "io.github.thejaydenproject.files.test-icon-{}",
+            std::process::id()
+        );
+        /// Takes the test's key away however the test ends.
+        struct Removed(String);
+        impl Drop for Removed {
+            fn drop(&mut self) {
+                remove_app_id(&self.0);
+            }
+        }
+        let _removed = Removed(id.clone());
+        let icon = Path::new(r"C:\Files test\app-icon.png");
+        assert!(
+            register_app_id(&id, "Files test", Some(icon)).unwrap(),
+            "written the first time"
+        );
+        assert_eq!(
+            read_value(&id, "IconUri").as_deref(),
+            Some(r"C:\Files test\app-icon.png"),
+            "the picture Windows shows on the toasts"
+        );
+        assert!(
+            !register_app_id(&id, "Files test", Some(icon)).unwrap(),
+            "left alone when nothing changed"
+        );
     }
 }

@@ -73,6 +73,9 @@ pub fn run() {
         "Files is starting"
     );
     let journal_path = dir.root().join("journal.db");
+    // Off the start's path: only the first toast needs it.
+    let cache = dir.cache();
+    std::thread::spawn(move || commands::ops::register_for_toasts(&cache));
     let settings = Arc::new(Settings::load(dir));
     for problem in settings.problems() {
         tracing::warn!(%problem, "settings file has a problem; using defaults");

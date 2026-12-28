@@ -588,14 +588,27 @@ fn toast_lines(word: &str, progress: &JobProgress) -> Option<(String, String)> {
     }
 }
 
-/// Sends the toast from a thread of its own, registering Files' app id first, which
-/// Windows needs to show a toast from an app with no Start menu shortcut.
+/// Registers Files' app id, which Windows needs to show a toast from an app with no Start
+/// menu shortcut, with Files' icon for the toasts to show. IconUri names a file, so the
+/// icon is kept in the cache folder. Run once, at start.
+pub fn register_for_toasts(cache: &Path) {
+    const ICON: &[u8] = include_bytes!("../../icons/128x128@2x.png");
+    let icon = cache.join("app-icon.png");
+    let is_current = std::fs::read(&icon).is_ok_and(|saved| saved == ICON);
+    if !is_current
+        && let Err(e) = std::fs::create_dir_all(cache).and_then(|()| std::fs::write(&icon, ICON))
+    {
+        tracing::warn!(error = %e, "Files' icon couldn't be saved for its toasts");
+    }
+    if let Err(e) = files_win::register_app_id(APP_ID, "Files", Some(&icon)) {
+        tracing::warn!(error = %e, "Files' app id couldn't be registered for toasts");
+    }
+}
+
+/// Sends the toast from a thread of its own (the app id is registered at start).
 fn toast_job_end((title, body): (String, String)) {
     std::thread::spawn(move || {
         let _com = files_win::ComApartment::enter();
-        if let Err(e) = files_win::register_app_id(APP_ID, "Files") {
-            tracing::warn!(error = %e, "Files' app id couldn't be registered for toasts");
-        }
         if let Err(e) = files_win::show_toast(APP_ID, &title, &body) {
             tracing::warn!(error = %e, "the job's toast didn't show");
         }
