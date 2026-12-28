@@ -117,6 +117,18 @@ pub fn apply_look_everywhere(app: &tauri::AppHandle, look: &LookConfig) {
 
 /// The material behind the page, the webview's own background (clear wherever a
 /// material should show) and the window's theme, which tints the material.
+/// Brings Files to the front for a launch it was handed (DESIGN §7.3): the main window if
+/// it's open, else any, shown, and restored if it was minimized.
+pub fn bring_forward(app: &tauri::AppHandle) {
+    let windows = app.webview_windows();
+    let Some(window) = windows.get("main").or_else(|| windows.values().next()) else {
+        return;
+    };
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
+}
+
 fn apply_look(window: &tauri::WebviewWindow, look: &LookConfig) {
     let is_dark = starts_dark(look.theme, files_win::apps_use_light_theme);
     let theme = match look.theme {

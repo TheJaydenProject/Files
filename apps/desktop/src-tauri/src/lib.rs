@@ -55,6 +55,12 @@ pub struct AppState {
     /// Where copies that never ended were going, from journal.db at the start: looked
     /// through for partial files once, when the window asks.
     pub leftovers: Mutex<Vec<std::path::PathBuf>>,
+    /// This Files' hold on its instance (DESIGN §7.3): None when it couldn't tell.
+    pub instance: Mutex<Option<files_ipc::PrimaryGuard>>,
+    /// A different copy launched, until Switch or Keep is chosen (B-3).
+    pub stale_launch: Mutex<Option<files_ipc::LaunchRequest>>,
+    /// Switch was chosen: the copy to start once this one has quit.
+    pub switch_to: Mutex<Option<files_ipc::LaunchRequest>>,
 }
 
 /// Keeps the `config.toml` watch running for as long as the app does.
@@ -66,6 +72,20 @@ pub use admin_main::run_admin_helper;
 
 pub fn run() {
     let dir = DataDir::resolve().expect("Files needs a home folder: set USERPROFILE or FILES_HOME");
+    // One Files per data folder (DESIGN §7.3): a later launch hands its work over and ends.
+    let role =
+        commands::instance::instance_role(std::env::var("FILES_HOME").ok().as_deref(), dir.root());
+    let instance = match files_ipc::acquire(&role) {
+        Ok(files_ipc::Instance::Primary(guard)) => Some(guard),
+        Ok(files_ipc::Instance::Secondary(link)) => {
+            std::process::exit(commands::instance::hand_over(&link))
+        }
+        // Without the check, this Files runs as if it were the only one.
+        Err(e) => {
+            eprintln!("Files couldn't check for another running copy: {e}");
+            None
+        }
+    };
     let log_guard = logging::init_logging(&dir.logs(), std::env::var("FILES_LOG").ok());
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
@@ -140,6 +160,9 @@ pub fn run() {
             running_jobs: commands::ops::RunningJobs::default(),
             quit_anyway: std::sync::atomic::AtomicBool::new(false),
             leftovers: Mutex::new(leftovers),
+            instance: Mutex::new(instance),
+            stale_launch: Mutex::default(),
+            switch_to: Mutex::default(),
         })
         .on_window_event(|window, event| match event {
             // Closed by the user; Exit closes windows without asking, and keeps them all.
@@ -193,6 +216,18 @@ pub fn run() {
                     app.state::<AppState>().windows.forget(label);
                 }
             }
+            // Later launches reach this one once its windows exist.
+            let launches = app.handle().clone();
+            let state = app.state::<AppState>();
+            let instance = state.instance.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(guard) = instance.as_ref()
+                && let Err(e) = guard.serve(move |request| {
+                    commands::instance::take_launch(&launches, request);
+                })
+            {
+                tracing::warn!(error = %e, "later launches can't reach this Files: its pipe's name is taken");
+            }
+            drop(instance);
             let handle = app.handle().clone();
             let source = settings.clone();
             match settings.watch(move |event| broadcast(&handle, &source, &event)) {
@@ -221,6 +256,7 @@ pub fn run() {
             state.recents_saver.flush();
             // Closing the pipe ends the elevated helper, if it runs.
             state.admin.turn_off();
+            commands::instance::finish_switch(&state);
             drop(log_guard.take());
         }
     });

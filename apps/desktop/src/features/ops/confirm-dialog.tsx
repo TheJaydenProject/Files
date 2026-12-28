@@ -60,7 +60,7 @@ function ConfirmQuestion({ question }: { question: Confirmation }) {
             aria-keyshortcuts="Escape"
             onClick={() => answerConfirmation(false)}
           >
-            Cancel
+            {question.cancel ?? "Cancel"}
           </button>
         )}
       </div>

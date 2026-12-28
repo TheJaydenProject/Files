@@ -1,0 +1,242 @@
+//! One Files at a time (DESIGN §7.3): the first launch holds a named mutex and serves a
+//! pipe; a later launch hands its work over that pipe and exits.
+
+use std::fs::File;
+use std::io;
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use files_win::NamedMutex;
+
+use crate::frame::{Message, VERSION, read_frame, write_frame};
+use crate::launch::LaunchRequest;
+use crate::names::{pipe_name, sid_hash};
+
+/// ERROR_FILE_NOT_FOUND and ERROR_PIPE_BUSY: the running instance is between two
+/// launches, or still starting, so a later launch tries again.
+const NOT_READY_ERRORS: [i32; 2] = [2, 231];
+
+/// The first launch, or a later one.
+pub enum Instance {
+    Primary(PrimaryGuard),
+    Secondary(SecondaryLink),
+}
+
+/// Holds the instance's name while the first launch runs.
+pub struct PrimaryGuard {
+    _mutex: NamedMutex,
+    pipe: String,
+}
+
+/// A later launch's way to the running instance.
+pub struct SecondaryLink {
+    pipe: String,
+}
+
+/// Why a later launch couldn't hand its work over.
+#[derive(Debug, thiserror::Error)]
+pub enum ForwardError {
+    /// DESIGN §7.1 exit code 3.
+    #[error("The running Files didn't answer within {} s.", .0.as_secs())]
+    NoAnswer(Duration),
+    #[error("The running Files couldn't be reached: {0}")]
+    Io(#[from] io::Error),
+}
+
+/// Takes the instance `role` names (`main` for the default data folder): Primary for the
+/// first launch, Secondary while another holds it.
+pub fn acquire(role: &str) -> io::Result<Instance> {
+    let pipe = pipe_name(role, &sid_hash(&files_win::user_sid()?));
+    let (mutex, existed) =
+        files_win::create_named_mutex(&format!(r"Local\io.github.thejaydenproject.files.{role}"))?;
+    if existed {
+        // A later launch lets go at once, or the name would outlive the running instance.
+        drop(mutex);
+        return Ok(Instance::Secondary(SecondaryLink { pipe }));
+    }
+    Ok(Instance::Primary(PrimaryGuard {
+        _mutex: mutex,
+        pipe,
+    }))
+}
+
+impl PrimaryGuard {
+    /// Answers later launches on a thread of its own: each is acknowledged at once, then
+    /// handed to `on_launch`. Err when another program holds the pipe's name.
+    pub fn serve(&self, on_launch: impl Fn(LaunchRequest) + Send + 'static) -> io::Result<()> {
+        let pipe = self.pipe.clone();
+        let mut listener = first_listener(&pipe)?;
+        thread::spawn(move || {
+            loop {
+                if let Ok(mut client) = listener.accept()
+                    && let Some(request) = answer(&mut client)
+                {
+                    on_launch(request);
+                }
+                // One instance at a time: the next is made once this one has closed. A
+                // program that takes the name in between stops the serving, loudly
+                // refused rather than answered by a stranger.
+                match files_win::pipe_server(&pipe) {
+                    Ok(next) => listener = next,
+                    Err(_) => return,
+                }
+            }
+        });
+        Ok(())
+    }
+}
+
+/// ERROR_ACCESS_DENIED and ERROR_PIPE_BUSY: the pipe's name is still held, as by a copy
+/// that was switched away from and is quitting.
+const HELD_ERRORS: [i32; 2] = [5, 231];
+/// How long the first instance waits for a held name to free.
+const NAME_FREES_WITHIN: Duration = Duration::from_secs(2);
+
+/// The pipe's first listener, once its name is free.
+fn first_listener(pipe: &str) -> io::Result<files_win::PipeListener> {
+    let deadline = Instant::now() + NAME_FREES_WITHIN;
+    loop {
+        match files_win::pipe_server(pipe) {
+            Err(e)
+                if HELD_ERRORS.contains(&e.raw_os_error().unwrap_or(0))
+                    && Instant::now() < deadline =>
+            {
+                thread::sleep(Duration::from_millis(50));
+            }
+            made => return made,
+        }
+    }
+}
+
+/// Reads one launch and acknowledges it; an unknown kind gets an error reply (§7.3).
+fn answer(client: &mut File) -> Option<LaunchRequest> {
+    let message = read_frame(client).ok()?;
+    let request = (message.kind == "launch")
+        .then(|| serde_json::from_value::<LaunchRequest>(message.body))
+        .and_then(Result::ok);
+    let reply = Message {
+        v: VERSION,
+        id: message.id,
+        kind: if request.is_some() {
+            "launched"
+        } else {
+            "error"
+        }
+        .to_owned(),
+        body: serde_json::Value::Null,
+    };
+    write_frame(client, &reply).ok()?;
+    request
+}
+
+impl SecondaryLink {
+    /// Hands `request` to the running instance, waiting at most `timeout` for it to answer.
+    pub fn forward(&self, request: &LaunchRequest, timeout: Duration) -> Result<(), ForwardError> {
+        let message = Message {
+            v: VERSION,
+            id: 1,
+            kind: "launch".to_owned(),
+            body: serde_json::to_value(request).map_err(io::Error::other)?,
+        };
+        let (pipe, deadline) = (self.pipe.clone(), Instant::now() + timeout);
+        let (done, hear) = mpsc::channel();
+        // A pipe read can't time out, so the exchange runs aside and is waited for here.
+        thread::spawn(move || {
+            let _ = done.send(exchange(&pipe, &message, deadline));
+        });
+        hear.recv_timeout(timeout)
+            .unwrap_or(Err(ForwardError::NoAnswer(timeout)))
+    }
+}
+
+fn exchange(pipe: &str, message: &Message, deadline: Instant) -> Result<(), ForwardError> {
+    let mut server = loop {
+        match files_win::pipe_client(pipe) {
+            Ok(server) => break server,
+            Err(e) if NOT_READY_ERRORS.contains(&e.raw_os_error().unwrap_or(0)) => {
+                if Instant::now() >= deadline {
+                    return Err(ForwardError::NoAnswer(Duration::ZERO));
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => return Err(e.into()),
+        }
+    };
+    // The launch came from you, so its window may come to the front in the running one.
+    if let Ok(pid) = files_win::pipe_server_pid(&server) {
+        files_win::allow_set_foreground(pid);
+    }
+    write_frame(&mut server, message)?;
+    match read_frame(&mut server)?.kind.as_str() {
+        "launched" => Ok(()),
+        kind => Err(io::Error::other(format!("it answered “{kind}”")).into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+
+    use super::*;
+
+    fn request() -> LaunchRequest {
+        LaunchRequest {
+            args: vec![r"D:\photos".to_owned()],
+            cwd: r"C:\Users\me".to_owned(),
+            exe_path: r"C:\Apps\Files\files.exe".to_owned(),
+            version: "0.4.0".to_owned(),
+        }
+    }
+
+    #[test]
+    fn second_acquire_is_secondary_and_forwards() {
+        let role = format!("test-instance-{}", std::process::id());
+        let Instance::Primary(primary) = acquire(&role).unwrap() else {
+            panic!("the first launch is the primary");
+        };
+        let (heard, hear) = mpsc::channel();
+        primary
+            .serve(move |request| {
+                let _ = heard.send(request);
+            })
+            .unwrap();
+        let Instance::Secondary(link) = acquire(&role).unwrap() else {
+            panic!("a later launch is secondary");
+        };
+        link.forward(&request(), Duration::from_secs(5)).unwrap();
+        assert_eq!(
+            hear.recv_timeout(Duration::from_secs(5)).unwrap(),
+            request(),
+            "the primary's handler got the launch"
+        );
+    }
+
+    #[test]
+    fn serving_waits_briefly_for_the_name_to_free() {
+        // After Switch, the copy that quit still holds the pipe for a moment.
+        let role = format!("test-handover-{}", std::process::id());
+        let Instance::Primary(primary) = acquire(&role).unwrap() else {
+            panic!("the first launch is the primary");
+        };
+        let held = files_win::pipe_server(&primary.pipe).unwrap();
+        let letting_go = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(300));
+            drop(held);
+        });
+        primary.serve(|_| {}).unwrap();
+        letting_go.join().unwrap();
+    }
+
+    #[test]
+    fn a_launch_nobody_answers_gives_no_answer() {
+        let link = SecondaryLink {
+            pipe: format!(
+                r"\\.\pipe\io.github.thejaydenproject.files.test-nobody-{}",
+                std::process::id()
+            ),
+        };
+        let given = link.forward(&request(), Duration::from_millis(300));
+        assert!(matches!(given, Err(ForwardError::NoAnswer(_))), "{given:?}");
+    }
+}

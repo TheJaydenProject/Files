@@ -28,7 +28,7 @@ import { Toolbar } from "./features/frame/toolbar";
 import { useWindowTabs } from "./features/frame/use-window-tabs";
 import { WindowTabsBar } from "./features/frame/window-tab-strip";
 import { changeLayout } from "./features/frame/window-tabs-model";
-import { setNoticeSeconds } from "./features/notifications/notes";
+import { notify, setNoticeSeconds } from "./features/notifications/notes";
 import { NotesList, PoppedNote } from "./features/notifications/notes-view";
 import { JobQuestion } from "./features/ops/clash-dialog";
 import { askToConfirm } from "./features/ops/confirm";
@@ -272,8 +272,23 @@ export function App() {
         if (isWanted) void commands.appQuitAnyway();
       });
     });
+    // A different copy of Files was launched (B-3): Switch to it, or Keep this one.
+    const stale = events.staleCopy.listen((e) => {
+      void askToConfirm({
+        message: e.payload.message,
+        detail:
+          "Switch closes this Files and starts the one you started. Keep goes on with this one.",
+        confirm: "Switch",
+        cancel: "Keep",
+      }).then(async (isWanted) => {
+        if (!isWanted) return;
+        const switched = await commands.instanceSwitch();
+        if (switched.status === "error") notify(switched.error.message);
+      });
+    });
     return () => {
       void asked.then((stop) => stop());
+      void stale.then((stop) => stop());
     };
   }, []);
   const noticeSeconds = settings?.config.window.notice_seconds;

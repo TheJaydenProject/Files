@@ -186,6 +186,11 @@ export const commands = {
 	 * UAC prompt. Files itself stays as it is: the helper has no "run a program".
 	 */
 	adminRunAs: (request: ItemsRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("admin_run_as", { request }, options)),
+	/**
+	 * Switch: the copy just launched starts once this one has quit. Refused while jobs run,
+	 * since quitting would stop them.
+	 */
+	instanceSwitch: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("instance_switch", undefined, options)),
 };
 
 /** Events */
@@ -195,6 +200,7 @@ export const events = {
 	jobChanged: makeEvent<JobChanged_Serialize, JobChanged_Deserialize>("job-changed"),
 	quitAsked: makeEvent<QuitAsked, QuitAsked>("quit-asked"),
 	settingsChanged: makeEvent<SettingsChanged_Serialize, SettingsChanged_Deserialize>("settings-changed"),
+	staleCopy: makeEvent<StaleCopy, StaleCopy>("stale-copy"),
 	windowButtonState: makeEvent<WindowButtonState, WindowButtonState>("window-button-state"),
 	windowStateChanged: makeEvent<WindowStateChanged, WindowStateChanged>("window-state-changed"),
 };
@@ -1541,6 +1547,11 @@ export type SortSpec = {
 	field: SortField,
 	descending: boolean,
 	foldersFirst: boolean,
+};
+
+/**  Sent to the windows when a different copy of Files was launched (B-3). */
+export type StaleCopy = {
+	message: string,
 };
 
 export type TabId = number;

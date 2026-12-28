@@ -6,6 +6,8 @@
 mod admin;
 mod frame;
 mod identity;
+mod instance;
+mod launch;
 mod names;
 
 pub use admin::{
@@ -14,4 +16,6 @@ pub use admin::{
 };
 pub use frame::{MAX_FRAME, Message, VERSION, read_frame, write_frame};
 pub use identity::{IdentityError, check_peer, same_program, verify_client, verify_server};
+pub use instance::{ForwardError, Instance, PrimaryGuard, SecondaryLink, acquire};
+pub use launch::{LaunchRequest, stale_notice};
 pub use names::{is_admin_pipe, pipe_name, sid_hash};

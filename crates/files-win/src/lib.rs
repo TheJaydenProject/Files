@@ -10,6 +10,7 @@ mod dragdrop;
 mod file_op;
 mod fs;
 mod held;
+mod instance;
 mod link;
 mod picture;
 mod pipe;
@@ -44,6 +45,7 @@ pub use dragdrop::{
 pub use file_op::{BinItem, Recycled, recycle};
 pub use fs::{file_id, replace_file};
 pub use held::{Holder, folder_holders, holders};
+pub use instance::{NamedMutex, allow_set_foreground, create_named_mutex};
 pub use link::copy_link;
 pub use picture::{PictureBytes, PictureFormat, encode_picture, picture_for_clipboard};
 pub use pipe::{
