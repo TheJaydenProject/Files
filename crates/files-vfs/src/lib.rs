@@ -7,6 +7,7 @@ mod listing;
 mod local;
 mod pane;
 mod pc;
+mod place;
 mod selection;
 mod tree;
 mod watch;
@@ -21,6 +22,7 @@ pub use listing::{Change, DriveColumns, EntryFacts, EntryId, GroupHeader, Listin
 pub use local::{ListingEvent, read_local};
 pub use pane::PaneSession;
 pub use pc::{drive_label, kind_name, pc_entries, pc_name_key, percent_full};
+pub use place::{Place, PlaceCaps, place_for};
 pub use selection::Selection;
 pub use tree::subfolders;
 pub use watch::read_and_watch;

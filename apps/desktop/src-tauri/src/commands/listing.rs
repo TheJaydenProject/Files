@@ -11,7 +11,7 @@ use files_core::{Address, ErrorCode, IpcError};
 use files_index::{GitBadge, HashStore, RepoMap};
 use files_vfs::{
     Change, ColumnValue, DriveColumns, EntryFacts, EntryId, GroupBy, Listing, ListingEvent,
-    PaneSession, Row, SortSpec, Tz, git_group, read_and_watch,
+    PaneSession, Row, SortSpec, Tz, git_group, place_for,
 };
 use files_win::DriveInfo;
 use serde::{Deserialize, Serialize};
@@ -1045,8 +1045,8 @@ impl Drop for Panes {
 
 /// What `spawn_read` needs to start the read `begin_read` prepared.
 struct NextRead {
-    /// The folder, or None for This PC, whose rows are the drives.
-    dir: Option<PathBuf>,
+    /// The place and where in it, or None for This PC, whose rows are the drives.
+    place: Option<(Arc<dyn files_vfs::Place>, Address)>,
     cancel: Arc<AtomicBool>,
     view: PaneView,
 }
@@ -1064,27 +1064,38 @@ fn begin_read(entry: &mut PaneEntry) -> Result<NextRead, IpcError> {
     let view = view_of(&mut entry.session);
     entry.select_name = view.select_name.clone();
     entry.drives.clear();
-    let dir = match &entry.session.address {
+    let place = match &entry.session.address {
         Address::Pc => None,
-        address => Some(address.verbatim().ok_or_else(|| {
-            IpcError::new(
-                ErrorCode::Unsupported,
-                "That kind of place can't be listed yet.",
-            )
-        })?),
+        address => {
+            let place = place_for(address).ok_or_else(|| {
+                IpcError::new(
+                    ErrorCode::Unsupported,
+                    "That kind of place can't be listed yet.",
+                )
+            })?;
+            Some((place, address.clone()))
+        }
     };
-    Ok(NextRead { dir, cancel, view })
+    Ok(NextRead {
+        place,
+        cancel,
+        view,
+    })
 }
 
 /// Starts the prepared read; called after the tab's lock is released. The thread then
 /// keeps a folder live until the tab moves on or closes (its `cancel` is set).
 fn spawn_read(shared: &Arc<Mutex<PaneEntry>>, next: NextRead) -> Result<PaneView, IpcError> {
-    let NextRead { dir, cancel, view } = next;
+    let NextRead {
+        place,
+        cancel,
+        view,
+    } = next;
     let shared = shared.clone();
     std::thread::Builder::new()
         .name("listing".into())
-        .spawn(move || match dir {
-            Some(dir) => read_into(&shared, &dir, &cancel),
+        .spawn(move || match place {
+            Some((place, at)) => read_into(&shared, place.as_ref(), &at, &cancel),
             None => read_pc(&shared, &cancel),
         })?;
     Ok(view)
@@ -1110,12 +1121,17 @@ fn read_pc(shared: &Mutex<PaneEntry>, cancel: &AtomicBool) {
     entry.select_name = None;
 }
 
-fn read_into(shared: &Mutex<PaneEntry>, dir: &Path, cancel: &AtomicBool) {
+fn read_into(
+    shared: &Mutex<PaneEntry>,
+    place: &dyn files_vfs::Place,
+    at: &Address,
+    cancel: &AtomicBool,
+) {
     // SIMPLIFICATION: a batch that lands within 16 ms of the last delta waits for the next
     // batch or the end of the read, so a slow drive that pauses mid-folder shows those
     // rows late. Upgrade: a timer that flushes a pending delta after 16 ms.
     let mut last_sent: Option<Instant> = None;
-    read_and_watch(dir, cancel, &mut |event| {
+    place.list(at, cancel, &mut |event| {
         // A change on disk rather than the read: the UI keeps its cursor on its entry.
         let is_live = matches!(event, ListingEvent::Changes(_) | ListingEvent::Replace(_));
         let mut entry = lock(shared);
@@ -1168,7 +1184,7 @@ fn read_into(shared: &Mutex<PaneEntry>, dir: &Path, cancel: &AtomicBool) {
             }
             // SIMPLIFICATION: logged until the notification bell exists (DESIGN 13).
             ListingEvent::Note(note) => {
-                tracing::warn!(folder = %dir.display(), "{note}");
+                tracing::warn!(folder = %at.display(), "{note}");
                 return;
             }
         }
