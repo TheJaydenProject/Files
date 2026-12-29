@@ -50,6 +50,8 @@ pub enum Places {
     Books,
     /// Search results, which show Name, Folder, Size and Modified (Part II).
     Search,
+    /// The Recycle Bin, which shows Name, Original location, Date deleted and Size (B-17).
+    Bin,
 }
 
 /// One column of Part II's table.
@@ -130,6 +132,27 @@ pub const COLUMNS: &[ColumnDef] = &[
         S::General,
         K::Text,
         P::Search,
+    ),
+    // Where an item in the Recycle Bin was, and when it went there (B-17).
+    col(
+        "origin",
+        "Original location",
+        6,
+        240,
+        true,
+        S::NameAndPath,
+        K::Text,
+        P::Bin,
+    ),
+    col(
+        "deleted",
+        "Date deleted",
+        7,
+        156,
+        true,
+        S::DateAndTime,
+        K::Date,
+        P::Bin,
     ),
     col(
         "size",
@@ -476,6 +499,8 @@ mod tests {
                 ("git", 5, 40, false),
                 ("folder", 8, 240, true),
                 ("match", 9, 240, true),
+                ("origin", 6, 240, true),
+                ("deleted", 7, 156, true),
                 ("size", 10, 72, true),
                 ("type", 20, 150, true),
                 ("server", 35, 150, true),

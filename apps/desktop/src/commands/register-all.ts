@@ -3,6 +3,7 @@ import {
   type ViewerControls,
 } from "../features/viewer/viewer-commands";
 import { type AppOpeners, registerAppCommands } from "./app-commands";
+import { type BinControls, registerBinCommands } from "./bin-commands";
 import {
   type ChecksumControls,
   registerChecksumCommands,
@@ -60,6 +61,7 @@ export interface AllControls {
   sizes: SizesControls;
   git: GitControls;
   search: SearchControls;
+  bin: BinControls;
 }
 
 /** The main window's whole registry, as the app and the parity suite build it. */
@@ -84,4 +86,5 @@ export function registerAllCommands(controls: AllControls): void {
   registerSizesCommands(controls.sizes);
   registerGitCommands(controls.git);
   registerSearchCommands(controls.search);
+  registerBinCommands(controls.bin);
 }

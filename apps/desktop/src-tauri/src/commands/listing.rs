@@ -543,7 +543,16 @@ impl Panes {
         columns: &[String],
     ) -> Result<WindowDto, IpcError> {
         let shared = self.tab(key)?;
-        let (version, mut rows, drives, follow_row, (facts, details), folder, repo, paths) = {
+        let (
+            version,
+            mut rows,
+            drives,
+            follow_row,
+            (facts, details),
+            (folder, is_bin),
+            repo,
+            paths,
+        ) = {
             let mut entry = lock(&shared);
             let listing = &entry.session.listing;
             let rows = listing.window(first_row as usize, count as usize);
@@ -573,7 +582,7 @@ impl Panes {
                 entry.drives.clone(),
                 follow.and_then(|id| listing.row_of(id)).map(self::count),
                 (facts, details),
-                folder,
+                (folder, entry.session.address == Address::Bin),
                 entry.repos.clone().zip(entry.work_tree.clone()),
                 paths,
             );
@@ -629,6 +638,13 @@ impl Panes {
                     .iter()
                     .map(|id| self.cell(id, row, &place))
                     .collect();
+            }
+        }
+        // An item in the bin isn't in the folder it came from: that goes only as its
+        // Original location cell, so nothing in the window takes it for the item's place.
+        if is_bin {
+            for row in &mut rows {
+                row.folder = None;
             }
         }
         Ok(WindowDto {
@@ -712,6 +728,11 @@ impl Panes {
             "match" => detail.map_or(V::None, |text| V::Text {
                 text: text.to_owned(),
             }),
+            // An item in the Recycle Bin: the folder it was deleted from, and when.
+            "origin" => row.folder.as_ref().map_or(V::None, |folder| V::Text {
+                text: folder.clone(),
+            }),
+            "deleted" => facts.map_or(V::None, |f| V::Date { ms: f.created_ms }),
             "dims" if !row.is_dir && files_vfs::is_picture(&row.name) => match (path, facts) {
                 (Some(path), Some(facts)) => self
                     .picture_size(&path.display().to_string(), facts)
@@ -891,6 +912,42 @@ impl Panes {
             .chosen_ids(cursor)
             .into_iter()
             .filter_map(|id| path_of_row(&entry, id, &listing.facts(id)?.name))
+            .collect())
+    }
+
+    /// What Restore acts on in the Recycle Bin's tab: the chosen items (or the cursor's
+    /// while none is), each with its name and its own file in the bin.
+    pub fn bin_chosen(
+        &self,
+        key: &TabKey,
+        generation: u64,
+        cursor: Option<EntryId>,
+    ) -> Result<Vec<(String, String)>, IpcError> {
+        let shared = self.tab(key)?;
+        let entry = lock(&shared);
+        if entry.session.address != Address::Bin {
+            return Err(IpcError::new(
+                ErrorCode::Unsupported,
+                "Restore is for items in the Recycle Bin.",
+            ));
+        }
+        let listing = &entry.session.listing;
+        if listing.first_version() != generation {
+            return Err(IpcError::new(
+                ErrorCode::Busy,
+                "The list changed before that could start. Try again.",
+            )
+            .retryable());
+        }
+        Ok(listing
+            .chosen_ids(cursor)
+            .into_iter()
+            .filter_map(|id| {
+                Some((
+                    listing.facts(id)?.name,
+                    listing.found_detail(id)?.to_owned(),
+                ))
+            })
             .collect())
     }
 
@@ -1114,6 +1171,10 @@ fn begin_read(entry: &mut PaneEntry) -> Result<NextRead, IpcError> {
             let spec = entry.searches.get(id).ok_or_else(search_is_over)?;
             let place: Arc<dyn files_vfs::Place> = Arc::new(SearchPlace(spec));
             Some((place, entry.session.address.clone()))
+        }
+        Address::Bin => {
+            let place: Arc<dyn files_vfs::Place> = Arc::new(crate::commands::bin::BinPlace);
+            Some((place, Address::Bin))
         }
         address => {
             let place = place_for(address).ok_or_else(|| {
@@ -1562,12 +1623,23 @@ fn check_chosen(entry: &PaneEntry, generation: u64) -> Result<(), IpcError> {
             "Drives aren't copied, moved or deleted from This PC.",
         ));
     }
+    if matches!(entry.session.address, Address::Bin) {
+        return Err(IpcError::new(
+            ErrorCode::Unsupported,
+            "Items in the Recycle Bin are restored first: Restore is in their menu.",
+        ));
+    }
     Ok(())
 }
 
 /// Where entry `id` named `name` is on disk: in the folder it was found in for a search
-/// result, else in the tab's folder; None in This PC.
+/// result, else in the tab's folder; None in This PC and in the Recycle Bin.
 fn path_of_row(entry: &PaneEntry, id: EntryId, name: &str) -> Option<PathBuf> {
+    // An item in the Recycle Bin is found in the folder it came from, but isn't there:
+    // nothing may act on that path (something new could be there now).
+    if matches!(entry.session.address, Address::Bin) {
+        return None;
+    }
     match (
         entry.session.listing.found_folder(id),
         &entry.session.address,
@@ -1689,6 +1761,12 @@ fn entry_target(
             "The list changed before that could open. Try again.",
         )
         .retryable());
+    }
+    if matches!(entry.session.address, Address::Bin) {
+        return Err(IpcError::new(
+            ErrorCode::Unsupported,
+            "Restore it to open it: Restore is in its menu.",
+        ));
     }
     let row =
         entry.session.listing.entry(id).ok_or_else(|| {
@@ -1993,6 +2071,77 @@ mod tests {
             ]
         );
         panes.close(&tab(1));
+    }
+
+    /// Puts a recycled file back when dropped, if it isn't back yet, so a failing test
+    /// leaves nothing in the Recycle Bin.
+    struct BackOnDrop {
+        file: PathBuf,
+        id: String,
+    }
+
+    impl Drop for BackOnDrop {
+        fn drop(&mut self) {
+            if !self.file.exists() {
+                let _ = files_shell::restore_from_bin(&self.id);
+            }
+        }
+    }
+
+    #[test]
+    fn the_bin_lists_where_items_were_and_restores_them() {
+        let _com = files_win::ComApartment::enter();
+        let d = tempfile::tempdir().unwrap();
+        let name = format!("files-bin-pane-{}.txt", std::process::id());
+        let file = d.path().join(&name);
+        std::fs::write(&file, "pane").unwrap();
+        let files_win::Recycled::Bin(item) = files_win::recycle(&file).unwrap() else {
+            panic!("{name} didn't go to the bin");
+        };
+        let _back = BackOnDrop {
+            file: file.clone(),
+            id: item.in_bin.display().to_string(),
+        };
+        let panes = Panes::default();
+        let rx = open(&panes, &tab(1), "bin://Recycle Bin");
+        let done = last(&rx);
+        let columns = ["origin".to_owned(), "deleted".to_owned()];
+        let rows = panes
+            .window_with(&tab(1), 0, done.rows_in_view, None, &columns)
+            .unwrap()
+            .rows;
+        let row = rows.iter().find(|r| r.name == name).cloned();
+        let cursor = row.as_ref().map(|r| r.id);
+        let copied = panes.chosen(&tab(1), done.generation, cursor);
+        let opened = cursor.map(|at| panes.entry_open(&tab(1), at, done.generation, false));
+        let restored =
+            crate::commands::bin::restore_chosen(&panes, &tab(1), done.generation, cursor);
+        panes.close(&tab(1));
+        let row = row.expect("the recycled file is listed");
+        // Where it came from goes as its cell only, never as its place.
+        assert_eq!(row.folder, None);
+        let ColumnValue::Text { text: origin } = &row.values[0] else {
+            panic!("an item says where it was: {:?}", row.values);
+        };
+        // As the shell wrote it: compare the folders themselves (a temp path may be short).
+        assert_eq!(
+            std::fs::canonicalize(origin).unwrap(),
+            std::fs::canonicalize(d.path()).unwrap()
+        );
+        let ColumnValue::Date { ms: deleted } = row.values[1] else {
+            panic!("an item says when it was deleted: {:?}", row.values);
+        };
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        assert!((now_ms - deleted).abs() < 60_000, "deleted just now");
+        // Restore is what the bin does; copying and opening wait until it's back.
+        assert_eq!(copied.unwrap_err().code, ErrorCode::Unsupported);
+        assert_eq!(opened.unwrap().unwrap_err().code, ErrorCode::Unsupported);
+        let restored = restored.unwrap();
+        assert_eq!((restored.restored, restored.problems.len()), (1, 0));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "pane");
     }
 
     #[test]

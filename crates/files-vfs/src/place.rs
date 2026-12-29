@@ -29,11 +29,12 @@ pub trait Place: Send + Sync {
 }
 
 /// The place that lists `address`; None for This PC, whose drives the app reads itself,
-/// and for searches, which the app keeps.
+/// for searches, which the app keeps, and for the Recycle Bin, which the app reads
+/// through files-shell (not a crate files-vfs may use).
 pub fn place_for(address: &Address) -> Option<Arc<dyn Place>> {
     match address {
         Address::Local(_) => Some(Arc::new(LocalPlace)),
-        Address::Pc | Address::Search(_) => None,
+        Address::Pc | Address::Search(_) | Address::Bin => None,
     }
 }
 

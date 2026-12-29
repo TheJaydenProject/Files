@@ -194,6 +194,7 @@ test("a tab is titled by the last part of its folder", () => {
   expect(tabTitle("\\\\srv\\share")).toBe("share");
   expect(tabTitle("")).toBe("");
   expect(tabTitle("pc://This PC")).toBe("This PC");
+  expect(tabTitle("bin://Recycle Bin")).toBe("Recycle Bin");
 });
 
 test("a tab leaving for the other pane isn't remembered as closed", () => {

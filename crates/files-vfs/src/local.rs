@@ -29,8 +29,9 @@ pub enum ListingEvent {
 pub struct Found {
     pub folder: std::path::PathBuf,
     pub entry: RawEntry,
-    /// What a content search matched in it ("12: the line"), for the Match column; None
-    /// for a name search.
+    /// What a content search matched in it ("12: the line"), for the Match column; for an
+    /// item in the Recycle Bin, its own `$R…` file there, for Restore; None for a name
+    /// search.
     pub detail: Option<String>,
 }
 

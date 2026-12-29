@@ -12,10 +12,14 @@ pub enum Address {
     Pc,
     /// A search's results (DESIGN 7.7: `search://<id>`), named by the search Files keeps.
     Search(String),
+    /// The Recycle Bin (DESIGN 7.7: `bin://Recycle Bin`, B-17).
+    Bin,
 }
 
 const PC_ADDRESS: &str = "pc://This PC";
 const SEARCH_SCHEME: &str = "search://";
+const BIN_SCHEME: &str = "bin://";
+const BIN_NAME: &str = "Recycle Bin";
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AddressError {
@@ -46,6 +50,14 @@ impl Address {
             return match id.trim() {
                 "" => Err(AddressError::Unsupported),
                 id => Ok(Address::Search(id.to_owned())),
+            };
+        }
+        if let Some(name) = strip_prefix_ignore_case(s, BIN_SCHEME) {
+            let name = name.trim();
+            return if name.is_empty() || name.eq_ignore_ascii_case(BIN_NAME) {
+                Ok(Address::Bin)
+            } else {
+                Err(AddressError::Unsupported)
             };
         }
         let s = if let Some(rest) = strip_prefix_ignore_case(s, "file:///") {
@@ -86,6 +98,7 @@ impl Address {
             Address::Local(s) => s.clone(),
             Address::Pc => PC_ADDRESS.to_owned(),
             Address::Search(id) => format!("{SEARCH_SCHEME}{id}"),
+            Address::Bin => format!("{BIN_SCHEME}{BIN_NAME}"),
         }
     }
 
@@ -102,7 +115,11 @@ impl Address {
     }
 
     /// This PC above a drive root, as in Explorer; `None` at a share root and at This PC.
+    /// The Recycle Bin sits under This PC, as in the folder tree.
     pub fn parent(&self) -> Option<Address> {
+        if *self == Address::Bin {
+            return Some(Address::Pc);
+        }
         let Address::Local(s) = self else {
             return None;
         };
@@ -126,8 +143,11 @@ impl Address {
         })
     }
 
-    /// `None` at a root and at This PC.
+    /// `None` at a root and at This PC; "Recycle Bin" for the bin.
     pub fn file_name(&self) -> Option<String> {
+        if *self == Address::Bin {
+            return Some(BIN_NAME.to_owned());
+        }
         let Address::Local(s) = self else {
             return None;
         };
@@ -228,6 +248,23 @@ mod tests {
         assert_eq!(search.verbatim(), None);
         assert_eq!(search.parent(), None);
         assert_eq!(Address::parse("search://"), Err(AddressError::Unsupported));
+    }
+
+    #[test]
+    fn the_recycle_bin_is_a_place_of_its_own() {
+        let bin = Address::parse("bin://Recycle Bin").unwrap();
+        assert_eq!(bin, Address::Bin);
+        assert_eq!(bin.display(), "bin://Recycle Bin");
+        assert_eq!(Address::parse(" BIN://recycle bin "), Ok(Address::Bin));
+        assert_eq!(Address::parse("bin://"), Ok(Address::Bin));
+        assert_eq!(
+            Address::parse("bin://Trash"),
+            Err(AddressError::Unsupported)
+        );
+        // Not a folder on disk; it sits under This PC, as in the tree.
+        assert_eq!(bin.verbatim(), None);
+        assert_eq!(bin.parent(), Some(Address::Pc));
+        assert_eq!(bin.file_name().as_deref(), Some("Recycle Bin"));
     }
 
     #[test]
