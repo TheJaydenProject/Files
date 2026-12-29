@@ -76,4 +76,5 @@ test("the React Compiler compiles every component and hook", () => {
     });
   }
   expect(problems).toEqual([]);
-});
+  // Compiling every file takes a few seconds alone and much longer beside a build.
+}, 60_000);

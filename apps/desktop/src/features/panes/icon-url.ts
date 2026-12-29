@@ -1,3 +1,4 @@
+import { isArchiveAddress } from "../archive/archive-model";
 import { rowPath } from "../search/search-model";
 
 /** Where Tauri serves the `files-icon://` protocol on Windows. */
@@ -32,7 +33,8 @@ export function iconUrl(
   if (row.drive) return `${ICONS}/drive/${row.drive.letter}?size=${size}`;
   if (row.isDir) return `${ICONS}/folder?size=${size}`;
   const ext = extensionOf(row.name);
-  if (OWN_ICON.has(ext)) {
+  // Inside an archive no file on disk holds an icon: its type's.
+  if (OWN_ICON.has(ext) && !isArchiveAddress(folder)) {
     const path = rowPath(folder, {
       name: row.name,
       folder: row.folder ?? null,

@@ -1925,6 +1925,7 @@ slice = 6
 
 [[dialog]]
 dialog = "archive.password"
+command = "archive.password"
 slice = 6
 
 [[dialog]]

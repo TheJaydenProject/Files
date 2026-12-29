@@ -18,6 +18,8 @@ import {
 import type { CursorStep } from "../../commands/nav-commands";
 import { getCommand, type MenuArea } from "../../commands/registry";
 import { openMenu } from "../../menu";
+import { givePassword } from "../archive/archive-actions";
+import { archiveParts } from "../archive/archive-model";
 import { frameControls } from "../frame/active-frame";
 import { canMakeIn, dragOut } from "../ops/ops-actions";
 import { nextZoom } from "../preview/preview-model";
@@ -229,11 +231,12 @@ export function Pane({
     };
   }, [state.address]);
 
-  // The file the preview shows: the row under the cursor, not a group's header or a
-  // drive in This PC.
+  // The file the preview shows: the row under the cursor, not a group's header, a drive
+  // in This PC, or an entry inside an archive (no file on disk to read).
   const cursorRow = rows > 0 ? pane.rowAt(state.cursor) : undefined;
+  const archive = archiveParts(state.address);
   const previewTarget: PreviewTarget | null =
-    isPc || cursorRow === undefined || cursorRow.group
+    isPc || archive !== null || cursorRow === undefined || cursorRow.group
       ? null
       : {
           path: rowPath(state.address, cursorRow),
@@ -265,14 +268,27 @@ export function Pane({
     // A group's header opens nothing.
     if (row === undefined || row.group || state.generation === null) return;
     setNotice(null);
-    // The row's listing goes along: Rust refuses an id from a listing it has replaced.
-    const result = await commands.entryOpen({
-      tab,
-      entry: row.id,
-      generation: state.generation,
-    });
-    if (result.status === "error") setNotice(result.error.message);
-    else if (result.data.kind === "navigated") pane.show(result.data.view);
+    // An encrypted file inside an archive: archive.password, then try again, until it
+    // opens or the person gives up.
+    while (true) {
+      // The row's listing goes along: Rust refuses an id from a listing it has replaced.
+      const result = await commands.entryOpen({
+        tab,
+        entry: row.id,
+        generation: state.generation,
+      });
+      if (result.status === "ok") {
+        if (result.data.kind === "navigated") pane.show(result.data.view);
+        return;
+      }
+      const isLocked =
+        result.error.code === "needs_password" && archive !== null;
+      const isWrong = result.error.message.startsWith("Wrong password");
+      if (!isLocked || !(await givePassword(archive.file, isWrong))) {
+        setNotice(result.error.message);
+        return;
+      }
+    }
   };
 
   // Ctrl+Enter and Shift+Enter (Part II): a folder opens in the other pane or a new
@@ -466,6 +482,12 @@ export function Pane({
     rename: () => {
       const row = pane.rowAt(state.cursor);
       if (row === undefined || row.group) return;
+      if (archive !== null) {
+        setNotice(
+          "What is inside an archive can't be changed. Extract it first.",
+        );
+        return;
+      }
       setRenaming({
         index: state.cursor,
         name: row.name,
@@ -555,6 +577,28 @@ export function Pane({
   });
 
   useEffect(() => registerPane(tab, controls));
+
+  // A 7z whose names are encrypted lists nothing without its password: ask, then read it
+  // again; after a wrong one, ask again saying so. Giving up leaves the reason shown.
+  const lockedArchive =
+    archive !== null && state.delta?.error?.code === "needs_password"
+      ? archive.file
+      : null;
+  const wasWrong =
+    state.delta?.error?.message.startsWith("Wrong password") === true;
+  // Asked once per listing: giving up isn't asked again until F5 or "Archive password…".
+  // biome-ignore lint/correctness/useExhaustiveDependencies: controls is new each render; the listing it reads again is the one this effect saw.
+  useEffect(() => {
+    void state.generation;
+    if (lockedArchive === null) return;
+    let isCurrent = true;
+    void givePassword(lockedArchive, wasWrong).then((given) => {
+      if (isCurrent && given) controls.refresh();
+    });
+    return () => {
+      isCurrent = false;
+    };
+  }, [lockedArchive, wasWrong, state.generation]);
 
   // `search.follow`: the other pane shows the folder of the result under the cursor.
   const followed =

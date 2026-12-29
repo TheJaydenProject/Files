@@ -12,10 +12,17 @@ pub enum Address {
     Pc,
     /// A search's results (DESIGN 7.7: `search://<id>`), named by the search Files keeps.
     Search(String),
+    /// A folder inside an archive (DESIGN 7.7: `zip://C:\path\file.ext|inner\path`), for
+    /// every format: `file` in display form, `inner` its path inside ("" at the top).
+    Archive {
+        file: String,
+        inner: String,
+    },
 }
 
 const PC_ADDRESS: &str = "pc://This PC";
 const SEARCH_SCHEME: &str = "search://";
+const ARCHIVE_SCHEME: &str = "zip://";
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AddressError {
@@ -47,6 +54,17 @@ impl Address {
                 "" => Err(AddressError::Unsupported),
                 id => Ok(Address::Search(id.to_owned())),
             };
+        }
+        if let Some(rest) = strip_prefix_ignore_case(s, ARCHIVE_SCHEME) {
+            // `|` can't be in a Windows name, so the first one ends the file's path.
+            let (file, inner) = rest.split_once('|').unwrap_or((rest, ""));
+            let Address::Local(file) = Address::parse(file)? else {
+                return Err(AddressError::Unsupported);
+            };
+            return Ok(Address::Archive {
+                file,
+                inner: inner_path(inner),
+            });
         }
         let s = if let Some(rest) = strip_prefix_ignore_case(s, "file:///") {
             percent_decode(rest)
@@ -86,6 +104,7 @@ impl Address {
             Address::Local(s) => s.clone(),
             Address::Pc => PC_ADDRESS.to_owned(),
             Address::Search(id) => format!("{SEARCH_SCHEME}{id}"),
+            Address::Archive { file, inner } => format!("{ARCHIVE_SCHEME}{file}|{inner}"),
         }
     }
 
@@ -102,7 +121,20 @@ impl Address {
     }
 
     /// This PC above a drive root, as in Explorer; `None` at a share root and at This PC.
+    /// Above an archive's top is the folder it is in.
     pub fn parent(&self) -> Option<Address> {
+        if let Address::Archive { file, inner } = self {
+            if inner.is_empty() {
+                return Address::Local(file.clone()).parent();
+            }
+            return Some(Address::Archive {
+                file: file.clone(),
+                inner: inner
+                    .rsplit_once('\\')
+                    .map_or("", |(head, _)| head)
+                    .to_owned(),
+            });
+        }
         let Address::Local(s) = self else {
             return None;
         };
@@ -116,6 +148,16 @@ impl Address {
 
     /// The place `name` inside this one. In This PC, `name` is a drive (`C:`).
     pub fn join(&self, name: &str) -> Address {
+        if let Address::Archive { file, inner } = self {
+            return Address::Archive {
+                file: file.clone(),
+                inner: if inner.is_empty() {
+                    name.to_owned()
+                } else {
+                    format!(r"{inner}\{name}")
+                },
+            };
+        }
         let Address::Local(s) = self else {
             return Address::parse(name).unwrap_or(Address::Pc);
         };
@@ -126,8 +168,14 @@ impl Address {
         })
     }
 
-    /// `None` at a root and at This PC.
+    /// `None` at a root and at This PC; at an archive's top, the archive's name.
     pub fn file_name(&self) -> Option<String> {
+        if let Address::Archive { file, inner } = self {
+            return match inner.rsplit('\\').next() {
+                Some(name) if !name.is_empty() => Some(name.to_owned()),
+                _ => Address::Local(file.clone()).file_name(),
+            };
+        }
         let Address::Local(s) = self else {
             return None;
         };
@@ -157,6 +205,22 @@ fn split_root(s: &str) -> Option<(String, &str)> {
         .unwrap_or("")
         .trim_start_matches('\\');
     Some((format!(r"\\{server}\{share}"), rest))
+}
+
+/// A path inside an archive as typed, with backslashes, empty and "." parts dropped and
+/// ".." resolved without leaving the archive.
+fn inner_path(inner: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in inner.split(['/', '\\']) {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            name => parts.push(name),
+        }
+    }
+    parts.join("\\")
 }
 
 fn join_root(root: &str, rest: &str) -> String {
@@ -228,6 +292,47 @@ mod tests {
         assert_eq!(search.verbatim(), None);
         assert_eq!(search.parent(), None);
         assert_eq!(Address::parse("search://"), Err(AddressError::Unsupported));
+    }
+
+    #[test]
+    fn an_archive_is_a_folder_inside_a_file() {
+        let file = r"C:\x\a.zip".to_owned();
+        let at = |inner: &str| Address::Archive {
+            file: file.clone(),
+            inner: inner.to_owned(),
+        };
+        let deep = Address::parse(r"zip://C:\x\a.zip|docs\deep").unwrap();
+        assert_eq!(deep, at(r"docs\deep"));
+        assert_eq!(deep.display(), r"zip://C:\x\a.zip|docs\deep");
+        // Pasted forms: the scheme's case, slashes, a drive's case, a trailing slash.
+        assert_eq!(Address::parse("ZIP://c:/x/a.zip|docs/deep/").unwrap(), deep);
+        // The top, with or without the pipe.
+        let top = Address::parse(r"zip://C:\x\a.zip|").unwrap();
+        assert_eq!(top, at(""));
+        assert_eq!(Address::parse(r"zip://C:\x\a.zip").unwrap(), top);
+        assert_eq!(top.display(), r"zip://C:\x\a.zip|");
+        // ".." inside stays inside.
+        assert_eq!(
+            Address::parse(r"zip://C:\x\a.zip|docs\..\..\b").unwrap(),
+            at("b")
+        );
+        // Up from the top is the folder the archive is in.
+        assert_eq!(deep.parent(), Some(at("docs")));
+        assert_eq!(top.parent(), Some(Address::Local(r"C:\x".to_owned())));
+        assert_eq!(top.join("docs"), at("docs"));
+        assert_eq!(
+            deep.join("f.txt").display(),
+            r"zip://C:\x\a.zip|docs\deep\f.txt"
+        );
+        assert_eq!(deep.file_name().as_deref(), Some("deep"));
+        assert_eq!(top.file_name().as_deref(), Some("a.zip"));
+        // No Windows path reaches inside an archive.
+        assert_eq!(deep.verbatim(), None);
+        assert_eq!(Address::parse("zip://|x"), Err(AddressError::Empty));
+        assert_eq!(
+            Address::parse("zip://a.zip|x"),
+            Err(AddressError::NotAbsolute)
+        );
     }
 
     #[test]

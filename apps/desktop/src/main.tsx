@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { App } from "./app";
 import { commands } from "./bindings";
 import { registerAllCommands } from "./commands/register-all";
+import { archiveControls } from "./features/archive/archive-actions";
 import { frameControls } from "./features/frame/active-frame";
 import { windowTabControls } from "./features/frame/active-window-tabs";
 import { openNewWindow } from "./features/frame/new-window";
@@ -114,6 +115,7 @@ registerAllCommands({
   sizes: sizesControls,
   git: gitControls,
   search: searchControls,
+  archive: archiveControls,
 });
 
 // Vite replaces the flag at build time, so normal builds drop this branch and the file.

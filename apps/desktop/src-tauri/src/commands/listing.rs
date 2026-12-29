@@ -287,7 +287,13 @@ struct PaneEntry {
     work_tree: Option<PathBuf>,
     /// The searches this session ran, for `search://` addresses.
     searches: Arc<Searches>,
+    /// The archives' passwords given this session.
+    passwords: Arc<ArchivePasswords>,
 }
+
+/// Archives' passwords given this session, by the archive's lower-cased path; kept until
+/// Files quits, never written anywhere.
+type ArchivePasswords = Mutex<HashMap<String, String>>;
 
 /// Git state in the tabs (DESIGN Part II "Git overlays"): the repository map and `[git]`.
 struct GitUse {
@@ -332,6 +338,7 @@ pub struct Panes {
     git: Mutex<GitUse>,
     /// The searches run this session (DESIGN 7.7 `search://<id>`).
     searches: Arc<Searches>,
+    passwords: Arc<ArchivePasswords>,
 }
 
 /// What a row's cells are worked out from, besides the row.
@@ -405,6 +412,7 @@ impl Panes {
                     viewer: format!("{}/{}", key.window, key.tab.0),
                     work_tree: None,
                     searches: Arc::clone(&self.searches),
+                    passwords: Arc::clone(&self.passwords),
                 };
                 let next = begin_read(&mut entry)?;
                 let shared = Arc::new(Mutex::new(entry));
@@ -437,6 +445,11 @@ impl Panes {
     /// The searches run this session, which `search://` tabs list.
     pub fn searches(&self) -> &Arc<Searches> {
         &self.searches
+    }
+
+    /// The password for the archive at `file`, for what is read from it next.
+    pub fn set_archive_password(&self, file: &str, password: String) {
+        lock(&self.passwords).insert(file.to_lowercase(), password);
     }
 
     /// `[folders] hidden` and `system` as the tabs show them now.
@@ -946,7 +959,8 @@ impl Panes {
         spawn_read(&shared, next)
     }
 
-    /// A folder opens in the pane; a file opens in its program.
+    /// A folder opens in the pane, and so does an archive (B-18); a file opens in its
+    /// program, one inside an archive from a copy outside it.
     pub fn entry_open(
         &self,
         key: &TabKey,
@@ -955,21 +969,41 @@ impl Panes {
         pictures_in_viewer: bool,
     ) -> Result<OpenOutcome, IpcError> {
         let shared = self.tab(key)?;
-        let file = {
+        let (file, password) = {
             let mut entry = lock(&shared);
             let (target, is_dir) = entry_target(&entry, id, generation)?;
-            if !is_dir {
-                target
-            } else {
-                entry.session.navigate(target);
+            // By its name: a .docx or .jar is a zip too, and opens in its own program.
+            let archive = match &target {
+                Address::Local(path) if !is_dir && files_archive::is_archive_name(path) => {
+                    Some(Address::Archive {
+                        file: path.clone(),
+                        inner: String::new(),
+                    })
+                }
+                _ => None,
+            };
+            if is_dir || archive.is_some() {
+                entry.session.navigate(archive.unwrap_or(target));
                 let next = begin_read(&mut entry)?;
                 drop(entry);
                 return Ok(OpenOutcome::Navigated {
                     view: spawn_read(&shared, next)?,
                 });
             }
+            let password = match &target {
+                Address::Archive { file, .. } => {
+                    lock(&entry.passwords).get(&file.to_lowercase()).cloned()
+                }
+                _ => None,
+            };
+            (target, password)
         };
-        let path = file.display();
+        let path = match &file {
+            Address::Archive { file, inner } => copy_out(file, inner, password.as_deref())?
+                .display()
+                .to_string(),
+            other => other.display(),
+        };
         let is_picture = Path::new(&path)
             .extension()
             .is_some_and(|ext| files_media::is_picture(&ext.to_string_lossy()));
@@ -1113,6 +1147,12 @@ fn begin_read(entry: &mut PaneEntry) -> Result<NextRead, IpcError> {
         Address::Search(id) => {
             let spec = entry.searches.get(id).ok_or_else(search_is_over)?;
             let place: Arc<dyn files_vfs::Place> = Arc::new(SearchPlace(spec));
+            Some((place, entry.session.address.clone()))
+        }
+        // With the password given for it, if any: a 7z can hide its names behind one.
+        Address::Archive { file, .. } => {
+            let password = lock(&entry.passwords).get(&file.to_lowercase()).cloned();
+            let place: Arc<dyn files_vfs::Place> = Arc::new(files_vfs::ArchivePlace::new(password));
             Some((place, entry.session.address.clone()))
         }
         address => {
@@ -1562,7 +1602,48 @@ fn check_chosen(entry: &PaneEntry, generation: u64) -> Result<(), IpcError> {
             "Drives aren't copied, moved or deleted from This PC.",
         ));
     }
+    if matches!(entry.session.address, Address::Archive { .. }) {
+        return Err(IpcError::new(
+            ErrorCode::Unsupported,
+            "What is inside an archive can't be changed. Extract it first.",
+        ));
+    }
     Ok(())
+}
+
+/// A file inside an archive, copied out to Files' temporary folder so its program can open
+/// it: each entry has a folder of its own there, and the copy's name is one Windows takes
+/// whatever the archive called it.
+//
+// SIMPLIFICATION: copies stay until Windows clears its temporary folder; the program that
+// opened one may still hold it when Files quits. Upgrade: clear copies older than a day.
+fn copy_out(file: &str, inner: &str, password: Option<&str>) -> Result<PathBuf, IpcError> {
+    use std::hash::{Hash, Hasher};
+    let archive = Path::new(file);
+    let index = files_vfs::archive_index(archive, password)
+        .map_err(|e| files_vfs::archive_error(archive, e))?;
+    let mut hasher = std::hash::DefaultHasher::new();
+    file.to_lowercase().hash(&mut hasher);
+    inner.hash(&mut hasher);
+    let folder = std::env::temp_dir()
+        .join("Files")
+        .join("archive")
+        .join(format!("{:016x}", hasher.finish()));
+    std::fs::create_dir_all(&folder)?;
+    let name = inner.rsplit('\\').next().unwrap_or(inner);
+    let copy = folder.join(files_core::safe_name(
+        name,
+        files_core::SafeStyle::LookAlike,
+    ));
+    let mut out = std::fs::File::create(&copy)?;
+    match index.extract_entry(inner, password, &mut out) {
+        Ok(_) => Ok(copy),
+        Err(e) => {
+            drop(out);
+            let _ = std::fs::remove_file(&copy);
+            Err(files_vfs::archive_error(archive, e))
+        }
+    }
 }
 
 /// Where entry `id` named `name` is on disk: in the folder it was found in for a search
@@ -1944,6 +2025,120 @@ mod tests {
 
     fn last(rx: &mpsc::Receiver<ListingDelta>) -> ListingDelta {
         rx.iter().find(|d| d.done).unwrap()
+    }
+
+    /// A zip in `dir` holding docs\pic.png and readme.txt; encrypted with `password` (AES).
+    fn zip_in(dir: &Path, password: Option<&str>) -> PathBuf {
+        use std::io::Write as _;
+        let path = dir.join("pack.zip");
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        let plain = zip::write::SimpleFileOptions::default();
+        for (name, data) in [
+            ("docs/pic.png", b"not really a png".as_slice()),
+            ("readme.txt", b"hello"),
+        ] {
+            match password {
+                Some(password) => writer
+                    .start_file(
+                        name,
+                        plain.with_aes_encryption(zip::AesMode::Aes256, password),
+                    )
+                    .unwrap(),
+                None => writer.start_file(name, plain).unwrap(),
+            }
+            writer.write_all(data).unwrap();
+        }
+        writer.finish().unwrap();
+        path
+    }
+
+    /// The id of the row named `name` in tab 1's listing.
+    fn row_id(panes: &Panes, name: &str) -> EntryId {
+        panes
+            .window(&tab(1), 0, 50)
+            .unwrap()
+            .rows
+            .into_iter()
+            .find(|row| row.name == name)
+            .unwrap_or_else(|| panic!("no row {name}"))
+            .id
+    }
+
+    #[test]
+    fn an_archive_opens_as_a_folder_and_its_files_open_from_a_copy() {
+        let d = tempfile::tempdir().unwrap();
+        let zip = zip_in(d.path(), None);
+        let panes = Panes::default();
+        let rx = open(&panes, &tab(1), &d.path().display().to_string());
+        let generation = last(&rx).generation;
+        // Enter on the zip goes inside it.
+        let outcome = panes
+            .entry_open(&tab(1), row_id(&panes, "pack.zip"), generation, true)
+            .unwrap();
+        let OpenOutcome::Navigated { view } = outcome else {
+            panic!("an archive opens as a folder");
+        };
+        assert_eq!(view.address, format!("zip://{}|", zip.display()));
+        let generation = last(&rx).generation;
+        let mut names: Vec<String> = panes
+            .window(&tab(1), 0, 50)
+            .unwrap()
+            .rows
+            .into_iter()
+            .map(|r| r.name)
+            .collect();
+        names.sort();
+        assert_eq!(names, ["docs", "readme.txt"]);
+        // A folder inside opens as one too.
+        panes
+            .entry_open(&tab(1), row_id(&panes, "docs"), generation, true)
+            .unwrap();
+        let generation = last(&rx).generation;
+        // A file inside opens from a copy outside the archive (a picture, so nothing runs here).
+        let OpenOutcome::Picture { path } = panes
+            .entry_open(&tab(1), row_id(&panes, "pic.png"), generation, true)
+            .unwrap()
+        else {
+            panic!("a picture inside opens in the viewer");
+        };
+        assert!(Path::new(&path).is_absolute(), "{path}");
+        assert!(path.ends_with("pic.png"), "{path}");
+        assert_eq!(std::fs::read(&path).unwrap(), b"not really a png");
+        // Nothing inside an archive is a file on disk the operations could change.
+        assert!(
+            panes
+                .chosen(&tab(1), generation, Some(row_id(&panes, "pic.png")))
+                .is_err()
+        );
+        panes.close(&tab(1));
+    }
+
+    #[test]
+    fn an_encrypted_entry_asks_for_the_password_and_then_opens() {
+        let d = tempfile::tempdir().unwrap();
+        let zip = zip_in(d.path(), Some("right"));
+        let panes = Panes::default();
+        let rx = open(&panes, &tab(1), &format!("zip://{}|docs", zip.display()));
+        let generation = last(&rx).generation;
+        let pic = row_id(&panes, "pic.png");
+        let asked = panes
+            .entry_open(&tab(1), pic, generation, true)
+            .unwrap_err();
+        assert_eq!(asked.code, ErrorCode::NeedsPassword);
+        assert_eq!(asked.message, "pack.zip needs a password.");
+        panes.set_archive_password(&zip.display().to_string(), "wrong".to_owned());
+        let wrong = panes
+            .entry_open(&tab(1), pic, generation, true)
+            .unwrap_err();
+        assert_eq!(wrong.message, "Wrong password for pack.zip.");
+        panes.set_archive_password(&zip.display().to_string(), "right".to_owned());
+        let OpenOutcome::Picture { path } =
+            panes.entry_open(&tab(1), pic, generation, true).unwrap()
+        else {
+            panic!("the right password opens it");
+        };
+        assert_eq!(std::fs::read(path).unwrap(), b"not really a png");
+        panes.close(&tab(1));
     }
 
     #[test]

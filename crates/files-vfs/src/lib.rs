@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 //! Folder listings: the model each pane shows, built from batches as they arrive.
 
+mod archive_place;
 mod columns;
 mod groups;
 mod listing;
@@ -12,6 +13,7 @@ mod selection;
 mod tree;
 mod watch;
 
+pub use archive_place::{ArchivePlace, archive_index, error_of as archive_error};
 pub use columns::{
     COLUMNS, ColumnDef, ColumnKind, ColumnValue, GitBadge, Places, Subject, attr_letters, column,
     dims_of, is_picture, picture_dims, type_name, use_type_names,

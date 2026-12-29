@@ -29,10 +29,12 @@ pub trait Place: Send + Sync {
 }
 
 /// The place that lists `address`; None for This PC, whose drives the app reads itself,
-/// and for searches, which the app keeps.
+/// and for searches, which the app keeps. An archive is read without a password here;
+/// the app makes its own `ArchivePlace` with one.
 pub fn place_for(address: &Address) -> Option<Arc<dyn Place>> {
     match address {
         Address::Local(_) => Some(Arc::new(LocalPlace)),
+        Address::Archive { .. } => Some(Arc::new(crate::ArchivePlace::new(None))),
         Address::Pc | Address::Search(_) => None,
     }
 }

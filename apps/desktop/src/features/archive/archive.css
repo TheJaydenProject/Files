@@ -1,0 +1,21 @@
+.password-others {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  padding: 0 16px;
+  font-size: 13px;
+  color: var(--fg);
+}
+
+.password-others input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--cursor-row);
+}
+
+.password-others input:focus-visible {
+  outline: 2px solid var(--cursor-outline);
+  outline-offset: 2px;
+}

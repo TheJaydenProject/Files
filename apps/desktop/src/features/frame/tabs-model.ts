@@ -1,4 +1,5 @@
 import type { TabState_Serialize } from "../../bindings";
+import { archiveParts } from "../archive/archive-model";
 import { PC_ADDRESS } from "../panes/crumbs";
 
 /** One tab as state.toml keeps it (DESIGN 8.3); hence the snake_case keys. */
@@ -79,6 +80,13 @@ export function newTab(place: string): TabLayout {
 /** What a tab shows: the last part of its folder ("Downloads"; a drive root is "C:"). */
 export function tabTitle(place: string): string {
   if (place === PC_ADDRESS) return "This PC";
+  // Inside an archive: its folder, or at its top the archive itself.
+  const archive = archiveParts(place);
+  if (archive !== null) {
+    return archive.inner === ""
+      ? tabTitle(archive.file)
+      : tabTitle(archive.inner);
+  }
   const trimmed = place.replace(/\\+$/, "");
   return trimmed.slice(trimmed.lastIndexOf("\\") + 1);
 }

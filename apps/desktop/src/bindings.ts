@@ -246,6 +246,11 @@ export const commands = {
 	 * results are, for the tab to open; the note says why Everything isn't answering.
 	 */
 	searchStart: (request: SearchRequest, options?: InvokeOptions) => typedError<SearchStarted_Serialize, IpcError_Serialize>(__TAURI_INVOKE("search_start", { request }, options)),
+	/**
+	 * The password typed in archive.password: what Files reads from that archive next uses
+	 * it. Kept only while Files runs.
+	 */
+	archivePasswordSet: (request: ArchivePasswordRequest, options?: InvokeOptions) => __TAURI_INVOKE<void>("archive_password_set", { request }, options),
 	/** "Stop the search": the walk ends at its next folder, and what it found stays. */
 	searchStop: (request: SearchStopRequest, options?: InvokeOptions) => __TAURI_INVOKE<void>("search_stop", { request }, options),
 	/** "Start Everything", under the note that it isn't running: it starts in the background. */
@@ -442,6 +447,12 @@ export type AnswerDto = {
 	answer: Answer,
 	/**  The same answer for every remaining question of this kind in this job. */
 	forAll: boolean,
+};
+
+export type ArchivePasswordRequest = {
+	/**  The archive's path, as its `zip://` address names it. */
+	file: string,
+	password: string,
 };
 
 /**  `[captures]`: the resident helper, and screen captures from Slice 9 (DESIGN 8.2). */
@@ -743,7 +754,9 @@ export type EntryOpenRequest = {
 };
 
 /**  What kind of failure crossed the IPC boundary (DESIGN 7.2). */
-export type ErrorCode = "not_found" | "access_denied" | "in_use" | "busy" | "cancelled" | "invalid" | "too_big" | "remote_down" | "needs_answer" | "unsupported" | "internal";
+export type ErrorCode = "not_found" | "access_denied" | "in_use" | "busy" | "cancelled" | "invalid" | "too_big" | "remote_down" | "needs_answer" | 
+/**  An encrypted archive: the password dialog asks for it (`archive.password`). */
+"needs_password" | "unsupported" | "internal";
 
 /**  `[explorer]`: Explorer takeover (DESIGN 8.2, FR-1, B-4). */
 export type ExplorerConfig = ExplorerConfig_Serialize | ExplorerConfig_Deserialize;

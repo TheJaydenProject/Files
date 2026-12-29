@@ -13,7 +13,7 @@ pub enum NameProblem {
     ForbiddenCharacter(char),
 }
 
-const FORBIDDEN: [char; 9] = ['<', '>', ':', '"', '/', '\\', '|', '?', '*'];
+pub(crate) const FORBIDDEN: [char; 9] = ['<', '>', ':', '"', '/', '\\', '|', '?', '*'];
 
 /// What, if anything, stops Windows from taking `name` for a file or folder.
 pub fn name_problem(name: &str) -> Option<NameProblem> {
@@ -37,7 +37,7 @@ pub fn name_problem(name: &str) -> Option<NameProblem> {
 }
 
 /// Windows looks past the extension and the spaces before it: "nul.txt" is NUL too.
-fn is_device_name(name: &str) -> bool {
+pub(crate) fn is_device_name(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or(name).trim_end_matches(' ');
     let stem = stem.to_uppercase();
     if ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&stem.as_str()) {

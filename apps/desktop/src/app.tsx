@@ -21,6 +21,7 @@ import {
   titleOf,
 } from "./commands/registry";
 import { ContextMenu } from "./components/context-menu";
+import { PasswordDialog } from "./features/archive/password-dialog";
 import { DiagnosticsPage } from "./features/diagnostics/diagnostics-page";
 import { Frame } from "./features/frame/frame";
 import { tabTitle } from "./features/frame/tabs-model";
@@ -597,6 +598,8 @@ export function App() {
         <JobCards />
         <PoppedNote />
       </div>
+      {/* Over whatever else is open: an archive's password can be asked for any time. */}
+      <PasswordDialog />
     </div>
   );
 }
