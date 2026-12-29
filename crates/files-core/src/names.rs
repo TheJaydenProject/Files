@@ -49,6 +49,18 @@ pub fn plain_path_problem(name: &str) -> Option<NameProblem> {
     })
 }
 
+/// The first name along `path` that its plain form misses (`plain_path_problem`), with
+/// why. Windows reads a folder's name mid-path the same way: `C:\d\x.\f` means `C:\d\x\f`.
+pub fn plain_path_problem_in(path: &std::path::Path) -> Option<(String, NameProblem)> {
+    path.components().find_map(|part| match part {
+        std::path::Component::Normal(name) => {
+            let name = name.to_string_lossy();
+            plain_path_problem(&name).map(|problem| (name.into_owned(), problem))
+        }
+        _ => None,
+    })
+}
+
 /// Windows looks past the extension and the spaces before it: "nul.txt" is NUL too.
 pub(crate) fn is_device_name(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or(name).trim_end_matches(' ');
@@ -189,6 +201,36 @@ mod tests {
                 (name == "...").then_some(NameProblem::TrailingDotOrSpace),
                 "{name}"
             );
+        }
+    }
+
+    #[test]
+    fn a_name_plain_paths_miss_is_found_anywhere_in_a_path() {
+        // Windows drops a folder's trailing dot mid-path too: C:\d\x.\f means C:\d\x\f.
+        let at = |path: &str| plain_path_problem_in(std::path::Path::new(path));
+        assert_eq!(
+            at(r"C:\d\x.\report.docx"),
+            Some(("x.".to_owned(), NameProblem::TrailingDotOrSpace))
+        );
+        assert_eq!(
+            at(r"\\?\C:\d\nul\f.txt"),
+            Some(("nul".to_owned(), NameProblem::ReservedDevice))
+        );
+        assert_eq!(
+            at(r"\\server\share\b \f"),
+            Some(("b ".to_owned(), NameProblem::TrailingDotOrSpace))
+        );
+        assert_eq!(
+            at(r"C:\d\a."),
+            Some(("a.".to_owned(), NameProblem::TrailingDotOrSpace))
+        );
+        for fine in [
+            r"C:\d\x\report.docx",
+            r"C:\",
+            r"\\server\share\f",
+            r"\\?\C:\a.txt",
+        ] {
+            assert_eq!(at(fine), None, "{fine}");
         }
     }
 

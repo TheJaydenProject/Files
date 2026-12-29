@@ -741,15 +741,17 @@ pub fn new_queue() -> files_jobs::Queue {
 pub(crate) const PROGRAMS_CANT_OPEN: &str =
     "Programs can't open it under that name: rename it first (F2).";
 
-/// Refuses `paths` when one has a name only a `\\?\` path reaches, such as `nul` or `a.`
-/// (B-19): programs and the shell take plain paths, which would reach another file, or
-/// none. The refusal names the rule, then `cannot`: what can't be done, and what to do.
+/// Why files with such a name aren't put on the clipboard or dragged out: other programs
+/// read the plain path, which reaches the file beside it.
+pub(crate) const OTHER_PROGRAMS_GET_ANOTHER: &str = "Other programs would get another file under that name: rename it first (F2), or use Copy Files (F7) or Move (F8).";
+
+/// Refuses `paths` when one has a name only a `\\?\` path reaches, such as `nul` or `a.`,
+/// anywhere along it (B-19): programs and the shell take plain paths, which would reach
+/// another file, or none. The refusal names the rule, then `cannot`: what can't be done,
+/// and what to do.
 pub(crate) fn refuse_unreachable(paths: &[PathBuf], cannot: &str) -> Result<(), IpcError> {
     for path in paths {
-        let name = path
-            .file_name()
-            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-        if let Some(problem) = files_core::plain_path_problem(&name) {
+        if let Some((name, problem)) = files_core::plain_path_problem_in(path) {
             return Err(IpcError::new(
                 ErrorCode::Unsupported,
                 format!("{} {cannot}", problem.explain(&name)),
@@ -941,6 +943,13 @@ mod tests {
                 "{fine}"
             );
         }
+        // A folder higher up counts too: C:\d\x.\report.docx would open C:\d\x\report.docx.
+        let inside =
+            refuse_unreachable(&[PathBuf::from(r"C:\d\x.\report.docx")], open).unwrap_err();
+        assert_eq!(
+            inside.message,
+            format!("“x.” ends with a dot or a space, which Windows doesn't allow. {open}")
+        );
     }
 
     #[test]

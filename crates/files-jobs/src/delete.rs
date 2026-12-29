@@ -6,7 +6,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::Arc;
 
-use files_core::{ErrorCode, IpcError, NameProblem, name_problem};
+use files_core::{ErrorCode, IpcError, plain_path_problem_in};
 use files_ipc::{AdminRequest, admin_path};
 use files_win::{BinItem, ComApartment, DriveKind, Recycled};
 
@@ -70,13 +70,9 @@ pub fn bin_refusal(path: &Path, kind: DriveKind) -> Option<NoBinReason> {
     if plain.encode_utf16().count() > BIN_PATH_MAX {
         return Some(NoBinReason::PathTooLong);
     }
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    match name_problem(&name) {
-        Some(NameProblem::ReservedDevice | NameProblem::TrailingDotOrSpace) => {
-            Some(NoBinReason::NameBinWouldMangle)
-        }
-        _ => None,
-    }
+    // Anywhere along the path: the shell takes plain paths, so inside a folder `x.` it
+    // would recycle the file in the folder `x` beside it.
+    plain_path_problem_in(path).map(|_| NoBinReason::NameBinWouldMangle)
 }
 
 /// What a delete asks of Windows; tests put in answers of their own.
@@ -364,6 +360,14 @@ mod tests {
                 bin_refusal(&path, DriveKind::Fixed),
                 Some(NoBinReason::NameBinWouldMangle),
                 "{name}"
+            );
+        }
+        // Inside a folder plain paths miss, the shell would recycle the file beside it.
+        for path in [r"C:\d\x.\report.docx", r"\\?\C:\d\nul\f.txt"] {
+            assert_eq!(
+                bin_refusal(Path::new(path), DriveKind::Fixed),
+                Some(NoBinReason::NameBinWouldMangle),
+                "{path}"
             );
         }
     }
