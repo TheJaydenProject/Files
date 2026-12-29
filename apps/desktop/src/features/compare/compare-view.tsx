@@ -15,6 +15,7 @@ import {
   countsText,
   leftAloneText,
   planText,
+  replaceForGoodQuestion,
   shownRows,
   sideText,
   stateWord,
@@ -79,8 +80,16 @@ export function CompareDialog({
   const [direction, setDirection] = useState<SyncDirection>("leftToRight");
   const [showSame, setShowSame] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
+  // Asking before older files go for good where a side has no recycle bin.
+  const [isAskingForGood, setIsAskingForGood] = useState(false);
+  const keepRef = useRef<HTMLButtonElement>(null);
   const now = useNow(60_000);
   useModalDialog(dialogRef, closeRef);
+
+  // The safe answer has the focus when the question shows.
+  useEffect(() => {
+    if (isAskingForGood) keepRef.current?.focus();
+  }, [isAskingForGood]);
 
   const { left, right } = start;
   useEffect(() => {
@@ -88,6 +97,7 @@ export function CompareDialog({
     let isCurrent = true;
     setShown({ kind: "comparing" });
     setProblem(null);
+    setIsAskingForGood(false);
     void commands.compareFolders({ left, right, by }).then((result) => {
       if (!isCurrent) return;
       setShown(
@@ -113,14 +123,20 @@ export function CompareDialog({
   const rows = comparison === null ? [] : shownRows(comparison.rows, showSame);
   const leftAlone =
     comparison === null ? null : leftAloneText(comparison.rows, direction);
+  const forGood =
+    comparison === null ? null : replaceForGoodQuestion(plan, comparison.noBin);
 
-  const sync = async () => {
+  const sync = async (replaceForGood: boolean) => {
     if (comparison === null) return;
     setProblem(null);
+    setIsAskingForGood(false);
     const job = await startJobWith(
       "Sync",
       (channel) =>
-        commands.compareSync({ comparison: comparison.id, direction }, channel),
+        commands.compareSync(
+          { comparison: comparison.id, direction, replaceForGood },
+          channel,
+        ),
       setProblem,
     );
     if (job !== null) onClose();
@@ -227,13 +243,18 @@ export function CompareDialog({
                   type="radio"
                   name="compare-direction"
                   checked={direction === value}
-                  onChange={() => setDirection(value)}
+                  onChange={() => {
+                    setDirection(value);
+                    setIsAskingForGood(false);
+                  }}
                 />
                 {label}
               </label>
             ))}
           </fieldset>
-          <p className="job-question-message">{planText(plan, direction)}</p>
+          <p className="job-question-message">
+            {planText(plan, direction, comparison.noBin)}
+          </p>
           {leftAlone !== null && (
             <p className="job-question-message compare-left-alone">
               {leftAlone}
@@ -255,6 +276,34 @@ export function CompareDialog({
           {problem}
         </p>
       )}
+      {isAskingForGood && forGood !== null && (
+        <fieldset
+          className="compare-for-good"
+          aria-labelledby="compare-for-good-question"
+        >
+          <p id="compare-for-good-question" className="job-question-message">
+            {forGood.message}
+          </p>
+          <p className="job-question-message">{forGood.detail}</p>
+          <div className="job-question-buttons">
+            <button
+              type="button"
+              className="button"
+              onClick={() => void sync(true)}
+            >
+              {forGood.confirm}
+            </button>
+            <button
+              ref={keepRef}
+              type="button"
+              className="button"
+              onClick={() => setIsAskingForGood(false)}
+            >
+              Cancel
+            </button>
+          </div>
+        </fieldset>
+      )}
       <div className="job-question-buttons">
         <button
           type="button"
@@ -268,7 +317,10 @@ export function CompareDialog({
           type="button"
           className="button"
           disabled={plan.length === 0}
-          onClick={() => void sync()}
+          onClick={() => {
+            if (forGood !== null) setIsAskingForGood(true);
+            else void sync(false);
+          }}
         >
           Sync
         </button>

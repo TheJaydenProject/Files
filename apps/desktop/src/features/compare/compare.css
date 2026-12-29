@@ -96,6 +96,15 @@
   color: var(--git-modified);
 }
 
+/* Agreeing before older files go for good where a side has no recycle bin. */
+.compare-for-good {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 4px 12px;
+  border: 1px solid var(--git-modified);
+  border-radius: 6px;
+}
+
 .compare-plan {
   max-height: min(200px, calc(100vh - 480px));
   margin: 0;

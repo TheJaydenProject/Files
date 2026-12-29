@@ -3,6 +3,7 @@
 import type {
   CompareRow,
   CompareState,
+  NoBinSides_Serialize as NoBinSides,
   SyncAction,
   SyncDirection,
   SyncEntry,
@@ -76,13 +77,35 @@ export function sideText(
   return `${formatSize(entry.size, 1024)} · ${date}`;
 }
 
+const NO_SIDE_LACKS_A_BIN: NoBinSides = { left: null, right: null };
+
+/** For each side without a recycle bin, how many older files the sync replaces there. */
+function replacedForGood(
+  actions: readonly SyncAction[],
+  noBin: NoBinSides,
+): { side: "left" | "right"; reason: string; count: number }[] {
+  const sides = [
+    { side: "left", reason: noBin.left, toRight: false },
+    { side: "right", reason: noBin.right, toRight: true },
+  ] as const;
+  return sides.flatMap(({ side, reason, toRight }) => {
+    if (reason === null) return [];
+    const count = actions.filter(
+      (a) => a.replaces && a.toRight === toRight,
+    ).length;
+    return count === 0 ? [] : [{ side, reason, count }];
+  });
+}
+
 /**
  * What a sync in `direction` copies, in one line: how many items each way, their size,
- * and how many older files it replaces.
+ * and how many older files it replaces; where a side has no recycle bin (`noBin`), that
+ * the files it replaces there go for good.
  */
 export function planText(
   actions: readonly SyncAction[],
   direction: SyncDirection,
+  noBin: NoBinSides = NO_SIDE_LACKS_A_BIN,
 ): string {
   if (actions.length === 0) {
     return "Nothing to copy that way: the folders already agree.";
@@ -104,7 +127,41 @@ export function planText(
     direction === "both" && toRight.length > 0 && toLeft.length > 0
       ? `${items(sum(toRight, (a) => a.items))} to the right and ${items(sum(toLeft, (a) => a.items))} to the left (${bytes})`
       : `${items(sum(actions, (a) => a.items))} (${bytes}) to the ${toRight.length > 0 ? "right" : "left"}`;
-  return `Copies ${ways}${replacing}. Undo puts it all back.`;
+  const forGood = replacedForGood(actions, noBin);
+  if (forGood.length === 0) {
+    return `Copies ${ways}${replacing}. Undo puts it all back.`;
+  }
+  const said = forGood.map(
+    ({ side, reason, count }) =>
+      `The ${side} folder has no recycle bin (${reason}), so ${count === 1 ? "the file it replaces there goes" : `the ${grouped.format(count)} files it replaces there go`} for good.`,
+  );
+  const lost = forGood.reduce((total, s) => total + s.count, 0);
+  const rest = lost < actions.length ? " Undo puts back the rest." : "";
+  return `Copies ${ways}${replacing}. ${said.join(" ")}${rest}`;
+}
+
+/**
+ * The yes-or-no question before older files go for good where a side has no recycle bin,
+ * worded as Del's question for a place without one; null when nothing would.
+ */
+export function replaceForGoodQuestion(
+  actions: readonly SyncAction[],
+  noBin: NoBinSides,
+): { message: string; detail: string; confirm: string } | null {
+  const forGood = replacedForGood(actions, noBin);
+  const [first] = forGood;
+  if (first === undefined) return null;
+  const count = forGood.reduce((total, s) => total + s.count, 0);
+  const files =
+    count === 1 ? "The older file" : `The ${grouped.format(count)} older files`;
+  const isOneSide = forGood.length === 1;
+  const where = isOneSide ? ` on the ${first.side}` : "";
+  const why = isOneSide ? first.reason : "neither folder has one";
+  return {
+    message: `${files} the sync replaces${where} can't go to the recycle bin: ${why}. Replace ${count === 1 ? "it" : "them"} for good?`,
+    detail: "This can't be undone.",
+    confirm: "Replace for good",
+  };
 }
 
 /** One line of the preview: "→ docs\new.txt", "← old.txt, replacing the older one". */

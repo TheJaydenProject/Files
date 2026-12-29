@@ -13,8 +13,9 @@ use std::time::{Duration, SystemTime};
 use common::{Recorder, ended};
 use files_core::ErrorCode;
 use files_jobs::{
-    Answer, AnswerDto, CompareBy, JobProgress, JobState, Journal, Question, Queue, SyncDirection,
-    SyncEnv, SyncJob, UndoPlan, UndoStep, compare, list_tree, sync_plan, undo,
+    Answer, AnswerDto, CompareBy, CompareState, JobProgress, JobState, Journal, Question, Queue,
+    SyncDirection, SyncEnv, SyncJob, UndoPlan, UndoStep, compare, list_tree, settles, sync_plan,
+    undo,
 };
 use files_win::{BinItem, DriveKind, Recycled};
 
@@ -93,16 +94,25 @@ const BY_SIZE_AND_DATE: CompareBy = CompareBy {
     contents: false,
 };
 
-/// The left-to-right plan for two folders, as compare and sync_plan make it.
-fn plan_of(left: &Path, right: &Path) -> Vec<files_jobs::SyncAction> {
-    let rows = compare(
+/// Two folders compared as the app compares them, `synced` being their last sync.
+fn rows_of(left: &Path, right: &Path, synced: Option<i64>) -> Vec<files_jobs::CompareRow> {
+    compare(
         &list_tree(left, true, true, 1000).unwrap(),
         &list_tree(right, true, true, 1000).unwrap(),
         BY_SIZE_AND_DATE,
-        None,
+        synced,
         &mut |_| None,
-    );
-    sync_plan(&rows, SyncDirection::LeftToRight)
+    )
+}
+
+/// The left-to-right plan for two folders, as compare and sync_plan make it.
+fn plan_of(left: &Path, right: &Path) -> Vec<files_jobs::SyncAction> {
+    sync_plan(&rows_of(left, right, None), SyncDirection::LeftToRight)
+}
+
+/// How `path` stands in `rows`.
+fn state_of(rows: &[files_jobs::CompareRow], path: &str) -> CompareState {
+    rows.iter().find(|r| r.path == path).unwrap().state
 }
 
 #[test]
@@ -191,12 +201,15 @@ fn a_sync_copies_and_replaces_as_one_job_and_one_undo_reverses_it() {
     write(&left.join("new.txt"), "new");
     write(&left.join(r"pack\a.txt"), "a");
     write(&left.join(r"pack\inner\b.txt"), "bb");
-    let plan = plan_of(&left, &right);
+    // Both ways, nothing left as it is: the folders agree afterwards.
+    let rows = rows_of(&left, &right, None);
+    let plan = sync_plan(&rows, SyncDirection::Both);
     assert_eq!(plan.len(), 3, "{plan:?}");
     let journal = Arc::new(Journal::open(&dir.path().join("journal.db")).unwrap());
     let before = files_jobs::now_ms();
     let job = SyncJob::new(left.clone(), right.clone(), plan)
         .with_env(on_fixed_drive(SyncEnv::default()))
+        .settling(settles(&rows, SyncDirection::Both))
         .journal(Arc::clone(&journal));
     let (last, asked) = finish(job);
     assert_eq!(last.state, JobState::Done, "{:?}", last.error);
@@ -308,6 +321,189 @@ fn a_file_the_bin_cant_take_isnt_replaced() {
 }
 
 #[test]
+fn where_there_is_no_bin_a_file_replaced_for_good_takes_the_newer_and_has_no_undo() {
+    let dir = tempfile::tempdir().unwrap();
+    let (left, right) = (dir.path().join("left"), dir.path().join("right"));
+    write(&right.join("doc.txt"), "old");
+    age(&right.join("doc.txt"), Duration::from_secs(3600));
+    write(&left.join("doc.txt"), "newer");
+    write(&left.join("new.txt"), "new");
+    let env = SyncEnv {
+        drive_kind: |_| DriveKind::Removable,
+        recycle: |_| panic!("the bin was asked for a file it can't take"),
+        ..SyncEnv::default()
+    };
+    let journal = Arc::new(Journal::in_memory().unwrap());
+    let job = SyncJob::new(left.clone(), right.clone(), plan_of(&left, &right))
+        .with_env(env)
+        .replacing_for_good(true)
+        .journal(Arc::clone(&journal));
+    let (last, asked) = finish(job);
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    assert!(asked.is_empty(), "asked {asked:?}");
+    assert_eq!(last.summary.unwrap().items_done, 2);
+    assert_eq!(fs::read_to_string(right.join("doc.txt")).unwrap(), "newer");
+    let mut names: Vec<String> = fs::read_dir(&right)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["doc.txt", "new.txt"]);
+    // Undo takes back the copy it made, never the replaced file's new contents: the older
+    // one is gone, so sending the newer to the bin would lose both.
+    let (_, step) = journal.newest_undoable().unwrap().expect("a step to undo");
+    let UndoStep::Sync { created, replaced } = step else {
+        panic!("not a sync step: {step:?}");
+    };
+    assert!(replaced.is_empty(), "{replaced:?}");
+    let undone: Vec<PathBuf> = created.iter().map(|c| c.path.clone()).collect();
+    assert_eq!(undone, [right.join("new.txt")]);
+}
+
+#[test]
+fn a_file_edited_since_the_comparison_is_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (left, right) = (dir.path().join("left"), dir.path().join("right"));
+    write(&right.join("doc.txt"), "right, older");
+    age(&right.join("doc.txt"), Duration::from_secs(3600));
+    write(&left.join("doc.txt"), "left, newer");
+    write(&left.join("new.txt"), "new");
+    let plan = plan_of(&left, &right);
+    assert_eq!(plan.len(), 2, "{plan:?}");
+    // Saved again after the comparison, on the side that receives and on the side that
+    // gives: the preview no longer says what the sync would do.
+    write(&right.join("doc.txt"), "right, edited since the comparison");
+    write(&left.join("new.txt"), "new, edited since");
+    let job = SyncJob::new(left.clone(), right.clone(), plan)
+        .with_env(on_fixed_drive(SyncEnv::default()));
+    let (last, asked) = finish(job);
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    assert_eq!(last.summary.unwrap().items_skipped, 2);
+    let said: Vec<String> = asked
+        .iter()
+        .map(|q| match q {
+            Question::Failed { error, .. } => error.message.clone(),
+            other => panic!("asked {other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        said,
+        [
+            "“doc.txt” changed since the comparison, so the sync leaves it. Compare again.",
+            "“new.txt” changed since the comparison, so the sync leaves it. Compare again.",
+        ]
+    );
+    assert_eq!(
+        fs::read_to_string(right.join("doc.txt")).unwrap(),
+        "right, edited since the comparison"
+    );
+    assert!(!right.join("new.txt").exists());
+}
+
+/// Two folders last synced an hour ago, both.txt edited on each side since, and new.txt
+/// on the left only: both.txt is a conflict.
+fn edited_on_both_sides(dir: &Path, journal: &Journal) -> (PathBuf, PathBuf, i64) {
+    let (left, right) = (dir.join("left"), dir.join("right"));
+    write(&left.join("both.txt"), "left edit");
+    write(&right.join("both.txt"), "right edit, longer");
+    write(&left.join("new.txt"), "new");
+    let synced = files_jobs::now_ms() - 3_600_000;
+    journal.set_synced(&left, &right, synced).unwrap();
+    (left, right, synced)
+}
+
+/// Runs the sync of `rows` in `direction` as the app does.
+fn sync_as_the_app_does(
+    left: &Path,
+    right: &Path,
+    rows: &[files_jobs::CompareRow],
+    direction: SyncDirection,
+    journal: &Arc<Journal>,
+) -> JobProgress {
+    let job = SyncJob::new(
+        left.to_path_buf(),
+        right.to_path_buf(),
+        sync_plan(rows, direction),
+    )
+    .with_env(on_fixed_drive(SyncEnv::default()))
+    .settling(settles(rows, direction))
+    .journal(Arc::clone(journal));
+    finish(job).0
+}
+
+#[test]
+fn a_conflict_survives_a_both_ways_sync_that_leaves_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = Arc::new(Journal::in_memory().unwrap());
+    let (left, right, synced) = edited_on_both_sides(dir.path(), &journal);
+    let rows = rows_of(&left, &right, journal.synced(&left, &right).unwrap());
+    assert_eq!(state_of(&rows, "both.txt"), CompareState::Conflict);
+    let done = sync_as_the_app_does(&left, &right, &rows, SyncDirection::Both, &journal);
+    assert_eq!(done.state, JobState::Done, "{:?}", done.error);
+    assert!(right.join("new.txt").exists());
+    // The sync left the conflict, so its time can't stand for the pair's: both.txt is
+    // still changed on both sides, never "newer on the left".
+    assert_eq!(journal.synced(&left, &right).unwrap(), Some(synced));
+    let again = rows_of(&left, &right, journal.synced(&left, &right).unwrap());
+    assert_eq!(state_of(&again, "both.txt"), CompareState::Conflict);
+}
+
+#[test]
+fn a_one_way_sync_followed_by_an_edit_keeps_the_conflict() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = Arc::new(Journal::in_memory().unwrap());
+    let (left, right, synced) = edited_on_both_sides(dir.path(), &journal);
+    let rows = rows_of(&left, &right, journal.synced(&left, &right).unwrap());
+    let done = sync_as_the_app_does(&left, &right, &rows, SyncDirection::LeftToRight, &journal);
+    assert_eq!(done.state, JobState::Done, "{:?}", done.error);
+    write(&right.join("both.txt"), "right edit, again");
+    assert_eq!(journal.synced(&left, &right).unwrap(), Some(synced));
+    let again = rows_of(&left, &right, journal.synced(&left, &right).unwrap());
+    assert_eq!(state_of(&again, "both.txt"), CompareState::Conflict);
+}
+
+/// A copy that fails on b.txt, after someone else has put a file of theirs into the folder
+/// being made: what a failed folder copy may clean up is only what it made.
+fn fails_on_b_after_a_stranger_writes(
+    from: &Path,
+    to: &Path,
+    progress: &mut dyn FnMut(u64, u64) -> files_win::CopyControl,
+) -> io::Result<()> {
+    if from.file_name().is_some_and(|n| n == "b.txt") {
+        fs::write(to.parent().unwrap().join("theirs.txt"), "not the sync's").unwrap();
+        return Err(io::Error::other("the disk is full"));
+    }
+    files_win::copy_file(from, to, progress)
+}
+
+#[test]
+fn a_failed_folder_copy_removes_only_what_it_made() {
+    let dir = tempfile::tempdir().unwrap();
+    let (left, right) = (dir.path().join("left"), dir.path().join("right"));
+    write(&left.join(r"pack\a.txt"), "a");
+    write(&left.join(r"pack\b.txt"), "b");
+    fs::create_dir_all(&right).unwrap();
+    let plan = plan_of(&left, &right);
+    let env = SyncEnv {
+        copy: fails_on_b_after_a_stranger_writes,
+        ..on_fixed_drive(SyncEnv::default())
+    };
+    let job = SyncJob::new(left.clone(), right.clone(), plan).with_env(env);
+    let (last, asked) = finish(job);
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    // The sync's own a.txt and partial files are gone; the stranger's file, and so the
+    // folder holding it, stay.
+    let left_behind: Vec<String> = fs::read_dir(right.join("pack"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(left_behind, ["theirs.txt"]);
+}
+
+#[test]
 fn a_planned_path_that_leaves_its_folder_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let (left, right) = (dir.path().join("left"), dir.path().join("right"));
@@ -321,6 +517,8 @@ fn a_planned_path_that_leaves_its_folder_is_refused() {
         replaces: false,
         items: 1,
         bytes: 1,
+        from_seen: None,
+        to_seen: None,
     };
     let job = SyncJob::new(left, right.clone(), vec![escaping])
         .with_env(on_fixed_drive(SyncEnv::default()));

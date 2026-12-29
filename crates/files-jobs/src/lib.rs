@@ -45,8 +45,8 @@ pub use leftovers::partials_in;
 pub use queue::{JobCtx, Queue};
 pub use rename::rename;
 pub use sync::{
-    CompareBy, CompareRow, CompareState, SyncAction, SyncDirection, SyncEntry, SyncEnv, SyncJob,
-    compare, list_tree, same_contents, sync_plan,
+    CompareBy, CompareRow, CompareState, Seen, SyncAction, SyncDirection, SyncEntry, SyncEnv,
+    SyncJob, compare, list_tree, same_contents, settles, sync_plan,
 };
 pub use undo::{BinItemRecord, Created, Moved, Replaced, UndoPlan, UndoStep, undo};
 

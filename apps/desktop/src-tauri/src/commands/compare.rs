@@ -35,6 +35,15 @@ pub struct SyncPlans {
     pub both: Vec<SyncAction>,
 }
 
+/// Why each side has no recycle bin, in words; None where it has one. The older files a
+/// sync replaces there can't be brought back.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct NoBinSides {
+    pub left: Option<String>,
+    pub right: Option<String>,
+}
+
 /// A comparison, as the Compare dialog shows it, and the name its sync asks by.
 #[derive(Debug, Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -46,6 +55,7 @@ pub struct Comparison {
     /// When these two folders were last synced, in ms since 1970.
     #[specta(type = Option<u32>)]
     pub last_sync_ms: Option<i64>,
+    pub no_bin: NoBinSides,
 }
 
 #[derive(Debug, Deserialize, specta::Type)]
@@ -55,6 +65,10 @@ pub struct SyncRequest {
     #[specta(type = u32)]
     pub comparison: u64,
     pub direction: SyncDirection,
+    /// The person agreed that the older files it replaces where there is no recycle bin
+    /// go for good.
+    #[serde(default)]
+    pub replace_for_good: bool,
 }
 
 /// The last comparison: its folders and plans.
@@ -63,6 +77,18 @@ struct Kept {
     left: PathBuf,
     right: PathBuf,
     plans: SyncPlans,
+    /// Whether its both-ways sync leaves the folders agreeing (files_jobs::settles).
+    settles_both: bool,
+}
+
+/// What a sync takes from the kept comparison.
+#[derive(Debug)]
+struct Taken {
+    left: PathBuf,
+    right: PathBuf,
+    actions: Vec<SyncAction>,
+    /// Whether the sync's time may become the pair's last sync.
+    settles: bool,
 }
 
 static LAST: Mutex<Option<Kept>> = Mutex::new(None);
@@ -102,6 +128,11 @@ fn compare_pair(
     Ok((rows, plans))
 }
 
+/// Why `folder` has no recycle bin, in words; None when it has one.
+fn bin_reason(folder: &Path) -> Option<String> {
+    files_jobs::bin_refusal(folder, files_win::drive_kind(folder)).map(|r| r.explain().to_owned())
+}
+
 /// The folder at `path` as Windows names it, links resolved, to tell nesting.
 fn resolved(path: &Path) -> Result<PathBuf, IpcError> {
     match std::fs::canonicalize(path) {
@@ -121,13 +152,13 @@ fn is_within(inner: &Path, outer: &Path) -> bool {
     inner == outer || inner.starts_with(&format!(r"{outer}\"))
 }
 
-/// Takes the plan of comparison `id` in `direction`: its folders and copies. The
-/// comparison is used up, so one preview is applied once.
+/// Takes the plan of comparison `id` in `direction`: its folders and copies, and whether
+/// the sync settles the pair. The comparison is used up, so one preview is applied once.
 fn take_plan(
     kept: &mut Option<Kept>,
     id: u64,
     direction: SyncDirection,
-) -> Result<(PathBuf, PathBuf, Vec<SyncAction>), IpcError> {
+) -> Result<Taken, IpcError> {
     let Some(comparison) = kept.as_ref().filter(|k| k.id == id) else {
         return Err(IpcError::new(
             ErrorCode::Invalid,
@@ -147,7 +178,12 @@ fn take_plan(
     }
     let actions = plan.clone();
     let comparison = kept.take().expect("found just now");
-    Ok((comparison.left, comparison.right, actions))
+    Ok(Taken {
+        left: comparison.left,
+        right: comparison.right,
+        actions,
+        settles: direction == SyncDirection::Both && comparison.settles_both,
+    })
 }
 
 fn last() -> std::sync::MutexGuard<'static, Option<Kept>> {
@@ -178,18 +214,24 @@ pub fn compare_folders(
         state.panes.visibility(),
         last_sync_ms,
     )?;
+    let no_bin = NoBinSides {
+        left: bin_reason(&left),
+        right: bin_reason(&right),
+    };
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed) + 1;
     *last() = Some(Kept {
         id,
         left,
         right,
         plans: plans.clone(),
+        settles_both: files_jobs::settles(&rows, SyncDirection::Both),
     });
     Ok(Comparison {
         id,
         rows,
         plans,
         last_sync_ms,
+        no_bin,
     })
 }
 
@@ -202,8 +244,11 @@ pub fn compare_sync(
     request: SyncRequest,
     channel: Channel<JobProgress>,
 ) -> Result<JobId, IpcError> {
-    let (left, right, actions) = take_plan(&mut last(), request.comparison, request.direction)?;
-    let job = SyncJob::new(left, right, actions).journal(Arc::clone(&state.journal));
+    let taken = take_plan(&mut last(), request.comparison, request.direction)?;
+    let job = SyncJob::new(taken.left, taken.right, taken.actions)
+        .settling(taken.settles)
+        .replacing_for_good(request.replace_for_good)
+        .journal(Arc::clone(&state.journal));
     let sink = crate::commands::ops::job_sink(&app, "Sync", channel, |_| {});
     Ok(state.jobs.start(Box::new(job), sink))
 }
@@ -277,6 +322,8 @@ mod tests {
             replaces: false,
             items: 1,
             bytes: 1,
+            from_seen: None,
+            to_seen: None,
         };
         let mut kept = Some(Kept {
             id: 7,
@@ -287,6 +334,7 @@ mod tests {
                 right_to_left: Vec::new(),
                 both: vec![action("a.txt")],
             },
+            settles_both: true,
         });
         let stale = take_plan(&mut kept, 6, SyncDirection::LeftToRight).unwrap_err();
         assert_eq!(
@@ -298,13 +346,62 @@ mod tests {
             nothing.message,
             "Nothing to copy that way: the folders already agree."
         );
-        let (left, right, actions) = take_plan(&mut kept, 7, SyncDirection::LeftToRight).unwrap();
+        let taken = take_plan(&mut kept, 7, SyncDirection::LeftToRight).unwrap();
         assert_eq!(
-            (left, right),
+            (taken.left, taken.right),
             (PathBuf::from(r"C:\l"), PathBuf::from(r"C:\r"))
         );
-        assert_eq!(actions, [action("a.txt")]);
+        assert_eq!(taken.actions, [action("a.txt")]);
+        // One way leaves the other side's changes: its time isn't the pair's last sync.
+        assert!(!taken.settles);
         // Used up: applying it again would copy into what the first sync made.
         assert!(take_plan(&mut kept, 7, SyncDirection::LeftToRight).is_err());
+    }
+
+    #[test]
+    fn a_folder_says_why_it_has_no_recycle_bin() {
+        let d = tempfile::tempdir().unwrap();
+        // The temporary folder is on this PC's fixed system drive, which has a bin.
+        assert_eq!(bin_reason(d.path()), None);
+        assert_eq!(
+            bin_reason(Path::new(r"\\server\share\photos")).as_deref(),
+            Some("network places have no recycle bin")
+        );
+    }
+
+    #[test]
+    fn only_both_ways_on_folders_left_agreeing_settles_the_pair() {
+        let kept = |settles_both| {
+            Some(Kept {
+                id: 1,
+                left: PathBuf::from(r"C:\l"),
+                right: PathBuf::from(r"C:\r"),
+                plans: SyncPlans {
+                    left_to_right: Vec::new(),
+                    right_to_left: Vec::new(),
+                    both: vec![SyncAction {
+                        path: "a.txt".to_owned(),
+                        to_right: true,
+                        is_dir: false,
+                        replaces: false,
+                        items: 1,
+                        bytes: 1,
+                        from_seen: None,
+                        to_seen: None,
+                    }],
+                },
+                settles_both,
+            })
+        };
+        assert!(
+            take_plan(&mut kept(true), 1, SyncDirection::Both)
+                .unwrap()
+                .settles
+        );
+        assert!(
+            !take_plan(&mut kept(false), 1, SyncDirection::Both)
+                .unwrap()
+                .settles
+        );
     }
 }
