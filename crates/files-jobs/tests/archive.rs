@@ -232,6 +232,35 @@ fn extracting_asks_on_a_clash_makes_a_folder_of_its_name_and_is_one_undo_step() 
 }
 
 #[test]
+fn names_windows_refuses_come_out_under_names_it_takes() {
+    let d = tempfile::tempdir().unwrap();
+    let src = d.path().join("src");
+    fs::create_dir(&src).unwrap();
+    // Made through \\?\ paths, the only way such names can be on disk.
+    let verbatim = |name: &str| PathBuf::from(format!(r"\\?\{}\{name}", src.display()));
+    for name in ["con.txt", "trail. "] {
+        fs::write(verbatim(name), b"odd").unwrap();
+    }
+    let archive = d.path().join("odd.zip");
+    let planned = plan_pack(&[verbatim("con.txt"), verbatim("trail. ")]).unwrap();
+    pack(&planned.entries, &archive, NewArchive::Zip, 0, &mut Quiet).unwrap();
+    let out = d.path().join("out");
+    fs::create_dir(&out).unwrap();
+
+    let job = ExtractJob::new(vec![whole(&archive, ExtractInto::Folder(out.clone()))]);
+    let (last, asked) = finish(Box::new(job), &[], |_| {});
+    assert_eq!(
+        (last.state, asked.len()),
+        (JobState::Done, 0),
+        "{:?}",
+        last.error
+    );
+    // Mapped before anything is written: no device name, no trailing dot or space.
+    assert_eq!(names_in(&out), ["con_.txt", "trail"]);
+    assert_eq!(fs::read(out.join("con_.txt")).unwrap(), b"odd");
+}
+
+#[test]
 fn refuses_to_compress_onto_a_remote_place() {
     let refused = |folder: &str, kind| compress_refusal(Path::new(folder), kind);
     for (folder, kind) in [
