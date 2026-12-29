@@ -3,7 +3,7 @@
 
 use std::ffi::OsString;
 use std::io;
-use std::path::Path;
+use std::path::{Component, Path, Prefix};
 
 use clap::{Parser, ValueEnum};
 use files_settings::DataDir;
@@ -340,7 +340,9 @@ pub fn launch_action(cli: &Cli) -> LaunchAction {
 pub const VIEWER_SCHEME: &str = "files.viewer";
 
 /// The picture a `files.viewer:<path>` link names, percent-escapes undone; None unless
-/// it names a full path.
+/// it names a full path on one of this PC's drives. A link can come from any web page
+/// (DESIGN 7.5), and a share (`\\host\...`) or a device (`\\.\pipe\...`) would make
+/// Windows reach out to it, handing a stranger's server the user's sign-in.
 fn viewer_link_path(uri: &str) -> Option<String> {
     let scheme = format!("{VIEWER_SCHEME}:");
     let head = uri.get(..scheme.len())?;
@@ -349,7 +351,12 @@ fn viewer_link_path(uri: &str) -> Option<String> {
     }
     let rest = uri[scheme.len()..].trim_start_matches('/');
     let path = percent_decoded(rest)?;
-    Path::new(&path).is_absolute().then_some(path)
+    let is_on_a_drive = matches!(
+        Path::new(&path).components().next(),
+        Some(Component::Prefix(prefix))
+            if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+    );
+    (is_on_a_drive && Path::new(&path).is_absolute()).then_some(path)
 }
 
 /// `text` with `%XX` escapes undone; None when they don't make UTF-8.
@@ -606,6 +613,30 @@ mod tests {
         assert_eq!(
             launch_action(&parse(&["--uri", "files.viewer:a.png"])),
             LaunchAction::OpenLink("files.viewer:a.png".to_owned())
+        );
+        // A link may come from any web page (DESIGN 7.5): a share or a device would make
+        // Windows reach out to it, so only this PC's own drives open.
+        for uri in [
+            r"files.viewer:\\host\share\a.jpg",
+            "files.viewer:%5C%5Chost%5Cshare%5Ca.jpg",
+            r"files.viewer:\\?\UNC\host\share\a.jpg",
+            r"files.viewer:\\.\pipe\x",
+            r"files.viewer:\\?\GLOBALROOT\Device\x",
+        ] {
+            assert_eq!(
+                launch_action(&parse(&["--uri", uri])),
+                LaunchAction::OpenLink(uri.to_owned()),
+                "{uri}"
+            );
+        }
+        assert_eq!(
+            launch_action(&parse(&["--uri", r"files.viewer:\\?\C:\a.png"])),
+            LaunchAction::OpenViewer(r"\\?\C:\a.png".to_owned())
+        );
+        // A picture on a share still opens from its own file type (not a web page).
+        assert_eq!(
+            launch_action(&parse(&["--viewer", r"\\host\share\a.jpg"])),
+            LaunchAction::OpenViewer(r"\\host\share\a.jpg".to_owned())
         );
         // A first launch for a picture opens last time's windows too (a ruling).
         assert!(!opens_just_its_window(

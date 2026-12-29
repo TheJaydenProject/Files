@@ -7,6 +7,7 @@ import {
   childKey,
   type Favourite,
   gitBadgesByPlace,
+  isInside,
   isTreeKey,
   type TreeNode,
   treeModel,
@@ -113,10 +114,12 @@ export function Tree({
     childrenRef.current = children;
   }, [children]);
 
-  // A repository's state moved: every folder read gets its badges again.
+  // A repository's state moved: its folders that were read get their badges again.
   useEffect(() => {
-    const stopping = events.gitChanged.listen(() => {
+    const stopping = events.gitChanged.listen((event) => {
+      const { workTree } = event.payload;
       for (const [place, names] of childrenRef.current) {
+        if (!isInside(place, workTree)) continue;
         void readBadges(place, names).then((states) => {
           if (states !== null) {
             setBadges((now) => withBadges(now, place, names, states));

@@ -8,6 +8,7 @@ import {
 } from "../../bindings";
 import { formatSize } from "../../lib/format-size";
 import { startJobWith, useJobs } from "../ops/jobs";
+import { Turns } from "./turns";
 import "./usage.css";
 
 /** A tile this small gets no label: it would only be clipped. */
@@ -36,14 +37,21 @@ type Change = {
   colours?: UsageView["colours"];
 };
 
-/** The view after `asked`, laid out for `box`'s size; null before the walk is done. */
+/** Each tab's asks for a layout, whose answers can cross on the way back. */
+const layouts = new Turns();
+
+/**
+ * The view after `asked`, laid out for `box`'s size; null before the walk is done, and
+ * when a later ask (a resize, a click) overtook this one.
+ */
 async function viewAfter(
   tab: number,
   box: HTMLElement | null,
   asked: Change,
 ): Promise<UsageView | null> {
   if (box === null) return null;
-  return commands.usageView({
+  const turn = layouts.begin(tab);
+  const view = await commands.usageView({
     tab,
     width: box.clientWidth,
     height: box.clientHeight,
@@ -52,6 +60,7 @@ async function viewAfter(
     by: asked.by ?? null,
     colours: asked.colours ?? null,
   });
+  return layouts.isLatest(tab, turn) ? view : null;
 }
 
 /**

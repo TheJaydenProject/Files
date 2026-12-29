@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 use files_core::{Address, ErrorCode, IpcError};
 use files_index::{GitBadge, HashStore, RepoMap};
 use files_vfs::{
-    ColumnValue, DriveColumns, EntryFacts, EntryId, GroupBy, Listing, ListingEvent, PaneSession,
-    Row, SortSpec, Tz, git_group, read_and_watch,
+    Change, ColumnValue, DriveColumns, EntryFacts, EntryId, GroupBy, Listing, ListingEvent,
+    PaneSession, Row, SortSpec, Tz, git_group, read_and_watch,
 };
 use files_win::DriveInfo;
 use serde::{Deserialize, Serialize};
@@ -1142,6 +1142,9 @@ fn read_into(shared: &Mutex<PaneEntry>, dir: &Path, cancel: &AtomicBool) {
             }
             // Already gathered over 50 ms by the watch, so each goes out at once.
             ListingEvent::Changes(changes) => {
+                // A .git made or removed moves the work tree; nothing else does, so the
+                // folders above aren't looked through again on every change.
+                let moves_work_tree = touches_git(&changes);
                 // Every change applies; `|=` doesn't stop at the first that changed something.
                 let mut changed = false;
                 for change in changes {
@@ -1150,8 +1153,9 @@ fn read_into(shared: &Mutex<PaneEntry>, dir: &Path, cancel: &AtomicBool) {
                 if !changed {
                     return;
                 }
-                // A .git made or removed moves the work tree.
-                notice_repo(&mut entry);
+                if moves_work_tree {
+                    notice_repo(&mut entry);
+                }
                 // A changed file's kept checksum no longer applies; a new one has none.
                 relabel(&mut entry);
             }
@@ -1260,14 +1264,16 @@ pub fn listing_open(
     )
 }
 
-/// The tab closed: its read stops and its listing is dropped.
+/// The tab closed: its read and its quiet size count stop, and its listing is dropped.
 #[tauri::command(async)]
 pub fn listing_close(
     window: tauri::Window,
     state: tauri::State<'_, AppState>,
     request: TabRequest,
 ) -> Result<(), IpcError> {
-    state.panes.close(&TabKey::of(&window, request.tab));
+    let key = TabKey::of(&window, request.tab);
+    state.size_walks.stop_quiet(&key);
+    state.panes.close(&key);
     Ok(())
 }
 
@@ -1487,6 +1493,17 @@ fn notice_repo(entry: &mut PaneEntry) {
         map.show(&entry.viewer, work_tree.as_deref());
         entry.work_tree = work_tree;
     }
+}
+
+/// A change to an entry named `.git`: the folder may have become, or stopped being, the
+/// top of a work tree. Other changes leave the work tree where it was found.
+fn touches_git(changes: &[Change]) -> bool {
+    let is_git = |name: &[u16]| String::from_utf16_lossy(name).eq_ignore_ascii_case(".git");
+    changes.iter().any(|change| match change {
+        Change::Upsert(entry) => is_git(&entry.name),
+        Change::Removed(name) => is_git(name),
+        Change::Renamed { from, to } => is_git(from) || is_git(&to.name),
+    })
 }
 
 /// A closing tab stops its read and no longer holds its repository.
@@ -2008,6 +2025,30 @@ mod tests {
         assert_eq!(panes.window(&tab(1), 0, 10).unwrap().follow_row, None);
         panes.close(&tab(1));
     }
+    #[test]
+    fn only_a_change_to_dot_git_looks_for_the_work_tree_again() {
+        let entry = |name: &str| files_win::RawEntry {
+            name: name.encode_utf16().collect(),
+            attributes: 0x10,
+            size: 0,
+            created: 0,
+            modified: 0,
+            accessed: 0,
+            file_id: 0,
+        };
+        let name = |name: &str| name.encode_utf16().collect::<Vec<u16>>();
+        assert!(!touches_git(&[Change::Upsert(entry("src"))]));
+        assert!(touches_git(&[Change::Upsert(entry(".git"))]));
+        assert!(touches_git(&[Change::Removed(name(".GIT"))]));
+        assert!(touches_git(&[
+            Change::Upsert(entry("a.txt")),
+            Change::Renamed {
+                from: name("old"),
+                to: entry(".git"),
+            }
+        ]));
+    }
+
     #[test]
     fn status_does_not_block_listing() {
         let d = folder_with(&["a.txt", "b.txt"]);

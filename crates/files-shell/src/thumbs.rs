@@ -25,6 +25,10 @@ const TIMINGS_KEPT: usize = 100;
 /// How many files without a thumbnail are remembered before the list starts again.
 const MISSES_KEPT: usize = 50_000;
 
+/// A file that timed out is tried again after this many timeouts' time (a minute at 2 s):
+/// a disk spinning up or a first video extraction is slow once, not forever.
+const TIMEOUT_RETRY_FACTOR: u32 = 30;
+
 /// An encoded thumbnail.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Thumb {
@@ -367,9 +371,10 @@ struct Shared {
     source: Arc<dyn ThumbSource>,
     timeout: Duration,
     tally: Mutex<Tally>,
-    /// Files the shell had no thumbnail for, or hung on: answered at once next time, so
-    /// scrolling back never ties up a thread again. The key changes with the file.
-    misses: Mutex<HashMap<ThumbKey, ThumbError>>,
+    /// Files the shell had no thumbnail for, or hung on (and when): answered at once next
+    /// time, so scrolling back never ties up a thread again. The key changes with the
+    /// file; a hang is tried again after `TIMEOUT_RETRY_FACTOR` timeouts.
+    misses: Mutex<HashMap<ThumbKey, (ThumbError, Instant)>>,
 }
 
 /// Thumbnails for every pane: cached ones at once, others made on worker threads.
@@ -410,7 +415,18 @@ impl Thumbnails {
         request: ThumbRequest,
         done: impl FnOnce(Result<Thumb, ThumbError>) + Send + 'static,
     ) {
-        let missed = lock(&self.shared.misses).get(&request.key).cloned();
+        let retry_after = self.shared.timeout * TIMEOUT_RETRY_FACTOR;
+        let missed = {
+            let mut misses = lock(&self.shared.misses);
+            match misses.get(&request.key) {
+                Some((ThumbError::Timeout, at)) if at.elapsed() >= retry_after => {
+                    misses.remove(&request.key);
+                    None
+                }
+                Some((miss, _)) => Some(miss.clone()),
+                None => None,
+            }
+        };
         if let Some(miss) = missed {
             done(Err(miss));
             return;
@@ -498,7 +514,7 @@ fn work(shared: &Shared) {
                 if misses.len() >= MISSES_KEPT {
                     misses.clear();
                 }
-                misses.insert(job.key, miss.clone());
+                misses.insert(job.key, (miss.clone(), Instant::now()));
             }
             Err(ThumbError::Failed(_)) => {}
         }
@@ -757,6 +773,36 @@ mod tests {
             Err(ThumbError::Timeout)
         );
         assert!(started.elapsed() < Duration::from_millis(200));
+    }
+
+    /// Slow the first time it is asked, as a disk spinning up is.
+    #[derive(Default)]
+    struct SlowOnce {
+        asked: AtomicUsize,
+    }
+
+    impl ThumbSource for SlowOnce {
+        fn make(&self, _: &Path, _: u32) -> Result<Thumb, ThumbError> {
+            if self.asked.fetch_add(1, Ordering::SeqCst) == 0 {
+                std::thread::sleep(Duration::from_millis(400));
+            }
+            Ok(thumb(10))
+        }
+    }
+
+    #[test]
+    fn a_file_that_timed_out_is_tried_again_after_a_while() {
+        let timeout = Duration::from_millis(50);
+        let source = Arc::new(SlowOnce::default());
+        let thumbs = Thumbnails::new(source.clone(), None, 1, timeout);
+        let file = r"D:\sleeping\photo.jpg";
+        assert_eq!(ask(&thumbs, request(file, true)), Err(ThumbError::Timeout));
+        // At once again: the miss answers, without asking the shell.
+        assert_eq!(ask(&thumbs, request(file, true)), Err(ThumbError::Timeout));
+        assert_eq!(source.asked.load(Ordering::SeqCst), 1);
+        // A while later (the disk has spun up): it is made after all.
+        std::thread::sleep(timeout * TIMEOUT_RETRY_FACTOR + Duration::from_millis(100));
+        assert!(ask(&thumbs, request(file, true)).is_ok());
     }
 
     #[derive(Default)]

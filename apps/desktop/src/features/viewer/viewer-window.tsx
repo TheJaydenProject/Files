@@ -21,7 +21,7 @@ import {
   stepSpeed,
 } from "./animation";
 import { type ViewerControls, viewerToolbar } from "./viewer-commands";
-import { pictureAfter, stripRange } from "./viewer-model";
+import { keepStripThumbs, pictureAfter, stripRange } from "./viewer-model";
 import "./viewer.css";
 
 const CTX = { area: "viewer" as const };
@@ -218,6 +218,13 @@ export function ViewerWindow() {
   useEffect(() => {
     if (!isStripShown || files === undefined || folderPath === null) return;
     const [from, to] = stripRange(index, files.length);
+    const shown = files.slice(from, to).map((near) => near.name);
+    // Links of pictures that left the strip go: coming back, they get fresh ones.
+    const kept = keepStripThumbs(thumbs, shown);
+    if (kept !== thumbs) {
+      setThumbs(kept);
+      return;
+    }
     for (const near of files.slice(from, to)) {
       if (thumbs.has(near.name)) continue;
       void commands
@@ -591,7 +598,18 @@ export function ViewerWindow() {
                 onClick={() => setIndex(at)}
               >
                 {thumbs.has(near.name) && (
-                  <img src={thumbs.get(near.name)} alt="" />
+                  <img
+                    src={thumbs.get(near.name)}
+                    alt=""
+                    // A link that stopped working is asked for again.
+                    onError={() =>
+                      setThumbs((all) => {
+                        const next = new Map(all);
+                        next.delete(near.name);
+                        return next;
+                      })
+                    }
+                  />
                 )}
                 {marks.has(near.name) && (
                   <span className="viewer-thumb-mark" aria-hidden="true">

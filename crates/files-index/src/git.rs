@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gix::bstr::{BStr, ByteSlice};
 use gix::status::index_worktree::Item as WorktreeItem;
@@ -16,6 +16,10 @@ pub use files_vfs::GitBadge;
 /// How long a change waits for the ones that follow it (a build, a checkout) before the
 /// work tree is read again.
 const QUIET: Duration = Duration::from_millis(300);
+
+/// How long changes may keep coming before the work tree is read anyway: a long build
+/// gets a read this often, not one per change.
+const MOST_WAIT: Duration = Duration::from_secs(5);
 
 /// How a repository's branch stands, for the status line.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -308,6 +312,43 @@ pub fn relative_to(work_tree: &Path, path: &Path) -> Option<String> {
     Some(names.join("/"))
 }
 
+/// Whether a change in the work tree can move git's state: git's own object store, logs
+/// and lock files change alongside what does (the index, the refs), so they don't count.
+fn moves_state(event: &files_win::WatchEvent) -> bool {
+    use files_win::WatchEvent as Event;
+    match event {
+        Event::Created(name) | Event::Removed(name) | Event::Modified(name) => {
+            !is_git_bookkeeping(name)
+        }
+        Event::Renamed { from, to } => !is_git_bookkeeping(from) || !is_git_bookkeeping(to),
+        Event::Overflow | Event::Stopped => true,
+    }
+}
+
+/// `.git\objects\...`, `.git\logs\...` or a lock file inside `.git` (a work tree's own
+/// lock files, such as Cargo.lock, are tracked files like any other).
+fn is_git_bookkeeping(name: &[u16]) -> bool {
+    let name = String::from_utf16_lossy(name)
+        .to_ascii_lowercase()
+        .replace('/', "\\");
+    let Some(inside) = name.strip_prefix(".git\\") else {
+        return false;
+    };
+    ["objects", "logs"]
+        .iter()
+        .any(|kept| inside == *kept || inside.starts_with(&format!("{kept}\\")))
+        || inside.ends_with(".lock")
+}
+
+/// What a read that panicked says, for its note.
+fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
+    panic
+        .downcast_ref::<&str>()
+        .map(|text| (*text).to_owned())
+        .or_else(|| panic.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "the git library stopped unexpectedly".to_owned())
+}
+
 type Reader = dyn Fn(&Path) -> Result<RepoStatus, GitError> + Send + Sync;
 type Told = dyn Fn(&Path) + Send + Sync;
 
@@ -335,6 +376,8 @@ struct Repo {
     is_busy: bool,
     /// Something changed during the read: read once more after it.
     again: bool,
+    /// When the last change came: a read waits for `QUIET` without one.
+    changed_at: Instant,
     /// Held for its drop, which ends the watch.
     _watch: Option<files_win::WatchHandle>,
 }
@@ -390,8 +433,10 @@ impl RepoMap {
         let watch = files_core::Address::Local(work_tree.display().to_string())
             .verbatim()
             .and_then(|dir| {
-                files_win::watch_tree(&dir, move |_| {
-                    if let Some(map) = me.upgrade() {
+                files_win::watch_tree(&dir, move |event| {
+                    if moves_state(&event)
+                        && let Some(map) = me.upgrade()
+                    {
                         map.refresh(&watched);
                     }
                 })
@@ -403,29 +448,31 @@ impl RepoMap {
                 last: None,
                 is_busy: true,
                 again: false,
+                changed_at: Instant::now(),
                 _watch: watch,
             },
         );
         drop(inner);
-        self.spawn_read(work_tree, Duration::ZERO);
+        self.spawn_read(work_tree, false);
     }
 
-    /// Reads `work_tree` again after a quiet moment; changes meanwhile fold into it.
+    /// Reads `work_tree` again once its changes pause; changes meanwhile fold into it.
     fn refresh(&self, work_tree: &Path) {
         let mut inner = lock(&self.inner);
         let Some(repo) = inner.repos.get_mut(work_tree) else {
             return;
         };
+        repo.changed_at = Instant::now();
         if repo.is_busy {
             repo.again = true;
             return;
         }
         repo.is_busy = true;
         drop(inner);
-        self.spawn_read(work_tree, QUIET);
+        self.spawn_read(work_tree, true);
     }
 
-    fn spawn_read(&self, work_tree: &Path, wait: Duration) {
+    fn spawn_read(&self, work_tree: &Path, settle: bool) {
         let Some(map) = self.me.upgrade() else {
             return;
         };
@@ -434,7 +481,7 @@ impl RepoMap {
             .name("git-status".into())
             .spawn({
                 let work_tree = work_tree.clone();
-                move || map.read_until_settled(&work_tree, wait)
+                move || map.read_until_settled(&work_tree, settle)
             });
         if spawned.is_err()
             && let Some(repo) = lock(&self.inner).repos.get_mut(&work_tree)
@@ -443,11 +490,22 @@ impl RepoMap {
         }
     }
 
-    /// Reads, and reads again while changes keep coming; `told` hears of each read.
-    fn read_until_settled(&self, work_tree: &Path, mut wait: Duration) {
+    /// Reads (once changes pause, when `settle`), and reads again while changes keep
+    /// coming; `told` hears of each read. A read that panics leaves a note, as one that
+    /// fails does, and the next change reads again.
+    fn read_until_settled(&self, work_tree: &Path, mut settle: bool) {
         loop {
-            std::thread::sleep(wait);
-            let read = (self.read)(work_tree);
+            if settle && !self.wait_for_quiet(work_tree) {
+                return;
+            }
+            // This read sees every change so far; only later ones read again.
+            match lock(&self.inner).repos.get_mut(work_tree) {
+                Some(repo) => repo.again = false,
+                None => return,
+            }
+            let read =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (self.read)(work_tree)))
+                    .unwrap_or_else(|panic| Err(GitError(panic_text(panic.as_ref()))));
             let is_settled = {
                 let mut inner = lock(&self.inner);
                 // Let go while it read.
@@ -458,7 +516,7 @@ impl RepoMap {
                     read.map(Arc::new)
                         .map_err(|e| format!("Couldn't read the git state: {e}")),
                 );
-                let is_settled = !std::mem::take(&mut repo.again);
+                let is_settled = !repo.again;
                 if is_settled {
                     repo.is_busy = false;
                 }
@@ -468,7 +526,24 @@ impl RepoMap {
             if is_settled {
                 return;
             }
-            wait = QUIET;
+            settle = true;
+        }
+    }
+
+    /// Waits until `QUIET` passes without a change, or `MOST_WAIT` in all (a long build
+    /// gets a read that often); false when the work tree was let go meanwhile.
+    fn wait_for_quiet(&self, work_tree: &Path) -> bool {
+        let started = Instant::now();
+        loop {
+            let since = match lock(&self.inner).repos.get(work_tree) {
+                Some(repo) => repo.changed_at.elapsed(),
+                None => return false,
+            };
+            let waited = started.elapsed();
+            if since >= QUIET || waited >= MOST_WAIT {
+                return true;
+            }
+            std::thread::sleep((QUIET - since).min(MOST_WAIT - waited));
         }
     }
 
@@ -491,6 +566,7 @@ impl RepoMap {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc;
     use std::time::Duration;
 
@@ -724,6 +800,83 @@ mod tests {
         assert_eq!(read.badge("deep/new.txt"), Some(GitBadge::Untracked));
         map.show("tab 1", None);
         assert!(map.status(root).is_none());
+    }
+
+    #[test]
+    fn a_read_that_panics_leaves_a_note_and_reads_again_later() {
+        let d = tempfile::tempdir().unwrap();
+        let reads = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&reads);
+        let (tx, rx) = mpsc::channel();
+        let map = RepoMap::with_reader(
+            move |_| {
+                if counted.fetch_add(1, Ordering::SeqCst) == 0 {
+                    panic!("the repository is broken");
+                }
+                Ok(RepoStatus::default())
+            },
+            move |work_tree: &Path| {
+                let _ = tx.send(work_tree.to_owned());
+            },
+        );
+        map.show("tab 1", Some(d.path()));
+        rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        let note = map.note(d.path()).unwrap();
+        assert!(note.contains("the repository is broken"), "{note}");
+        // Not stuck: the next change reads again.
+        map.refresh(d.path());
+        rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(map.status(d.path()).is_some());
+    }
+
+    #[test]
+    fn gits_own_bookkeeping_doesnt_count_as_a_change() {
+        let name = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+        let changed = |s: &str| moves_state(&files_win::WatchEvent::Modified(name(s)));
+        assert!(!changed(r".git\objects\ab\cdef0123"));
+        assert!(!changed(r".git\logs\HEAD"));
+        assert!(!changed(r".GIT\index.lock"));
+        assert!(changed(r".git\index"));
+        assert!(changed(r".git\refs\heads\main"));
+        assert!(changed(r"src\main.rs"));
+        assert!(
+            changed("Cargo.lock"),
+            "a project's own lock file is tracked"
+        );
+        // A ref written through its lock file lands under its own name.
+        assert!(moves_state(&files_win::WatchEvent::Renamed {
+            from: name(r".git\refs\heads\main.lock"),
+            to: name(r".git\refs\heads\main"),
+        }));
+        assert!(moves_state(&files_win::WatchEvent::Overflow));
+    }
+
+    #[test]
+    fn a_burst_of_changes_reads_once_it_settles() {
+        let d = tempfile::tempdir().unwrap();
+        let reads = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&reads);
+        let (tx, rx) = mpsc::channel();
+        let map = RepoMap::with_reader(
+            move |_| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                Ok(RepoStatus::default())
+            },
+            move |work_tree: &Path| {
+                let _ = tx.send(work_tree.to_owned());
+            },
+        );
+        map.show("tab 1", Some(d.path()));
+        rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+        // Ten changes 50 ms apart (a build writing): one read once they stop.
+        for _ in 0..10 {
+            map.refresh(d.path());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        std::thread::sleep(QUIET * 2);
+        assert_eq!(reads.load(Ordering::SeqCst), 2);
     }
 
     #[test]

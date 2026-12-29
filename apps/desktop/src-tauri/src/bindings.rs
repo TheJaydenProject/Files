@@ -98,6 +98,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             listing::listing_row_of_name,
             sizes::sizes_calculate,
             sizes::sizes_stop,
+            sizes::sizes_quiet,
             sizes::sizes_note,
             sizes::usage_open,
             sizes::usage_view,

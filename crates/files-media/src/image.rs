@@ -6,8 +6,10 @@ const NATIVE: [&str; 10] = [
     "png", "jpg", "jpeg", "jfif", "gif", "webp", "bmp", "ico", "svg", "avif",
 ];
 
-const TRANSCODED: [&str; 22] = [
-    "heic", "heif", "hif", "tif", "tiff", "psd", "jxl", "jxr", "wdp", "dds",
+// Kinds Windows reads with its own codecs (some from the Store); not Photoshop's, which
+// no Windows codec reads, so its own app keeps opening it.
+const TRANSCODED: [&str; 21] = [
+    "heic", "heif", "hif", "tif", "tiff", "jxl", "jxr", "wdp", "dds",
     // Camera raw, which Windows' Raw Image Extension reads.
     "cr2", "cr3", "nef", "nrw", "arw", "dng", "orf", "rw2", "raf", "srw", "pef", "x3f",
 ];
@@ -22,7 +24,7 @@ pub fn shows_natively(ext: &str) -> bool {
 }
 
 /// Kinds the window can't draw, which WIC reads when a codec is installed: HEIC and
-/// HEIF, TIFF, Photoshop, camera raw, JPEG XL.
+/// HEIF, TIFF, camera raw, JPEG XL.
 pub fn needs_transcode(ext: &str) -> bool {
     is_one_of(ext, &TRANSCODED)
 }
@@ -91,11 +93,14 @@ mod tests {
     #[test]
     fn kinds_the_window_cant_draw_are_transcoded() {
         for ext in [
-            "heic", "HEIF", "tif", "tiff", "psd", "cr2", "nef", "arw", "dng", "jxl",
+            "heic", "HEIF", "tif", "tiff", "cr2", "nef", "arw", "dng", "jxl",
         ] {
             assert!(needs_transcode(ext), "{ext}");
             assert!(is_picture(ext), "{ext}");
         }
+        // Windows has no Photoshop codec at all: its own app opens a .psd, not the viewer.
+        assert!(!is_picture("psd"));
+        assert!(!picture_extensions().contains(&"psd"));
         for ext in [
             "png", "JPG", "jpeg", "gif", "webp", "bmp", "ico", "svg", "avif",
         ] {

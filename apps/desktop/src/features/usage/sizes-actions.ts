@@ -63,18 +63,14 @@ export function askText(folders: number): { message: string; detail: string } {
 
 /**
  * Counts in `pane`: its chosen folders, or every folder it shows (asking first when
- * there are many, or the whole drive, unless `quietly`, as "always on" counts).
+ * there are many, or the whole drive). "Always on" counts go through sizesQuiet instead.
  */
-export async function countIn(
-  pane: ActivePane,
-  all: boolean,
-  quietly = false,
-): Promise<void> {
+export async function countIn(pane: ActivePane, all: boolean): Promise<void> {
   await pane.whenSelected();
   const items = all ? null : pane.chosenItems();
   if (!all && items === null) return;
   const folders = pane.folderCount();
-  if (all && !quietly && (folders > ASK_OVER || isDriveRoot(pane.address()))) {
+  if (all && (folders > ASK_OVER || isDriveRoot(pane.address()))) {
     const yes = await askToConfirm({ ...askText(folders), confirm: "Count" });
     if (!yes) return;
   }
@@ -82,7 +78,7 @@ export async function countIn(
   const job = await startJobWith(
     "Folder sizes",
     (channel) => commands.sizesCalculate({ tab: pane.tab(), items }, channel),
-    quietly ? () => {} : (message) => pane.notice(message),
+    (message) => pane.notice(message),
   );
   if (job === null) return;
   counting.add(job);

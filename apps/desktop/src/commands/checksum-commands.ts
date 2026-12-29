@@ -11,7 +11,8 @@ export interface ChecksumControls {
   hasRow(): boolean;
   /** A checksum job this window started is running. */
   isReading(): boolean;
-  read(which: ReadWhich): void;
+  /** Reads `algos`: the checksum columns shown, each file read once for all of them. */
+  read(which: ReadWhich, algos: readonly Algo[]): void;
   stop(): void;
   /** Copies one checksum of what is chosen, or (null) all six. */
   copy(algo: Algo | null): void;
@@ -34,8 +35,11 @@ const ALGOS: readonly [Algo, string][] = [
  * stops on `checksums.stop`; the row menu copies a shown column's checksum, or all six.
  */
 export function registerChecksumCommands(controls: ChecksumControls): void {
-  const hasChecksumColumn = () =>
-    ALGOS.some(([algo]) => controls.columns()?.includes(algo) ?? false);
+  const shownAlgos = () =>
+    ALGOS.map(([algo]) => algo).filter(
+      (algo) => controls.columns()?.includes(algo) ?? false,
+    );
+  const hasChecksumColumn = () => shownAlgos().length > 0;
   const reading = (group: string, order: number) => [
     { area: "header" as const, group, order },
     { area: "pane" as const, group, order: 700 + order },
@@ -47,7 +51,7 @@ export function registerChecksumCommands(controls: ChecksumControls): void {
     title: "Read the checksums",
     menus: reading("checksums", 60),
     when: hasChecksumColumn,
-    run: () => controls.read("notRead"),
+    run: () => controls.read("notRead", shownAlgos()),
   });
   registerCommand({
     id: "checksums.check",
@@ -56,7 +60,7 @@ export function registerChecksumCommands(controls: ChecksumControls): void {
     title: "Check the files against their checksums",
     menus: reading("checksums", 61),
     when: hasChecksumColumn,
-    run: () => controls.read("kept"),
+    run: () => controls.read("kept", shownAlgos()),
   });
   registerCommand({
     id: "checksums.stop",

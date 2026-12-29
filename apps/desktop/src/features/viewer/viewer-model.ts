@@ -25,3 +25,17 @@ export function stripRange(index: number, count: number): [number, number] {
   );
   return [from, from + shown];
 }
+
+/**
+ * The strip's thumbnail links worth keeping: those of the pictures it shows now. A link
+ * stops working once the window has made many newer ones, so a picture that comes back
+ * into the strip asks for a fresh one. The same map when nothing left.
+ */
+export function keepStripThumbs(
+  thumbs: ReadonlyMap<string, string>,
+  shown: readonly string[],
+): ReadonlyMap<string, string> {
+  const wanted = new Set(shown);
+  const kept = new Map([...thumbs].filter(([name]) => wanted.has(name)));
+  return kept.size === thumbs.size ? thumbs : kept;
+}

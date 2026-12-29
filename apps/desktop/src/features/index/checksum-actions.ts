@@ -23,14 +23,15 @@ function stillReading(): JobId[] {
   return [...reading];
 }
 
-async function read(which: ReadWhich): Promise<void> {
+async function read(which: ReadWhich, algos: readonly Algo[]): Promise<void> {
   const pane = activePane();
   if (pane === null) return;
   await pane.whenSelected();
   const tab = pane.tab();
   const job = await startJobWith(
     which === "kept" ? "Checksum check" : "Checksums",
-    (channel) => commands.checksumsRead({ tab, which }, channel),
+    (channel) =>
+      commands.checksumsRead({ tab, which, algos: [...algos] }, channel),
     (message) => pane.notice(message),
   );
   if (job !== null) reading.add(job);
@@ -59,7 +60,7 @@ export const checksumControls: ChecksumControls = {
   showsLocalFolder: () => isLocalFolder(activePane()?.address() ?? ""),
   hasRow: () => (activePane()?.cursorName() ?? null) !== null,
   isReading: () => stillReading().length > 0,
-  read: (which) => void read(which),
+  read: (which, algos) => void read(which, algos),
   stop: () => {
     for (const job of stillReading()) cancelJob(job);
   },

@@ -127,10 +127,12 @@ enum Then {
     Copy(Option<Algo>),
 }
 
-/// Reads files' checksums, all six in one pass of each, into hashes.db.
+/// Reads files' checksums, the ones asked for in one pass of each, into hashes.db.
 struct ChecksumJob {
     files: Vec<PathBuf>,
     which: ReadWhich,
+    /// The checksums read: the columns shown, the one copied, or all six.
+    algos: AlgoSet,
     store: Arc<HashStore>,
     /// Told as checksums arrive, at most every `TELL_EVERY`, and at the end.
     on_read: Box<dyn Fn() + Send>,
@@ -151,7 +153,7 @@ impl JobWork for ChecksumJob {
                 summary.items_skipped += 1;
                 continue;
             };
-            let is_kept = kept_hashes(&self.store, path).is_some();
+            let is_kept = kept_hashes(&self.store, path, self.algos).is_some();
             if is_kept == (self.which == ReadWhich::Kept) {
                 todo.push((path, meta.len()));
             }
@@ -166,7 +168,7 @@ impl JobWork for ChecksumJob {
             let name = name_of(path);
             let key = path.display().to_string();
             let (done, base) = (summary.items_done, summary.bytes_done);
-            let read = hash_file_watching(path, AlgoSet::all(), &stop, &mut |bytes| {
+            let read = hash_file_watching(path, self.algos, &stop, &mut |bytes| {
                 ctx.progress(done, base + bytes, Some(&name));
                 // A pause waits here, mid-file; a cancel stops the read.
                 if ctx.checkpoint().is_err() {
@@ -175,11 +177,12 @@ impl JobWork for ChecksumJob {
             });
             match read {
                 Ok(hashes) => {
-                    let kept = kept_hashes(&self.store, path);
+                    let kept = kept_hashes(&self.store, path, self.algos);
                     if kept.is_some_and(|kept| kept.values != hashes.values) {
+                        // The value it failed against stays (FR-9): checking again fails
+                        // again, rather than the damaged content becoming the reference.
                         changed.push(name.clone());
-                    }
-                    if let Err(e) = self.store.put(&key, &hashes, files_jobs::now_ms()) {
+                    } else if let Err(e) = self.store.put(&key, &hashes, files_jobs::now_ms()) {
                         tracing::warn!(error = %e, "a checksum wasn't kept");
                     }
                     summary.items_done += 1;
@@ -207,7 +210,9 @@ impl JobWork for ChecksumJob {
             let read: Vec<(String, Hashes)> = self
                 .files
                 .iter()
-                .filter_map(|path| Some((name_of(path), kept_hashes(&self.store, path)?)))
+                .filter_map(|path| {
+                    Some((name_of(path), kept_hashes(&self.store, path, self.algos)?))
+                })
                 .collect();
             if read.is_empty() {
                 return Err(IpcError::new(
@@ -258,15 +263,15 @@ fn disks_of<'a>(folders: impl Iterator<Item = &'a Path>) -> Vec<DiskId> {
     disks
 }
 
-/// A file's checksums as kept for its size and modified time now; None when they
-/// aren't, or it can't be looked at.
-fn kept_hashes(store: &HashStore, path: &Path) -> Option<Hashes> {
+/// A file's checksums in `algos` as kept for its size and modified time now; None when
+/// one of them isn't, or the file can't be looked at.
+fn kept_hashes(store: &HashStore, path: &Path, algos: AlgoSet) -> Option<Hashes> {
     let meta = std::fs::metadata(path).ok()?;
     let (size, modified_ms) = (meta.len(), modified_ms(&meta));
     let key = path.display().to_string();
-    let values = Algo::ALL
+    let values = algos
         .iter()
-        .map(|&algo| Some((algo, store.get(&key, algo, size, modified_ms)?)))
+        .map(|algo| Some((algo, store.get(&key, algo, size, modified_ms)?)))
         .collect::<Option<Vec<_>>>()?;
     Some(Hashes {
         size,
@@ -308,6 +313,8 @@ fn copy_to_clipboard(text: &str) -> std::io::Result<()> {
 pub struct ChecksumsReadRequest {
     pub tab: TabId,
     pub which: ReadWhich,
+    /// The checksums to read: the checksum columns the tab shows; none reads all six.
+    pub algos: Vec<Algo>,
 }
 
 /// Reads the checksums of the tab's chosen files, or of every file shown while none
@@ -335,9 +342,15 @@ pub fn checksums_read(
         ReadWhich::NotRead => "Checksums",
         ReadWhich::Kept => "Checksum check",
     };
+    let algos = if request.algos.is_empty() {
+        AlgoSet::all()
+    } else {
+        AlgoSet::of(&request.algos)
+    };
     let job = ChecksumJob {
         files,
         which: request.which,
+        algos,
         store,
         on_read: Box::new(move || tell.state::<AppState>().panes.touch_folder(&folder)),
         then: Then::Show,
@@ -375,9 +388,13 @@ pub fn checksums_copy(
             "Checksums are read for files, not folders.",
         ));
     };
+    // "Copy SHA-256" needs that one read; "Copy the checksums" all six.
+    let algos = request
+        .algo
+        .map_or_else(AlgoSet::all, |algo| AlgoSet::of(&[algo]));
     let kept: Option<Vec<(String, Hashes)>> = files
         .iter()
-        .map(|f| Some((name_of(f), kept_hashes(&store, f)?)))
+        .map(|f| Some((name_of(f), kept_hashes(&store, f, algos)?)))
         .collect();
     if let Some(kept) = kept {
         copy_to_clipboard(&checksum_text(&kept, request.algo))
@@ -390,6 +407,7 @@ pub fn checksums_copy(
     let job = ChecksumJob {
         files,
         which: ReadWhich::NotRead,
+        algos,
         store,
         on_read: Box::new(move || tell.state::<AppState>().panes.touch_folder(&folder)),
         then: Then::Copy(request.algo),
@@ -636,6 +654,7 @@ mod tests {
         ChecksumJob {
             files,
             which,
+            algos: AlgoSet::all(),
             store,
             on_read: Box::new(|| {}),
             then: Then::Show,
@@ -656,7 +675,7 @@ mod tests {
             Arc::clone(&store),
         ));
         assert_eq!(ended.state, JobState::Done);
-        let kept = kept_hashes(&store, &a).expect("all six kept");
+        let kept = kept_hashes(&store, &a, AlgoSet::all()).expect("all six kept");
         assert_eq!(
             kept.get(Algo::Sha256),
             Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
@@ -668,7 +687,7 @@ mod tests {
             Arc::clone(&store),
         ));
         assert_eq!(ended.summary.map(|s| s.items_done), Some(1));
-        assert!(kept_hashes(&store, &b).is_some());
+        assert!(kept_hashes(&store, &b, AlgoSet::all()).is_some());
     }
 
     #[test]
@@ -692,10 +711,45 @@ mod tests {
         let mut bad = hashes(meta.len(), modified_ms(&meta), "not what it was");
         bad.values.retain(|(algo, _)| *algo == Algo::Sha256);
         store.put(&key, &bad, 2).unwrap();
-        let ended = run_job(checksum_job(vec![a], ReadWhich::Kept, Arc::clone(&store)));
+        let ended = run_job(checksum_job(
+            vec![a.clone()],
+            ReadWhich::Kept,
+            Arc::clone(&store),
+        ));
         assert_eq!(ended.state, JobState::Failed);
         let message = ended.error.map(|e| e.message).unwrap_or_default();
         assert!(message.contains("a.txt"), "{message}");
+        // The value it failed against stays: checking again fails again, until the file
+        // is read anew on purpose.
+        let sha256 = AlgoSet::of(&[Algo::Sha256]);
+        let kept = kept_hashes(&store, &a, sha256).unwrap();
+        assert_eq!(kept.get(Algo::Sha256), bad.get(Algo::Sha256));
+        let mut again = checksum_job(vec![a], ReadWhich::Kept, Arc::clone(&store));
+        again.algos = sha256;
+        assert_eq!(run_job(again).state, JobState::Failed);
+    }
+
+    #[test]
+    fn reading_reads_only_the_checksums_asked_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.txt");
+        std::fs::write(&a, b"abc").unwrap();
+        let store = Arc::new(HashStore::open(&dir.path().join("hashes.db")).unwrap());
+        let sha256 = AlgoSet::of(&[Algo::Sha256]);
+        let mut job = checksum_job(vec![a.clone()], ReadWhich::NotRead, Arc::clone(&store));
+        job.algos = sha256;
+        assert_eq!(run_job(job).state, JobState::Done);
+        assert!(kept_hashes(&store, &a, sha256).is_some());
+        assert!(
+            kept_hashes(&store, &a, AlgoSet::all()).is_none(),
+            "five not read"
+        );
+        // Asking for MD5 as well reads the file again.
+        let both = AlgoSet::of(&[Algo::Sha256, Algo::Md5]);
+        let mut job = checksum_job(vec![a.clone()], ReadWhich::NotRead, Arc::clone(&store));
+        job.algos = both;
+        assert_eq!(run_job(job).summary.map(|s| s.items_done), Some(1));
+        assert!(kept_hashes(&store, &a, both).is_some());
     }
 
     #[test]

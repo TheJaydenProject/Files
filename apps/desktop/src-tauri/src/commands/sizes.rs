@@ -57,6 +57,13 @@ pub struct UsageTile {
     pub rect: Rect,
 }
 
+/// The most tiles a view lays out: past it the smallest entries share one tile, as
+/// tiles that small are only slivers anyway.
+const TILES_MAX: usize = 400;
+
+/// The id of the tile the smallest entries share; no node has it, so it zooms nowhere.
+const REST_TILE: u32 = u32::MAX;
+
 /// The tiles for `zoom` in a `rect`.
 fn tiles_for(
     tree: &UsageTree,
@@ -72,14 +79,37 @@ fn tiles_for(
     let total = folder.bytes.max(1) as f64;
     match by {
         UsageBy::Folders => {
-            let items: Vec<(u32, u64)> = folder
+            let mut items: Vec<(u32, u64)> = folder
                 .children
                 .iter()
                 .map(|&c| (c, tree.nodes[c as usize].bytes))
                 .collect();
+            // Past the cap, the biggest keep their tiles and the rest share one.
+            let mut rest = (0, 0);
+            if items.len() > TILES_MAX {
+                items.sort_by_key(|&(_, bytes)| std::cmp::Reverse(bytes));
+                let left = items.split_off(TILES_MAX - 1);
+                rest = (
+                    left.len(),
+                    left.iter().map(|&(_, bytes)| bytes).sum::<u64>(),
+                );
+                items.push((REST_TILE, rest.1));
+            }
             squarify(&items, rect)
                 .into_iter()
                 .map(|(id, rect)| {
+                    if id == REST_TILE {
+                        let (count, bytes) = rest;
+                        return UsageTile {
+                            id,
+                            name: format!("{count} smaller items"),
+                            bytes,
+                            is_dir: false,
+                            share: bytes as f64 / total,
+                            colour: "other".to_owned(),
+                            rect,
+                        };
+                    }
                     let node = &tree.nodes[id as usize];
                     let colour = match colours {
                         UsageColours::Kind if node.is_dir => "folder",
@@ -232,6 +262,9 @@ pub struct SizeWalks {
     stops: Mutex<Vec<Arc<AtomicBool>>>,
     /// What each counted folder's parent says of its caps (Part II's words), by path.
     notes: Mutex<HashMap<String, String>>,
+    /// "Always show folder sizes": each tab's quiet count, stopped by its next one or by
+    /// the tab closing.
+    quiet: Mutex<HashMap<TabKey, Arc<AtomicBool>>>,
 }
 
 impl SizeWalks {
@@ -243,16 +276,75 @@ impl SizeWalks {
         stop
     }
 
-    /// Stops every walk running.
+    /// Stops every walk running, quiet ones too.
     pub fn stop_all(&self) {
-        for stop in self
-            .stops
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-        {
+        let quiet = self.quiet.lock().unwrap_or_else(PoisonError::into_inner);
+        let stops = self.stops.lock().unwrap_or_else(PoisonError::into_inner);
+        for stop in stops.iter().chain(quiet.values()) {
             stop.store(true, Ordering::Relaxed);
         }
+    }
+
+    /// A quiet count for `tab`; the tab's last one stops, as the tab has moved on.
+    fn begin_quiet(&self, tab: &TabKey) -> Arc<AtomicBool> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let last = self
+            .quiet
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(tab.clone(), Arc::clone(&stop));
+        if let Some(last) = last {
+            last.store(true, Ordering::Relaxed);
+        }
+        stop
+    }
+
+    /// Stops `tab`'s quiet count: the tab closed.
+    pub fn stop_quiet(&self, tab: &TabKey) {
+        let last = self
+            .quiet
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(tab);
+        if let Some(last) = last {
+            last.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// Stops the quiet counts of every tab of a window that closed.
+    pub fn stop_quiet_window(&self, window: &str) {
+        self.quiet
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|tab, stop| {
+                let keep = tab.window != window;
+                if !keep {
+                    stop.store(true, Ordering::Relaxed);
+                }
+                keep
+            });
+    }
+}
+
+/// "Always show folder sizes": counts `folders` one after another away from the job queue
+/// (no card, no note, nothing to wait for when quitting), telling each folder's bytes,
+/// until `stop` is set.
+fn count_quietly(
+    folders: &[PathBuf],
+    caps: Caps,
+    stop: &AtomicBool,
+    on_size: impl Fn(&std::path::Path, u64, i64),
+) {
+    for folder in folders {
+        if stop.load(Ordering::Relaxed) {
+            return;
+        }
+        let began = files_jobs::now_ms();
+        let counted = walk_size(folder, caps, stop);
+        if counted.stopped == Some(files_index::StopReason::Stopped) {
+            return;
+        }
+        on_size(folder, counted.bytes, began);
     }
 }
 
@@ -396,6 +488,48 @@ pub fn sizes_calculate(
 #[tauri::command]
 pub fn sizes_stop(state: tauri::State<'_, AppState>) {
     state.size_walks.stop_all();
+}
+
+#[derive(Debug, Deserialize, specta::Type)]
+pub struct SizesQuietRequest {
+    pub tab: TabId,
+}
+
+/// "Always show folder sizes on local disks": counts every folder the tab shows, quietly,
+/// on a thread of its own; the tab's next count, or its closing, stops it.
+//
+// SIMPLIFICATION: quiet counts stay out of the job queue, so a copy started meanwhile on
+// the same hard disk shares it with them instead of going first (D-33). Upgrade: a
+// background lane in files-jobs that yields to user jobs per disk.
+#[tauri::command(async)]
+pub fn sizes_quiet(
+    window: tauri::Window,
+    state: tauri::State<'_, AppState>,
+    request: SizesQuietRequest,
+) -> Result<(), IpcError> {
+    let key = TabKey::of(&window, request.tab);
+    let folders = state.panes.folders_shown(&key)?;
+    let stop = state.size_walks.begin_quiet(&key);
+    if folders.is_empty() {
+        return Ok(());
+    }
+    let sizes = &state.settings.config().sizes;
+    let caps = Caps {
+        depth: sizes.max_depth,
+        entries: sizes.max_entries,
+    };
+    let app = window.app_handle().clone();
+    std::thread::Builder::new()
+        .name("quiet-sizes".into())
+        .spawn(move || {
+            count_quietly(&folders, caps, &stop, |folder, bytes, began| {
+                app.state::<AppState>()
+                    .panes
+                    .set_folder_size(folder, bytes, began);
+            });
+        })
+        .map_err(|e| IpcError::new(ErrorCode::Internal, e.to_string()))?;
+    Ok(())
 }
 
 #[derive(Debug, Deserialize, specta::Type)]
@@ -602,8 +736,9 @@ pub struct UsageChange {
 }
 
 /// The view after a change of size, zoom (`usage_zoom`), grouping (`usage_by`) or
-/// colours (`usage_colours`); None before the walk is done.
-#[tauri::command]
+/// colours (`usage_colours`); None before the walk is done. Off the window's thread, as
+/// laying out a big folder takes a moment (DESIGN 6.1).
+#[tauri::command(async)]
 pub fn usage_view(
     window: tauri::Window,
     state: tauri::State<'_, AppState>,
@@ -656,7 +791,7 @@ pub struct UsageAtRequest {
 }
 
 /// The tile under the pointer (`usage_at`), for the status line.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn usage_at(
     window: tauri::Window,
     state: tauri::State<'_, AppState>,
@@ -678,7 +813,7 @@ pub struct UsageLocateRequest {
 }
 
 /// Where the tile named `name` is (`usage_locate`): the pane's cursor entry, shown.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn usage_locate(
     window: tauri::Window,
     state: tauri::State<'_, AppState>,
@@ -704,7 +839,7 @@ pub struct UsageCloseRequest {
 }
 
 /// Leaves the disk-usage view (`Esc`), letting its tree go.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn usage_close(
     window: tauri::Window,
     state: tauri::State<'_, AppState>,
@@ -726,6 +861,53 @@ mod tests {
 
     const DAY: i64 = 86_400_000;
     const NOW: i64 = 1_000 * DAY;
+
+    fn tab(n: u32) -> TabKey {
+        TabKey {
+            window: "main".into(),
+            tab: TabId(n),
+        }
+    }
+
+    #[test]
+    fn a_tabs_new_quiet_count_stops_its_last_one() {
+        let walks = SizeWalks::default();
+        let first = walks.begin_quiet(&tab(1));
+        let other = walks.begin_quiet(&tab(2));
+        let second = walks.begin_quiet(&tab(1));
+        assert!(first.load(Ordering::Relaxed), "the tab moved on");
+        assert!(!second.load(Ordering::Relaxed));
+        assert!(!other.load(Ordering::Relaxed));
+        // A closing tab stops its own.
+        walks.stop_quiet(&tab(2));
+        assert!(other.load(Ordering::Relaxed));
+        assert!(!second.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn a_quiet_count_tells_each_folder_and_stops_when_told() {
+        let d = tempfile::tempdir().unwrap();
+        for (name, bytes) in [("a", 100), ("b", 50)] {
+            std::fs::create_dir(d.path().join(name)).unwrap();
+            std::fs::write(d.path().join(name).join("f.bin"), vec![0u8; bytes]).unwrap();
+        }
+        let folders = [d.path().join("a"), d.path().join("b")];
+        let told = Mutex::new(Vec::new());
+        let tell = |folder: &std::path::Path, bytes: u64, _: i64| {
+            let name = folder.file_name().unwrap().to_string_lossy().into_owned();
+            told.lock().unwrap().push((name, bytes));
+        };
+        let stop = AtomicBool::new(false);
+        count_quietly(&folders, Caps::default(), &stop, tell);
+        assert_eq!(
+            *told.lock().unwrap(),
+            [("a".to_owned(), 100), ("b".to_owned(), 50)]
+        );
+        told.lock().unwrap().clear();
+        stop.store(true, Ordering::Relaxed);
+        count_quietly(&folders, Caps::default(), &stop, tell);
+        assert!(told.lock().unwrap().is_empty());
+    }
 
     fn node(
         name: &str,
@@ -783,6 +965,36 @@ mod tests {
             ["a.jpg", "b.jpg"]
         );
         assert_eq!(pics[0].colour, "pictures");
+    }
+
+    #[test]
+    fn a_folder_with_many_entries_shows_its_biggest_and_one_tile_for_the_rest() {
+        let count: u32 = 1000;
+        let mut nodes = vec![node("root", 0, true, None, (1..=count).collect(), 0)];
+        for i in 1..=count {
+            nodes.push(node(
+                &format!("f{i}"),
+                u64::from(i),
+                false,
+                Some(0),
+                vec![],
+                0,
+            ));
+        }
+        nodes[0].bytes = (1..=u64::from(count)).sum();
+        let tree = UsageTree {
+            nodes,
+            result: Default::default(),
+        };
+        let tiles = tiles_for(&tree, 0, UsageBy::Folders, UsageColours::Kind, RECT, NOW);
+        assert_eq!(tiles.len(), TILES_MAX);
+        let shown = (TILES_MAX - 1) as u64;
+        let rest = tiles.iter().find(|t| t.id == REST_TILE).unwrap();
+        let left = u64::from(count) - shown;
+        assert_eq!(rest.name, format!("{left} smaller items"));
+        assert_eq!(rest.bytes, (1..=left).sum::<u64>());
+        assert!(!rest.is_dir, "it can't be zoomed into");
+        assert!(tiles.iter().any(|t| t.name == "f1000"));
     }
 
     #[test]

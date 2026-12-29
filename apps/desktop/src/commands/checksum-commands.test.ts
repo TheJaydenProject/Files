@@ -21,7 +21,7 @@ const controls: ChecksumControls = {
   showsLocalFolder: () => showsLocalFolder,
   hasRow: () => true,
   isReading: () => isReading,
-  read: (which) => calls.push(`read ${which}`),
+  read: (which, algos) => calls.push(`read ${which} ${algos.join(",")}`),
   stop: () => calls.push("stop"),
   copy: (algo) => calls.push(`copy ${algo ?? "all"}`),
   findDuplicates: () => calls.push("duplicates"),
@@ -82,11 +82,17 @@ test("the commands reach the controls", async () => {
     await getCommand(id)?.run(CTX);
   }
   expect(calls).toEqual([
-    "read notRead",
-    "read kept",
+    "read notRead blake3",
+    "read kept blake3",
     "stop",
     "copy blake3",
     "copy all",
     "duplicates",
   ]);
+});
+
+test("reading reads just the checksum columns shown, in Part II's order", async () => {
+  columns = ["name", "md5", "size", "sha256"];
+  await getCommand("checksums.first")?.run(CTX);
+  expect(calls).toEqual(["read notRead sha256,md5"]);
 });

@@ -3,6 +3,7 @@ import type { DriveDto } from "../../bindings";
 import {
   driveLabel,
   gitBadgesByPlace,
+  isInside,
   isTreeKey,
   type TreeInput,
   type TreeNode,
@@ -181,4 +182,13 @@ test("a folder's git states key its subfolders by place, lower-cased, leaving ou
   expect(gitBadgesByPlace("C:\\", ["Repo"], ["clean"])).toEqual([
     [String.raw`c:\repo`, "clean"],
   ]);
+});
+
+test("a git change reaches only the tree's folders inside that work tree", () => {
+  const repo = String.raw`C:\Code\repo`;
+  expect(isInside(String.raw`c:\code\Repo\src`, repo)).toBe(true);
+  expect(isInside(String.raw`C:\Code\repo`, repo)).toBe(true);
+  expect(isInside(String.raw`C:\Code\repository`, repo)).toBe(false);
+  expect(isInside(String.raw`C:\Code`, repo)).toBe(false);
+  expect(isInside(String.raw`D:\repo`, repo)).toBe(false);
 });

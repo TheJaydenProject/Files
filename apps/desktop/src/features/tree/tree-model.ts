@@ -66,6 +66,13 @@ export function childKey(parent: string, name: string): string {
   return lower(join(parent, name));
 }
 
+/** `place` is `folder` or a folder under it, as Windows compares names (any case). */
+export function isInside(place: string, folder: string): boolean {
+  const at = lower(place);
+  const top = lower(folder).replace(/\\$/, "");
+  return at === top || at.startsWith(`${top}\\`);
+}
+
 /**
  * The tree's git badges by place, lower-cased as row ids are: a folder's subfolder names
  * with the states gitBadges gave them, in the same order; a name without one is left out.

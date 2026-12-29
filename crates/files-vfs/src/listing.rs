@@ -526,10 +526,15 @@ impl Listing {
     /// A folder's counted size (FR-8), shown in Size and sorted by; false when `name`
     /// isn't a folder here.
     pub fn set_folder_size(&mut self, name: &str, bytes: u64, counted_ms: i64) -> bool {
-        let wanted = name.to_lowercase();
-        let Some(at) = (0..index(self.records.len())).find(|&i| {
+        // By the name index: "all folders" tells thousands of sizes, one lookup each.
+        self.index_names();
+        let found = self
+            .by_name
+            .as_ref()
+            .and_then(|by_name| by_name.get(&name.to_lowercase()).copied());
+        let Some(at) = found.filter(|&i| {
             let r = self.record(i);
-            !r.is_gone && r.is_dir() && self.name_of(i).to_lowercase() == wanted
+            !r.is_gone && r.is_dir()
         }) else {
             return false;
         };

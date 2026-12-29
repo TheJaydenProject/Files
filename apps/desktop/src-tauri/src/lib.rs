@@ -428,6 +428,7 @@ pub fn run(cli: cli::Cli) {
             // A closed window's tabs stop reading and free their listings.
             tauri::WindowEvent::Destroyed => {
                 let state = window.state::<AppState>();
+                state.size_walks.stop_quiet_window(window.label());
                 state.panes.close_window(window.label());
                 state.file_tokens.forget_window(window.label());
                 commands::viewer::forget(window.app_handle(), window.label());

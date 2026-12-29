@@ -26,12 +26,7 @@ import {
   PreviewPanel,
   type PreviewTarget,
 } from "../preview/preview-panel";
-import {
-  alwaysOnNow,
-  countIn,
-  isCounting,
-  stopCounting,
-} from "../usage/sizes-actions";
+import { alwaysOnNow, isCounting, stopCounting } from "../usage/sizes-actions";
 import { TreemapView } from "../usage/treemap-view";
 import { type ActivePane, registerPane, setActivePane } from "./active-pane";
 import { AddressBar } from "./address-bar";
@@ -528,14 +523,14 @@ export function Pane({
   useEffect(() => registerPane(tab, controls));
 
   // "Always show folder sizes on local disks": each listing read on this PC's own disks
-  // counts its folders, quietly, once.
+  // counts its folders once, quietly (no job card or note); the next one stops it.
   const countedRef = useRef<number | null>(null);
   const isOwnDisk = drive?.kind === "fixed";
   useEffect(() => {
     if (!isListed || !isOwnDisk || state.generation === null) return;
     if (countedRef.current === state.generation || !alwaysOnNow()) return;
     countedRef.current = state.generation;
-    void countIn(controls, true, true);
+    void commands.sizesQuiet({ tab });
   });
 
   // A new item's name opens for editing once the cursor reaches its row.

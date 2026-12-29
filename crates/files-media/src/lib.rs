@@ -1,5 +1,6 @@
 //! Pictures for the viewer (DESIGN FR-11): which kinds the window shows itself, which
 //! go through WIC first, and that transcode.
+#![forbid(unsafe_code)]
 
 mod image;
 mod wic;
