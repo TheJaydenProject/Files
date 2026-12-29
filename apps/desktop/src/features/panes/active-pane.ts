@@ -1,5 +1,6 @@
-import type { Items_Deserialize, SortSpec } from "../../bindings";
+import type { GroupBy, Items_Deserialize, SortSpec } from "../../bindings";
 import type { ColumnsControls } from "../../commands/columns-commands";
+import type { GroupControls } from "../../commands/group-commands";
 import type { PaneControls } from "../../commands/nav-commands";
 import type { PaneViewControls } from "../../commands/pane-commands";
 import type { MenuArea } from "../../commands/registry";
@@ -14,6 +15,9 @@ export interface ActivePane
     Omit<ColumnsControls, "columns"> {
   /** The tab's columns (Part II's ids, "name" first). */
   columns(): readonly string[];
+  /** What the tab groups its rows by, kept with the tab. */
+  group(): GroupBy;
+  setGroup(by: GroupBy): void;
   /** A key the dispatcher didn't use, for the quick filter; true when it was used. */
   filterKey(key: string): boolean;
   /** Opens a folder here, as typing it into the address box would. */
@@ -118,6 +122,12 @@ export const columnsControls: ColumnsControls = {
   isPc: () => active?.isPc() ?? false,
   fit: (column) => active?.fit(column),
   focusHeader: () => active?.focusHeader(),
+};
+
+/** The same, for the group commands. */
+export const groupControls: GroupControls = {
+  group: () => active?.group() ?? null,
+  setGroup: (by) => active?.setGroup(by),
 };
 
 /** The same, for the view commands. */

@@ -312,7 +312,8 @@ function Tile({
       }}
       onDoubleClick={() => onOpen(index)}
     >
-      {row !== undefined && (
+      {/* A header row only arrives while the view switches; it shows nothing here. */}
+      {row !== undefined && !row.group && (
         <>
           <Picture
             key={`${thumbs?.generation ?? 0}-${row.id}`}

@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::Selection;
 use crate::columns::ColumnValue;
+use crate::groups::{GroupBy, GroupFacts, GroupLabel, Tz, group_of};
 
 /// FILETIME of the Unix epoch, in 100 ns ticks since 1601.
 const UNIX_EPOCH_FILETIME: i64 = 116_444_736_000_000_000;
@@ -64,6 +65,16 @@ pub struct Row {
     /// The cells of the columns the window asked for, in the same order; the app fills
     /// them in (empty when it asked for none).
     pub values: Vec<ColumnValue>,
+    /// Set on a group's header row (DESIGN 8.6), which stands for no entry: its id names
+    /// nothing, and the other fields are empty.
+    pub group: Option<GroupHeader>,
+}
+
+/// A group's header row: Part II's bucket name, and how many rows the group holds.
+#[derive(Debug, Clone, PartialEq, Serialize, specta::Type)]
+pub struct GroupHeader {
+    pub title: String,
+    pub count: u32,
 }
 
 /// A drive's columns in This PC (DESIGN Part II): Free Space, Percent Full, Filesystem;
@@ -166,6 +177,35 @@ pub struct Listing {
     /// extension); empty otherwise, so other sorts never ask for type names.
     types: Vec<Arc<str>>,
     type_by_ext: HashMap<String, Arc<str>>,
+    /// What the rows are grouped by, whether groups have header rows, and the moment
+    /// and time zone the date groups are counted from.
+    group_by: GroupBy,
+    group_headers: bool,
+    group_now: i64,
+    group_tz: Tz,
+    /// Each record's group while grouping, as an index into `group_labels`.
+    record_groups: Vec<u32>,
+    group_labels: Vec<GroupLabel>,
+    group_index: HashMap<GroupLabel, u32>,
+    /// Types' names as the Type groups show them, by extension.
+    type_titles: HashMap<String, Arc<str>>,
+    /// The header rows: where each group starts in `view` and how many rows it holds.
+    spans: Vec<Span>,
+}
+
+/// One group's run of rows in the view.
+struct Span {
+    at: usize,
+    group: u32,
+    count: u32,
+}
+
+/// What a row of the view shows.
+enum Place {
+    /// The entry at this position of `view`.
+    Entry(usize),
+    /// This group's header.
+    Header(usize),
 }
 
 impl Listing {
@@ -197,6 +237,15 @@ impl Listing {
             selection: Selection::FollowsCursor,
             types: Vec::new(),
             type_by_ext: HashMap::new(),
+            group_by: GroupBy::None,
+            group_headers: false,
+            group_now: 0,
+            group_tz: Tz::default(),
+            record_groups: Vec::new(),
+            group_labels: Vec::new(),
+            group_index: HashMap::new(),
+            type_titles: HashMap::new(),
+            spans: Vec::new(),
         }
     }
 
@@ -233,7 +282,43 @@ impl Listing {
         merged.extend_from_slice(&old[i..]);
         merged.extend_from_slice(&fresh[j..]);
         self.view = merged;
+        self.respan();
         self.version += 1;
+    }
+
+    /// Groups the rows (DESIGN Part II), with a header row per group when `headers` is
+    /// on (the details views); `now_ms` and `tz` place the date groups.
+    pub fn set_group(&mut self, by: GroupBy, headers: bool, now_ms: i64, tz: Tz) {
+        if (by, now_ms, tz) != (self.group_by, self.group_now, self.group_tz) {
+            self.record_groups.clear();
+            self.group_labels.clear();
+            self.group_index.clear();
+        }
+        (self.group_by, self.group_headers) = (by, headers);
+        (self.group_now, self.group_tz) = (now_ms, tz);
+        self.note_groups();
+        self.rebuild_view();
+    }
+
+    /// What the rows are grouped by, and whether groups have header rows.
+    pub fn group(&self) -> (GroupBy, bool) {
+        (self.group_by, self.group_headers)
+    }
+
+    /// An empty listing for the next read of a folder, keeping this one's sort,
+    /// visibility and grouping; its date groups count from now.
+    pub fn fresh(&self) -> Listing {
+        let mut next = Listing::starting_at(self.sort, self.version + 1);
+        next.set_visibility(self.show_hidden, self.show_system);
+        next.group_by = self.group_by;
+        next.group_headers = self.group_headers;
+        next.group_tz = self.group_tz;
+        next.group_now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| {
+                i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
+            });
+        next
     }
 
     pub fn set_sort(&mut self, sort: SortSpec) {
@@ -280,8 +365,10 @@ impl Listing {
         self.first_version
     }
 
+    /// The rows shown: the entries in view, and a header for each group when grouping
+    /// with headers.
     pub fn rows_in_view(&self) -> usize {
-        self.view.len()
+        self.view.len() + self.spans.len()
     }
 
     pub fn total(&self) -> usize {
@@ -294,11 +381,12 @@ impl Listing {
     }
 
     pub fn window(&self, first_row: usize, count: usize) -> Vec<Row> {
-        self.view
-            .iter()
-            .skip(first_row)
-            .take(count)
-            .map(|&i| self.row(i))
+        let end = first_row.saturating_add(count).min(self.rows_in_view());
+        (first_row..end)
+            .filter_map(|row| match self.place(row)? {
+                Place::Entry(at) => Some(self.row(self.view[at])),
+                Place::Header(group) => Some(self.header_row(group)),
+            })
             .collect()
     }
 
@@ -308,11 +396,65 @@ impl Listing {
         self.view
             .iter()
             .position(|&i| self.name_of(i).to_lowercase() == wanted)
+            .map(|at| self.row_at(at))
     }
 
     /// Where entry `id` is in the view; None when it is gone or filtered out.
     pub fn row_of(&self, id: EntryId) -> Option<usize> {
-        self.view.iter().position(|&i| i == id.0)
+        self.view
+            .iter()
+            .position(|&i| i == id.0)
+            .map(|at| self.row_at(at))
+    }
+
+    /// What row `row` shows; None past the end.
+    fn place(&self, row: usize) -> Option<Place> {
+        if self.spans.is_empty() {
+            return (row < self.view.len()).then_some(Place::Entry(row));
+        }
+        // Group g's header is row `at + g`: the last header at or before `row`.
+        let (mut low, mut high) = (0, self.spans.len());
+        while low < high {
+            let mid = usize::midpoint(low, high);
+            if self.spans[mid].at + mid <= row {
+                low = mid + 1;
+            } else {
+                high = mid;
+            }
+        }
+        let group = low.checked_sub(1)?;
+        if row == self.spans[group].at + group {
+            return Some(Place::Header(group));
+        }
+        let at = row - group - 1;
+        (at < self.view.len()).then_some(Place::Entry(at))
+    }
+
+    /// The row showing the entry at `at` in the view: past every header before it.
+    fn row_at(&self, at: usize) -> usize {
+        at + self.spans.partition_point(|span| span.at <= at)
+    }
+
+    /// Group `group`'s header row: its title and size; the id names no entry.
+    fn header_row(&self, group: usize) -> Row {
+        let span = &self.spans[group];
+        let title = self.group_labels[span.group as usize].title.clone();
+        Row {
+            id: EntryId(u32::MAX),
+            name: title.clone(),
+            is_dir: false,
+            size: None,
+            modified_ms: 0,
+            attributes: 0,
+            type_name: String::new(),
+            drive: None,
+            selected: false,
+            values: Vec::new(),
+            group: Some(GroupHeader {
+                title,
+                count: span.count,
+            }),
+        }
     }
 
     pub fn entry(&self, id: EntryId) -> Option<Row> {
@@ -402,14 +544,22 @@ impl Listing {
         self.version += 1;
     }
 
-    /// Shift+movement: exactly the view rows from `from` to `to`, either way round.
+    /// Shift+movement: exactly the view rows from `from` to `to`, either way round;
+    /// group headers between them choose nothing.
     pub fn select_rows(&mut self, from: usize, to: usize) {
-        let last = self.view.len().saturating_sub(1);
+        let last = self.rows_in_view().saturating_sub(1);
         let (low, high) = (from.min(to).min(last), from.max(to).min(last));
-        self.selection = if self.view.is_empty() {
-            Selection::none()
-        } else {
-            self.chosen_as(self.view[low..=high].to_vec())
+        let entry = |row| match self.place(row) {
+            Some(Place::Entry(at)) => Some(at),
+            _ => None,
+        };
+        let first = (low..=high).find_map(entry);
+        let end = (low..=high).rev().find_map(entry);
+        self.selection = match (first, end) {
+            (Some(first), Some(end)) if !self.view.is_empty() => {
+                self.chosen_as(self.view[first..=end].to_vec())
+            }
+            _ => Selection::none(),
         };
         self.version += 1;
     }
@@ -558,6 +708,7 @@ impl Listing {
             is_gone: false,
         });
         self.note_types();
+        self.note_groups();
         self.tally(i, true);
         if let Some(by_name) = &mut self.by_name {
             by_name.insert(lower(&entry.name), i);
@@ -646,6 +797,10 @@ impl Listing {
         // A new name may be a new type.
         if !is_same_name && (i as usize) < self.types.len() {
             self.types[i as usize] = self.type_of(i);
+        }
+        // A new size, date or name may be a new group.
+        if (i as usize) < self.record_groups.len() {
+            self.record_groups[i as usize] = self.group_of_record(i);
         }
     }
 
@@ -739,8 +894,12 @@ impl Listing {
     }
 
     /// The entry at view row `row`.
+    /// The entry row `row` shows; None for a group's header.
     fn id_at(&self, row: usize) -> Option<EntryId> {
-        self.view.get(row).map(|&i| EntryId(i))
+        match self.place(row)? {
+            Place::Entry(at) => Some(EntryId(self.view[at])),
+            Place::Header(_) => None,
+        }
     }
 
     /// The chosen entries among the rows shown, in view order.
@@ -772,6 +931,7 @@ impl Listing {
     fn view_remove(&mut self, i: u32) {
         if let Ok(at) = self.view.binary_search_by(|&j| self.compare(j, i)) {
             self.view.remove(at);
+            self.respan();
         }
     }
 
@@ -783,13 +943,101 @@ impl Listing {
             .view
             .partition_point(|&j| self.compare(j, i) == Ordering::Less);
         self.view.insert(at, i);
+        self.respan();
     }
 
     fn rebuild_view(&mut self) {
+        self.note_types();
+        self.note_groups();
         let mut view: Vec<u32> = self.live().filter(|&i| self.passes(i)).collect();
         view.sort_unstable_by(|&a, &b| self.compare(a, b));
         self.view = view;
+        self.respan();
         self.version += 1;
+    }
+
+    /// The header rows again, after the view changed: a group starts wherever a row's
+    /// group differs from the row before.
+    ///
+    /// SIMPLIFICATION: one pass over the view after each change while grouping with
+    /// headers; at a million rows a burst of changes costs a few milliseconds each.
+    /// Upgrade: shift the spans around the one row that moved.
+    fn respan(&mut self) {
+        let mut spans: Vec<Span> = Vec::new();
+        if self.group_by != GroupBy::None && self.group_headers {
+            for (at, &i) in self.view.iter().enumerate() {
+                let group = self.record_groups.get(i as usize).copied().unwrap_or(0);
+                match spans.last_mut() {
+                    Some(span) if span.group == group => span.count += 1,
+                    _ => spans.push(Span {
+                        at,
+                        group,
+                        count: 1,
+                    }),
+                }
+            }
+        }
+        self.spans = spans;
+    }
+
+    /// While grouping: the group of every record that has none yet.
+    fn note_groups(&mut self) {
+        if self.group_by == GroupBy::None {
+            return;
+        }
+        while self.record_groups.len() < self.records.len() {
+            let group = self.group_of_record(index(self.record_groups.len()));
+            self.record_groups.push(group);
+        }
+    }
+
+    /// Record `i`'s group, as an index into `group_labels`, adding its label if new.
+    fn group_of_record(&mut self, i: u32) -> u32 {
+        let name = self.name_of(i);
+        let type_name = if self.group_by == GroupBy::Type {
+            self.type_title(i)
+        } else {
+            Arc::from("")
+        };
+        let r = self.record(i);
+        let facts = GroupFacts {
+            name: &name,
+            is_dir: r.is_dir(),
+            size: r.size(),
+            modified_ms: r.modified_ms,
+            created_ms: r.created_ms,
+            accessed_ms: r.accessed_ms,
+            type_name: &type_name,
+        };
+        let label =
+            group_of(self.group_by, &facts, self.group_now, &self.group_tz).unwrap_or(GroupLabel {
+                rank: 0,
+                title: String::new(),
+            });
+        if let Some(&group) = self.group_index.get(&label) {
+            return group;
+        }
+        let group = index(self.group_labels.len());
+        self.group_labels.push(label.clone());
+        self.group_index.insert(label, group);
+        group
+    }
+
+    /// Record `i`'s type name as the Type column shows it, shared per extension.
+    fn type_title(&mut self, i: u32) -> Arc<str> {
+        let name = self.name_of(i);
+        let is_dir = self.record(i).is_dir();
+        let ext = if is_dir {
+            String::new()
+        } else {
+            name.rsplit_once('.')
+                .map(|(_, ext)| format!(".{}", ext.to_lowercase()))
+                .unwrap_or_else(|| ".".to_owned())
+        };
+        self.type_titles
+            .entry(ext)
+            .or_insert_with(|| Arc::from(crate::columns::type_name(&name, is_dir)))
+            .clone()
     }
 
     fn passes(&self, i: u32) -> bool {
@@ -806,6 +1054,18 @@ impl Listing {
     /// Folders first when asked (in both directions), then the sort field, then the
     /// name's sort key, then arrival order, so the order is total and stable.
     fn compare(&self, a: u32, b: u32) -> Ordering {
+        // Groups come first, in their own order whichever way the rows sort.
+        if self.group_by != GroupBy::None
+            && let (Some(&ga), Some(&gb)) = (
+                self.record_groups.get(a as usize),
+                self.record_groups.get(b as usize),
+            )
+        {
+            let by_group = self.group_labels[ga as usize].cmp(&self.group_labels[gb as usize]);
+            if by_group != Ordering::Equal {
+                return by_group;
+            }
+        }
         let (ra, rb) = (self.record(a), self.record(b));
         if self.sort.folders_first && ra.is_dir() != rb.is_dir() {
             return if ra.is_dir() {
@@ -859,6 +1119,7 @@ impl Listing {
             drive: None,
             selected: self.selection.contains(EntryId(i)),
             values: Vec::new(),
+            group: None,
         }
     }
 }
@@ -897,6 +1158,7 @@ mod tests {
     use files_win::{FILE_ATTRIBUTE_DIRECTORY, RawEntry};
 
     use super::*;
+    use crate::groups::{GroupBy, Tz};
 
     fn raw(name: &str, dir: bool, size: u64, modified_ms: i64) -> RawEntry {
         RawEntry {
@@ -957,6 +1219,95 @@ mod tests {
             accessed: accessed_ms * 10_000 + UNIX_EPOCH_FILETIME,
             ..raw(name, false, 1, 0)
         }
+    }
+
+    /// Rows as names, and group headers as "[title count]".
+    fn shown(l: &Listing) -> Vec<String> {
+        l.window(0, usize::MAX)
+            .into_iter()
+            .map(|r| match r.group {
+                Some(group) => format!("[{} {}]", group.title, group.count),
+                None => r.name,
+            })
+            .collect()
+    }
+
+    fn sized_folder() -> Listing {
+        let mut l = Listing::new(SortSpec::default());
+        l.push_batch(&[
+            raw("big", false, 20_000, 0),
+            raw("empty", false, 0, 0),
+            raw("dir", true, 0, 0),
+            raw("small", false, 100, 0),
+        ]);
+        l
+    }
+
+    #[test]
+    fn groups_come_as_header_rows_and_rows_count_past_them() {
+        let mut l = sized_folder();
+        l.set_group(GroupBy::Size, true, 0, Tz::default());
+        assert_eq!(
+            shown(&l),
+            [
+                "[Folders 1]",
+                "dir",
+                "[Empty 1]",
+                "empty",
+                "[Tiny 1]",
+                "small",
+                "[Small 1]",
+                "big"
+            ]
+        );
+        assert_eq!(l.rows_in_view(), 8);
+        let small = l.window(5, 1)[0].id;
+        assert_eq!(l.row_of(small), Some(5));
+        assert_eq!(l.find_row_by_name("big"), Some(7));
+        // A header can't be chosen, and a range of rows chooses only entries.
+        l.toggle_row(0, None);
+        assert_eq!(l.selected_counts(), None, "still following the cursor");
+        l.select_rows(0, 7);
+        assert_eq!(l.chosen_count(None), 4);
+        assert_eq!(l.selected_counts(), Some((1, 3, 20_100)));
+        // A file that grows moves to its new group.
+        l.apply(Change::Upsert(raw("small", false, 2 * 1024 * 1024, 0)));
+        assert_eq!(
+            shown(&l),
+            [
+                "[Folders 1]",
+                "dir",
+                "[Empty 1]",
+                "empty",
+                "[Small 1]",
+                "big",
+                "[Medium 1]",
+                "small"
+            ]
+        );
+    }
+
+    #[test]
+    fn without_headers_the_order_is_grouped_and_rows_are_entries() {
+        let mut l = sized_folder();
+        l.set_group(GroupBy::Size, false, 0, Tz::default());
+        assert_eq!(shown(&l), ["dir", "empty", "small", "big"]);
+        assert_eq!(l.rows_in_view(), 4);
+        l.set_group(GroupBy::None, true, 0, Tz::default());
+        assert_eq!(shown(&l), ["dir", "big", "empty", "small"]);
+    }
+
+    #[test]
+    fn a_fresh_listing_keeps_the_sort_visibility_and_grouping() {
+        let mut l = sized_folder();
+        l.set_sort(sorted_by(SortField::Size));
+        l.set_visibility(false, false);
+        l.set_group(GroupBy::Name, true, 0, Tz::default());
+        let fresh = l.fresh();
+        assert_eq!(fresh.sort(), l.sort());
+        assert_eq!(fresh.visibility(), (false, false));
+        assert_eq!(fresh.group(), (GroupBy::Name, true));
+        assert!(fresh.version() > l.version());
     }
 
     #[test]

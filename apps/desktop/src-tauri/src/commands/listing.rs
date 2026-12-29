@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use files_core::{Address, ErrorCode, IpcError};
 use files_vfs::{
-    ColumnValue, DriveColumns, EntryFacts, EntryId, Listing, ListingEvent, PaneSession, Row,
-    SortSpec, read_and_watch,
+    ColumnValue, DriveColumns, EntryFacts, EntryId, GroupBy, Listing, ListingEvent, PaneSession,
+    Row, SortSpec, Tz, read_and_watch,
 };
 use files_win::DriveInfo;
 use serde::{Deserialize, Serialize};
@@ -160,6 +160,25 @@ pub struct ListingOpenRequest {
     /// The tab's sort, so the first rows already come in its order; none keeps the
     /// sort the tab's listing has.
     pub sort: Option<SortSpec>,
+    /// The tab's grouping, likewise; none keeps the listing's.
+    #[serde(default)]
+    pub group: Option<GroupSpec>,
+}
+
+/// What a tab groups by, and whether its view shows a header row per group (the
+/// details views do; the icon views keep the grouped order without them).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupSpec {
+    pub by: GroupBy,
+    pub headers: bool,
+}
+
+#[derive(Debug, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ListingGroupRequest {
+    pub tab: TabId,
+    pub group: GroupSpec,
 }
 
 #[derive(Debug, Deserialize, specta::Type)]
@@ -273,6 +292,7 @@ impl Panes {
         key: &TabKey,
         address: &str,
         sort: Option<SortSpec>,
+        group: Option<GroupSpec>,
         sink: impl Fn(ListingDelta) + Send + Sync + 'static,
     ) -> Result<PaneView, IpcError> {
         let address = Address::parse(address)
@@ -288,6 +308,9 @@ impl Panes {
                 if let Some(sort) = sort {
                     entry.session.listing.set_sort(sort);
                 }
+                if let Some(group) = group {
+                    group_listing(&mut entry.session.listing, group);
+                }
                 let next = begin_read(&mut entry)?;
                 drop(entry);
                 (existing, next)
@@ -295,6 +318,9 @@ impl Panes {
                 let mut session = PaneSession::new(address, sort.unwrap_or_default());
                 let (show_hidden, show_system) = *lock(&self.visibility);
                 session.listing.set_visibility(show_hidden, show_system);
+                if let Some(group) = group {
+                    group_listing(&mut session.listing, group);
+                }
                 let mut entry = PaneEntry {
                     session,
                     sink,
@@ -489,6 +515,11 @@ impl Panes {
         self.change(key, |listing| listing.set_sort(sort))
     }
 
+    /// Groups the tab's rows (DESIGN Part II), the date groups counted from now.
+    pub fn set_group(&self, key: &TabKey, group: GroupSpec) -> Result<u64, IpcError> {
+        self.change(key, |listing| group_listing(listing, group))
+    }
+
     pub fn set_filter(&self, key: &TabKey, text: &str) -> Result<u64, IpcError> {
         self.change(key, |listing| listing.set_filter(text))
     }
@@ -576,10 +607,9 @@ impl Panes {
         let next = {
             let mut entry = lock(&shared);
             let old = &entry.session.listing;
-            let (sort, filter, version) = (old.sort(), old.filter().to_owned(), old.version());
-            let (show_hidden, show_system) = old.visibility();
-            let mut fresh = Listing::starting_at(sort, version + 1);
-            fresh.set_visibility(show_hidden, show_system);
+            // The same sort, visibility and grouping, and here the same filter too.
+            let filter = old.filter().to_owned();
+            let mut fresh = old.fresh();
             if !filter.is_empty() {
                 fresh.set_filter(&filter);
             }
@@ -913,13 +943,17 @@ pub fn listing_open(
     channel: Channel<ListingDelta>,
 ) -> Result<PaneView, IpcError> {
     let key = TabKey::of(&window, request.tab);
-    state
-        .panes
-        .open(&key, &request.address, request.sort, move |delta| {
+    state.panes.open(
+        &key,
+        &request.address,
+        request.sort,
+        request.group,
+        move |delta| {
             if let Err(e) = channel.send(delta) {
                 tracing::warn!(error = %e, "couldn't send a listing update to the window");
             }
-        })
+        },
+    )
 }
 
 /// The tab closed: its read stops and its listing is dropped.
@@ -947,6 +981,17 @@ pub fn listing_window(
         request.follow,
         &request.columns,
     )
+}
+
+#[tauri::command(async)]
+pub fn listing_set_group(
+    window: tauri::Window,
+    state: tauri::State<'_, AppState>,
+    request: ListingGroupRequest,
+) -> Result<VersionDto, IpcError> {
+    let key = TabKey::of(&window, request.tab);
+    let version = state.panes.set_group(&key, request.group)?;
+    Ok(VersionDto { version })
 }
 
 #[tauri::command(async)]
@@ -1014,6 +1059,19 @@ pub fn entry_place(
     state
         .panes
         .entry_place(&key, request.entry, request.generation)
+}
+
+/// Groups `listing` as asked, its date groups counted from now in the local time zone.
+fn group_listing(listing: &mut Listing, group: GroupSpec) {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| {
+            i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
+        });
+    let tz = Tz {
+        offset_minutes: files_win::utc_offset_minutes(),
+    };
+    listing.set_group(group.by, group.headers, now_ms, tz);
 }
 
 /// Where a row of the tab's listing leads, and whether it is a folder. The id must come
@@ -1087,7 +1145,7 @@ mod tests {
     fn open(panes: &Panes, key: &TabKey, address: &str) -> mpsc::Receiver<ListingDelta> {
         let (tx, rx) = mpsc::channel();
         panes
-            .open(key, address, None, move |delta| {
+            .open(key, address, None, None, move |delta| {
                 let _ = tx.send(delta);
             })
             .unwrap();
@@ -1100,6 +1158,56 @@ mod tests {
             std::fs::write(d.path().join(n), "x").unwrap();
         }
         d
+    }
+
+    #[test]
+    fn a_tab_groups_with_header_rows_and_keeps_them_after_a_refresh() {
+        let d = folder_with(&["a.txt", "b.txt"]);
+        std::fs::create_dir(d.path().join("sub")).unwrap();
+        let panes = Panes::default();
+        let by_size = GroupSpec {
+            by: GroupBy::Size,
+            headers: true,
+        };
+        let (tx, rx) = mpsc::channel();
+        panes
+            .open(
+                &tab(1),
+                &d.path().display().to_string(),
+                None,
+                Some(by_size),
+                move |delta| {
+                    let _ = tx.send(delta);
+                },
+            )
+            .unwrap();
+        assert_eq!(last(&rx).rows_in_view, 5, "two headers, three entries");
+        let shown = |panes: &Panes| {
+            panes
+                .window(&tab(1), 0, 10)
+                .unwrap()
+                .rows
+                .into_iter()
+                .map(|r| r.group.map_or(r.name, |g| format!("[{}]", g.title)))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            shown(&panes),
+            ["[Folders]", "sub", "[Tiny]", "a.txt", "b.txt"]
+        );
+        // F5 reads the folder again, grouped the same way.
+        panes.refresh(&tab(1), None).unwrap();
+        assert_eq!(last(&rx).rows_in_view, 5);
+        panes
+            .set_group(
+                &tab(1),
+                GroupSpec {
+                    by: GroupBy::None,
+                    headers: true,
+                },
+            )
+            .unwrap();
+        assert_eq!(shown(&panes), ["sub", "a.txt", "b.txt"]);
     }
 
     #[test]
@@ -1356,7 +1464,7 @@ mod tests {
         };
         let address = d.path().display().to_string();
         panes
-            .open(&tab(1), &address, Some(biggest_first), move |delta| {
+            .open(&tab(1), &address, Some(biggest_first), None, move |delta| {
                 let _ = tx.send(delta);
             })
             .unwrap();
@@ -1367,7 +1475,7 @@ mod tests {
         };
         assert_eq!(names(&panes), ["big.txt", "small.txt", "sub"]);
         panes
-            .open(&tab(1), &format!(r"{address}\sub"), None, |_| {})
+            .open(&tab(1), &format!(r"{address}\sub"), None, None, |_| {})
             .unwrap();
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!(names(&panes), ["two.txt", "one.txt"]);
@@ -1472,7 +1580,7 @@ mod tests {
     #[test]
     fn bad_address_is_invalid() {
         let e = Panes::default()
-            .open(&tab(1), "relative\\path", None, |_| {})
+            .open(&tab(1), "relative\\path", None, None, |_| {})
             .unwrap_err();
         assert_eq!(e.code, ErrorCode::Invalid);
     }

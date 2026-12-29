@@ -255,7 +255,7 @@ mod tests {
         };
         let (tx, rx) = std::sync::mpsc::channel();
         panes
-            .open(&key, &place, None, move |delta| {
+            .open(&key, &place, None, None, move |delta| {
                 let _ = tx.send(delta);
             })
             .unwrap();

@@ -8,6 +8,8 @@ import {
 import {
   commands,
   type DriveDto,
+  type GroupBy,
+  type GroupSpec,
   type IpcError_Serialize,
   type PaneView_Serialize,
   type Row_Serialize,
@@ -63,6 +65,9 @@ interface PaneProps {
   /** The tab's columns (Part II's ids, "name" first), as the layout keeps them. */
   columns: readonly string[];
   onColumnsChange(columns: string[]): void;
+  /** What the tab groups its rows by, as the layout keeps it. */
+  group: GroupBy;
+  onGroupChange(group: GroupBy): void;
 }
 
 /** Task 2.11 registers it; until then the bar has no clock button. */
@@ -88,18 +93,34 @@ export function Pane({
   onKeepZoomChange,
   columns,
   onColumnsChange,
+  group,
+  onGroupChange,
 }: PaneProps) {
   const sortRef = useRef(sort);
   useEffect(() => {
     sortRef.current = sort;
   });
+  const layout = viewLayout(view, zoom);
+  // Header rows only where there are rows: the icon views keep the grouped order.
+  const groupSpec: GroupSpec = { by: group, headers: layout.kind === "rows" };
+  const groupRef = useRef(groupSpec);
   // The columns each window asks Rust for: set before the list's effects fetch rows.
   const columnsRef = useRef<readonly string[]>([]);
-  const pane = usePane(tab, startAddress, sortRef, columnsRef);
+  const pane = usePane(tab, startAddress, sortRef, columnsRef, groupRef);
   const { state, dispatch } = pane;
   const rows = state.delta?.rowsInView ?? 0;
   const isPc = state.address === PC_ADDRESS;
-  const layout = viewLayout(view, zoom);
+  // A changed grouping (or a view with or without headers) goes to Rust; the first one
+  // went with the open.
+  const { followCursorEntry } = pane;
+  useEffect(() => {
+    const before = groupRef.current;
+    if (before.by === group && before.headers === groupSpec.headers) return;
+    groupRef.current = { by: group, headers: groupSpec.headers };
+    // The rows renumber; the cursor stays on its file.
+    followCursorEntry();
+    void commands.listingSetGroup({ tab, group: groupRef.current });
+  }, [group, groupSpec.headers, tab, followCursorEntry]);
   const shown = shownColumns(columns, isPc);
   // Cells only in the views with columns; the icon views need none.
   const columnsKey =
@@ -180,7 +201,8 @@ export function Pane({
 
   const openRow = async (index: number) => {
     const row = pane.rowAt(index);
-    if (row === undefined || state.generation === null) return;
+    // A group's header opens nothing.
+    if (row === undefined || row.group || state.generation === null) return;
     setNotice(null);
     // The row's listing goes along: Rust refuses an id from a listing it has replaced.
     const result = await commands.entryOpen({
@@ -199,7 +221,7 @@ export function Pane({
     where: "otherPane" | "newTab",
   ) => {
     const row = pane.rowAt(index);
-    if (row === undefined || state.generation === null) return;
+    if (row === undefined || row.group || state.generation === null) return;
     if (!row.isDir) return openRow(index);
     setNotice(null);
     const result = await commands.entryPlace({
@@ -333,10 +355,13 @@ export function Pane({
         ?.querySelector<HTMLElement>(".pane-grid")
         ?.focus({ preventScroll: true }),
     address: () => state.address,
-    cursorName: () => pane.rowAt(state.cursor)?.name ?? null,
+    cursorName: () => {
+      const row = pane.rowAt(state.cursor);
+      return row === undefined || row.group ? null : row.name;
+    },
     rename: () => {
       const row = pane.rowAt(state.cursor);
-      if (row === undefined) return;
+      if (row === undefined || row.group) return;
       setRenaming({
         index: state.cursor,
         name: row.name,
@@ -352,9 +377,10 @@ export function Pane({
     chosenItems: () => {
       if (state.generation === null || rows === 0) return null;
       // While nothing is chosen, the cursor's entry, by its id: rows may move meanwhile.
-      const cursor = state.selecting.isChosen
-        ? null
-        : (pane.rowAt(state.cursor)?.id ?? null);
+      // A group's header under the cursor is nothing to act on.
+      const under = pane.rowAt(state.cursor);
+      if (!state.selecting.isChosen && under?.group) return null;
+      const cursor = state.selecting.isChosen ? null : (under?.id ?? null);
       return { kind: "chosen", tab, generation: state.generation, cursor };
     },
     whenSelected: pane.whenSelected,
@@ -377,6 +403,8 @@ export function Pane({
     },
     columns: () => columns,
     setColumns: onColumnsChange,
+    group: () => group,
+    setGroup: onGroupChange,
     isPc: () => isPc,
     fit: (id) => setWidths(fitColumns(id)),
     focusHeader: () =>
@@ -486,6 +514,20 @@ export function Pane({
       returnFocus:
         sectionRef.current?.querySelector<HTMLElement>(".pane-grid") ?? null,
     });
+
+  /** A row's right-click: its menu, a group header's the pane's. */
+  const rowMenu = (index: number, x: number, y: number) => {
+    if (pane.rowAt(index)?.group) {
+      openPaneMenu(x, y);
+      return;
+    }
+    // A row outside the selection is selected alone first, as in Explorer.
+    const isChosenRow = state.selecting.isChosen
+      ? pane.rowAt(index)?.selected === true
+      : index === state.cursor;
+    if (!isChosenRow) dispatch({ type: "cursor", to: index, how: "plain" });
+    openRowMenu(x, y);
+  };
 
   return (
     <section
@@ -602,15 +644,7 @@ export function Pane({
           folder={state.address}
           thumbs={thumbs}
           onPaneMenu={openPaneMenu}
-          onRowMenu={(index, x, y) => {
-            // A row outside the selection is selected alone first, as in Explorer.
-            const isChosenRow = state.selecting.isChosen
-              ? pane.rowAt(index)?.selected === true
-              : index === state.cursor;
-            if (!isChosenRow)
-              dispatch({ type: "cursor", to: index, how: "plain" });
-            openRowMenu(x, y);
-          }}
+          onRowMenu={rowMenu}
           renaming={renaming}
           onRenameDone={(text) => void finishRename(text)}
         />
@@ -651,15 +685,7 @@ export function Pane({
             })
           }
           onPaneMenu={openPaneMenu}
-          onRowMenu={(index, x, y) => {
-            // A row outside the selection is selected alone first, as in Explorer.
-            const isChosenRow = state.selecting.isChosen
-              ? pane.rowAt(index)?.selected === true
-              : index === state.cursor;
-            if (!isChosenRow)
-              dispatch({ type: "cursor", to: index, how: "plain" });
-            openRowMenu(x, y);
-          }}
+          onRowMenu={rowMenu}
           zoom={zoom}
           rowHeight={layout.cell.h}
           iconCss={layout.icon}

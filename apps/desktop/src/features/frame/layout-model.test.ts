@@ -76,6 +76,13 @@ test("a new view starts at its own size, unless the pane keeps its zoom", () => 
   expect(kept.panes[1]?.tabs[0]?.view).toBe("details");
 });
 
+test("a tab keeps its grouping", () => {
+  const key = two.panes[0]?.tabs[0]?.key ?? -1;
+  const grouped = layoutReducer(two, { type: "tabGroup", key, group: "size" });
+  expect(grouped.panes[0]?.tabs[0]?.group).toBe("size");
+  expect(grouped.panes[1]?.tabs[0]?.group).toBe("none");
+});
+
 test("a tab keeps the columns chosen for it", () => {
   const key = two.panes[1]?.tabs[0]?.key ?? -1;
   const chosen = layoutReducer(two, {

@@ -9,6 +9,7 @@ import {
 } from "react";
 import {
   commands,
+  type GroupSpec,
   type ListingDelta_Serialize,
   type PaneView_Serialize,
   type SelectChange_Deserialize,
@@ -202,6 +203,7 @@ export function usePane(
   startAddress: string | null,
   sortRef: RefObject<SortSpec>,
   columnsRef: RefObject<readonly string[]>,
+  groupRef: RefObject<GroupSpec>,
 ) {
   const [state, dispatch] = useReducer(
     paneReducer,
@@ -290,14 +292,14 @@ export function usePane(
       performance.clearMarks();
       performance.mark("listing:open");
       const result = await commands.listingOpen(
-        { tab, address, sort: sortRef.current },
+        { tab, address, sort: sortRef.current, group: groupRef.current },
         channel,
       );
       if (result.status === "error") return result.error.message;
       show(result.data);
       return null;
     },
-    [tab, cache, show, sortRef],
+    [tab, cache, show, sortRef, groupRef],
   );
 
   /**
@@ -344,6 +346,17 @@ export function usePane(
     setRows(cache.view());
   }, [cache]);
 
+  /**
+   * Before a change that renumbers the rows (a grouping, a view with or without group
+   * headers): the cursor stays on its entry, wherever the next window says it is now.
+   */
+  const followCursorEntry = useCallback(() => {
+    const row = cache.row(cursorRef.current);
+    if (row !== undefined && !row.group) {
+      followRef.current = { id: row.id, from: cursorRef.current };
+    }
+  }, [cache]);
+
   return {
     state,
     dispatch,
@@ -352,6 +365,7 @@ export function usePane(
     open,
     fetchRows,
     restale,
+    followCursorEntry,
     show,
     whenSelected,
   };

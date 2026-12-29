@@ -77,7 +77,7 @@ pub use shell_thumb::{ShellThumbnail, shell_thumbnail};
 pub use sort::sort_key;
 pub use space::{free_space, same_volume, volume_root};
 pub use theme::apps_use_light_theme;
-pub use time::{LocalTime, local_now};
+pub use time::{LocalTime, local_now, utc_offset_minutes};
 pub use toast::{register_app_id, show_toast};
 pub use tray::{Tray, TrayPick, TrayQuitter};
 pub use volume::{DriveInfo, DriveKind, can_be_ejected, drive_info, drive_kind, drives};

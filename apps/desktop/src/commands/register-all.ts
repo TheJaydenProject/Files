@@ -4,6 +4,7 @@ import {
   registerColumnsCommands,
 } from "./columns-commands";
 import { type FrameControls, registerFrameCommands } from "./frame-commands";
+import { type GroupControls, registerGroupCommands } from "./group-commands";
 import { type PaneControls, registerNavCommands } from "./nav-commands";
 import { type NotesControls, registerNotesCommands } from "./notes-commands";
 import { type OpsControls, registerOpsCommands } from "./ops-commands";
@@ -30,6 +31,7 @@ export interface AllControls {
   paneView: PaneViewControls;
   viewPane: ViewPaneControls;
   columns: ColumnsControls;
+  group: GroupControls;
   view: ViewControls;
   places: PlacesControls;
   windowTabs: WindowTabControls;
@@ -48,6 +50,7 @@ export function registerAllCommands(controls: AllControls): void {
   registerPaneCommands(controls.paneView, controls.view);
   registerViewCommands(controls.viewPane);
   registerColumnsCommands(controls.columns);
+  registerGroupCommands(controls.group);
   registerPlacesCommands(controls.places);
   registerOpsCommands(controls.ops);
   registerNotesCommands(controls.notes);

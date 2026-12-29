@@ -11,6 +11,7 @@ import { opsControls } from "./features/ops/ops-actions";
 import {
   activePane,
   columnsControls,
+  groupControls,
   paneControls,
   paneViewControls,
   selectControls,
@@ -63,6 +64,7 @@ registerAllCommands({
   paneView: paneViewControls,
   viewPane: viewPaneControls,
   columns: columnsControls,
+  group: groupControls,
   // Rust saves both [folders] keys and tells every window, as after an edit on disk.
   view: {
     toggleHidden: () =>

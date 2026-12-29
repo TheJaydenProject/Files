@@ -43,6 +43,8 @@ export type LayoutAction =
   | { type: "tabKeepZoom"; key: number; on: boolean }
   /** The columns chosen for a tab (Part II's ids, "name" first). */
   | { type: "tabColumns"; key: number; columns: string[] }
+  /** What a tab groups its rows by ("none" for no groups). */
+  | { type: "tabGroup"; key: number; group: string }
   | { type: "tabs"; pane: number; action: TabAction }
   | { type: "swapPanes" }
   /**
@@ -192,6 +194,8 @@ export function layoutReducer(s: Layout, a: LayoutAction): Layout {
       return withTab(s, a.key, (t) => ({ ...t, keep_zoom: a.on }));
     case "tabColumns":
       return withTab(s, a.key, (t) => ({ ...t, columns: a.columns }));
+    case "tabGroup":
+      return withTab(s, a.key, (t) => ({ ...t, group: a.group }));
     case "tabSort": {
       const { field, descending, foldersFirst } = a.sort;
       for (const [paneIndex, pane] of s.panes.entries()) {

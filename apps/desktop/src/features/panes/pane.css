@@ -229,6 +229,25 @@
   box-shadow: inset 0 0 0 2px var(--cursor-outline);
 }
 
+/* A group's header: its name across the whole row, a rule under it. */
+.pane-group {
+  border-bottom: 1px solid var(--border);
+}
+
+.pane-group-title {
+  display: flex;
+  grid-column: 1 / -1;
+  gap: 8px;
+  align-items: baseline;
+  font-weight: 600;
+}
+
+.pane-group-count {
+  color: var(--muted);
+  font-size: 0.85em;
+  font-weight: normal;
+}
+
 /* The folder row a drag of files would land in, over the cursor's outline. */
 .pane .pane-row[data-drop-target="true"] {
   box-shadow: inset 0 0 0 2px var(--accent);

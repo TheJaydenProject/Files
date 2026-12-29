@@ -33,6 +33,7 @@ beforeEach(() => {
     paneView: inert,
     viewPane: inert,
     columns: inert,
+    group: inert,
     view: inert,
     places: inert,
     windowTabs,

@@ -26,6 +26,7 @@ export const commands = {
 	listingClose: (request: TabRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("listing_close", { request }, options)),
 	listingWindow: (request: ListingWindowRequest_Deserialize, options?: InvokeOptions) => typedError<WindowDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("listing_window", { request }, options)),
 	listingSetSort: (request: ListingSortRequest, options?: InvokeOptions) => typedError<VersionDto, IpcError_Serialize>(__TAURI_INVOKE("listing_set_sort", { request }, options)),
+	listingSetGroup: (request: ListingGroupRequest, options?: InvokeOptions) => typedError<VersionDto, IpcError_Serialize>(__TAURI_INVOKE("listing_set_group", { request }, options)),
 	listingSetFilter: (request: ListingFilterRequest, options?: InvokeOptions) => typedError<VersionDto, IpcError_Serialize>(__TAURI_INVOKE("listing_set_filter", { request }, options)),
 	listingSelect: (request: ListingSelectRequest_Deserialize, options?: InvokeOptions) => typedError<VersionDto, IpcError_Serialize>(__TAURI_INVOKE("listing_select", { request }, options)),
 	listingRefresh: (request: ListingRefreshRequest_Deserialize, options?: InvokeOptions) => typedError<PaneView_Serialize, IpcError_Serialize>(__TAURI_INVOKE("listing_refresh", { request }, options)),
@@ -741,6 +742,24 @@ export type FrameState_Serialize = {
 	tree: boolean,
 };
 
+/**  What a tab groups its rows by; `none` shows no groups. */
+export type GroupBy = "none" | "name" | "type" | "size" | "modified" | "created" | "accessed";
+
+/**  A group's header row: Part II's bucket name, and how many rows the group holds. */
+export type GroupHeader = {
+	title: string,
+	count: number,
+};
+
+/**
+ *  What a tab groups by, and whether its view shows a header row per group (the
+ *  details views do; the icon views keep the grouped order without them).
+ */
+export type GroupSpec = {
+	by: GroupBy,
+	headers: boolean,
+};
+
 /**  What "What is holding this?" found. */
 export type Held = {
 	holders: HeldBy[],
@@ -1084,6 +1103,11 @@ export type ListingFilterRequest = {
 	text: string,
 };
 
+export type ListingGroupRequest = {
+	tab: TabId,
+	group: GroupSpec,
+};
+
 export type ListingOpenRequest = ListingOpenRequest_Serialize | ListingOpenRequest_Deserialize;
 
 export type ListingOpenRequest_Deserialize = {
@@ -1095,6 +1119,8 @@ export type ListingOpenRequest_Deserialize = {
 	 *  sort the tab's listing has.
 	 */
 	sort?: SortSpec | null,
+	/**  The tab's grouping, likewise; none keeps the listing's. */
+	group?: GroupSpec | null,
 };
 
 export type ListingOpenRequest_Serialize = {
@@ -1106,6 +1132,8 @@ export type ListingOpenRequest_Serialize = {
 	 *  sort the tab's listing has.
 	 */
 	sort: SortSpec | null,
+	/**  The tab's grouping, likewise; none keeps the listing's. */
+	group: GroupSpec | null,
 };
 
 export type ListingRefreshRequest = ListingRefreshRequest_Serialize | ListingRefreshRequest_Deserialize;
@@ -1516,6 +1544,11 @@ export type Row_Deserialize = {
 	 *  them in (empty when it asked for none).
 	 */
 	values: ColumnValue[],
+	/**
+	 *  Set on a group's header row (DESIGN 8.6), which stands for no entry: its id names
+	 *  nothing, and the other fields are empty.
+	 */
+	group?: GroupHeader | null,
 };
 
 /**
@@ -1549,6 +1582,11 @@ export type Row_Serialize = {
 	 *  them in (empty when it asked for none).
 	 */
 	values: ColumnValue[],
+	/**
+	 *  Set on a group's header row (DESIGN 8.6), which stands for no entry: its id names
+	 *  nothing, and the other fields are empty.
+	 */
+	group: GroupHeader | null,
 };
 
 /**  What a job does, in a word, and its latest progress: its card, in any window. */

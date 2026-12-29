@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useRef } from "react";
 import type { ColumnValue, Row_Serialize } from "../../bindings";
 import { type ColumnDef, valueText } from "./columns";
+import { GroupHeaderRow } from "./group-header";
 import { iconUrl } from "./icon-url";
 import { Picture, type ThumbSource } from "./views/picture";
 
@@ -64,6 +65,17 @@ export function DetailsRow({
   renaming,
   onRenameDone,
 }: DetailsRowProps) {
+  if (row?.group) {
+    return (
+      <GroupHeaderRow
+        index={index}
+        group={row.group}
+        isCursor={isCursor}
+        rowHeight={rowHeight}
+        onPress={(at, x, y) => onPress(at, "plain", x, y)}
+      />
+    );
+  }
   // ARIA grid pattern: rows are absolutely positioned for virtualisation, which <tr>
   // can't be, and keyboard focus stays on the grid, which points at the cursor row
   // with aria-activedescendant; rows and cells take only the mouse.

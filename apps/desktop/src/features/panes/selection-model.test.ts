@@ -104,6 +104,19 @@ test("a new listing follows the cursor again", () => {
   expect(reset).toEqual({ next: FOLLOWING, ask: null });
 });
 
+test("a group's header under the cursor counts nothing", () => {
+  const header = {
+    isDir: false,
+    size: null,
+    group: { title: "Tiny", count: 3 },
+  };
+  expect(selectedCounts(false, header, null)).toEqual({
+    folders: 0,
+    files: 0,
+    bytes: 0,
+  });
+});
+
 test("following, the cursor's row is what the status line counts", () => {
   const file = { isDir: false, size: 4055 };
   expect(selectedCounts(false, file, null)).toEqual({

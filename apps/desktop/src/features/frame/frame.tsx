@@ -14,6 +14,7 @@ import {
 } from "../../commands/frame-commands";
 import { openMenu } from "../../menu";
 import { paneOfTab } from "../panes/active-pane";
+import { groupOf } from "../panes/group-of";
 import { Pane } from "../panes/pane";
 import { viewOf } from "../panes/views/views";
 import { Tree } from "../tree/tree";
@@ -557,6 +558,10 @@ export function Frame({
               columns={tab.columns}
               onColumnsChange={(columns) =>
                 dispatch({ type: "tabColumns", key: tab.key, columns })
+              }
+              group={groupOf(tab.group)}
+              onGroupChange={(group) =>
+                dispatch({ type: "tabGroup", key: tab.key, group })
               }
             />
           </div>

@@ -14,6 +14,7 @@ function row(name: string): Row_Serialize {
     drive: null,
     selected: false,
     values: [],
+    group: null,
   };
 }
 

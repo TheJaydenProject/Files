@@ -84,11 +84,15 @@ const NOTHING: SelectedCounts = { folders: 0, files: 0, bytes: 0 };
  */
 export function selectedCounts(
   isChosen: boolean,
-  cursorRow: Pick<Row_Serialize, "isDir" | "size"> | undefined,
+  cursorRow:
+    | (Pick<Row_Serialize, "isDir" | "size"> &
+        Partial<Pick<Row_Serialize, "group">>)
+    | undefined,
   fromRust: SelectedCounts | null,
 ): SelectedCounts {
   if (isChosen) return fromRust ?? NOTHING;
-  if (cursorRow === undefined) return NOTHING;
+  // A group's header stands for no file.
+  if (cursorRow === undefined || cursorRow.group) return NOTHING;
   return cursorRow.isDir
     ? { folders: 1, files: 0, bytes: 0 }
     : { folders: 0, files: 1, bytes: cursorRow.size ?? 0 };
