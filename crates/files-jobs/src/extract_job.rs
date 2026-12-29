@@ -5,6 +5,7 @@
 
 use std::collections::HashSet;
 use std::fs;
+use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
@@ -13,7 +14,7 @@ use files_core::{ErrorCode, IpcError, format_size};
 
 use crate::ask::{Asked, ClashKind, ForAll};
 use crate::clash::{item_info, keep_both_name};
-use crate::copy::{failure_of, state_of, summary_of};
+use crate::copy::{failure_of, move_over, state_of, summary_of};
 use crate::journal::{Journal, OpRecord, now_ms};
 use crate::undo::{Created, UndoStep};
 use crate::{Answer, DiskId, ItemInfo, JobCtx, JobState, JobSummary, JobWork, Question};
@@ -221,6 +222,7 @@ impl ExtractJob {
                 root: &target,
                 is_fresh,
                 seen: HashSet::new(),
+                replacing: HashSet::new(),
                 current: String::new(),
                 offset,
             };
@@ -344,6 +346,10 @@ fn check_space(target: &Path, needed: u64) -> Result<(), IpcError> {
     ))
 }
 
+/// Where an entry goes once a clash is settled, and whether over what is there; None
+/// leaves it out.
+type Settled = Option<(PathBuf, bool)>;
+
 /// Why the unpacking stopped: the archive's own failure, or the job's (Stop, a refusal).
 enum Halt {
     Archive(ArchiveError),
@@ -371,6 +377,8 @@ struct Hooks<'a> {
     is_fresh: bool,
     /// The root's first-level paths already looked at.
     seen: HashSet<PathBuf>,
+    /// Where the person chose Replace: those alone may land over a file.
+    replacing: HashSet<PathBuf>,
     current: String,
     offset: i32,
 }
@@ -383,11 +391,12 @@ impl Hooks<'_> {
     }
 
     /// A taken name for a file asks, as a copy's clash does, or takes a "for all
-    /// remaining" answer; None when it is skipped.
-    fn settle(&mut self, item: &Item, at: &Path) -> Result<Option<PathBuf>, Halt> {
+    /// remaining" answer: where it goes and whether over what is there; None when it is
+    /// skipped.
+    fn settle(&mut self, item: &Item, at: &Path) -> Result<Settled, Halt> {
         // Free, or a side that can't be read: the write itself fails and says so.
         let Ok(target) = item_info(at) else {
-            return Ok(Some(at.to_path_buf()));
+            return Ok(Some((at.to_path_buf(), false)));
         };
         let modified_ms = match item.modified {
             When::Unknown => 0,
@@ -423,15 +432,14 @@ impl Hooks<'_> {
             }
         };
         Ok(match (answer, kind) {
-            (Answer::Replace, ClashKind::Files) => Some(at.to_path_buf()),
+            (Answer::Replace, ClashKind::Files) => Some((at.to_path_buf(), true)),
             (Answer::KeepBoth, _) => {
                 let folder = at.parent().unwrap_or(at);
                 let name = at
                     .file_name()
                     .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-                Some(folder.join(keep_both_name(&name, &|n| {
-                    fs::symlink_metadata(folder.join(n)).is_ok()
-                })))
+                let free = keep_both_name(&name, &|n| fs::symlink_metadata(folder.join(n)).is_ok());
+                Some((folder.join(free), false))
             }
             _ => {
                 self.run.skipped += 1;
@@ -470,12 +478,31 @@ impl Unpack for Hooks<'_> {
             // A folder already there is merged into, as Explorer's Extract all does.
             Some(at.to_path_buf())
         } else {
-            self.settle(item, at)?
+            match self.settle(item, at)? {
+                Some((dst, replace)) => {
+                    if replace {
+                        self.replacing.insert(dst.clone());
+                    }
+                    Some(dst)
+                }
+                None => None,
+            }
         };
         if let Some(dst) = &placed {
             self.note_top(dst);
         }
         Ok(placed)
+    }
+
+    fn put(&mut self, item: &Item, partial: &Path, at: &Path) -> Result<Option<PathBuf>, Halt> {
+        let replace = self.replacing.remove(at);
+        land(partial, at, replace, &mut |taken| {
+            let answer = self.settle(item, taken)?;
+            if let Some((next, _)) = &answer {
+                self.note_top(next);
+            }
+            Ok(answer)
+        })
     }
 
     // SIMPLIFICATION: why an entry was left out goes to the log; its card counts it as
@@ -500,6 +527,46 @@ impl Unpack for Hooks<'_> {
         }
         self.progress();
     }
+}
+
+/// How often a name taken while it was written is asked about again before the entry
+/// fails: each Keep both name is free when chosen, so a second try is rare already.
+const LAND_TRIES: u32 = 10;
+
+/// Gives the whole `partial` `at`'s name (DESIGN D-16), over what is there only when the
+/// person chose Replace. A name taken while it was written (another program, another
+/// extraction into the same folder) is asked about as a clash, through `ask`, whose answer
+/// says where it goes instead; None leaves it out.
+fn land(
+    partial: &Path,
+    at: &Path,
+    replace: bool,
+    ask: &mut dyn FnMut(&Path) -> Result<Settled, Halt>,
+) -> Result<Option<PathBuf>, Halt> {
+    let (mut to, mut replace) = (at.to_path_buf(), replace);
+    for _ in 0..LAND_TRIES {
+        let moved = if replace {
+            move_over(partial, &to)
+        } else {
+            files_win::move_path(partial, &to)
+        };
+        match moved {
+            Ok(()) => return Ok(Some(to)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && !replace => match ask(&to)? {
+                Some((next, next_replace)) => (to, replace) = (next, next_replace),
+                None => return Ok(None),
+            },
+            Err(e) => return Err(Halt::Archive(unwritable_at(&to, &e))),
+        }
+    }
+    Err(Halt::Archive(unwritable_at(
+        &to,
+        &io::Error::from(io::ErrorKind::AlreadyExists),
+    )))
+}
+
+fn unwritable_at(at: &Path, e: &io::Error) -> ArchiveError {
+    ArchiveError::Unwritable(format!("“{}” couldn't be written: {e}", label_of(at)))
 }
 
 /// Writes the finished job to the journal: its `ops` row, and the step undoing what it
@@ -551,6 +618,46 @@ fn label_of(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_taken_while_writing_is_asked_about_never_replaced() {
+        // Another program or job put "a.txt" there while the entry was being written.
+        let d = tempfile::tempdir().unwrap();
+        let at = d.path().join("a.txt");
+        let partial = d.path().join("a.txt.files-partial");
+        fs::write(&at, "came meanwhile").unwrap();
+        let mut asked = Vec::new();
+
+        // Skip: the entry is left out, and what came stays.
+        fs::write(&partial, "unpacked").unwrap();
+        let landed = land(&partial, &at, false, &mut |taken| {
+            asked.push(taken.to_path_buf());
+            Ok(None)
+        })
+        .ok()
+        .unwrap();
+        assert_eq!((landed, asked.len()), (None, 1));
+        assert_eq!(fs::read_to_string(&at).unwrap(), "came meanwhile");
+
+        // Keep both: under a name of its own.
+        let other = d.path().join("a (2).txt");
+        let landed = land(&partial, &at, false, &mut |_| {
+            Ok(Some((other.clone(), false)))
+        })
+        .ok()
+        .unwrap();
+        assert_eq!(landed, Some(other.clone()));
+        assert_eq!(fs::read_to_string(&other).unwrap(), "unpacked");
+        assert_eq!(fs::read_to_string(&at).unwrap(), "came meanwhile");
+
+        // Replace, chosen when it was asked at the start: over what is there.
+        fs::write(&partial, "replacing").unwrap();
+        let landed = land(&partial, &at, true, &mut |_| panic!("not asked again"))
+            .ok()
+            .unwrap();
+        assert_eq!(landed, Some(at.clone()));
+        assert_eq!(fs::read_to_string(&at).unwrap(), "replacing");
+    }
 
     #[test]
     fn a_folder_of_its_name_drops_every_archive_ending() {
