@@ -588,6 +588,7 @@ mod tests {
                 modified: 50 * 10_000 + UNIX_EPOCH_FILETIME,
                 accessed: 0,
                 file_id: 0,
+                reparse_tag: 0,
             })
             .collect();
         listing.push_batch(&batch);
