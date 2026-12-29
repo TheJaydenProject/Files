@@ -434,6 +434,10 @@ mod tests {
                 .any(|h| h.pid == child.0.id() && !h.name.is_empty()),
             "{found:?}"
         );
+        // Jobs ask with `\\?\` paths (B-19); the answer is the same.
+        let verbatim = PathBuf::from(format!(r"\\?\{}", file.display()));
+        let found = holders(&[verbatim]).unwrap();
+        assert!(found.iter().any(|h| h.pid == child.0.id()), "{found:?}");
     }
 
     #[test]

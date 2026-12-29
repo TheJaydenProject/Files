@@ -1,9 +1,10 @@
+use std::ffi::{OsStr, OsString};
 use std::fs::OpenOptions;
 use std::io;
-use std::os::windows::ffi::OsStrExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
-use std::path::{Component, Path, Prefix};
+use std::path::{Component, Path, PathBuf, Prefix};
 
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Storage::FileSystem::{
@@ -85,24 +86,91 @@ pub fn file_identity(path: &Path) -> io::Result<(u64, u128)> {
     ))
 }
 
-/// NUL-terminated UTF-16 in `\\?\` form, which lifts the 260-character MAX_PATH limit
-/// as std::fs does. That form also turns off Windows' clean-up of `.`, `..` and `/`,
-/// so the path is made absolute and normalised first.
-pub(crate) fn wide(path: &Path) -> io::Result<Vec<u16>> {
-    let absolute = std::path::absolute(path)?;
-    let units: Vec<u16> = absolute.as_os_str().encode_wide().collect();
-    let mut out: Vec<u16> = match absolute.components().next() {
-        Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::Disk(_)) => {
-            r"\\?\".encode_utf16().chain(units).collect()
-        }
-        // \\server\share\… becomes \\?\UNC\server\share\…
-        Some(Component::Prefix(p)) if matches!(p.kind(), Prefix::UNC(..)) => r"\\?\UNC\"
-            .encode_utf16()
-            .chain(units.into_iter().skip(2))
-            .collect(),
-        // Already verbatim, or a device path such as \\.\pipe\x.
-        _ => units,
+/// `path` in `\\?\` form (`\\?\C:\x`, `\\?\UNC\server\share\x`), so Windows takes every
+/// name in it as written (B-19): a plain path loses a trailing dot or space and reads
+/// `nul` or `con.txt` as a device, reaching another file or none. The path is made
+/// absolute and its `.`, `..` and `/` resolved here, as that form doesn't, without
+/// GetFullPathNameW, which would drop those names' dots and spaces. A path already in
+/// that form, or a device path (`\\.\pipe\x`), stays as it is.
+pub fn verbatim(path: &Path) -> PathBuf {
+    let prefix = match path.components().next() {
+        Some(Component::Prefix(p)) => Some(p.kind()),
+        _ => None,
     };
+    if prefix.is_some_and(|p| p.is_verbatim() || matches!(p, Prefix::DeviceNS(_))) {
+        return path.to_path_buf();
+    }
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else if prefix.is_none() && !path.has_root() && !path.as_os_str().is_empty() {
+        // Joined to the current folder as written.
+        match std::env::current_dir() {
+            Ok(here) => here.join(path),
+            Err(_) => return path.to_path_buf(),
+        }
+    } else {
+        // `C:x` and `\x` need Windows to say which folder they mean.
+        match std::path::absolute(path) {
+            Ok(absolute) => absolute,
+            Err(_) => return path.to_path_buf(),
+        }
+    };
+    let mut out = OsString::new();
+    let mut names: Vec<&OsStr> = Vec::new();
+    for part in absolute.components() {
+        match part {
+            Component::Prefix(p) => match p.kind() {
+                Prefix::Disk(_) => {
+                    out.push(r"\\?\");
+                    out.push(p.as_os_str());
+                }
+                Prefix::UNC(server, share) => {
+                    out.push(r"\\?\UNC\");
+                    out.push(server);
+                    out.push(r"\");
+                    out.push(share);
+                }
+                // Absolute paths have one of the two above.
+                _ => return absolute.clone(),
+            },
+            Component::RootDir | Component::CurDir => {}
+            Component::ParentDir => {
+                names.pop();
+            }
+            Component::Normal(name) => names.push(name),
+        }
+    }
+    if names.is_empty() {
+        // `\\?\C:` alone names the volume, not its root folder.
+        out.push(r"\");
+    }
+    for name in names {
+        out.push(r"\");
+        out.push(name);
+    }
+    PathBuf::from(out)
+}
+
+/// `path` without the `\\?\` form, as the shell's parsing names and programs take it:
+/// `C:\x` for `\\?\C:\x`, `\\server\share` for `\\?\UNC\server\share`.
+pub fn plain(path: &Path) -> PathBuf {
+    let units: Vec<u16> = path.as_os_str().encode_wide().collect();
+    let unc: Vec<u16> = r"\\?\UNC\".encode_utf16().collect();
+    let disk: Vec<u16> = r"\\?\".encode_utf16().collect();
+    let kept: Vec<u16> = if let Some(rest) = units.strip_prefix(unc.as_slice()) {
+        r"\\".encode_utf16().chain(rest.iter().copied()).collect()
+    } else if let Some(rest) = units.strip_prefix(disk.as_slice()) {
+        rest.to_vec()
+    } else {
+        units
+    };
+    PathBuf::from(OsString::from_wide(&kept))
+}
+
+/// NUL-terminated UTF-16 in `\\?\` form (`verbatim`), which lifts the 260-character
+/// MAX_PATH limit as std::fs does and reaches every name as written.
+pub(crate) fn wide(path: &Path) -> io::Result<Vec<u16>> {
+    let mut out: Vec<u16> = verbatim(path).as_os_str().encode_wide().collect();
     out.push(0);
     Ok(out)
 }
@@ -193,6 +261,34 @@ mod tests {
         std::fs::write(&tmp, "new").unwrap();
         replace_file(&tmp, &t, &bak).unwrap();
         assert_eq!(std::fs::read_to_string(&t).unwrap(), "new");
+    }
+
+    #[test]
+    fn verbatim_keeps_the_names_plain_paths_lose() {
+        let v = |p: &str| verbatim(Path::new(p)).display().to_string();
+        // A trailing dot or space and a device name stay part of the name (B-19).
+        assert_eq!(v(r"C:\x\a."), r"\\?\C:\x\a.");
+        assert_eq!(v(r"C:\x\b "), r"\\?\C:\x\b ");
+        assert_eq!(v(r"C:\x\nul"), r"\\?\C:\x\nul");
+        assert_eq!(v(r"C:\x.\con.txt"), r"\\?\C:\x.\con.txt");
+        // `.`, `..` and `/` read as Windows reads them, without its clean-up of names.
+        assert_eq!(v(r"C:\x\.\y\..\z"), r"\\?\C:\x\z");
+        assert_eq!(v("C:/x/y"), r"\\?\C:\x\y");
+        assert_eq!(v(r"C:\.."), r"\\?\C:\");
+        assert_eq!(v(r"C:\"), r"\\?\C:\");
+        assert_eq!(v(r"\\server\share\a."), r"\\?\UNC\server\share\a.");
+        // Already verbatim, or a device: as it is.
+        assert_eq!(v(r"\\?\C:\x\a."), r"\\?\C:\x\a.");
+        assert_eq!(v(r"\\.\pipe\x"), r"\\.\pipe\x");
+    }
+
+    #[test]
+    fn plain_is_the_form_the_shell_takes() {
+        let p = |s: &str| plain(Path::new(s)).display().to_string();
+        assert_eq!(p(r"\\?\C:\x\a.txt"), r"C:\x\a.txt");
+        assert_eq!(p(r"\\?\UNC\server\share\a"), r"\\server\share\a");
+        assert_eq!(p(r"C:\x"), r"C:\x");
+        assert_eq!(p(r"\\server\share"), r"\\server\share");
     }
 
     #[test]

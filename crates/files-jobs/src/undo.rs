@@ -164,6 +164,22 @@ pub enum UndoPlan {
 }
 
 pub fn undo(step: &UndoStep) -> Result<UndoPlan, IpcError> {
+    let plain = |paths: Vec<PathBuf>| paths.iter().map(|p| files_win::plain(p)).collect();
+    // Worked in `\\?\` form; what is left comes back in the form people read, which the
+    // jobs doing it take to `\\?\` form again.
+    Ok(match undo_verbatim(&in_verbatim_form(step))? {
+        UndoPlan::Done => UndoPlan::Done,
+        UndoPlan::ToBin(paths) => UndoPlan::ToBin(plain(paths)),
+        UndoPlan::MoveBack(groups) => UndoPlan::MoveBack(
+            groups
+                .into_iter()
+                .map(|(items, into)| (plain(items), files_win::plain(&into)))
+                .collect(),
+        ),
+    })
+}
+
+fn undo_verbatim(step: &UndoStep) -> Result<UndoPlan, IpcError> {
     match step {
         UndoStep::Rename { from, to } => {
             check_back(to, from)?;
@@ -235,6 +251,64 @@ pub fn undo(step: &UndoStep) -> Result<UndoPlan, IpcError> {
             Ok(UndoPlan::Done)
         }
         UndoStep::Sync { created, replaced } => undo_sync(created, replaced),
+    }
+}
+
+/// `step` with every path in `\\?\` form, so undo checks and moves names such as `nul`
+/// or `a.` as they are, never another a plain path would reach (B-19).
+fn in_verbatim_form(step: &UndoStep) -> UndoStep {
+    step.with_paths(files_win::verbatim)
+}
+
+impl UndoStep {
+    /// The same step with `form` applied to every path in it.
+    pub(crate) fn with_paths(&self, form: impl Fn(&Path) -> PathBuf) -> UndoStep {
+        let moved = |m: &Moved| Moved {
+            from: form(&m.from),
+            to: form(&m.to),
+        };
+        let created = |c: &Created| Created {
+            path: form(&c.path),
+            ..c.clone()
+        };
+        match self {
+            UndoStep::Rename { from, to } => UndoStep::Rename {
+                from: form(from),
+                to: form(to),
+            },
+            UndoStep::Renames { renamed } => UndoStep::Renames {
+                renamed: renamed.iter().map(moved).collect(),
+            },
+            UndoStep::Move { moved: all } => UndoStep::Move {
+                moved: all.iter().map(moved).collect(),
+            },
+            UndoStep::Copy { created: all } => UndoStep::Copy {
+                created: all.iter().map(created).collect(),
+            },
+            UndoStep::MakeFolder { path } => UndoStep::MakeFolder { path: form(path) },
+            UndoStep::Bin { items } => UndoStep::Bin {
+                items: items
+                    .iter()
+                    .map(|i| BinItemRecord {
+                        original: form(&i.original),
+                        in_bin: form(&i.in_bin),
+                    })
+                    .collect(),
+            },
+            UndoStep::Sync {
+                created: all,
+                replaced,
+            } => UndoStep::Sync {
+                created: all.iter().map(created).collect(),
+                replaced: replaced
+                    .iter()
+                    .map(|r| Replaced {
+                        copy: created(&r.copy),
+                        in_bin: form(&r.in_bin),
+                    })
+                    .collect(),
+            },
+        }
     }
 }
 

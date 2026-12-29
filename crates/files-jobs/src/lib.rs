@@ -74,6 +74,19 @@ pub struct ItemInfo {
     pub modified_ms: i64,
 }
 
+/// One name Windows can't take, as the question about names lists it (B-20).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct NameMap {
+    /// Where it is in what was chosen: `tree\a:b.txt`.
+    pub item: String,
+    /// The rule its name breaks, in a few words: "holds “:”".
+    pub why: String,
+    /// The name it gets with look-alike characters, and with underscores.
+    pub look_alike: String,
+    pub underscores: String,
+}
+
 /// What a job asks before it goes on.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -82,6 +95,15 @@ pub enum Question {
     Clash { source: ItemInfo, target: ItemInfo },
     /// One item failed; `error.adminWouldHelp` offers "Retry as admin".
     Failed { item: String, error: IpcError },
+    /// Names Windows can't take, found before anything moved (B-20): copied or moved
+    /// under names it takes, in one style or the other, or skipped. The first
+    /// `NAMES_LISTED` are listed; `more` counts the rest, renamed the same way.
+    Names {
+        renames: Vec<NameMap>,
+        #[specta(type = u32)]
+        more: u64,
+        moving: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -94,6 +116,10 @@ pub enum Answer {
     Retry,
     RetryAsAdmin,
     Wait,
+    /// Names Windows can't take become ones it does, with look-alike characters (B-20).
+    LookAlike,
+    /// The same, with underscores.
+    Underscores,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]

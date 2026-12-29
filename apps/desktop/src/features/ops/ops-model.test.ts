@@ -18,6 +18,7 @@ import {
   jobCardButtons,
   jobEndText,
   mayAnswer,
+  nameMapWords,
   partialsQuestion,
   propertiesRows,
   propertiesTitle,
@@ -100,6 +101,55 @@ test("a failure offers Retry, Wait when it may pass, and admin when that helps",
     "retry",
     "retryAsAdmin",
   ]);
+});
+
+test("the question about names counts them and says what each button does", () => {
+  const names = (count: number, more: number, moving: boolean) =>
+    ({
+      kind: "names",
+      renames: Array.from({ length: count }, (_, i) => ({
+        item: `x${i}.`,
+        why: "ends with a dot or a space",
+        lookAlike: `x${i}`,
+        underscores: `x${i}`,
+      })),
+      more,
+      moving,
+    }) as const;
+  // Both styles name a device name or a trailing dot alike: no choice to offer.
+  expect(nameMapWords(names(1, 0, false))).toEqual({
+    title: "“x0.” is a name Windows can't take",
+    intro:
+      "Files can copy it under a name Windows takes. Nothing is copied until you choose.",
+    go: "Copy with this name",
+    skip: "Skip it",
+    more: null,
+    hasStyles: false,
+  });
+  // The names past the list may differ by style.
+  expect(nameMapWords(names(3, 1200, true))).toEqual({
+    title: "1,203 names Windows can't take",
+    intro:
+      "Files can move them under names Windows takes. Nothing is moved until you choose.",
+    go: "Move with these names",
+    skip: "Skip them",
+    more: "And 1,200 more, renamed the same way.",
+    hasStyles: true,
+  });
+  const colon = {
+    ...names(1, 0, false),
+    renames: [
+      {
+        item: "a:b.txt",
+        why: "holds “:”",
+        lookAlike: "a꞉b.txt",
+        underscores: "a_b.txt",
+      },
+    ],
+  };
+  expect(nameMapWords(colon).hasStyles).toBe(true);
+  // The answers are the questions' own, not a clash's or a failure's.
+  expect(answersFor(names(2, 0, false))).toEqual(["skip"]);
 });
 
 test("the default answer is Retry for a failure that may pass, else Skip", () => {

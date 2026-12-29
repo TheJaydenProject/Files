@@ -10,7 +10,7 @@ mod sort;
 
 pub use address::{Address, AddressError};
 pub use error::{ErrorCode, IpcError};
-pub use names::{NameProblem, name_problem};
+pub use names::{NameProblem, name_problem, plain_path_problem};
 pub use safe_name::{SafeStyle, safe_name};
 pub use size::format_size;
 pub use sort::SortField;
