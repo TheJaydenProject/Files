@@ -238,10 +238,10 @@ fn moving_a_read_only_file_across_volumes_deletes_the_original() {
 }
 
 #[test]
-fn a_name_windows_forbids_stops_the_job_before_any_byte_moves() {
+fn a_name_windows_forbids_is_asked_about_and_skipped_when_told() {
     let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     write(&src.path().join("fine.txt"), "fine");
-    // Only a verbatim path can make a name ending in a dot.
+    // Only a verbatim path can make a name ending in a dot; given in that form too.
     let bad = PathBuf::from(format!(r"\\?\{}\x.", src.path().display()));
     fs::write(&bad, "bad").unwrap();
 
@@ -250,16 +250,16 @@ fn a_name_windows_forbids_stops_the_job_before_any_byte_moves() {
         dst.path().to_path_buf(),
         CopyMode::Copy,
     );
-    let (last, _) = finish(job, None);
-    assert_eq!(last.state, JobState::Failed);
-    let error = last.error.unwrap();
-    assert_eq!(error.code, ErrorCode::Invalid);
+    let (last, asked) = finish(job, Some(Answer::Skip));
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
     assert!(
-        error.message.contains("“x.” ends with a dot"),
-        "{}",
-        error.message
+        matches!(asked.as_slice(), [Question::Names { .. }]),
+        "{asked:?}"
     );
-    assert!(is_empty(dst.path()), "bytes moved before the check");
+    assert_eq!(
+        tree(dst.path()),
+        [("fine.txt".to_owned(), "fine".to_owned())]
+    );
     fs::remove_file(&bad).unwrap();
 }
 

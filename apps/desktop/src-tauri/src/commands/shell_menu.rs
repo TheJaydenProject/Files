@@ -11,7 +11,11 @@ use files_win::ShellChosen;
 use serde::{Deserialize, Serialize};
 
 use crate::AppState;
-use crate::commands::ops::{Items, resolve};
+use crate::commands::ops::{Items, refuse_unreachable, resolve};
+
+/// Why the Windows menu won't take a name only `\\?\` reaches (B-19): its entries would
+/// act on another file, or none.
+const MENU_CANT: &str = "The Windows menu can't act on it under that name: use Files' own menu, or rename it first (F2).";
 
 #[derive(Debug, Deserialize, specta::Type)]
 pub struct ShellMenuRequest {
@@ -48,6 +52,7 @@ pub fn shell_menu_show(
 ) -> Result<ShellMenuChoice, IpcError> {
     let paths = resolve(request.items, &window, &state)?;
     one_folder(&paths)?;
+    refuse_unreachable(&paths, MENU_CANT)?;
     let origin = window.inner_position().map_err(window_error)?;
     #[allow(clippy::cast_possible_truncation)] // client pixels fit an i32
     let at = (
@@ -74,6 +79,7 @@ pub fn shell_pinned_run(
     let pinned = pinned_for(&config.context_menu, &request.verb)?;
     let paths = resolve(request.items, &window, &state)?;
     one_folder(&paths)?;
+    refuse_unreachable(&paths, MENU_CANT)?;
     let timeout = Duration::from_millis(u64::from(config.context_menu.timeout_ms));
     let verb = pinned.verb.clone();
     let mut slow = state

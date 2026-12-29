@@ -57,7 +57,7 @@ export function describeSide(
 /**
  * The answers that fit: Replace only between two files and Merge only between two
  * folders; Retry for any failure, Wait for one that may pass by itself, and Retry as
- * admin where admin rights would help.
+ * admin where admin rights would help. A question about names has a dialog of its own.
  */
 export function answersFor(question: Question): Answer[] {
   const fits = new Set<Answer>(["skip"]);
@@ -66,12 +66,49 @@ export function answersFor(question: Question): Answer[] {
     fits.add("keepBoth");
     if (!source.isDir && !target.isDir) fits.add("replace");
     if (source.isDir && target.isDir) fits.add("merge");
-  } else {
+  } else if (question.kind === "failed") {
     fits.add("retry");
     if (question.error.adminWouldHelp) fits.add("retryAsAdmin");
     if (question.error.retryable) fits.add("wait");
   }
   return ANSWERS.map((a) => a.answer).filter((a) => fits.has(a));
+}
+
+/** The question about names Windows can't take (B-20). */
+export type NamesQuestion = Extract<Question, { kind: "names" }>;
+
+/**
+ * What the question about names says: its title, what happens, its two answers, the
+ * names past its list, and whether the two styles name anything differently (a device
+ * name or a trailing dot comes out the same in both).
+ */
+export function nameMapWords(question: NamesQuestion): {
+  title: string;
+  intro: string;
+  go: string;
+  skip: string;
+  more: string | null;
+  hasStyles: boolean;
+} {
+  const count = question.renames.length + question.more;
+  const isOne = count === 1;
+  const [verb, done] = question.moving ? ["move", "moved"] : ["copy", "copied"];
+  const counted = new Intl.NumberFormat("en-US");
+  return {
+    title: isOne
+      ? `“${question.renames[0]?.item ?? ""}” is a name Windows can't take`
+      : `${counted.format(count)} names Windows can't take`,
+    intro: `Files can ${verb} ${isOne ? "it under a name" : "them under names"} Windows takes. Nothing is ${done} until you choose.`,
+    go: `${question.moving ? "Move" : "Copy"} with ${isOne ? "this name" : "these names"}`,
+    skip: isOne ? "Skip it" : "Skip them",
+    more:
+      question.more > 0
+        ? `And ${counted.format(question.more)} more, renamed the same way.`
+        : null,
+    hasStyles:
+      question.more > 0 ||
+      question.renames.some((r) => r.lookAlike !== r.underscores),
+  };
 }
 
 /** Enter's answer: Retry for a failure that may pass, Skip for everything else. */

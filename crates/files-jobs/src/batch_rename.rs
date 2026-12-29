@@ -639,7 +639,11 @@ pub struct BatchRenameJob {
 impl BatchRenameJob {
     pub fn new(renames: Vec<(PathBuf, String)>) -> BatchRenameJob {
         BatchRenameJob {
-            renames,
+            // In `\\?\` form, so names such as `nul` or `a.` are the ones renamed (B-19).
+            renames: renames
+                .into_iter()
+                .map(|(path, name)| (files_win::verbatim(&path), name))
+                .collect(),
             journal: None,
         }
     }

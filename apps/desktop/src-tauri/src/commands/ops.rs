@@ -737,6 +737,28 @@ pub fn new_queue() -> files_jobs::Queue {
     files_jobs::Queue::new(|disk| files_win::seek_penalty(Path::new(&disk.0)).unwrap_or(true))
 }
 
+/// Why Open, Open with and a picture's viewer won't take a name only `\\?\` reaches.
+pub(crate) const PROGRAMS_CANT_OPEN: &str =
+    "Programs can't open it under that name: rename it first (F2).";
+
+/// Refuses `paths` when one has a name only a `\\?\` path reaches, such as `nul` or `a.`
+/// (B-19): programs and the shell take plain paths, which would reach another file, or
+/// none. The refusal names the rule, then `cannot`: what can't be done, and what to do.
+pub(crate) fn refuse_unreachable(paths: &[PathBuf], cannot: &str) -> Result<(), IpcError> {
+    for path in paths {
+        let name = path
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        if let Some(problem) = files_core::plain_path_problem(&name) {
+            return Err(IpcError::new(
+                ErrorCode::Unsupported,
+                format!("{} {cannot}", problem.explain(&name)),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The paths an operation acts on; paths from the window must be full ones.
 pub(crate) fn paths_of(items: Items, chosen: Chosen) -> Result<Vec<PathBuf>, IpcError> {
     let paths = match items {
@@ -786,8 +808,9 @@ fn job_of(
         } => {
             let sources = paths_of(items, chosen)?;
             let target = full_path(&target)?;
-            // A typed folder that isn't there is said at once, not as a job that fails.
-            if !target.is_dir() {
+            // A typed folder that isn't there is said at once, not as a job that fails;
+            // looked for through `\\?\`, so a folder such as `x.` is found (B-19).
+            if !files_win::verbatim(&target).is_dir() {
                 return Err(IpcError::new(
                     ErrorCode::NotFound,
                     format!("There's no folder at “{}”.", target.display()),
@@ -893,6 +916,32 @@ pub(crate) fn full_path(text: &str) -> Result<PathBuf, IpcError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn programs_and_the_shell_are_kept_from_names_plain_paths_miss() {
+        let open = "Programs can't open it under that name: rename it first (F2).";
+        let refused = refuse_unreachable(
+            &[PathBuf::from(r"C:\x\a.txt"), PathBuf::from(r"C:\x\a.")],
+            open,
+        )
+        .unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Unsupported);
+        assert_eq!(
+            refused.message,
+            format!("“a.” ends with a dot or a space, which Windows doesn't allow. {open}")
+        );
+        let device = refuse_unreachable(&[PathBuf::from(r"\\?\C:\x\nul")], open).unwrap_err();
+        assert_eq!(
+            device.message,
+            format!("Windows keeps “nul” as a device name. {open}")
+        );
+        for fine in [r"C:\x\a.txt", r"C:\x\console.txt", r"C:\"] {
+            assert!(
+                refuse_unreachable(&[PathBuf::from(fine)], open).is_ok(),
+                "{fine}"
+            );
+        }
+    }
 
     #[test]
     fn only_a_partial_file_is_deleted_as_one() {

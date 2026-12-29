@@ -47,6 +47,8 @@ impl NewFile {
 
 /// Makes "New folder" in `dir`, or the lowest free "New folder (N)"; its name.
 pub fn new_folder(dir: &Path) -> Result<String, IpcError> {
+    // In a folder such as `x.`, never the `x` a plain path would reach (B-19).
+    let dir = &files_win::verbatim(dir);
     loop {
         let name = free_name(dir, "New folder");
         match fs::create_dir(dir.join(&name)) {
@@ -66,6 +68,7 @@ pub fn new_file(dir: &Path, file: &NewFile) -> Result<String, IpcError> {
             problem.explain(&file.name),
         ));
     }
+    let dir = &files_win::verbatim(dir);
     loop {
         let name = if file.takes_a_free_name {
             free_name(dir, &file.name)

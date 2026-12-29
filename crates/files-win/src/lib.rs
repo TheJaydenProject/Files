@@ -52,7 +52,7 @@ pub use dragdrop::{
 };
 pub use everything::{EverythingHit, everything_is_loaded, everything_query};
 pub use file_op::{BinItem, Recycled, recycle};
-pub use fs::{file_id, file_identity, replace_file};
+pub use fs::{file_id, file_identity, plain, replace_file, verbatim};
 pub use held::{Holder, folder_holders, holders};
 pub use instance::{NamedMutex, allow_set_foreground, create_named_mutex};
 pub use link::copy_link;

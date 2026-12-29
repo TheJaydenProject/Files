@@ -31,7 +31,9 @@ pub fn delete_permanently_with<E: From<io::Error>>(
     mut before_each: impl FnMut(&Path) -> Result<(), E>,
 ) -> Result<(), E> {
     // (path, whether its contents are queued already): a folder goes once they've gone.
-    let mut stack: Vec<(PathBuf, bool)> = vec![(path.to_path_buf(), false)];
+    // In `\\?\` form, as are the paths read from it, so a name such as `nul` or `a.` is
+    // the one deleted, never another a plain path would reach (B-19).
+    let mut stack: Vec<(PathBuf, bool)> = vec![(crate::fs::verbatim(path), false)];
     while let Some((path, emptied)) = stack.pop() {
         let meta = fs::symlink_metadata(&path)?;
         if emptied || !meta.is_dir() || meta.file_type().is_symlink() {
@@ -228,6 +230,31 @@ mod tests {
             7,
             "three went before it stopped"
         );
+    }
+
+    #[test]
+    fn a_plain_path_deletes_the_name_it_names() {
+        // Names only a `\\?\` path makes, each beside the name a plain path would reach.
+        let place = tempfile::tempdir().unwrap();
+        let dir = place.path();
+        let made = |name: &str| PathBuf::from(format!(r"\\?\{}\{name}", dir.display()));
+        fs::write(made("a."), "dot").unwrap();
+        fs::write(dir.join("a"), "decoy").unwrap();
+        fs::write(made("nul"), "device").unwrap();
+        fs::create_dir(made("x.")).unwrap();
+        fs::write(made(r"x.\inside.txt"), "in").unwrap();
+        fs::create_dir(dir.join("x")).unwrap();
+
+        for name in ["a.", "nul", "x."] {
+            delete_permanently(&dir.join(name)).unwrap();
+        }
+        let mut left: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        left.sort();
+        assert_eq!(left, ["a", "x"]);
+        assert_eq!(fs::read_to_string(dir.join("a")).unwrap(), "decoy");
     }
 
     #[test]

@@ -125,7 +125,9 @@ impl Journal {
         .map_err(db_error)?;
         let op_id = tx.last_insert_rowid();
         for step in steps {
-            let payload = serde_json::to_string(step).map_err(|e| {
+            // In the form people read: jobs work in `\\?\` form, and undo goes back to it.
+            let step = step.with_paths(files_win::plain);
+            let payload = serde_json::to_string(&step).map_err(|e| {
                 IpcError::new(ErrorCode::Internal, "Something unexpected went wrong.")
                     .with_detail(e.to_string())
             })?;

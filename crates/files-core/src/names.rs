@@ -36,6 +36,19 @@ pub fn name_problem(name: &str) -> Option<NameProblem> {
     None
 }
 
+/// What makes `name` one a file can have on disk that its plain path (`C:\x\a.`) doesn't
+/// reach (B-19): Windows reads `nul` and `con.txt` as devices and drops a trailing dot
+/// or space, so programs and the shell would get another file, or none. Only a `\\?\`
+/// path reaches it. The other problems are names no file on a Windows disk has.
+pub fn plain_path_problem(name: &str) -> Option<NameProblem> {
+    name_problem(name).filter(|problem| {
+        matches!(
+            problem,
+            NameProblem::ReservedDevice | NameProblem::TrailingDotOrSpace
+        )
+    })
+}
+
 /// Windows looks past the extension and the spaces before it: "nul.txt" is NUL too.
 pub(crate) fn is_device_name(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or(name).trim_end_matches(' ');
@@ -54,6 +67,17 @@ pub(crate) fn is_device_name(name: &str) -> bool {
 }
 
 impl NameProblem {
+    /// The rule in a few words, for a list of names: "holds “:”".
+    pub fn rule(self) -> String {
+        match self {
+            Self::Empty => "an empty name".to_owned(),
+            Self::ReservedDevice => "a device name".to_owned(),
+            Self::TrailingDotOrSpace => "ends with a dot or a space".to_owned(),
+            Self::ControlCharacter => "holds a control character".to_owned(),
+            Self::ForbiddenCharacter(c) => format!("holds “{c}”"),
+        }
+    }
+
     /// One sentence naming the rule `name` breaks.
     pub fn explain(self, name: &str) -> String {
         match self {
@@ -151,6 +175,36 @@ mod tests {
         for name in ["a.txt", ".gitignore", "a b", "über", "😀.txt", "x.y.z"] {
             assert_eq!(name_problem(name), None, "{name}");
         }
+    }
+
+    #[test]
+    fn only_device_names_and_trailing_dots_or_spaces_hide_from_plain_paths() {
+        for name in ["nul", "con.txt", "a.", "b "] {
+            assert!(plain_path_problem(name).is_some(), "{name}");
+        }
+        // Names no file on a Windows disk can have, and names that are fine.
+        for name in ["a:b", "a\tb", "", "a.txt", "..."] {
+            assert_eq!(
+                plain_path_problem(name),
+                (name == "...").then_some(NameProblem::TrailingDotOrSpace),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn each_rule_has_short_words_for_a_list() {
+        assert_eq!(NameProblem::ReservedDevice.rule(), "a device name");
+        assert_eq!(
+            NameProblem::TrailingDotOrSpace.rule(),
+            "ends with a dot or a space"
+        );
+        assert_eq!(
+            NameProblem::ControlCharacter.rule(),
+            "holds a control character"
+        );
+        assert_eq!(NameProblem::ForbiddenCharacter(':').rule(), "holds “:”");
+        assert_eq!(NameProblem::Empty.rule(), "an empty name");
     }
 
     #[test]
