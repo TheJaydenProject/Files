@@ -95,7 +95,22 @@ pub struct ExtractJob {
 impl ExtractJob {
     pub fn new(sources: Vec<ExtractSource>) -> Self {
         Self {
-            sources,
+            // In `\\?\` form, as is every path made from them, so an archive in `x.` or a
+            // target named `x.` is the one read and written, never another a plain path
+            // would reach (B-19).
+            sources: sources
+                .into_iter()
+                .map(|source| ExtractSource {
+                    archive: files_win::verbatim(&source.archive),
+                    into: match source.into {
+                        ExtractInto::Folder(f) => ExtractInto::Folder(files_win::verbatim(&f)),
+                        ExtractInto::OwnFolder(f) => {
+                            ExtractInto::OwnFolder(files_win::verbatim(&f))
+                        }
+                    },
+                    ..source
+                })
+                .collect(),
             limits: Limits::ASK,
             journal: None,
         }
@@ -121,7 +136,7 @@ impl JobWork for ExtractJob {
         let running: Vec<i64> = self.journal.as_ref().map_or_else(Vec::new, |journal| {
             self.sources
                 .iter()
-                .filter_map(|s| journal.begin_copy(s.into.folder()).ok())
+                .filter_map(|s| journal.begin_copy(&files_win::plain(s.into.folder())).ok())
                 .collect()
         });
         let mut run = Run::default();
@@ -305,6 +320,8 @@ fn target_of(source: &ExtractSource, run: &mut Run) -> Result<(PathBuf, bool), I
 /// Fails the job before it starts when the target can't hold it (DESIGN 9.2 table: "Not
 /// enough space on E: (needs 4.2 GB, 1.1 GB free)").
 fn check_space(target: &Path, needed: u64) -> Result<(), IpcError> {
+    // Only the drive counts here, which the plain form names as well.
+    let target = &files_win::plain(target);
     // Where Windows can't say how much is free, there's nothing to check up front.
     let Ok(free) = files_win::free_space(target) else {
         return Ok(());
@@ -526,7 +543,7 @@ fn record(
 
 fn label_of(path: &Path) -> String {
     path.file_name().map_or_else(
-        || path.display().to_string(),
+        || files_win::plain(path).display().to_string(),
         |n| n.to_string_lossy().into_owned(),
     )
 }

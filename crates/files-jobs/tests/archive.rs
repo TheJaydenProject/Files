@@ -358,3 +358,78 @@ fn compressing_makes_the_archive_through_a_partial_file_and_asks_on_a_clash() {
         ["photos (2).zip", "photos.7z", "photos.zip"]
     );
 }
+
+/// `root\rel` as only a `\\?\` path reaches it: a name ending in a dot, or a device name.
+fn made(root: &Path, rel: &str) -> PathBuf {
+    PathBuf::from(format!(r"\\?\{}\{rel}", root.display()))
+}
+
+#[test]
+fn extract_and_compress_reach_awkward_names_from_plain_paths() {
+    // The app hands jobs plain paths ("…\x.\pack.zip"), which Windows reads as "…\x\pack.zip"
+    // unless the job turns them into `\\?\` form (B-19). Each awkward name has a decoy
+    // beside it that the plain path would reach instead.
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    fs::create_dir(made(root, "x.")).unwrap();
+    fs::create_dir(root.join("x")).unwrap();
+    zip_in(
+        &made(root, "x."),
+        "pack.zip",
+        &[("readme.txt", b"from x-dot".to_vec())],
+    );
+    zip_in(
+        &root.join("x"),
+        "pack.zip",
+        &[("readme.txt", b"from the decoy".to_vec())],
+    );
+    fs::create_dir(made(root, "into.")).unwrap();
+    fs::create_dir(root.join("into")).unwrap();
+
+    let job = ExtractJob::new(vec![whole(
+        &root.join("x.").join("pack.zip"),
+        ExtractInto::Folder(root.join("into.")),
+    )]);
+    let (last, asked) = finish(Box::new(job), &[], |_| {});
+    assert_eq!(
+        (last.state, asked.len()),
+        (JobState::Done, 0),
+        "{:?}",
+        last.error
+    );
+    assert_eq!(
+        fs::read_to_string(made(root, r"into.\readme.txt")).unwrap(),
+        "from x-dot"
+    );
+    assert!(names_in(&root.join("into")).is_empty(), "the decoy folder");
+
+    // Compressing a. (beside a decoy a) and nul into a folder ending in a dot.
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(made(root, r"src\a."), "dot a").unwrap();
+    fs::write(root.join("src").join("a"), "decoy a").unwrap();
+    fs::write(made(root, r"src\nul"), "the nul file").unwrap();
+    fs::create_dir(made(root, "made.")).unwrap();
+    fs::create_dir(root.join("made")).unwrap();
+    let job = CompressJob::new(
+        vec![root.join(r"src\a."), root.join(r"src\nul")],
+        root.join("made."),
+        "pack.zip".to_owned(),
+        NewArchive::Zip,
+    );
+    let (last, asked) = finish(Box::new(job), &[], |_| {});
+    assert_eq!(
+        (last.state, asked.len()),
+        (JobState::Done, 0),
+        "{:?}",
+        last.error
+    );
+    assert!(names_in(&root.join("made")).is_empty(), "the decoy folder");
+    let index = files_archive::ArchiveIndex::open(&made(root, r"made.\pack.zip"), None).unwrap();
+    let read = |name: &str| {
+        let mut out = Vec::new();
+        index.extract_entry(name, None, &mut out).unwrap();
+        String::from_utf8(out).unwrap()
+    };
+    assert_eq!(read("a."), "dot a");
+    assert_eq!(read("nul"), "the nul file");
+}

@@ -32,6 +32,10 @@ pub fn archive_index(
     file: &Path,
     password: Option<&str>,
 ) -> Result<Arc<ArchiveIndex>, ArchiveError> {
+    // In `\\?\` form, so an archive in `x.` is the one read, never `x`'s (B-19); kept
+    // under that form, whichever form a caller gave.
+    let verbatim = files_win::verbatim(file);
+    let file = verbatim.as_path();
     let meta = std::fs::metadata(file)?;
     let (size, time) = (meta.len(), meta.modified().ok());
     let lock = || INDEXES.lock().unwrap_or_else(PoisonError::into_inner);
@@ -253,6 +257,36 @@ mod tests {
         assert_eq!(
             refused.message,
             "plain.zip isn't an archive Files can open."
+        );
+    }
+
+    #[test]
+    fn an_archive_in_a_folder_ending_in_a_dot_is_the_one_listed() {
+        // A pane's address names the archive by its plain path, which reaches x\t.zip for
+        // x.\t.zip; the place reads it in `\\?\` form (B-19).
+        let d = tempfile::tempdir().unwrap();
+        let dot = std::path::PathBuf::from(format!(r"\\?\{}\x.", d.path().display()));
+        std::fs::create_dir(&dot).unwrap();
+        std::fs::create_dir(d.path().join("x")).unwrap();
+        let real = zip_in(&dot);
+        // The decoy holds another file.
+        let decoy = d.path().join("x").join("t.zip");
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(&decoy).unwrap());
+        writer
+            .start_file("decoy.txt", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(b"decoy").unwrap();
+        writer.finish().unwrap();
+        assert!(real.starts_with(r"\\?\"));
+        let plain = d.path().join("x.").join("t.zip").display().to_string();
+        let names = listed(&Address::Archive {
+            file: plain,
+            inner: String::new(),
+        })
+        .unwrap();
+        assert_eq!(
+            names,
+            ["docs | folder", "readme.txt | 13 bytes, dated true"]
         );
     }
 

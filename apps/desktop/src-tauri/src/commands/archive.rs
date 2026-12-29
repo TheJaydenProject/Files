@@ -86,14 +86,16 @@ fn sources_of(
     to: &ExtractWhere,
     password_of: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Vec<ExtractSource>, IpcError> {
-    // A typed folder: a full path, and not a file; it is made when it isn't there.
+    // A typed folder: a full path, and not a file; it is made when it isn't there. In
+    // `\\?\` form, as every path here is, so a folder named `x.` is that one (B-19).
     let folder = match to {
         ExtractWhere::Folder { path } => {
-            let folder = full_path(path)?;
+            let typed = full_path(path)?;
+            let folder = files_win::verbatim(&typed);
             if folder.exists() && !folder.is_dir() {
                 return Err(IpcError::new(
                     ErrorCode::Invalid,
-                    format!("“{}” is a file, not a folder.", folder.display()),
+                    format!("“{}” is a file, not a folder.", typed.display()),
                 ));
             }
             Some(folder)
@@ -110,7 +112,7 @@ fn sources_of(
     };
     match picked {
         Picked::Inside(chosen) => {
-            let archive = PathBuf::from(&chosen.file);
+            let archive = files_win::verbatim(Path::new(&chosen.file));
             Ok(vec![ExtractSource {
                 into: into(&archive),
                 password: password_of(&chosen.file),
@@ -121,7 +123,8 @@ fn sources_of(
         }
         Picked::Archives(archives) => archives
             .into_iter()
-            .map(|archive| {
+            .map(|plain| {
+                let archive = files_win::verbatim(&plain);
                 let name = archive
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
@@ -134,7 +137,8 @@ fn sources_of(
                 }
                 Ok(ExtractSource {
                     into: into(&archive),
-                    password: password_of(&archive.display().to_string()),
+                    // Passwords are kept under the plain path the dialog names.
+                    password: password_of(&files_win::plain(&archive).display().to_string()),
                     only: Vec::new(),
                     base: String::new(),
                     archive,
@@ -199,7 +203,8 @@ pub fn archive_extract(
     let password_of = |file: &str| state.panes.archive_password(file);
     let sources = sources_of(picked, &request.to, &password_of)?;
     for source in &sources {
-        let file = source.archive.display().to_string();
+        // Named as the dialog shows it, and as its password is kept: the plain path.
+        let file = files_win::plain(&source.archive).display().to_string();
         match files_archive::check_password(&source.archive, source.password.as_deref()) {
             Ok(()) => {}
             Err(ArchiveError::NeedsPassword) => {
@@ -297,7 +302,8 @@ pub fn archive_compress(
     if let Some(refusal) = compress_refusal(&folder, files_win::drive_kind(&folder)) {
         return Err(refusal);
     }
-    if !folder.is_dir() {
+    // In `\\?\` form, so a folder named `x.` is that one, not `x` (B-19).
+    if !files_win::verbatim(&folder).is_dir() {
         return Err(IpcError::new(
             ErrorCode::NotFound,
             format!("There's no folder at “{}”.", folder.display()),
@@ -329,15 +335,17 @@ mod tests {
         }
         let picked = || Picked::Archives(vec![zip.clone(), tgz.clone()]);
         let password_of = |file: &str| file.ends_with(".zip").then(|| "pw".to_owned());
+        // Every path in `\\?\` form (B-19).
+        let v = |path: &Path| files_win::verbatim(path);
 
         let here = sources_of(picked(), &ExtractWhere::Here, &password_of).unwrap();
         assert_eq!(
             here.iter()
-                .map(|s| (&s.archive, &s.into))
+                .map(|s| (s.archive.clone(), s.into.clone()))
                 .collect::<Vec<_>>(),
             [
-                (&zip, &ExtractInto::Folder(d.path().to_path_buf())),
-                (&tgz, &ExtractInto::Folder(d.path().to_path_buf())),
+                (v(&zip), ExtractInto::Folder(v(d.path()))),
+                (v(&tgz), ExtractInto::Folder(v(d.path()))),
             ]
         );
         assert_eq!(here[0].password.as_deref(), Some("pw"));
@@ -345,14 +353,42 @@ mod tests {
         assert!(here.iter().all(|s| s.only.is_empty() && s.base.is_empty()));
 
         let own = sources_of(picked(), &ExtractWhere::OwnFolder, &no_password).unwrap();
-        assert_eq!(own[1].into, ExtractInto::OwnFolder(d.path().to_path_buf()));
+        assert_eq!(own[1].into, ExtractInto::OwnFolder(v(d.path())));
 
         let elsewhere = d.path().join("new folder");
         let to = ExtractWhere::Folder {
             path: elsewhere.display().to_string(),
         };
         let typed = sources_of(picked(), &to, &no_password).unwrap();
-        assert_eq!(typed[0].into, ExtractInto::Folder(elsewhere));
+        assert_eq!(typed[0].into, ExtractInto::Folder(v(&elsewhere)));
+    }
+
+    #[test]
+    fn an_archive_in_a_folder_ending_in_a_dot_is_the_one_read() {
+        // A plain path to x.\pack.zip reads x\pack.zip; extraction works in `\\?\` form
+        // (B-19), and keeps the password under the plain path the dialog names.
+        let d = tempfile::tempdir().unwrap();
+        let dot = PathBuf::from(format!(r"\\?\{}\x.", d.path().display()));
+        std::fs::create_dir(&dot).unwrap();
+        std::fs::write(dot.join("pack.zip"), b"x").unwrap();
+        let plain = d.path().join("x.").join("pack.zip");
+        let plain_text = plain.display().to_string();
+        let password_of = |file: &str| (file == plain_text).then(|| "pw".to_owned());
+        let sources = sources_of(
+            Picked::Archives(vec![plain.clone()]),
+            &ExtractWhere::Here,
+            &password_of,
+        )
+        .unwrap();
+        assert_eq!(sources[0].archive, dot.join("pack.zip"));
+        assert_eq!(sources[0].password.as_deref(), Some("pw"));
+        assert_eq!(sources[0].into, ExtractInto::Folder(dot.clone()));
+        // A typed folder ending in a dot is that folder, too.
+        let to = ExtractWhere::Folder {
+            path: d.path().join("x.").display().to_string(),
+        };
+        let typed = sources_of(Picked::Archives(vec![plain]), &to, &password_of).unwrap();
+        assert_eq!(typed[0].into, ExtractInto::Folder(dot));
     }
 
     #[test]
@@ -395,12 +431,12 @@ mod tests {
         assert_eq!(
             sources,
             [ExtractSource {
-                archive: PathBuf::from(r"C:\x\pack.zip"),
+                archive: PathBuf::from(r"\\?\C:\x\pack.zip"),
                 password: Some("pw".to_owned()),
                 only: vec![r"docs\guide.md".to_owned(), r"docs\deep".to_owned()],
                 base: "docs".to_owned(),
                 // Here, inside an archive, is the folder the archive is in.
-                into: ExtractInto::Folder(PathBuf::from(r"C:\x")),
+                into: ExtractInto::Folder(PathBuf::from(r"\\?\C:\x")),
             }]
         );
     }

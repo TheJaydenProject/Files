@@ -44,8 +44,11 @@ impl CompressJob {
     /// The archive `name` (its ending included) of `sources`, made in `folder`.
     pub fn new(sources: Vec<PathBuf>, folder: PathBuf, name: String, kind: NewArchive) -> Self {
         Self {
-            sources,
-            folder,
+            // In `\\?\` form, as is every path read from them, so `nul` or `a.` is what
+            // goes in, and the archive lands in `x.`, never where a plain path would
+            // reach (B-19).
+            sources: sources.iter().map(|s| files_win::verbatim(s)).collect(),
+            folder: files_win::verbatim(&folder),
             name,
             kind,
             journal: None,
@@ -59,8 +62,10 @@ impl CompressJob {
     }
 
     fn whole(&self, ctx: &mut JobCtx, made: &mut Option<PathBuf>) -> Result<JobSummary, IpcError> {
-        // Before anything touches the folder: a share is never asked about.
-        if let Some(refusal) = compress_refusal(&self.folder, files_win::drive_kind(&self.folder)) {
+        // Before anything touches the folder: a share is never asked about. Only the
+        // drive counts, which the plain form names as well.
+        let kind = files_win::drive_kind(&files_win::plain(&self.folder));
+        if let Some(refusal) = compress_refusal(&self.folder, kind) {
             return Err(refusal);
         }
         ctx.set_state(JobState::Counting);
@@ -266,7 +271,7 @@ fn record(
 
 fn label_of(path: &Path) -> String {
     path.file_name().map_or_else(
-        || path.display().to_string(),
+        || files_win::plain(path).display().to_string(),
         |n| n.to_string_lossy().into_owned(),
     )
 }
