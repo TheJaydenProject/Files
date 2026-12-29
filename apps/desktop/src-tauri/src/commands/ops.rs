@@ -269,6 +269,16 @@ fn describe(step: &UndoStep) -> String {
             "the delete of {}",
             things(items.iter().map(|i| i.original.as_path()).collect())
         ),
+        UndoStep::Sync { created, replaced } => format!(
+            "the sync of {}",
+            things(
+                created
+                    .iter()
+                    .map(|c| c.path.as_path())
+                    .chain(replaced.iter().map(|r| r.copy.path.as_path()))
+                    .collect()
+            )
+        ),
     }
 }
 

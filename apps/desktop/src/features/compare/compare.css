@@ -1,0 +1,114 @@
+/* Compare and sync two panes (B-15): the comparison's rows, then the sync's preview. */
+.compare {
+  width: min(820px, calc(100vw - 32px));
+  max-height: calc(100vh - 128px);
+  overflow-y: auto;
+}
+
+.compare-folders {
+  color: var(--muted);
+}
+
+.compare-choice {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.compare-choice legend {
+  padding: 0 4px;
+  color: var(--muted);
+}
+
+.compare-choice label,
+.compare-same {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.compare-rows {
+  max-height: min(320px, calc(100vh - 420px));
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.compare-rows table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.compare-rows th {
+  position: sticky;
+  top: 0;
+  padding: 4px 8px;
+  background: var(--surface-raised);
+  color: var(--muted);
+  font-weight: 600;
+  text-align: start;
+}
+
+.compare-rows td {
+  padding: 3px 8px;
+  border-top: 1px solid var(--border);
+  white-space: nowrap;
+}
+
+.compare-rows td.compare-path {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+/* Words say how each item stands; the colour only marks what needs a look. */
+.compare-rows tr[data-state="conflict"] .compare-state {
+  color: var(--git-conflict);
+  font-weight: 600;
+}
+
+.compare-rows tr[data-state="different"] .compare-state {
+  color: var(--git-modified);
+}
+
+.compare-rows tr[data-state="same"] {
+  color: var(--muted);
+}
+
+.compare-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.compare-more {
+  color: var(--muted);
+}
+
+.compare-left-alone {
+  color: var(--git-modified);
+}
+
+.compare-plan {
+  max-height: min(200px, calc(100vh - 480px));
+  margin: 0;
+  padding: 4px 8px 4px 28px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.compare-choice input:focus-visible,
+.compare-same input:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}

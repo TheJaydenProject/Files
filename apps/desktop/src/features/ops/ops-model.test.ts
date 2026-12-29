@@ -346,6 +346,10 @@ test("Finished jobs rows name what was done and how it went", () => {
     what: "Deleted permanently “a.txt” and 2 more",
     how: "cancelled job",
   });
+  // A sync names its two folders.
+  expect(
+    finishedRow({ ...job, kind: "sync", summary: "“Work” and “Backup”" }).what,
+  ).toBe("Synced “Work” and “Backup”");
 });
 
 test("a question takes one deliberate answer: no held key, no click from before it showed", () => {

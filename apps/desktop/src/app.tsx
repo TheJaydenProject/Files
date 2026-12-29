@@ -21,6 +21,7 @@ import {
   titleOf,
 } from "./commands/registry";
 import { ContextMenu } from "./components/context-menu";
+import { CompareOverlay } from "./features/compare/compare-view";
 import { DiagnosticsPage } from "./features/diagnostics/diagnostics-page";
 import { Frame } from "./features/frame/frame";
 import { tabTitle } from "./features/frame/tabs-model";
@@ -504,6 +505,9 @@ export function App() {
           onShow={goToFile}
           onClose={() => setOverlay(null)}
         />
+      )}
+      {overlay === "compare" && (
+        <CompareOverlay onClose={() => setOverlay(null)} />
       )}
       {overlay === "notes" && <NotesList onClose={() => setOverlay(null)} />}
       {overlay === "diagnostics" && (

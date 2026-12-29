@@ -32,6 +32,8 @@ export type Overlay =
   | "duplicates"
   /** Search names (Ctrl+F): what to look for, and where. */
   | "search"
+  /** Compare and sync the two panes (B-15): the comparison and the sync's preview. */
+  | "compare"
   | null;
 
 /** Whether the overlay is the Settings window, whose keys are the "settings" area's. */
