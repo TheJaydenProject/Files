@@ -18,6 +18,7 @@ mod journal;
 mod leftovers;
 mod queue;
 mod rename;
+mod sync;
 mod undo;
 
 use files_core::IpcError;
@@ -37,7 +38,11 @@ pub use journal::{Journal, OpRecord, now_ms};
 pub use leftovers::partials_in;
 pub use queue::{JobCtx, Queue};
 pub use rename::rename;
-pub use undo::{BinItemRecord, Created, Moved, UndoPlan, UndoStep, undo};
+pub use sync::{
+    CompareBy, CompareRow, CompareState, SyncAction, SyncDirection, SyncEntry, SyncEnv, SyncJob,
+    compare, list_tree, same_contents, sync_plan,
+};
+pub use undo::{BinItemRecord, Created, Moved, Replaced, UndoPlan, UndoStep, undo};
 
 /// One job, unique for the life of the queue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]

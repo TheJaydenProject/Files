@@ -948,7 +948,7 @@ pub(crate) fn verify_copy(source: &Path, copy: &Path, bytes: bool) -> io::Result
     Ok(())
 }
 
-fn same_bytes(a: &Path, b: &Path) -> io::Result<bool> {
+pub(crate) fn same_bytes(a: &Path, b: &Path) -> io::Result<bool> {
     const CHUNK: usize = 1 << 20;
     let mut a = BufReader::with_capacity(CHUNK, File::open(a)?);
     let mut b = BufReader::with_capacity(CHUNK, File::open(b)?);

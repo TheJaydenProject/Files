@@ -16,6 +16,10 @@ import {
   type ColumnsControls,
   registerColumnsCommands,
 } from "./columns-commands";
+import {
+  type CompareControls,
+  registerCompareCommands,
+} from "./compare-commands";
 import { type FrameControls, registerFrameCommands } from "./frame-commands";
 import { type GitControls, registerGitCommands } from "./git-commands";
 import { type GroupControls, registerGroupCommands } from "./group-commands";
@@ -69,6 +73,7 @@ export interface AllControls {
   archive: ArchiveControls;
   rename: RenameControls;
   bin: BinControls;
+  compare: CompareControls;
 }
 
 /** The main window's whole registry, as the app and the parity suite build it. */
@@ -96,4 +101,5 @@ export function registerAllCommands(controls: AllControls): void {
   registerArchiveCommands(controls.archive);
   registerRenameCommands(controls.rename);
   registerBinCommands(controls.bin);
+  registerCompareCommands(controls.compare);
 }

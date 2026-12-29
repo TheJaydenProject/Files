@@ -101,6 +101,17 @@ export const commands = {
 	opsPause: (request: JobRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("ops_pause", { request }, options)),
 	opsResume: (request: JobRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("ops_resume", { request }, options)),
 	opsCancel: (request: JobRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("ops_cancel", { request }, options)),
+	/**
+	 * "Compare the two panes…": both folders listed and compared, with each direction's
+	 * copies for the preview. Off the window's thread: it walks two trees, and reads files
+	 * when contents are compared.
+	 */
+	compareFolders: (request: CompareRequest, options?: InvokeOptions) => typedError<Comparison_Serialize, IpcError_Serialize>(__TAURI_INVOKE("compare_folders", { request }, options)),
+	/**
+	 * "Sync": the copies comparison `comparison` previewed in `direction`, as one job whose
+	 * progress arrives on `channel`, undone as one.
+	 */
+	compareSync: (request: SyncRequest, channel: Channel<JobProgress_Serialize>, options?: InvokeOptions) => typedError<JobId, IpcError_Serialize>(__TAURI_INVOKE("compare_sync", { request, channel }, options)),
 	/** Makes "New folder", or the lowest free "New folder (N)", in `folder`; its name. */
 	opsNewFolder: (request: FolderRequest, options?: InvokeOptions) => typedError<string, IpcError_Serialize>(__TAURI_INVOKE("ops_new_folder", { request }, options)),
 	/** Makes a new file in `folder`; its name. */
@@ -568,6 +579,82 @@ export type ColumnValue =
 { kind: "percent"; percent: number } | 
 /**  Git's state of the row (the Git column). */
 { kind: "badge"; badge: GitBadge };
+
+/**  What a comparison looks at besides names. */
+export type CompareBy = {
+	size: boolean,
+	date: boolean,
+	/**  Reads both files when their sizes match: the same bytes are the same file. */
+	contents: boolean,
+};
+
+export type CompareRequest = {
+	left: string,
+	right: string,
+	by: CompareBy,
+};
+
+/**  One name of the comparison, with what each side has. */
+export type CompareRow = CompareRow_Serialize | CompareRow_Deserialize;
+
+/**  One name of the comparison, with what each side has. */
+export type CompareRow_Deserialize = {
+	path: string,
+	state: CompareState,
+	left?: SyncEntry | null,
+	right?: SyncEntry | null,
+	/**
+	 *  For a folder on one side only, what it holds: those entries get no rows of their
+	 *  own, since copying the folder takes them all.
+	 */
+	itemsInside: number,
+	bytesInside: number,
+};
+
+/**  One name of the comparison, with what each side has. */
+export type CompareRow_Serialize = {
+	path: string,
+	state: CompareState,
+	left: SyncEntry | null,
+	right: SyncEntry | null,
+	/**
+	 *  For a folder on one side only, what it holds: those entries get no rows of their
+	 *  own, since copying the folder takes them all.
+	 */
+	itemsInside: number,
+	bytesInside: number,
+};
+
+/**  How a name stands across the two folders. */
+export type CompareState = "leftOnly" | "rightOnly" | "same" | "leftNewer" | "rightNewer" | 
+/**  They differ, and their dates don't say which is newer. */
+"different" | 
+/**
+ *  Changed on both sides since they were last synced, or a file on one side and a
+ *  folder on the other: never copied by itself.
+ */
+"conflict";
+
+/**  A comparison, as the Compare dialog shows it, and the name its sync asks by. */
+export type Comparison = Comparison_Serialize | Comparison_Deserialize;
+
+/**  A comparison, as the Compare dialog shows it, and the name its sync asks by. */
+export type Comparison_Deserialize = {
+	id: number,
+	rows: CompareRow_Deserialize[],
+	plans: SyncPlans,
+	/**  When these two folders were last synced, in ms since 1970. */
+	lastSyncMs?: number | null,
+};
+
+/**  A comparison, as the Compare dialog shows it, and the name its sync asks by. */
+export type Comparison_Serialize = {
+	id: number,
+	rows: CompareRow_Serialize[],
+	plans: SyncPlans,
+	/**  When these two folders were last synced, in ms since 1970. */
+	lastSyncMs: number | null,
+};
 
 /**
  *  `config.toml`: your preferences (DESIGN 8.2). Every field has a default, so a
@@ -2385,6 +2472,45 @@ export type SortSpec = {
 /**  Sent to the windows when a different copy of Files was launched (B-3). */
 export type StaleCopy = {
 	message: string,
+};
+
+/**  One copy a sync makes. */
+export type SyncAction = {
+	path: string,
+	/**  From the left folder to the right one, or the other way. */
+	toRight: boolean,
+	isDir: boolean,
+	/**  The other side's older file is replaced; it goes to the Recycle Bin first. */
+	replaces: boolean,
+	/**  Files and folders it copies, a folder's contents counted. */
+	items: number,
+	bytes: number,
+};
+
+/**  Which way a sync copies. */
+export type SyncDirection = "leftToRight" | "rightToLeft" | "both";
+
+/**  One file or folder under a compared folder. */
+export type SyncEntry = {
+	/**  Its path from the compared folder: `docs\guide.md`. */
+	path: string,
+	isDir: boolean,
+	size: number,
+	/**  When it last changed, in ms since 1970. */
+	modifiedMs: number,
+};
+
+/**  The copies each direction makes. */
+export type SyncPlans = {
+	leftToRight: SyncAction[],
+	rightToLeft: SyncAction[],
+	both: SyncAction[],
+};
+
+export type SyncRequest = {
+	/**  The comparison whose preview is applied. */
+	comparison: number,
+	direction: SyncDirection,
 };
 
 export type TabId = number;

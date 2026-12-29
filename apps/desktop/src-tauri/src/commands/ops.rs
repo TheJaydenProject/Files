@@ -273,6 +273,16 @@ fn describe(step: &UndoStep) -> String {
             [one] => format!("the rename of “{}” to “{}”", name(&one.from), name(&one.to)),
             many => format!("renaming {} items", many.len()),
         },
+        UndoStep::Sync { created, replaced } => format!(
+            "the sync of {}",
+            things(
+                created
+                    .iter()
+                    .map(|c| c.path.as_path())
+                    .chain(replaced.iter().map(|r| r.copy.path.as_path()))
+                    .collect()
+            )
+        ),
     }
 }
 

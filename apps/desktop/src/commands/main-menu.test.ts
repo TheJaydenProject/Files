@@ -39,6 +39,8 @@ test("menu_items_follow_registry_order: the main menu in Part II's order and gro
     "Stop calculating folder sizes",
     "Disk usage",
     "Find duplicates…",
+    "Compare the two panes…",
+    "Sync the two panes…",
     "|",
     "Copy Files",
     "Move",

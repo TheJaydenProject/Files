@@ -264,6 +264,7 @@ const DONE_VERBS: Record<string, string> = {
   move: "Moved",
   delete: "Deleted",
   "delete permanently": "Deleted permanently",
+  sync: "Synced",
 };
 
 /**

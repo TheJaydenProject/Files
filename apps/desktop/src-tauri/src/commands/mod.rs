@@ -3,6 +3,7 @@ pub mod app;
 pub mod archive;
 pub mod bin;
 pub mod clipboard;
+pub mod compare;
 pub mod dragdrop;
 pub mod explorer;
 pub mod git;

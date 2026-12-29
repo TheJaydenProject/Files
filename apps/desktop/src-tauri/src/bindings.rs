@@ -54,6 +54,8 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             ops::ops_pause,
             ops::ops_resume,
             ops::ops_cancel,
+            crate::commands::compare::compare_folders,
+            crate::commands::compare::compare_sync,
             ops::ops_new_folder,
             ops::ops_new_file,
             ops::ops_rename,

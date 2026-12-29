@@ -34,6 +34,8 @@ export type Overlay =
   | "search"
   /** Rename by rules (Ctrl+M): the rules and their preview (rename.dialog). */
   | "rename"
+  /** Compare and sync the two panes (B-15): the comparison and the sync's preview. */
+  | "compare"
   | null;
 
 /** Whether the overlay is the Settings window, whose keys are the "settings" area's. */

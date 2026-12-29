@@ -48,33 +48,41 @@ function describeEvent(e: CompilerEvent): string {
     .join(" ");
 }
 
-test("the React Compiler compiles every component and hook", () => {
-  const problems: string[] = [];
-  for (const file of sourceFiles(SRC)) {
-    transformSync(readFileSync(file, "utf8"), {
-      filename: file,
-      babelrc: false,
-      configFile: false,
-      parserOpts: { plugins: ["typescript", "jsx"] },
-      plugins: [
-        [
-          reactCompiler,
-          {
-            panicThreshold: "none",
-            environment: { validateNoImpureFunctionsInRender: true },
-            logger: {
-              logEvent(_filename: string, event: CompilerEvent) {
-                if (!PROBLEMS.has(event.kind)) return;
-                problems.push(
-                  `${relative(SRC, file)} ${event.fnName ?? ""}: ${event.kind} ${describeEvent(event)}`,
-                );
+/** Every file in one test takes seconds, more with each component and much longer
+ * beside a build: bun's 5 s default would fail it for being slow, not for what it
+ * finds. */
+const COMPILE_ALL_MS = 60_000;
+
+test(
+  "the React Compiler compiles every component and hook",
+  () => {
+    const problems: string[] = [];
+    for (const file of sourceFiles(SRC)) {
+      transformSync(readFileSync(file, "utf8"), {
+        filename: file,
+        babelrc: false,
+        configFile: false,
+        parserOpts: { plugins: ["typescript", "jsx"] },
+        plugins: [
+          [
+            reactCompiler,
+            {
+              panicThreshold: "none",
+              environment: { validateNoImpureFunctionsInRender: true },
+              logger: {
+                logEvent(_filename: string, event: CompilerEvent) {
+                  if (!PROBLEMS.has(event.kind)) return;
+                  problems.push(
+                    `${relative(SRC, file)} ${event.fnName ?? ""}: ${event.kind} ${describeEvent(event)}`,
+                  );
+                },
               },
             },
-          },
+          ],
         ],
-      ],
-    });
-  }
-  expect(problems).toEqual([]);
-  // Compiling every file takes a few seconds alone and much longer beside a build.
-}, 60_000);
+      });
+    }
+    expect(problems).toEqual([]);
+  },
+  COMPILE_ALL_MS,
+);

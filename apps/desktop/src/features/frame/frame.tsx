@@ -248,6 +248,14 @@ export function Frame({
         const other = l.panes[1 - l.frame.source];
         return other?.tabs[other.active]?.place ?? null;
       },
+      panePlaces: () => {
+        const l = layoutRef.current;
+        const shown = (pane: number) => {
+          const p = l.panes[pane];
+          return p?.tabs[p.active]?.place ?? null;
+        };
+        return { left: shown(0), right: shown(1) };
+      },
       jumpToTab: (n) =>
         update((l) =>
           layoutReducer(l, {
