@@ -38,4 +38,12 @@ test("programs, icon files and shortcuts show their own icons", () => {
   expect(iconUrl({ name: "logo.ico", isDir: false }, "C:\\x", 32)).toBe(
     own("logo.ico", "C:\\x"),
   );
+  // A search result's comes from the folder it was found in.
+  const found = { name: "tool.exe", isDir: false, folder: "D:\\Tools" };
+  expect(iconUrl(found, "search://1", 32)).toBe(own("tool.exe", "D:\\Tools"));
+  // Inside an archive there's no file on disk to ask: its type's icon.
+  const packed = { name: "tool.exe", isDir: false, folder: null };
+  expect(iconUrl(packed, String.raw`zip://C:\a.zip|bin`, 32)).toBe(
+    `${at}/ext/.exe?size=32`,
+  );
 });

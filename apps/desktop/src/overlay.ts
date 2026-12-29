@@ -30,6 +30,16 @@ export type Overlay =
   | "diagnostics"
   /** Find duplicates… (B-16): the search under the pane's folder, and what it found. */
   | "duplicates"
+  /** Search names (Ctrl+F): what to look for, and where. */
+  | "search"
+  /** Rename by rules (Ctrl+M): the rules and their preview (rename.dialog). */
+  | "rename"
+  /** Compare and sync the two panes (B-15): the comparison and the sync's preview. */
+  | "compare"
+  /** Extract to… (archive.extractTo): the folder the chosen items go in. */
+  | "extractTo"
+  /** Compress to zip or 7z… (archive.compress): the archive's name, kind and folder. */
+  | "compress"
   | null;
 
 /** Whether the overlay is the Settings window, whose keys are the "settings" area's. */

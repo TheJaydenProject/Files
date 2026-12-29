@@ -16,7 +16,9 @@ use tauri::Manager;
 use tauri_specta::Event;
 
 use crate::AppState;
-use crate::commands::ops::{ItemsRequest, full_path, record_now, resolve};
+use crate::commands::ops::{
+    ItemsRequest, OTHER_PROGRAMS_GET_ANOTHER, full_path, record_now, refuse_unreachable, resolve,
+};
 
 /// A pane's list in the window's client pixels: a drop there lands in its folder, or in
 /// the folder row under the point.
@@ -98,6 +100,8 @@ pub fn drag_start(
     request: ItemsRequest,
 ) -> Result<(), IpcError> {
     let paths = resolve(request.items, &window, &state)?;
+    // The program it's dropped on reads plain paths, which reach the file beside such a name.
+    refuse_unreachable(&paths, OTHER_PROGRAMS_GET_ANOTHER)?;
     let hwnd = window.hwnd().map_err(window_error)?.0 as isize;
     window
         .run_on_main_thread(move || {

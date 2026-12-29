@@ -110,6 +110,29 @@ test("This PC opens in the pane, and is selected while it shows there", () => {
   expect(rows.filter((r) => r.isSelected).length).toBe(1);
 });
 
+test("the Recycle Bin sits under This PC after the drives, selected while it shows", () => {
+  const rows = treeModel({ ...base, activePath: "bin://Recycle Bin" });
+  const pcRow = rows.findIndex((r) => r.label === "This PC");
+  expect(rows.slice(pcRow + 1).map((r) => r.label)).toEqual([
+    "Local Disk (C:)",
+    "Data (D:)",
+    "Recycle Bin",
+  ]);
+  const bin = row(rows, "Recycle Bin");
+  expect([bin?.kind, bin?.place, bin?.depth, bin?.canExpand]).toEqual([
+    "bin",
+    "bin://Recycle Bin",
+    1,
+    false,
+  ]);
+  expect(rows.filter((r) => r.isSelected).map((r) => r.label)).toEqual([
+    "Recycle Bin",
+  ]);
+  // This PC closed: no bin row either.
+  const shut = treeModel({ ...base, expanded: new Set(), follow: false });
+  expect(row(shut, "Recycle Bin")).toBeUndefined();
+});
+
 test("drives are named as Explorer names them", () => {
   expect(driveLabel(drive("C"))).toBe("Local Disk (C:)");
   expect(driveLabel(drive("D", "Data"))).toBe("Data (D:)");

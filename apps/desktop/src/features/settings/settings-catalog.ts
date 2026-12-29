@@ -109,6 +109,20 @@ export const ROW_WORDS = {
     "tick",
     "tracked",
   ],
+  searchEverything: [
+    "Search the whole PC with Everything",
+    "search.everything",
+    "Search",
+    "voidtools",
+    "index",
+  ],
+  searchFollow: [
+    "The other pane follows the result under the cursor",
+    "search.follow",
+    "Search",
+    "Show in other pane",
+  ],
+  searchByFolder: ["Group the results by folder", "search.by_folder", "Search"],
 } satisfies Record<string, readonly string[]>;
 
 /** The rows of each section, in the order Part II stacks the sections. */
@@ -125,4 +139,9 @@ export const SECTION_ROWS = {
     ROW_WORDS.restartExplorer,
   ],
   git: [ROW_WORDS.gitShow, ROW_WORDS.gitClean],
+  search: [
+    ROW_WORDS.searchEverything,
+    ROW_WORDS.searchFollow,
+    ROW_WORDS.searchByFolder,
+  ],
 } satisfies Record<string, readonly (readonly string[])[]>;

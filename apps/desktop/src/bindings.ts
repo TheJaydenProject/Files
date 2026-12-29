@@ -101,6 +101,17 @@ export const commands = {
 	opsPause: (request: JobRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("ops_pause", { request }, options)),
 	opsResume: (request: JobRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("ops_resume", { request }, options)),
 	opsCancel: (request: JobRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("ops_cancel", { request }, options)),
+	/**
+	 * "Compare the two panes…": both folders listed and compared, with each direction's
+	 * copies for the preview. Off the window's thread: it walks two trees, and reads files
+	 * when contents are compared.
+	 */
+	compareFolders: (request: CompareRequest, options?: InvokeOptions) => typedError<Comparison_Serialize, IpcError_Serialize>(__TAURI_INVOKE("compare_folders", { request }, options)),
+	/**
+	 * "Sync": the copies comparison `comparison` previewed in `direction`, as one job whose
+	 * progress arrives on `channel`, undone as one.
+	 */
+	compareSync: (request: SyncRequest_Deserialize, channel: Channel<JobProgress_Serialize>, options?: InvokeOptions) => typedError<JobId, IpcError_Serialize>(__TAURI_INVOKE("compare_sync", { request, channel }, options)),
 	/** Makes "New folder", or the lowest free "New folder (N)", in `folder`; its name. */
 	opsNewFolder: (request: FolderRequest, options?: InvokeOptions) => typedError<string, IpcError_Serialize>(__TAURI_INVOKE("ops_new_folder", { request }, options)),
 	/** Makes a new file in `folder`; its name. */
@@ -135,7 +146,10 @@ export const commands = {
 	 * originals); anything else listed is left. How many went.
 	 */
 	partialsDelete: (request: PartialsRequest, options?: InvokeOptions) => typedError<number, IpcError_Serialize>(__TAURI_INVOKE("partials_delete", { request }, options)),
-	/** Quit anyway: the running jobs stop where they are. */
+	/**
+	 * Quit anyway: a batch rename stops first and puts its items back under their names
+	 * (for at most PUT_BACK_WAIT); the other jobs stop where they are.
+	 */
 	appQuitAnyway: (options?: InvokeOptions) => __TAURI_INVOKE<void>("app_quit_anyway", undefined, options),
 	/** Ctrl+C and Ctrl+X: the items as files on the clipboard, copied or moved where pasted. */
 	clipboardCopy: (request: ClipboardCopyRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("clipboard_copy", { request }, options)),
@@ -241,6 +255,48 @@ export const commands = {
 	 * on a thread of its own; the tab's next count, or its closing, stops it.
 	 */
 	sizesQuiet: (request: SizesQuietRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("sizes_quiet", { request }, options)),
+	/**
+	 * `Ctrl+F`, `Ctrl+E` and "Search everywhere": starts a search and names the place its
+	 * results are, for the tab to open; the note says why Everything isn't answering.
+	 */
+	searchStart: (request: SearchRequest, options?: InvokeOptions) => typedError<SearchStarted_Serialize, IpcError_Serialize>(__TAURI_INVOKE("search_start", { request }, options)),
+	/**
+	 * The password typed in archive.password: what Files reads from that archive next uses
+	 * it. Kept only while Files runs.
+	 */
+	archivePasswordSet: (request: ArchivePasswordRequest, options?: InvokeOptions) => __TAURI_INVOKE<void>("archive_password_set", { request }, options),
+	/**
+	 * Extract here, to a folder of its name, to… or to the other pane, as a job on
+	 * `channel`. Every archive's password is checked first, so nothing is written before
+	 * archive.password has what it needs. Off the window's thread: it reads the archives.
+	 */
+	archiveExtract: (request: ArchiveExtractRequest_Deserialize, channel: Channel<JobProgress_Serialize>, options?: InvokeOptions) => typedError<ExtractStart, IpcError_Serialize>(__TAURI_INVOKE("archive_extract", { request, channel }, options)),
+	/**
+	 * Compress to zip or 7z…, and the one-click Compress to "<name>.zip" and ".7z": one
+	 * archive of the chosen items, as a job on `channel`. A folder that isn't on the local
+	 * disk is refused here, before a job starts.
+	 */
+	archiveCompress: (request: ArchiveCompressRequest_Deserialize, channel: Channel<JobProgress_Serialize>, options?: InvokeOptions) => typedError<JobId, IpcError_Serialize>(__TAURI_INVOKE("archive_compress", { request, channel }, options)),
+	/**
+	 * How many items Extract to… and Compress to zip or 7z… act on ("Extract 3 items to"):
+	 * entries chosen inside an archive too, where the operations' own count refuses.
+	 */
+	archiveCount: (request: ArchiveCountRequest_Deserialize, options?: InvokeOptions) => typedError<number, IpcError_Serialize>(__TAURI_INVOKE("archive_count", { request }, options)),
+	/** "Stop the search": the walk ends at its next folder, and what it found stays. */
+	searchStop: (request: SearchStopRequest, options?: InvokeOptions) => __TAURI_INVOKE<void>("search_stop", { request }, options),
+	/** "Start Everything", under the note that it isn't running: it starts in the background. */
+	searchStartEverything: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("search_start_everything", undefined, options)),
+	/** The chosen items, as the rename dialog lists them, in the pane's order. */
+	renameSources: (request: RenameSourcesRequest_Deserialize, options?: InvokeOptions) => typedError<RenameSource[], IpcError_Serialize>(__TAURI_INVOKE("rename_sources", { request }, options)),
+	/** The dialog's live preview of `request.rules` on its items. */
+	renamePreview: (request: BatchRenameRequest_Deserialize, options?: InvokeOptions) => typedError<RenamePreview_Serialize, IpcError_Serialize>(__TAURI_INVOKE("rename_preview", { request }, options)),
+	/**
+	 * Renames what the preview shows, as a job on `channel` that Stop renaming cancels; one
+	 * undo step reverses the batch. Planned again here, as the preview may be a moment old.
+	 */
+	renameRun: (request: BatchRenameRequest_Deserialize, channel: Channel<JobProgress_Serialize>, options?: InvokeOptions) => typedError<JobId, IpcError_Serialize>(__TAURI_INVOKE("rename_run", { request, channel }, options)),
+	/** "Restore" in the Recycle Bin: what is chosen goes back where it was. */
+	binRestore: (request: BinRestoreRequest_Deserialize, options?: InvokeOptions) => typedError<BinRestored, IpcError_Serialize>(__TAURI_INVOKE("bin_restore", { request }, options)),
 	/** What the last count in `folder` says of its caps, once: shown under the pane. */
 	sizesNote: (request: SizesNoteRequest, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("sizes_note", { request }, options),
 	/**
@@ -378,7 +434,7 @@ export const tauriEvents = {
 };
 
 /* Constants */
-export const COLUMNS = [{"default":true,"id":"progress","kind":"bar","place":1,"places":"books","subject":"general","title":"Progress","width":72},{"default":false,"id":"git","kind":"badge","place":5,"places":"folders","subject":"general","title":"Git","width":40},{"default":true,"id":"size","kind":"amount","place":10,"places":"foldersAndPc","subject":"general","title":"Size","width":72},{"default":true,"id":"type","kind":"text","place":20,"places":"foldersAndPc","subject":"general","title":"Type","width":150},{"default":true,"id":"server","kind":"text","place":35,"places":"books","subject":"general","title":"Server","width":150},{"default":true,"id":"modified","kind":"date","place":30,"places":"folders","subject":"dateAndTime","title":"Modified","width":156},{"default":false,"id":"created","kind":"date","place":40,"places":"folders","subject":"dateAndTime","title":"Created","width":156},{"default":false,"id":"accessed","kind":"date","place":45,"places":"folders","subject":"dateAndTime","title":"Accessed","width":156},{"default":false,"id":"attr","kind":"letters","place":50,"places":"folders","subject":"general","title":"Attr","width":64},{"default":true,"id":"fs","kind":"text","place":50,"places":"pc","subject":"general","title":"Filesystem","width":72},{"default":true,"id":"full","kind":"bar","place":40,"places":"pc","subject":"general","title":"Percent Full","width":100},{"default":true,"id":"free","kind":"amount","place":30,"places":"pc","subject":"general","title":"Free Space","width":80},{"default":false,"id":"ext","kind":"text","place":60,"places":"folders","subject":"nameAndPath","title":"Extension","width":70},{"default":false,"id":"path","kind":"text","place":70,"places":"folders","subject":"nameAndPath","title":"Path","width":240},{"default":false,"id":"dims","kind":"dims","place":80,"places":"folders","subject":"picture","title":"Dimensions","width":90},{"default":false,"id":"title","kind":"text","place":85,"places":"books","subject":"book","title":"Title","width":240},{"default":false,"id":"author","kind":"text","place":86,"places":"books","subject":"book","title":"Author","width":160},{"default":false,"id":"sha256","kind":"hash","place":90,"places":"folders","subject":"checksums","title":"SHA-256","width":240},{"default":false,"id":"md5","kind":"hash","place":91,"places":"folders","subject":"checksums","title":"MD5","width":230},{"default":false,"id":"sha1","kind":"hash","place":92,"places":"folders","subject":"checksums","title":"SHA-1","width":240},{"default":false,"id":"crc32","kind":"hash","place":93,"places":"folders","subject":"checksums","title":"CRC32","width":72},{"default":false,"id":"blake3","kind":"hash","place":94,"places":"folders","subject":"checksums","title":"BLAKE3","width":240},{"default":false,"id":"sha512","kind":"hash","place":95,"places":"folders","subject":"checksums","title":"SHA-512","width":240}] as const;
+export const COLUMNS = [{"default":true,"id":"progress","kind":"bar","place":1,"places":"books","subject":"general","title":"Progress","width":72},{"default":false,"id":"git","kind":"badge","place":5,"places":"folders","subject":"general","title":"Git","width":40},{"default":true,"id":"folder","kind":"text","place":8,"places":"search","subject":"nameAndPath","title":"Folder","width":240},{"default":true,"id":"match","kind":"text","place":9,"places":"search","subject":"general","title":"Match","width":240},{"default":true,"id":"origin","kind":"text","place":6,"places":"bin","subject":"nameAndPath","title":"Original location","width":240},{"default":true,"id":"deleted","kind":"date","place":7,"places":"bin","subject":"dateAndTime","title":"Date deleted","width":156},{"default":true,"id":"size","kind":"amount","place":10,"places":"foldersAndPc","subject":"general","title":"Size","width":72},{"default":true,"id":"type","kind":"text","place":20,"places":"foldersAndPc","subject":"general","title":"Type","width":150},{"default":true,"id":"server","kind":"text","place":35,"places":"books","subject":"general","title":"Server","width":150},{"default":true,"id":"modified","kind":"date","place":30,"places":"folders","subject":"dateAndTime","title":"Modified","width":156},{"default":false,"id":"created","kind":"date","place":40,"places":"folders","subject":"dateAndTime","title":"Created","width":156},{"default":false,"id":"accessed","kind":"date","place":45,"places":"folders","subject":"dateAndTime","title":"Accessed","width":156},{"default":false,"id":"attr","kind":"letters","place":50,"places":"folders","subject":"general","title":"Attr","width":64},{"default":true,"id":"fs","kind":"text","place":50,"places":"pc","subject":"general","title":"Filesystem","width":72},{"default":true,"id":"full","kind":"bar","place":40,"places":"pc","subject":"general","title":"Percent Full","width":100},{"default":true,"id":"free","kind":"amount","place":30,"places":"pc","subject":"general","title":"Free Space","width":80},{"default":false,"id":"ext","kind":"text","place":60,"places":"folders","subject":"nameAndPath","title":"Extension","width":70},{"default":false,"id":"path","kind":"text","place":70,"places":"folders","subject":"nameAndPath","title":"Path","width":240},{"default":false,"id":"dims","kind":"dims","place":80,"places":"folders","subject":"picture","title":"Dimensions","width":90},{"default":false,"id":"title","kind":"text","place":85,"places":"books","subject":"book","title":"Title","width":240},{"default":false,"id":"author","kind":"text","place":86,"places":"books","subject":"book","title":"Author","width":160},{"default":false,"id":"sha256","kind":"hash","place":90,"places":"folders","subject":"checksums","title":"SHA-256","width":240},{"default":false,"id":"md5","kind":"hash","place":91,"places":"folders","subject":"checksums","title":"MD5","width":230},{"default":false,"id":"sha1","kind":"hash","place":92,"places":"folders","subject":"checksums","title":"SHA-1","width":240},{"default":false,"id":"crc32","kind":"hash","place":93,"places":"folders","subject":"checksums","title":"CRC32","width":72},{"default":false,"id":"blake3","kind":"hash","place":94,"places":"folders","subject":"checksums","title":"BLAKE3","width":240},{"default":false,"id":"sha512","kind":"hash","place":95,"places":"folders","subject":"checksums","title":"SHA-512","width":240}] as const;
 
 /* Types */
 /**  Sent to every window when admin mode turns on or off. */
@@ -427,12 +483,99 @@ export type AdminStatus_Serialize = {
 /**  The six algorithms, as Part II's checksum columns name them. */
 export type Algo = "sha256" | "md5" | "sha1" | "crc32" | "blake3" | "sha512";
 
-export type Answer = "replace" | "skip" | "keepBoth" | "merge" | "retry" | "retryAsAdmin" | "wait";
+export type Answer = "replace" | "skip" | "keepBoth" | "merge" | "retry" | "retryAsAdmin" | "wait" | 
+/**  A big unpack goes ahead (Question::BigUnpack). */
+"extractAnyway" | 
+/**  Names Windows can't take become ones it does, with look-alike characters (B-20). */
+"lookAlike" | 
+/**  The same, with underscores. */
+"underscores";
 
 export type AnswerDto = {
 	answer: Answer,
 	/**  The same answer for every remaining question of this kind in this job. */
 	forAll: boolean,
+};
+
+export type ArchiveCompressRequest = ArchiveCompressRequest_Serialize | ArchiveCompressRequest_Deserialize;
+
+export type ArchiveCompressRequest_Deserialize = {
+	items: Items_Deserialize,
+	/**  The folder it is made in: on the local disk. */
+	folder: string,
+	/**  Its name, with or without the format's ending. */
+	name: string,
+	format: ArchiveFormat,
+};
+
+export type ArchiveCompressRequest_Serialize = {
+	items: Items_Serialize,
+	/**  The folder it is made in: on the local disk. */
+	folder: string,
+	/**  Its name, with or without the format's ending. */
+	name: string,
+	format: ArchiveFormat,
+};
+
+export type ArchiveCountRequest = ArchiveCountRequest_Serialize | ArchiveCountRequest_Deserialize;
+
+export type ArchiveCountRequest_Deserialize = {
+	items: Items_Deserialize,
+};
+
+export type ArchiveCountRequest_Serialize = {
+	items: Items_Serialize,
+};
+
+export type ArchiveExtractRequest = ArchiveExtractRequest_Serialize | ArchiveExtractRequest_Deserialize;
+
+export type ArchiveExtractRequest_Deserialize = {
+	/**  The archives chosen in a folder, or the entries chosen inside an archive. */
+	items: Items_Deserialize,
+	to: ExtractWhere,
+};
+
+export type ArchiveExtractRequest_Serialize = {
+	/**  The archives chosen in a folder, or the entries chosen inside an archive. */
+	items: Items_Serialize,
+	to: ExtractWhere,
+};
+
+/**  The two kinds of archive the Compress dialog offers. */
+export type ArchiveFormat = "zip" | "sevenZ";
+
+export type ArchivePasswordRequest = {
+	/**  The archive's path, as its `zip://` address names it. */
+	file: string,
+	password: string,
+};
+
+export type BatchRenameRequest = BatchRenameRequest_Serialize | BatchRenameRequest_Deserialize;
+
+export type BatchRenameRequest_Deserialize = {
+	sources: RenameSource[],
+	rules: Rule_Deserialize[],
+};
+
+export type BatchRenameRequest_Serialize = {
+	sources: RenameSource[],
+	rules: Rule_Serialize[],
+};
+
+export type BinRestoreRequest = BinRestoreRequest_Serialize | BinRestoreRequest_Deserialize;
+
+export type BinRestoreRequest_Deserialize = {
+	items: Items_Deserialize,
+};
+
+export type BinRestoreRequest_Serialize = {
+	items: Items_Serialize,
+};
+
+/**  What Restore did: how many items went back, and why each that stayed did. */
+export type BinRestored = {
+	restored: number,
+	problems: string[],
 };
 
 /**  `[captures]`: the resident helper, and screen captures from Slice 9 (DESIGN 8.2). */
@@ -510,6 +653,84 @@ export type ColumnValue =
 /**  Git's state of the row (the Git column). */
 { kind: "badge"; badge: GitBadge };
 
+/**  What a comparison looks at besides names. */
+export type CompareBy = {
+	size: boolean,
+	date: boolean,
+	/**  Reads both files when their sizes match: the same bytes are the same file. */
+	contents: boolean,
+};
+
+export type CompareRequest = {
+	left: string,
+	right: string,
+	by: CompareBy,
+};
+
+/**  One name of the comparison, with what each side has. */
+export type CompareRow = CompareRow_Serialize | CompareRow_Deserialize;
+
+/**  One name of the comparison, with what each side has. */
+export type CompareRow_Deserialize = {
+	path: string,
+	state: CompareState,
+	left?: SyncEntry | null,
+	right?: SyncEntry | null,
+	/**
+	 *  For a folder on one side only, what it holds: those entries get no rows of their
+	 *  own, since copying the folder takes them all.
+	 */
+	itemsInside: number,
+	bytesInside: number,
+};
+
+/**  One name of the comparison, with what each side has. */
+export type CompareRow_Serialize = {
+	path: string,
+	state: CompareState,
+	left: SyncEntry | null,
+	right: SyncEntry | null,
+	/**
+	 *  For a folder on one side only, what it holds: those entries get no rows of their
+	 *  own, since copying the folder takes them all.
+	 */
+	itemsInside: number,
+	bytesInside: number,
+};
+
+/**  How a name stands across the two folders. */
+export type CompareState = "leftOnly" | "rightOnly" | "same" | "leftNewer" | "rightNewer" | 
+/**  They differ, and their dates don't say which is newer. */
+"different" | 
+/**
+ *  Changed on both sides since they were last synced, or a file on one side and a
+ *  folder on the other: never copied by itself.
+ */
+"conflict";
+
+/**  A comparison, as the Compare dialog shows it, and the name its sync asks by. */
+export type Comparison = Comparison_Serialize | Comparison_Deserialize;
+
+/**  A comparison, as the Compare dialog shows it, and the name its sync asks by. */
+export type Comparison_Deserialize = {
+	id: number,
+	rows: CompareRow_Deserialize[],
+	plans: SyncPlans_Deserialize,
+	/**  When these two folders were last synced, in ms since 1970. */
+	lastSyncMs?: number | null,
+	noBin: NoBinSides_Deserialize,
+};
+
+/**  A comparison, as the Compare dialog shows it, and the name its sync asks by. */
+export type Comparison_Serialize = {
+	id: number,
+	rows: CompareRow_Serialize[],
+	plans: SyncPlans_Serialize,
+	/**  When these two folders were last synced, in ms since 1970. */
+	lastSyncMs: number | null,
+	noBin: NoBinSides_Serialize,
+};
+
 /**
  *  `config.toml`: your preferences (DESIGN 8.2). Every field has a default, so a
  *  missing key or section never fails; later slices add their sections here.
@@ -540,6 +761,7 @@ export type Config_Deserialize = {
 	viewer?: ViewerConfig_Deserialize,
 	sizes?: SizesConfig_Deserialize,
 	git?: GitConfig_Deserialize,
+	search?: SearchConfig_Deserialize,
 	/**  `[[favourite]]` entries, in the order shown. */
 	favourite?: Favourite[],
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
@@ -570,6 +792,7 @@ export type Config_Serialize = {
 	viewer: ViewerConfig_Serialize,
 	sizes: SizesConfig_Serialize,
 	git: GitConfig_Serialize,
+	search: SearchConfig_Serialize,
 	/**  `[[favourite]]` entries, in the order shown. */
 	favourite: Favourite[],
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
@@ -732,7 +955,9 @@ export type EntryOpenRequest = {
 };
 
 /**  What kind of failure crossed the IPC boundary (DESIGN 7.2). */
-export type ErrorCode = "not_found" | "access_denied" | "in_use" | "busy" | "cancelled" | "invalid" | "too_big" | "remote_down" | "needs_answer" | "unsupported" | "internal";
+export type ErrorCode = "not_found" | "access_denied" | "in_use" | "busy" | "cancelled" | "invalid" | "too_big" | "remote_down" | "needs_answer" | 
+/**  An encrypted archive: the password dialog asks for it (`archive.password`). */
+"needs_password" | "unsupported" | "internal";
 
 /**  `[explorer]`: Explorer takeover (DESIGN 8.2, FR-1, B-4). */
 export type ExplorerConfig = ExplorerConfig_Serialize | ExplorerConfig_Deserialize;
@@ -758,6 +983,23 @@ export type ExplorerConfig_Serialize = {
 	/**  The tray holds Win+E itself: instant, with no new process. */
 	tray_holds_win_e: boolean,
 };
+
+/**  How an extraction started: as a job, or not before passwords are given. */
+export type ExtractStart = { kind: "started"; job: JobId } | 
+/**
+ *  archive.password for every one of `asks` together, so "Use for the others" can
+ *  answer them all, then Extract again.
+ */
+{ kind: "needsPassword"; asks: PasswordAsk[] };
+
+/**  Where an extraction puts what it takes out. */
+export type ExtractWhere = 
+/**  The archive's own folder (Extract here). */
+{ kind: "here" } | 
+/**  A folder named for the archive, in the archive's folder (Alt+F9). */
+{ kind: "ownFolder" } | 
+/**  A folder typed in Extract to…, or the other pane's: made when it isn't there. */
+{ kind: "folder"; path: string };
 
 /**  A favourite place: shown in the tree and the favourites bar. */
 export type Favourite = {
@@ -967,7 +1209,9 @@ export type GroupBy = "none" | "name" | "type" | "size" | "modified" | "created"
  */
 "sha256" | "md5" | "sha1" | "crc32" | "blake3" | "sha512" | 
 /**  The Git column's states, which the app reads and hands to the listing. */
-"git";
+"git" | 
+/**  The folder each search result was found in ("Group the results by folder"). */
+"folder";
 
 /**  A group's header row: Part II's bucket name, and how many rows the group holds. */
 export type GroupHeader = {
@@ -1273,6 +1517,11 @@ export type ListingDelta_Deserialize = {
 	bytes: number,
 	done: boolean,
 	error?: IpcError_Deserialize | null,
+	/**
+	 *  What the place said about the read, shown under the list: a search that read every
+	 *  folder because Everything didn't answer.
+	 */
+	note?: string | null,
 	/**  On the last delta after going up: the row of the folder you came from. */
 	selectRow?: number | null,
 	/**
@@ -1313,6 +1562,11 @@ export type ListingDelta_Serialize = {
 	bytes: number,
 	done: boolean,
 	error: IpcError_Serialize | null,
+	/**
+	 *  What the place said about the read, shown under the list: a search that read every
+	 *  folder because Everything didn't answer.
+	 */
+	note: string | null,
 	/**  On the last delta after going up: the row of the folder you came from. */
 	selectRow: number | null,
 	/**
@@ -1461,6 +1715,17 @@ export type MaxButtonPlaceRequest = {
 	height: number | null,
 };
 
+/**  One name Windows can't take, as the question about names lists it (B-20). */
+export type NameMap = {
+	/**  Where it is in what was chosen: `tree\a:b.txt`. */
+	item: string,
+	/**  The rule its name breaks, in a few words: "holds “:”". */
+	why: string,
+	/**  The name it gets with look-alike characters, and with underscores. */
+	lookAlike: string,
+	underscores: string,
+};
+
 /**
  *  A new file: a name of its own (New…), a type from the New submenu or New text file,
  *  or both.
@@ -1502,6 +1767,30 @@ export type NewMenuConfig_Deserialize = {
 export type NewMenuConfig_Serialize = {
 	/**  The ShellNew extensions not shown, e.g. `[".bmp"]`. */
 	hidden: string[],
+};
+
+/**
+ *  Why each side has no recycle bin, in words; None where it has one. The older files a
+ *  sync replaces there can't be brought back.
+ */
+export type NoBinSides = NoBinSides_Serialize | NoBinSides_Deserialize;
+
+/**
+ *  Why each side has no recycle bin, in words; None where it has one. The older files a
+ *  sync replaces there can't be brought back.
+ */
+export type NoBinSides_Deserialize = {
+	left?: string | null,
+	right?: string | null,
+};
+
+/**
+ *  Why each side has no recycle bin, in words; None where it has one. The older files a
+ *  sync replaces there can't be brought back.
+ */
+export type NoBinSides_Serialize = {
+	left: string | null,
+	right: string | null,
 };
 
 /**  What a job is to do. */
@@ -1607,6 +1896,15 @@ export type PaneView_Serialize = {
 
 export type PartialsRequest = {
 	paths: string[],
+};
+
+/**
+ *  An archive archive.password asks about: its path as the dialog names it, and whether
+ *  the password given last was refused.
+ */
+export type PasswordAsk = {
+	file: string,
+	wasWrong: boolean,
 };
 
 /**  What a paste did. */
@@ -1760,14 +2058,44 @@ export type Question_Deserialize =
 /**  The target's name is taken. */
 { kind: "clash"; source: ItemInfo_Deserialize; target: ItemInfo_Deserialize } | 
 /**  One item failed; `error.adminWouldHelp` offers "Retry as admin". */
-{ kind: "failed"; item: string; error: IpcError_Deserialize };
+{ kind: "failed"; item: string; error: IpcError_Deserialize } | 
+/**
+ *  An archive unpacks past 20 GB, or to more than 100 times its size, as a zip bomb
+ *  does: asked before anything is written (Extract anyway, or Skip it).
+ */
+{ kind: "bigUnpack"; archive: string; 
+/**  Bytes it says it unpacks to. */
+total: number; 
+/**  How many times its own size that is. */
+ratio: number } | 
+/**
+ *  Names Windows can't take, found before anything moved (B-20): copied or moved
+ *  under names it takes, in one style or the other, or skipped. The first
+ *  `NAMES_LISTED` are listed; `more` counts the rest, renamed the same way.
+ */
+{ kind: "names"; renames: NameMap[]; more: number; moving: boolean };
 
 /**  What a job asks before it goes on. */
 export type Question_Serialize = 
 /**  The target's name is taken. */
 { kind: "clash"; source: ItemInfo_Serialize; target: ItemInfo_Serialize } | 
 /**  One item failed; `error.adminWouldHelp` offers "Retry as admin". */
-{ kind: "failed"; item: string; error: IpcError_Serialize };
+{ kind: "failed"; item: string; error: IpcError_Serialize } | 
+/**
+ *  An archive unpacks past 20 GB, or to more than 100 times its size, as a zip bomb
+ *  does: asked before anything is written (Extract anyway, or Skip it).
+ */
+{ kind: "bigUnpack"; archive: string; 
+/**  Bytes it says it unpacks to. */
+total: number; 
+/**  How many times its own size that is. */
+ratio: number } | 
+/**
+ *  Names Windows can't take, found before anything moved (B-20): copied or moved
+ *  under names it takes, in one style or the other, or skipped. The first
+ *  `NAMES_LISTED` are listed; `more` counts the rest, renamed the same way.
+ */
+{ kind: "names"; renames: NameMap[]; more: number; moving: boolean };
 
 /**  Sent to a window when quitting would stop jobs still running: it asks first. */
 export type QuitAsked = {
@@ -1808,9 +2136,54 @@ export type Rect = {
 	h: number | null,
 };
 
+/**  What the rules make of one item. */
+export type RenameOutcome = { kind: "unchanged" } | { kind: "renamed"; name: string } | { kind: "skipped"; reason: string };
+
+/**  Every item's outcome, in the items' order, and the preview's counts. */
+export type RenamePlan = {
+	outcomes: RenameOutcome[],
+	unchanged: number,
+	skipped: number,
+};
+
+/**  The live preview: what the rules make of each item, with the counts. */
+export type RenamePreview = RenamePreview_Serialize | RenamePreview_Deserialize;
+
+/**  The live preview: what the rules make of each item, with the counts. */
+export type RenamePreview_Deserialize = {
+	plan: RenamePlan,
+	/**  "Couldn't check for clashes: …" when a folder couldn't be read. */
+	clashProblem?: string | null,
+};
+
+/**  The live preview: what the rules make of each item, with the counts. */
+export type RenamePreview_Serialize = {
+	plan: RenamePlan,
+	/**  "Couldn't check for clashes: …" when a folder couldn't be read. */
+	clashProblem: string | null,
+};
+
 export type RenameRequest = {
 	path: string,
 	name: string,
+};
+
+/**  One item the dialog lists: where it is, and what the rules read of it. */
+export type RenameSource = {
+	path: string,
+	name: string,
+	isDir: boolean,
+	modifiedMs: number,
+};
+
+export type RenameSourcesRequest = RenameSourcesRequest_Serialize | RenameSourcesRequest_Deserialize;
+
+export type RenameSourcesRequest_Deserialize = {
+	items: Items_Deserialize,
+};
+
+export type RenameSourcesRequest_Serialize = {
+	items: Items_Serialize,
 };
 
 /**
@@ -1866,6 +2239,11 @@ export type Row_Deserialize = {
 	 *  git, for entries git ignores, and for clean ones unless `git.clean` marks them).
 	 */
 	git?: GitBadge | null,
+	/**
+	 *  The folder a search result is in, for its path; the app fills it in (None outside
+	 *  search results).
+	 */
+	folder?: string | null,
 };
 
 /**
@@ -1909,6 +2287,42 @@ export type Row_Serialize = {
 	 *  git, for entries git ignores, and for clean ones unless `git.clean` marks them).
 	 */
 	git: GitBadge | null,
+	/**
+	 *  The folder a search result is in, for its path; the app fills it in (None outside
+	 *  search results).
+	 */
+	folder: string | null,
+};
+
+/**  One rule. The rules apply in turn, each to the name the one before it made. */
+export type Rule = Rule_Serialize | Rule_Deserialize;
+
+/**  One rule. The rules apply in turn, each to the name the one before it made. */
+export type Rule_Deserialize = {
+	/**
+	 *  A regular expression the name, less its extension, must match for the rule to
+	 *  change it; its groups are `{1}` to `{9}`. None: every name, `{1}` being all of it.
+	 */
+	find?: string | null,
+	/**
+	 *  The new name: tokens `{1}`-`{9}`, `{name}`, `{ext}`, `{n}`, `{n:3}`, `{a}` and the
+	 *  date parts `%Y %y %m %d %H %M %S` of the modified time.
+	 */
+	pattern: string,
+};
+
+/**  One rule. The rules apply in turn, each to the name the one before it made. */
+export type Rule_Serialize = {
+	/**
+	 *  A regular expression the name, less its extension, must match for the rule to
+	 *  change it; its groups are `{1}` to `{9}`. None: every name, `{1}` being all of it.
+	 */
+	find: string | null,
+	/**
+	 *  The new name: tokens `{1}`-`{9}`, `{name}`, `{ext}`, `{n}`, `{n:3}`, `{a}` and the
+	 *  date parts `%Y %y %m %d %H %M %S` of the modified time.
+	 */
+	pattern: string,
 };
 
 /**  What a job does, in a word, and its latest progress: its card, in any window. */
@@ -1924,6 +2338,73 @@ export type RunningJob_Deserialize = {
 export type RunningJob_Serialize = {
 	word: string,
 	progress: JobProgress_Serialize,
+};
+
+/**  `[search]`: name and content search (DESIGN Part II "Search"). */
+export type SearchConfig = SearchConfig_Serialize | SearchConfig_Deserialize;
+
+/**  `[search]`: name and content search (DESIGN Part II "Search"). */
+export type SearchConfig_Deserialize = {
+	/**  `search.everything`: whole-PC name searches ask Everything when it runs. */
+	everything?: boolean,
+	/**  `search.follow`: the other pane follows the result under the cursor. */
+	follow?: boolean,
+	/**  `search.by_folder`: results are grouped by the folder they're in. */
+	by_folder?: boolean,
+};
+
+/**  `[search]`: name and content search (DESIGN Part II "Search"). */
+export type SearchConfig_Serialize = {
+	/**  `search.everything`: whole-PC name searches ask Everything when it runs. */
+	everything: boolean,
+	/**  `search.follow`: the other pane follows the result under the cursor. */
+	follow: boolean,
+	/**  `search.by_folder`: results are grouped by the folder they're in. */
+	by_folder: boolean,
+};
+
+export type SearchRequest = {
+	/**  The folder searched (the tab's); left out of a whole-PC search. */
+	folder: string,
+	text: string,
+	matchCase: boolean,
+	regex: boolean,
+	/**  "Search everywhere": the whole PC, through Everything when it can (names only). */
+	everywhere: boolean,
+	/**  The text inside files (`Ctrl+E`) rather than names. */
+	contents: boolean,
+};
+
+/**  A search started: where its results are, and why it reads every folder, if it does. */
+export type SearchStarted = SearchStarted_Serialize | SearchStarted_Deserialize;
+
+/**  A search started: where its results are, and why it reads every folder, if it does. */
+export type SearchStarted_Deserialize = {
+	/**  `search://<id>`, for the tab to open. */
+	address: string,
+	note?: string | null,
+	/**  Everything is installed but stopped: the results' menu offers "Start Everything". */
+	canStartEverything: boolean,
+};
+
+/**  A search started: where its results are, and why it reads every folder, if it does. */
+export type SearchStarted_Serialize = {
+	/**  `search://<id>`, for the tab to open. */
+	address: string,
+	note: string | null,
+	/**  Everything is installed but stopped: the results' menu offers "Start Everything". */
+	canStartEverything: boolean,
+};
+
+export type SearchStopRequest = {
+	/**  The results' place, `search://<id>`. */
+	address: string,
+};
+
+/**  A file's size and modified time as the comparison read them from its folder. */
+export type Seen = {
+	size: number,
+	modifiedMs: number,
 };
 
 /**  A change to a tab's selection; rows are view rows of the listing shown now. */
@@ -2150,7 +2631,9 @@ export type SortField = "name" | "size" | "modified" | "created" | "accessed" |
 /**  The part after the last dot, ignoring case; no extension first. */
 "extension" | 
 /**  The type's name, as the Type column shows it. */
-"type";
+"type" | 
+/**  A search result's folder, ignoring case (the Folder column). */
+"folder";
 
 export type SortSpec = {
 	field: SortField,
@@ -2161,6 +2644,103 @@ export type SortSpec = {
 /**  Sent to the windows when a different copy of Files was launched (B-3). */
 export type StaleCopy = {
 	message: string,
+};
+
+/**  One copy a sync makes. */
+export type SyncAction = SyncAction_Serialize | SyncAction_Deserialize;
+
+/**  One copy a sync makes. */
+export type SyncAction_Deserialize = {
+	path: string,
+	/**  From the left folder to the right one, or the other way. */
+	toRight: boolean,
+	isDir: boolean,
+	/**  The other side's older file is replaced; it goes to the Recycle Bin first. */
+	replaces: boolean,
+	/**  Files and folders it copies, a folder's contents counted. */
+	items: number,
+	bytes: number,
+	/**
+	 *  The file copied, as the comparison saw it; None for a folder. A file changed since
+	 *  is left, so a sync makes only what its preview listed.
+	 */
+	fromSeen?: Seen | null,
+	/**  The file it replaces, as the comparison saw it; None when nothing was there. */
+	toSeen?: Seen | null,
+};
+
+/**  One copy a sync makes. */
+export type SyncAction_Serialize = {
+	path: string,
+	/**  From the left folder to the right one, or the other way. */
+	toRight: boolean,
+	isDir: boolean,
+	/**  The other side's older file is replaced; it goes to the Recycle Bin first. */
+	replaces: boolean,
+	/**  Files and folders it copies, a folder's contents counted. */
+	items: number,
+	bytes: number,
+	/**
+	 *  The file copied, as the comparison saw it; None for a folder. A file changed since
+	 *  is left, so a sync makes only what its preview listed.
+	 */
+	fromSeen: Seen | null,
+	/**  The file it replaces, as the comparison saw it; None when nothing was there. */
+	toSeen: Seen | null,
+};
+
+/**  Which way a sync copies. */
+export type SyncDirection = "leftToRight" | "rightToLeft" | "both";
+
+/**  One file or folder under a compared folder. */
+export type SyncEntry = {
+	/**  Its path from the compared folder: `docs\guide.md`. */
+	path: string,
+	isDir: boolean,
+	size: number,
+	/**  When it last changed, in ms since 1970. */
+	modifiedMs: number,
+};
+
+/**  The copies each direction makes. */
+export type SyncPlans = SyncPlans_Serialize | SyncPlans_Deserialize;
+
+/**  The copies each direction makes. */
+export type SyncPlans_Deserialize = {
+	leftToRight: SyncAction_Deserialize[],
+	rightToLeft: SyncAction_Deserialize[],
+	both: SyncAction_Deserialize[],
+};
+
+/**  The copies each direction makes. */
+export type SyncPlans_Serialize = {
+	leftToRight: SyncAction_Serialize[],
+	rightToLeft: SyncAction_Serialize[],
+	both: SyncAction_Serialize[],
+};
+
+export type SyncRequest = SyncRequest_Serialize | SyncRequest_Deserialize;
+
+export type SyncRequest_Deserialize = {
+	/**  The comparison whose preview is applied. */
+	comparison: number,
+	direction: SyncDirection,
+	/**
+	 *  The person agreed that the older files it replaces where there is no recycle bin
+	 *  go for good.
+	 */
+	replaceForGood?: boolean,
+};
+
+export type SyncRequest_Serialize = {
+	/**  The comparison whose preview is applied. */
+	comparison: number,
+	direction: SyncDirection,
+	/**
+	 *  The person agreed that the older files it replaces where there is no recycle bin
+	 *  go for good.
+	 */
+	replaceForGood: boolean,
 };
 
 export type TabId = number;

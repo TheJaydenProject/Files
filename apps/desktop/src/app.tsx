@@ -21,6 +21,14 @@ import {
   titleOf,
 } from "./commands/registry";
 import { ContextMenu } from "./components/context-menu";
+import {
+  compressAskNow,
+  extractToAskNow,
+} from "./features/archive/archive-actions";
+import { CompressDialog } from "./features/archive/compress-dialog";
+import { ExtractToDialog } from "./features/archive/extract-to-dialog";
+import { PasswordDialog } from "./features/archive/password-dialog";
+import { CompareOverlay } from "./features/compare/compare-view";
 import { DiagnosticsPage } from "./features/diagnostics/diagnostics-page";
 import { Frame } from "./features/frame/frame";
 import { tabTitle } from "./features/frame/tabs-model";
@@ -62,6 +70,14 @@ import { setFavourites } from "./features/places/favourites";
 import { FavouritesBar } from "./features/places/favourites-bar";
 import { GoToDialog } from "./features/places/goto-dialog";
 import { RecentDialog } from "./features/places/recent-dialog";
+import { renameSourcesNow, runRenames } from "./features/rename/rename-actions";
+import { RenameDialog } from "./features/rename/rename-dialog";
+import {
+  runSearch,
+  searchStartNow,
+  setSearchConfig,
+} from "./features/search/search-actions";
+import { SearchDialog } from "./features/search/search-dialog";
 import { KeySheet } from "./features/settings/key-sheet";
 import {
   describeConflict,
@@ -175,6 +191,9 @@ export function App() {
   const { windowTabs, update: updateWindowTabs } = useWindowTabs(home);
   const overlay = useSyncExternalStore(subscribeOverlay, getOverlay);
   const menu = useSyncExternalStore(subscribeMenu, getMenu);
+  // What Extract to… and Compress to zip or 7z… ask about, kept when they opened.
+  const extractToAsk = overlay === "extractTo" ? extractToAskNow() : null;
+  const compressAsk = overlay === "compress" ? compressAskNow() : null;
 
   // The palette's last commands, from state.toml.
   useEffect(() => {
@@ -244,6 +263,10 @@ export function App() {
   useEffect(() => {
     if (git !== undefined) setGitConfig(git);
   }, [git]);
+  const search = settings?.config.search;
+  useEffect(() => {
+    if (search !== undefined) setSearchConfig(search);
+  }, [search]);
 
   // Files' drop target (Rust) asks where the panes are and hands drops to them.
   useEffect(() => listenForDrags(), []);
@@ -495,6 +518,15 @@ export function App() {
           onClose={() => setOverlay(null)}
         />
       )}
+      {overlay === "compare" && (
+        <CompareOverlay onClose={() => setOverlay(null)} />
+      )}
+      {overlay === "extractTo" && extractToAsk !== null && (
+        <ExtractToDialog ask={extractToAsk} onClose={() => setOverlay(null)} />
+      )}
+      {overlay === "compress" && compressAsk !== null && (
+        <CompressDialog ask={compressAsk} onClose={() => setOverlay(null)} />
+      )}
       {overlay === "notes" && <NotesList onClose={() => setOverlay(null)} />}
       {overlay === "diagnostics" && (
         <DiagnosticsPage
@@ -516,6 +548,29 @@ export function App() {
       )}
       {overlay === "newFile" && (
         <NewFileDialog onClose={() => setOverlay(null)} />
+      )}
+      {overlay === "search" && (
+        <SearchDialog
+          start={searchStartNow()}
+          onSearch={async (ask) => {
+            const pane = activePane();
+            if (pane === null) return null;
+            const refusal = await runSearch(pane, ask);
+            if (refusal === null) pane.focusList();
+            return refusal;
+          }}
+          onClose={() => setOverlay(null)}
+        />
+      )}
+      {overlay === "rename" && (
+        <RenameDialog
+          sources={renameSourcesNow()}
+          onRun={runRenames}
+          onClose={() => {
+            setOverlay(null);
+            requestAnimationFrame(() => activePane()?.focusList());
+          }}
+        />
       )}
       {overlay === "recent" && (
         <RecentDialog onGo={goToPlace} onClose={() => setOverlay(null)} />
@@ -574,6 +629,8 @@ export function App() {
         <JobCards />
         <PoppedNote />
       </div>
+      {/* Over whatever else is open: an archive's password can be asked for any time. */}
+      <PasswordDialog />
     </div>
   );
 }

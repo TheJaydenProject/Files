@@ -18,6 +18,7 @@ function delta(p: Partial<ListingDelta_Serialize>): ListingDelta_Serialize {
     bytes: 0,
     done: false,
     error: null,
+    note: null,
     selectRow: null,
     live: false,
     selected: null,

@@ -27,6 +27,8 @@ pub enum GroupBy {
     Sha512,
     /// The Git column's states, which the app reads and hands to the listing.
     Git,
+    /// The folder each search result was found in ("Group the results by folder").
+    Folder,
 }
 
 impl GroupBy {
@@ -82,11 +84,35 @@ pub struct Tz {
     pub offset_minutes: i32,
 }
 
-/// A group's name and where it stands: groups show by rank, then by title.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+/// A group's name and where it stands: groups show by rank, then by title, ignoring case
+/// as names sort ("C:\a" before "C:\Docs").
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct GroupLabel {
     pub rank: u32,
     pub title: String,
+}
+
+impl Ord for GroupLabel {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        // Lower-cased as it is compared, character by character: sorting calls this for
+        // pairs of rows, so it makes no strings of its own.
+        self.rank
+            .cmp(&other.rank)
+            .then_with(|| {
+                self.title
+                    .chars()
+                    .flat_map(char::to_lowercase)
+                    .cmp(other.title.chars().flat_map(char::to_lowercase))
+            })
+            // Equal only when the same, as Eq says.
+            .then_with(|| self.title.cmp(&other.title))
+    }
+}
+
+impl PartialOrd for GroupLabel {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 /// What a row's group comes from.
@@ -100,6 +126,8 @@ pub struct GroupFacts<'a> {
     pub created_ms: i64,
     pub accessed_ms: i64,
     pub type_name: &'a str,
+    /// The folder a search result was found in; None elsewhere.
+    pub folder: Option<&'a str>,
 }
 
 const DAY_MS: i64 = 86_400_000;
@@ -121,6 +149,7 @@ pub fn group_of(by: GroupBy, row: &GroupFacts<'_>, now_ms: i64, tz: &Tz) -> Opti
         GroupBy::Modified => Some(date_group(row.modified_ms, now_ms, tz)),
         GroupBy::Created => Some(date_group(row.created_ms, now_ms, tz)),
         GroupBy::Accessed => Some(date_group(row.accessed_ms, now_ms, tz)),
+        GroupBy::Folder => Some(label(0, row.folder.unwrap_or_default())),
         // The listing takes these from the labels the app gives.
         GroupBy::Sha256
         | GroupBy::Md5
@@ -257,6 +286,7 @@ mod tests {
             created_ms: NOW,
             accessed_ms: NOW,
             type_name: "Text Document",
+            folder: None,
         }
     }
 

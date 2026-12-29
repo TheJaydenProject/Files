@@ -7,6 +7,7 @@ import type {
 } from "../../bindings";
 import {
   answersFor,
+  bigUnpackWords,
   clashKey,
   defaultAnswer,
   deleteQuestion,
@@ -18,6 +19,7 @@ import {
   jobCardButtons,
   jobEndText,
   mayAnswer,
+  nameMapWords,
   partialsQuestion,
   propertiesRows,
   propertiesTitle,
@@ -100,6 +102,55 @@ test("a failure offers Retry, Wait when it may pass, and admin when that helps",
     "retry",
     "retryAsAdmin",
   ]);
+});
+
+test("the question about names counts them and says what each button does", () => {
+  const names = (count: number, more: number, moving: boolean) =>
+    ({
+      kind: "names",
+      renames: Array.from({ length: count }, (_, i) => ({
+        item: `x${i}.`,
+        why: "ends with a dot or a space",
+        lookAlike: `x${i}`,
+        underscores: `x${i}`,
+      })),
+      more,
+      moving,
+    }) as const;
+  // Both styles name a device name or a trailing dot alike: no choice to offer.
+  expect(nameMapWords(names(1, 0, false))).toEqual({
+    title: "“x0.” is a name Windows can't take",
+    intro:
+      "Files can copy it under a name Windows takes. Nothing is copied until you choose.",
+    go: "Copy with this name",
+    skip: "Skip it",
+    more: null,
+    hasStyles: false,
+  });
+  // The names past the list may differ by style.
+  expect(nameMapWords(names(3, 1200, true))).toEqual({
+    title: "1,203 names Windows can't take",
+    intro:
+      "Files can move them under names Windows takes. Nothing is moved until you choose.",
+    go: "Move with these names",
+    skip: "Skip them",
+    more: "And 1,200 more, renamed the same way.",
+    hasStyles: true,
+  });
+  const colon = {
+    ...names(1, 0, false),
+    renames: [
+      {
+        item: "a:b.txt",
+        why: "holds “:”",
+        lookAlike: "a꞉b.txt",
+        underscores: "a_b.txt",
+      },
+    ],
+  };
+  expect(nameMapWords(colon).hasStyles).toBe(true);
+  // The answers are the questions' own, not a clash's or a failure's.
+  expect(answersFor(names(2, 0, false))).toEqual(["skip"]);
 });
 
 test("the default answer is Retry for a failure that may pass, else Skip", () => {
@@ -313,6 +364,22 @@ test("a finished job's note says how it went", () => {
   expect(jobEndText(progress({ state: "running" }), "Copy")).toBeNull();
 });
 
+test("a finished job also names what it passed over, when it says", () => {
+  const noted = progress({
+    state: "done",
+    summary: { itemsDone: 2, itemsSkipped: 1, bytesDone: 0 },
+    error: {
+      code: "in_use",
+      message: "“a.txt” kept its name. “a.txt” is open in Excel (PID 4120).",
+      retryable: false,
+      adminWouldHelp: false,
+    },
+  });
+  expect(jobEndText(noted, "Rename")).toBe(
+    "Rename finished: 2 items done, 1 skipped. “a.txt” kept its name. “a.txt” is open in Excel (PID 4120).",
+  );
+});
+
 test("Finished jobs rows name what was done and how it went", () => {
   const job = {
     id: 1,
@@ -346,6 +413,38 @@ test("Finished jobs rows name what was done and how it went", () => {
     what: "Deleted permanently “a.txt” and 2 more",
     how: "cancelled job",
   });
+  // A sync names its two folders.
+  expect(
+    finishedRow({ ...job, kind: "sync", summary: "“Work” and “Backup”" }).what,
+  ).toBe("Synced “Work” and “Backup”");
+  // An extraction names its archives; a compression, the archive it made.
+  expect(
+    finishedRow({ ...job, kind: "extract", summary: "“pack.zip”" }).what,
+  ).toBe("Extracted “pack.zip”");
+  expect(
+    finishedRow({ ...job, kind: "compress", summary: "“photos.7z”" }).what,
+  ).toBe("Compressed into “photos.7z”");
+});
+
+test("a big unpack asks first: Skip by default, Extract anyway on E, in plain numbers", () => {
+  const big: Question = {
+    kind: "bigUnpack",
+    archive: "bomb.zip",
+    total: 5_905_580_032,
+    ratio: 130_000,
+  };
+  expect(answersFor(big)).toEqual(["skip", "extractAnyway"]);
+  expect(defaultAnswer(big)).toBe("skip");
+  expect(clashKey("e")).toBe("extractAnyway");
+  expect(bigUnpackWords(big.archive, big.total, big.ratio)).toEqual({
+    title: "“bomb.zip” unpacks to 5.5 GB",
+    message:
+      "That's 130,000 times its size, as an archive made to fill a disk would be.",
+  });
+  // Asked for its size alone: nothing said of a bomb.
+  expect(bigUnpackWords("films.7z", 26_843_545_600, 1).message).toBe(
+    "Make sure there's room for it first.",
+  );
 });
 
 test("a question takes one deliberate answer: no held key, no click from before it showed", () => {
@@ -357,20 +456,28 @@ test("a question takes one deliberate answer: no held key, no click from before 
 });
 
 test("a running job can be paused, a paused one goes on, and any can be cancelled", () => {
-  expect(jobCardButtons(progress({ state: "running" }))).toEqual([
+  expect(jobCardButtons(progress({ state: "running" }), "Copy")).toEqual([
     "pause",
     "cancel",
   ]);
-  expect(jobCardButtons(progress({ state: "counting" }))).toEqual([
+  expect(jobCardButtons(progress({ state: "counting" }), "Copy")).toEqual([
     "pause",
     "cancel",
   ]);
-  expect(jobCardButtons(progress({ state: "paused" }))).toEqual([
+  expect(jobCardButtons(progress({ state: "paused" }), "Copy")).toEqual([
     "goOn",
     "cancel",
   ]);
-  expect(jobCardButtons(progress({ state: "starting" }))).toEqual(["cancel"]);
-  expect(jobCardButtons(progress({ state: "waitingForAnswer" }))).toEqual([
+  expect(jobCardButtons(progress({ state: "starting" }), "Copy")).toEqual([
+    "cancel",
+  ]);
+  expect(
+    jobCardButtons(progress({ state: "waitingForAnswer" }), "Copy"),
+  ).toEqual(["cancel"]);
+});
+
+test("a batch rename offers no Pause: its items would wait under temporary names", () => {
+  expect(jobCardButtons(progress({ state: "running" }), "Rename")).toEqual([
     "cancel",
   ]);
 });

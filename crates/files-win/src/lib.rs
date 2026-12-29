@@ -9,6 +9,7 @@ mod crash;
 mod delete;
 mod dir;
 mod dragdrop;
+mod everything;
 mod file_op;
 mod fs;
 mod held;
@@ -49,8 +50,9 @@ pub use dragdrop::{
     DragKeys, DropEffect, DropHandler, DropRegistration, Effects, drag_out, make_shortcut,
     register_drop_target, shortcut_target,
 };
+pub use everything::{EverythingHit, everything_is_loaded, everything_query};
 pub use file_op::{BinItem, Recycled, recycle};
-pub use fs::{file_id, file_identity, replace_file};
+pub use fs::{file_id, file_identity, plain, replace_file, verbatim};
 pub use held::{Holder, folder_holders, holders};
 pub use instance::{NamedMutex, allow_set_foreground, create_named_mutex};
 pub use link::copy_link;
@@ -79,7 +81,7 @@ pub use shell_thumb::{ShellThumbnail, shell_thumbnail};
 pub use sort::sort_key;
 pub use space::{free_space, same_volume, volume_root};
 pub use theme::apps_use_light_theme;
-pub use time::{LocalTime, local_now, utc_offset_minutes};
+pub use time::{LocalTime, local_now, utc_offset_minutes, utc_offset_minutes_at};
 pub use toast::{register_app_id, show_toast};
 pub use tray::{Tray, TrayPick, TrayQuitter};
 pub use volume::{DriveInfo, DriveKind, can_be_ejected, drive_info, drive_kind, drives};

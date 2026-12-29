@@ -248,6 +248,14 @@ export function Frame({
         const other = l.panes[1 - l.frame.source];
         return other?.tabs[other.active]?.place ?? null;
       },
+      panePlaces: () => {
+        const l = layoutRef.current;
+        const shown = (pane: number) => {
+          const p = l.panes[pane];
+          return p?.tabs[p.active]?.place ?? null;
+        };
+        return { left: shown(0), right: shown(1) };
+      },
       jumpToTab: (n) =>
         update((l) =>
           layoutReducer(l, {
@@ -296,6 +304,12 @@ export function Frame({
         update((x) => layoutReducer(x, { type: "focusPane", pane }));
         const shown = l.panes[pane]?.tabs[l.panes[pane]?.active ?? 0];
         if (shown !== undefined) paneOfTab(shown.key)?.focusList();
+      },
+      showFileInOtherPane: (folder, name) => {
+        const l = layoutRef.current;
+        const other = l.panes[1 - l.frame.source];
+        const shown = other?.tabs[other.active];
+        if (shown !== undefined) paneOfTab(shown.key)?.showFile(folder, name);
       },
       openPlace: (place, fromTab, where) => {
         const holds = (p: Layout["panes"][number]) =>

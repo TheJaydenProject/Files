@@ -18,6 +18,10 @@ pub enum UndoStep {
         from: PathBuf,
         to: PathBuf,
     },
+    /// A batch rename (`Ctrl+M`): every item it renamed, undone together.
+    Renames {
+        renamed: Vec<Moved>,
+    },
     Move {
         moved: Vec<Moved>,
     },
@@ -32,19 +36,34 @@ pub enum UndoStep {
     Bin {
         items: Vec<BinItemRecord>,
     },
+    /// A sync of two folders (B-15): what it made, and the older files it replaced.
+    Sync {
+        created: Vec<Created>,
+        replaced: Vec<Replaced>,
+    },
 }
 
 impl UndoStep {
     /// The journal's `kind` column (DESIGN 8.5).
     pub(crate) fn kind_name(&self) -> &'static str {
         match self {
-            Self::Rename { .. } => "rename",
+            // "Undo rename" takes a batch too.
+            Self::Rename { .. } | Self::Renames { .. } => "rename",
             Self::Move { .. } => "move",
             Self::Copy { .. } => "copy",
             Self::MakeFolder { .. } => "mkdir",
             Self::Bin { .. } => "bin",
+            Self::Sync { .. } => "sync",
         }
     }
+}
+
+/// A file a sync replaced with a newer copy: the copy as it was made, so undo can tell a
+/// change since, and where the older file went in the Recycle Bin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Replaced {
+    pub copy: Created,
+    pub in_bin: PathBuf,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,10 +164,30 @@ pub enum UndoPlan {
 }
 
 pub fn undo(step: &UndoStep) -> Result<UndoPlan, IpcError> {
+    let plain = |paths: Vec<PathBuf>| paths.iter().map(|p| files_win::plain(p)).collect();
+    // Worked in `\\?\` form; what is left comes back in the form people read, which the
+    // jobs doing it take to `\\?\` form again.
+    Ok(match undo_verbatim(&in_verbatim_form(step))? {
+        UndoPlan::Done => UndoPlan::Done,
+        UndoPlan::ToBin(paths) => UndoPlan::ToBin(plain(paths)),
+        UndoPlan::MoveBack(groups) => UndoPlan::MoveBack(
+            groups
+                .into_iter()
+                .map(|(items, into)| (plain(items), files_win::plain(&into)))
+                .collect(),
+        ),
+    })
+}
+
+fn undo_verbatim(step: &UndoStep) -> Result<UndoPlan, IpcError> {
     match step {
         UndoStep::Rename { from, to } => {
             check_back(to, from)?;
             files_win::move_path(to, from)?;
+            Ok(UndoPlan::Done)
+        }
+        UndoStep::Renames { renamed } => {
+            crate::batch_rename::undo_renames(renamed)?;
             Ok(UndoPlan::Done)
         }
         UndoStep::Move { moved } => undo_move(moved),
@@ -211,6 +250,145 @@ pub fn undo(step: &UndoStep) -> Result<UndoPlan, IpcError> {
             }
             Ok(UndoPlan::Done)
         }
+        UndoStep::Sync { created, replaced } => undo_sync(created, replaced),
+    }
+}
+
+/// `step` with every path in `\\?\` form, so undo checks and moves names such as `nul`
+/// or `a.` as they are, never another a plain path would reach (B-19).
+fn in_verbatim_form(step: &UndoStep) -> UndoStep {
+    step.with_paths(files_win::verbatim)
+}
+
+impl UndoStep {
+    /// The same step with `form` applied to every path in it.
+    pub(crate) fn with_paths(&self, form: impl Fn(&Path) -> PathBuf) -> UndoStep {
+        let moved = |m: &Moved| Moved {
+            from: form(&m.from),
+            to: form(&m.to),
+        };
+        let created = |c: &Created| Created {
+            path: form(&c.path),
+            ..c.clone()
+        };
+        match self {
+            UndoStep::Rename { from, to } => UndoStep::Rename {
+                from: form(from),
+                to: form(to),
+            },
+            UndoStep::Renames { renamed } => UndoStep::Renames {
+                renamed: renamed.iter().map(moved).collect(),
+            },
+            UndoStep::Move { moved: all } => UndoStep::Move {
+                moved: all.iter().map(moved).collect(),
+            },
+            UndoStep::Copy { created: all } => UndoStep::Copy {
+                created: all.iter().map(created).collect(),
+            },
+            UndoStep::MakeFolder { path } => UndoStep::MakeFolder { path: form(path) },
+            UndoStep::Bin { items } => UndoStep::Bin {
+                items: items
+                    .iter()
+                    .map(|i| BinItemRecord {
+                        original: form(&i.original),
+                        in_bin: form(&i.in_bin),
+                    })
+                    .collect(),
+            },
+            UndoStep::Sync {
+                created: all,
+                replaced,
+            } => UndoStep::Sync {
+                created: all.iter().map(created).collect(),
+                replaced: replaced
+                    .iter()
+                    .map(|r| Replaced {
+                        copy: created(&r.copy),
+                        in_bin: form(&r.in_bin),
+                    })
+                    .collect(),
+            },
+        }
+    }
+}
+
+/// A sync's undo: its copies of missing items go to the bin, and each file it replaced
+/// comes back from the bin, its newer copy set aside for the bin too. Everything is
+/// checked first, so a change since the sync stops the undo before it touches anything.
+fn undo_sync(created: &[Created], replaced: &[Replaced]) -> Result<UndoPlan, IpcError> {
+    let mut back = Vec::new();
+    for item in created {
+        // Gone already: nothing to take back.
+        let Ok(now) = Created::of(&item.path) else {
+            continue;
+        };
+        if is_changed(item, &now) {
+            return Err(refuse(format!(
+                "“{}” changed since the sync, so undo leaves it.",
+                name_of(&item.path)
+            )));
+        }
+        back.push(item.path.clone());
+    }
+    for item in replaced {
+        if fs::symlink_metadata(&item.in_bin).is_err() {
+            return Err(refuse(format!(
+                "The older “{}” isn't in the recycle bin any more, so undo can't bring it back.",
+                name_of(&item.copy.path)
+            )));
+        }
+        if let Ok(now) = Created::of(&item.copy.path)
+            && is_changed(&item.copy, &now)
+        {
+            return Err(refuse(format!(
+                "“{}” changed since the sync, so undo leaves it.",
+                name_of(&item.copy.path)
+            )));
+        }
+    }
+    for item in replaced {
+        let path = &item.copy.path;
+        if fs::symlink_metadata(path).is_ok() {
+            let aside = set_aside_name(path);
+            files_win::move_path(path, &aside)?;
+            back.push(aside);
+        }
+        if let Some(folder) = path.parent() {
+            fs::create_dir_all(folder)?;
+        }
+        files_win::move_path(&item.in_bin, path)?;
+        // The bin's record of the item, `$I…` beside its `$R…`, goes with it.
+        if let Some(record) = record_of(&item.in_bin) {
+            let _ = fs::remove_file(record);
+        }
+    }
+    Ok(UndoPlan::ToBin(back))
+}
+
+/// A file by its size and time; a folder by what it holds, since its own time moves
+/// with whatever happens inside it.
+fn is_changed(then: &Created, now: &Created) -> bool {
+    match then.size {
+        Some(_) => now.size != then.size || now.modified_ms != then.modified_ms,
+        None => then.contents.is_some() && now.contents != then.contents,
+    }
+}
+
+/// A free name beside `path` for a sync's copy on its way to the bin:
+/// `name.files-undone`, then `name.files-undone (2)`.
+fn set_aside_name(path: &Path) -> PathBuf {
+    let name = name_of(path);
+    let mut n = 1;
+    loop {
+        let candidate = path.with_file_name(if n == 1 {
+            format!("{name}.files-undone")
+        } else {
+            format!("{name}.files-undone ({n})")
+        });
+        if fs::symlink_metadata(&candidate).is_err() {
+            return candidate;
+        }
+        n += 1;
     }
 }
 
@@ -265,14 +443,14 @@ fn refuse(message: String) -> IpcError {
     IpcError::new(ErrorCode::Invalid, message)
 }
 
-fn not_there(path: &Path) -> IpcError {
+pub(crate) fn not_there(path: &Path) -> IpcError {
     refuse(format!(
         "“{}” isn't there any more, so there's nothing to undo.",
         name_of(path)
     ))
 }
 
-fn taken(path: &Path) -> IpcError {
+pub(crate) fn taken(path: &Path) -> IpcError {
     refuse(format!(
         "“{}” is taken now, so undo leaves things as they are.",
         name_of(path)
@@ -287,7 +465,7 @@ fn name_of(path: &Path) -> String {
 }
 
 /// The `$I…` record beside a `$R…` file in the Recycle Bin.
-fn record_of(in_bin: &Path) -> Option<PathBuf> {
+pub(crate) fn record_of(in_bin: &Path) -> Option<PathBuf> {
     let name = in_bin.file_name()?.to_str()?;
     let rest = name.strip_prefix("$R")?;
     Some(in_bin.with_file_name(format!("$I{rest}")))

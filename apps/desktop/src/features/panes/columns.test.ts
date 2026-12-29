@@ -2,8 +2,10 @@ import { expect, test } from "bun:test";
 import { formatDate } from "../../lib/format-date";
 import { formatSize } from "../../lib/format-size";
 import {
+  binColumns,
   fitWidth,
   gridTemplate,
+  searchColumns,
   shownColumns,
   sortFieldOf,
   valueText,
@@ -23,6 +25,30 @@ test("a folder tab shows its columns in Part II's places; This PC its drive colu
   ).toEqual(["size", "type", "free", "full", "fs"]);
   // Books columns and ids no column has never show in a folder.
   expect(ids(shownColumns(["title", "nope", "size"], false))).toEqual(["size"]);
+  // The Folder column is a search's own.
+  expect(ids(shownColumns(["folder", "size"], false))).toEqual(["size"]);
+});
+
+test("the Recycle Bin shows Name, Original location, Date deleted and Size, each sortable", () => {
+  expect(ids(binColumns())).toEqual(["origin", "deleted", "size"]);
+  // The bin's columns are its own.
+  expect(ids(shownColumns(["origin", "deleted", "size"], false))).toEqual([
+    "size",
+  ]);
+  // Where it was sorts as a search's Folder does; when it went, by the date the bin
+  // keeps where a folder keeps its Created date.
+  expect(["origin", "deleted"].map(sortFieldOf)).toEqual(["folder", "created"]);
+});
+
+test("search results show Part II's reduced set: Name, Folder, Size, Modified", () => {
+  expect(ids(searchColumns(false))).toEqual(["folder", "size", "modified"]);
+  // A contents search adds what each file matched.
+  expect(ids(searchColumns(true))).toEqual([
+    "folder",
+    "match",
+    "size",
+    "modified",
+  ]);
 });
 
 test("the name takes the room left; each column up to its width, fitted or not", () => {
@@ -62,6 +88,7 @@ test("a column's header sorts by its field; columns without an order don't sort"
       "created",
       "accessed",
       "ext",
+      "folder",
       "attr",
       "dims",
       "path",
@@ -73,6 +100,7 @@ test("a column's header sorts by its field; columns without an order don't sort"
     "created",
     "accessed",
     "extension",
+    "folder",
     null,
     null,
     null,

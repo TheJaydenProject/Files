@@ -11,7 +11,7 @@ use files_core::{Address, ErrorCode, IpcError};
 use files_index::{GitBadge, HashStore, RepoMap};
 use files_vfs::{
     Change, ColumnValue, DriveColumns, EntryFacts, EntryId, GroupBy, Listing, ListingEvent,
-    PaneSession, Row, SortSpec, Tz, git_group, read_and_watch,
+    PaneSession, Row, SortSpec, Tz, git_group, place_for,
 };
 use files_win::DriveInfo;
 use serde::{Deserialize, Serialize};
@@ -20,6 +20,7 @@ use tauri::ipc::Channel;
 
 use crate::AppState;
 use crate::commands::git::{GitLine, git_line};
+use crate::commands::search::{SearchPlace, Searches, search_is_over};
 
 /// After the first batch, deltas go out at most once per 60 Hz frame.
 const DELTA_EVERY: Duration = Duration::from_millis(16);
@@ -72,6 +73,9 @@ pub struct ListingDelta {
     pub bytes: u64,
     pub done: bool,
     pub error: Option<IpcError>,
+    /// What the place said about the read, shown under the list: a search that read every
+    /// folder because Everything didn't answer.
+    pub note: Option<String>,
     /// On the last delta after going up: the row of the folder you came from.
     pub select_row: Option<u32>,
     /// Made by a change on disk, not by the read or by Files: the UI keeps its cursor on
@@ -264,6 +268,8 @@ struct PaneEntry {
     cancel: Arc<AtomicBool>,
     is_done: bool,
     error: Option<IpcError>,
+    /// What the place said about this read (`ListingDelta::note`).
+    note: Option<String>,
     /// The folder to report as `select_row` once the read is done.
     select_name: Option<String>,
     /// In This PC: each drive by its row's name; empty elsewhere.
@@ -279,6 +285,25 @@ struct PaneEntry {
     viewer: String,
     /// The work tree holding the folder, found when its read ends; None outside git.
     work_tree: Option<PathBuf>,
+    /// The searches this session ran, for `search://` addresses.
+    searches: Arc<Searches>,
+    /// The archives' passwords given this session.
+    passwords: Arc<ArchivePasswords>,
+}
+
+/// Archives' passwords given this session, by the archive's lower-cased path; kept until
+/// Files quits, never written anywhere.
+type ArchivePasswords = Mutex<HashMap<String, String>>;
+
+/// Entries chosen in a tab inside an archive, for Extract.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchiveChosen {
+    /// The archive's path.
+    pub file: String,
+    /// The folder inside it the tab shows ("" at its top).
+    pub base: String,
+    /// Each chosen entry's path inside ("docs\guide.md").
+    pub inner: Vec<String>,
 }
 
 /// Git state in the tabs (DESIGN Part II "Git overlays"): the repository map and `[git]`.
@@ -322,18 +347,23 @@ pub struct Panes {
     /// hashes.db (DESIGN 8.5): the checksum columns' values, once the app has opened it.
     hashes: Mutex<Option<Arc<HashStore>>>,
     git: Mutex<GitUse>,
+    /// The searches run this session (DESIGN 7.7 `search://<id>`).
+    searches: Arc<Searches>,
+    passwords: Arc<ArchivePasswords>,
 }
 
 /// What a row's cells are worked out from, besides the row.
 #[derive(Clone, Copy)]
 struct Place<'a> {
     facts: Option<&'a EntryFacts>,
-    /// None in This PC.
-    folder: Option<&'a Address>,
+    /// The row's entry on disk; None in This PC.
+    path: Option<&'a Path>,
     drive: Option<&'a DriveInfo>,
     hashes: Option<&'a HashStore>,
     /// The row's git state, clean included.
     git: Option<GitBadge>,
+    /// What a content search matched in the row's file.
+    detail: Option<&'a str>,
 }
 
 /// A picture's path, size and modified time: the version of it a size was read from.
@@ -384,6 +414,7 @@ impl Panes {
                     cancel: Arc::new(AtomicBool::new(false)),
                     is_done: false,
                     error: None,
+                    note: None,
                     select_name: None,
                     drives: HashMap::new(),
                     shown: Vec::new(),
@@ -391,6 +422,8 @@ impl Panes {
                     repos: self.repos_shown(),
                     viewer: format!("{}/{}", key.window, key.tab.0),
                     work_tree: None,
+                    searches: Arc::clone(&self.searches),
+                    passwords: Arc::clone(&self.passwords),
                 };
                 let next = begin_read(&mut entry)?;
                 let shared = Arc::new(Mutex::new(entry));
@@ -418,6 +451,21 @@ impl Panes {
             }
             keep
         });
+    }
+
+    /// The searches run this session, which `search://` tabs list.
+    pub fn searches(&self) -> &Arc<Searches> {
+        &self.searches
+    }
+
+    /// The password for the archive at `file`, for what is read from it next.
+    pub fn set_archive_password(&self, file: &str, password: String) {
+        lock(&self.passwords).insert(file.to_lowercase(), password);
+    }
+
+    /// `[folders] hidden` and `system` as the tabs show them now.
+    pub fn visibility(&self) -> (bool, bool) {
+        *lock(&self.visibility)
     }
 
     /// The repository map the tabs read git state from (DESIGN Part II "Git overlays").
@@ -519,26 +567,48 @@ impl Panes {
         columns: &[String],
     ) -> Result<WindowDto, IpcError> {
         let shared = self.tab(key)?;
-        let (version, mut rows, drives, follow_row, facts, folder, repo) = {
+        let (
+            version,
+            mut rows,
+            drives,
+            follow_row,
+            (facts, details),
+            (folder, is_bin),
+            repo,
+            paths,
+        ) = {
             let mut entry = lock(&shared);
             let listing = &entry.session.listing;
             let rows = listing.window(first_row as usize, count as usize);
-            // Created and accessed times come with the facts, read under the same lock.
+            // Created and accessed times come with the facts, read under the same lock, as
+            // do the content search's matches.
             let facts: Vec<Option<EntryFacts>> = if columns.is_empty() {
                 Vec::new()
             } else {
                 rows.iter().map(|row| listing.facts(row.id)).collect()
             };
+            let details: Vec<Option<String>> = if columns.iter().any(|id| id == "match") {
+                rows.iter()
+                    .map(|row| listing.found_detail(row.id).map(str::to_owned))
+                    .collect()
+            } else {
+                vec![None; rows.len()]
+            };
             let folder = matches!(entry.session.address, Address::Local(_))
                 .then(|| entry.session.address.clone());
+            let paths: Vec<Option<PathBuf>> = rows
+                .iter()
+                .map(|row| path_of_row(&entry, row.id, &row.name))
+                .collect();
             let answer = (
                 listing.version(),
                 rows,
                 entry.drives.clone(),
                 follow.and_then(|id| listing.row_of(id)).map(self::count),
-                facts,
-                folder,
+                (facts, details),
+                (folder, entry.session.address == Address::Bin),
                 entry.repos.clone().zip(entry.work_tree.clone()),
+                paths,
             );
             // A screenful, not a whole folder read in one go.
             if count <= SHOWN_MAX {
@@ -572,19 +642,33 @@ impl Panes {
         // Still outside the lock: Dimensions reads picture headers.
         if !columns.is_empty() {
             let hashes = lock(&self.hashes).clone();
-            for ((row, facts), &git) in rows.iter_mut().zip(&facts).zip(&states) {
+            for ((((row, facts), &git), path), detail) in rows
+                .iter_mut()
+                .zip(&facts)
+                .zip(&states)
+                .zip(&paths)
+                .zip(&details)
+            {
                 let drive = drives.get(&row.name);
                 let place = Place {
                     facts: facts.as_ref(),
-                    folder: folder.as_ref(),
+                    path: path.as_deref(),
                     drive,
                     hashes: hashes.as_deref(),
                     git,
+                    detail: detail.as_deref(),
                 };
                 row.values = columns
                     .iter()
                     .map(|id| self.cell(id, row, &place))
                     .collect();
+            }
+        }
+        // An item in the bin isn't in the folder it came from: that goes only as its
+        // Original location cell, so nothing in the window takes it for the item's place.
+        if is_bin {
+            for row in &mut rows {
+                row.folder = None;
             }
         }
         Ok(WindowDto {
@@ -601,16 +685,17 @@ impl Panes {
         use ColumnValue as V;
         let Place {
             facts,
-            folder,
+            path,
             drive,
             hashes,
             git,
+            detail,
         } = *place;
         if let Some(algo) = files_index::Algo::from_id(id) {
-            return match (hashes, folder, facts) {
-                (Some(hashes), Some(folder), Some(facts)) if !row.is_dir => hashes
+            return match (hashes, path, facts) {
+                (Some(hashes), Some(path), Some(facts)) if !row.is_dir => hashes
                     .get(
-                        &folder.join(&row.name).display(),
+                        &path.display().to_string(),
                         algo,
                         facts.size,
                         facts.modified_ms,
@@ -655,12 +740,26 @@ impl Panes {
                 .map_or(V::None, |(_, ext)| V::Text {
                     text: ext.to_owned(),
                 }),
-            "path" => folder.map_or(V::None, |folder| V::Text {
-                text: folder.join(&row.name).display(),
+            "path" => path.map_or(V::None, |path| V::Text {
+                text: path.display().to_string(),
             }),
-            "dims" if !row.is_dir && files_vfs::is_picture(&row.name) => match (folder, facts) {
-                (Some(folder), Some(facts)) => self
-                    .picture_size(&folder.join(&row.name).display(), facts)
+            // A search result's own folder (Part II's search columns).
+            "folder" => path
+                .and_then(Path::parent)
+                .map_or(V::None, |folder| V::Text {
+                    text: folder.display().to_string(),
+                }),
+            "match" => detail.map_or(V::None, |text| V::Text {
+                text: text.to_owned(),
+            }),
+            // An item in the Recycle Bin: the folder it was deleted from, and when.
+            "origin" => row.folder.as_ref().map_or(V::None, |folder| V::Text {
+                text: folder.clone(),
+            }),
+            "deleted" => facts.map_or(V::None, |f| V::Date { ms: f.created_ms }),
+            "dims" if !row.is_dir && files_vfs::is_picture(&row.name) => match (path, facts) {
+                (Some(path), Some(facts)) => self
+                    .picture_size(&path.display().to_string(), facts)
                     .map_or(V::None, |(width, height)| V::Dims { width, height }),
                 _ => V::None,
             },
@@ -728,19 +827,22 @@ impl Panes {
     pub fn files_to_hash(&self, key: &TabKey) -> Result<Vec<PathBuf>, IpcError> {
         let shared = self.tab(key)?;
         let entry = lock(&shared);
-        let Address::Local(_) = &entry.session.address else {
+        if !matches!(
+            &entry.session.address,
+            Address::Local(_) | Address::Search(_)
+        ) {
             return Err(IpcError::new(
                 ErrorCode::Unsupported,
                 "Checksums are read for a folder's files, not for drives.",
             ));
-        };
+        }
         let listing = &entry.session.listing;
         let is_chosen = !listing.selection().is_following();
         let files = listing
             .window(0, usize::MAX)
             .into_iter()
             .filter(|row| row.group.is_none() && !row.is_dir && (!is_chosen || row.selected))
-            .map(|row| PathBuf::from(entry.session.address.join(&row.name).display()))
+            .filter_map(|row| path_of_row(&entry, row.id, &row.name))
             .collect();
         Ok(files)
     }
@@ -769,16 +871,13 @@ impl Panes {
     pub fn folders_shown(&self, key: &TabKey) -> Result<Vec<PathBuf>, IpcError> {
         let shared = self.tab(key)?;
         let entry = lock(&shared);
-        let Address::Local(_) = &entry.session.address else {
-            return Ok(Vec::new());
-        };
         Ok(entry
             .session
             .listing
             .window(0, usize::MAX)
             .into_iter()
             .filter(|row| row.group.is_none() && row.is_dir)
-            .map(|row| PathBuf::from(entry.session.address.join(&row.name).display()))
+            .filter_map(|row| path_of_row(&entry, row.id, &row.name))
             .collect())
     }
 
@@ -828,13 +927,97 @@ impl Panes {
         generation: u64,
         cursor: Option<EntryId>,
     ) -> Result<Vec<PathBuf>, IpcError> {
-        self.with_chosen(key, generation, |listing, folder| {
-            listing
-                .chosen_names(cursor)
-                .iter()
-                .map(|name| PathBuf::from(folder.join(name).display()))
-                .collect()
-        })
+        let shared = self.tab(key)?;
+        let entry = lock(&shared);
+        check_chosen(&entry, generation)?;
+        let listing = &entry.session.listing;
+        // By entry: a search result is in its own folder, not the tab's.
+        Ok(listing
+            .chosen_ids(cursor)
+            .into_iter()
+            .filter_map(|id| path_of_row(&entry, id, &listing.facts(id)?.name))
+            .collect())
+    }
+
+    /// What Restore acts on in the Recycle Bin's tab: the chosen items (or the cursor's
+    /// while none is), each with its name and its own file in the bin.
+    pub fn bin_chosen(
+        &self,
+        key: &TabKey,
+        generation: u64,
+        cursor: Option<EntryId>,
+    ) -> Result<Vec<(String, String)>, IpcError> {
+        let shared = self.tab(key)?;
+        let entry = lock(&shared);
+        if entry.session.address != Address::Bin {
+            return Err(IpcError::new(
+                ErrorCode::Unsupported,
+                "Restore is for items in the Recycle Bin.",
+            ));
+        }
+        let listing = &entry.session.listing;
+        if listing.first_version() != generation {
+            return Err(IpcError::new(
+                ErrorCode::Busy,
+                "The list changed before that could start. Try again.",
+            )
+            .retryable());
+        }
+        Ok(listing
+            .chosen_ids(cursor)
+            .into_iter()
+            .filter_map(|id| {
+                Some((
+                    listing.facts(id)?.name,
+                    listing.found_detail(id)?.to_owned(),
+                ))
+            })
+            .collect())
+    }
+
+    /// What Extract acts on in a tab inside an archive: the chosen rows (the cursor's while
+    /// none is), as paths inside; None when the tab isn't inside an archive.
+    pub fn archive_chosen(
+        &self,
+        key: &TabKey,
+        generation: u64,
+        cursor: Option<EntryId>,
+    ) -> Result<Option<ArchiveChosen>, IpcError> {
+        let shared = self.tab(key)?;
+        let entry = lock(&shared);
+        let Address::Archive { file, inner } = &entry.session.address else {
+            return Ok(None);
+        };
+        let listing = &entry.session.listing;
+        if listing.first_version() != generation {
+            return Err(IpcError::new(
+                ErrorCode::Busy,
+                "The list changed before that could start. Try again.",
+            )
+            .retryable());
+        }
+        let paths = listing
+            .chosen_ids(cursor)
+            .into_iter()
+            .filter_map(|id| listing.facts(id))
+            .map(|facts| {
+                if inner.is_empty() {
+                    facts.name
+                } else {
+                    format!(r"{inner}\{}", facts.name)
+                }
+            })
+            .collect();
+        Ok(Some(ArchiveChosen {
+            file: file.clone(),
+            base: inner.clone(),
+            inner: paths,
+        }))
+    }
+
+    /// The password given for the archive at `file` this session, if any.
+    pub fn archive_password(&self, file: &str) -> Option<String> {
+        lock(&self.passwords).get(&file.to_lowercase()).cloned()
     }
 
     /// How many items an operation on the tab acts on, and the one's name when there is
@@ -864,19 +1047,7 @@ impl Panes {
     ) -> Result<T, IpcError> {
         let shared = self.tab(key)?;
         let entry = lock(&shared);
-        if entry.session.listing.first_version() != generation {
-            return Err(IpcError::new(
-                ErrorCode::Busy,
-                "The list changed before that could start. Try again.",
-            )
-            .retryable());
-        }
-        if matches!(entry.session.address, Address::Pc) {
-            return Err(IpcError::new(
-                ErrorCode::Unsupported,
-                "Drives aren't copied, moved or deleted from This PC.",
-            ));
-        }
+        check_chosen(&entry, generation)?;
         Ok(read(&entry.session.listing, &entry.session.address))
     }
 
@@ -901,7 +1072,8 @@ impl Panes {
         spawn_read(&shared, next)
     }
 
-    /// A folder opens in the pane; a file opens in its program.
+    /// A folder opens in the pane, and so does an archive (B-18); a file opens in its
+    /// program, one inside an archive from a copy outside it.
     pub fn entry_open(
         &self,
         key: &TabKey,
@@ -910,21 +1082,46 @@ impl Panes {
         pictures_in_viewer: bool,
     ) -> Result<OpenOutcome, IpcError> {
         let shared = self.tab(key)?;
-        let file = {
+        let (file, password) = {
             let mut entry = lock(&shared);
             let (target, is_dir) = entry_target(&entry, id, generation)?;
-            if !is_dir {
-                target
-            } else {
-                entry.session.navigate(target);
+            // By its name: a .docx or .jar is a zip too, and opens in its own program.
+            let archive = match &target {
+                Address::Local(path) if !is_dir && files_archive::is_archive_name(path) => {
+                    Some(Address::Archive {
+                        file: path.clone(),
+                        inner: String::new(),
+                    })
+                }
+                _ => None,
+            };
+            if is_dir || archive.is_some() {
+                entry.session.navigate(archive.unwrap_or(target));
                 let next = begin_read(&mut entry)?;
                 drop(entry);
                 return Ok(OpenOutcome::Navigated {
                     view: spawn_read(&shared, next)?,
                 });
             }
+            let password = match &target {
+                Address::Archive { file, .. } => {
+                    lock(&entry.passwords).get(&file.to_lowercase()).cloned()
+                }
+                _ => None,
+            };
+            (target, password)
         };
-        let path = file.display();
+        let path = match &file {
+            Address::Archive { file, inner } => copy_out(file, inner, password.as_deref())?
+                .display()
+                .to_string(),
+            other => other.display(),
+        };
+        // Programs and the viewer take plain paths, which would reach another file (B-19).
+        crate::commands::ops::refuse_unreachable(
+            &[PathBuf::from(&path)],
+            crate::commands::ops::PROGRAMS_CANT_OPEN,
+        )?;
         let is_picture = Path::new(&path)
             .extension()
             .is_some_and(|ext| files_media::is_picture(&ext.to_string_lossy()));
@@ -955,14 +1152,12 @@ impl Panes {
         let shared = self.tab(key).ok()?;
         let entry = lock(&shared);
         let listing = &entry.session.listing;
-        if listing.first_version() != generation
-            || !matches!(entry.session.address, Address::Local(_))
-        {
+        if listing.first_version() != generation {
             return None;
         }
         let facts = listing.facts(id).filter(|facts| !facts.is_dir)?;
         Some(ThumbTarget {
-            path: PathBuf::from(entry.session.address.join(&facts.name).display()),
+            path: path_of_row(&entry, id, &facts.name)?,
             visible: entry.shown.contains(&id),
             facts,
         })
@@ -1045,8 +1240,8 @@ impl Drop for Panes {
 
 /// What `spawn_read` needs to start the read `begin_read` prepared.
 struct NextRead {
-    /// The folder, or None for This PC, whose rows are the drives.
-    dir: Option<PathBuf>,
+    /// The place and where in it, or None for This PC, whose rows are the drives.
+    place: Option<(Arc<dyn files_vfs::Place>, Address)>,
     cancel: Arc<AtomicBool>,
     view: PaneView,
 }
@@ -1061,30 +1256,57 @@ fn begin_read(entry: &mut PaneEntry) -> Result<NextRead, IpcError> {
     entry.cancel = cancel.clone();
     entry.is_done = false;
     entry.error = None;
+    entry.note = None;
     let view = view_of(&mut entry.session);
     entry.select_name = view.select_name.clone();
     entry.drives.clear();
-    let dir = match &entry.session.address {
+    let place = match &entry.session.address {
         Address::Pc => None,
-        address => Some(address.verbatim().ok_or_else(|| {
-            IpcError::new(
-                ErrorCode::Unsupported,
-                "That kind of place can't be listed yet.",
-            )
-        })?),
+        Address::Search(id) => {
+            let spec = entry.searches.get(id).ok_or_else(search_is_over)?;
+            let place: Arc<dyn files_vfs::Place> = Arc::new(SearchPlace(spec));
+            Some((place, entry.session.address.clone()))
+        }
+        // With the password given for it, if any: a 7z can hide its names behind one.
+        Address::Archive { file, .. } => {
+            let password = lock(&entry.passwords).get(&file.to_lowercase()).cloned();
+            let place: Arc<dyn files_vfs::Place> = Arc::new(files_vfs::ArchivePlace::new(password));
+            Some((place, entry.session.address.clone()))
+        }
+        Address::Bin => {
+            let place: Arc<dyn files_vfs::Place> = Arc::new(crate::commands::bin::BinPlace);
+            Some((place, Address::Bin))
+        }
+        address => {
+            let place = place_for(address).ok_or_else(|| {
+                IpcError::new(
+                    ErrorCode::Unsupported,
+                    "That kind of place can't be listed yet.",
+                )
+            })?;
+            Some((place, address.clone()))
+        }
     };
-    Ok(NextRead { dir, cancel, view })
+    Ok(NextRead {
+        place,
+        cancel,
+        view,
+    })
 }
 
 /// Starts the prepared read; called after the tab's lock is released. The thread then
 /// keeps a folder live until the tab moves on or closes (its `cancel` is set).
 fn spawn_read(shared: &Arc<Mutex<PaneEntry>>, next: NextRead) -> Result<PaneView, IpcError> {
-    let NextRead { dir, cancel, view } = next;
+    let NextRead {
+        place,
+        cancel,
+        view,
+    } = next;
     let shared = shared.clone();
     std::thread::Builder::new()
         .name("listing".into())
-        .spawn(move || match dir {
-            Some(dir) => read_into(&shared, &dir, &cancel),
+        .spawn(move || match place {
+            Some((place, at)) => read_into(&shared, place.as_ref(), &at, &cancel),
             None => read_pc(&shared, &cancel),
         })?;
     Ok(view)
@@ -1110,12 +1332,17 @@ fn read_pc(shared: &Mutex<PaneEntry>, cancel: &AtomicBool) {
     entry.select_name = None;
 }
 
-fn read_into(shared: &Mutex<PaneEntry>, dir: &Path, cancel: &AtomicBool) {
+fn read_into(
+    shared: &Mutex<PaneEntry>,
+    place: &dyn files_vfs::Place,
+    at: &Address,
+    cancel: &AtomicBool,
+) {
     // SIMPLIFICATION: a batch that lands within 16 ms of the last delta waits for the next
     // batch or the end of the read, so a slow drive that pauses mid-folder shows those
     // rows late. Upgrade: a timer that flushes a pending delta after 16 ms.
     let mut last_sent: Option<Instant> = None;
-    read_and_watch(dir, cancel, &mut |event| {
+    place.list(at, cancel, &mut |event| {
         // A change on disk rather than the read: the UI keeps its cursor on its entry.
         let is_live = matches!(event, ListingEvent::Changes(_) | ListingEvent::Replace(_));
         let mut entry = lock(shared);
@@ -1126,6 +1353,13 @@ fn read_into(shared: &Mutex<PaneEntry>, dir: &Path, cancel: &AtomicBool) {
         match event {
             ListingEvent::Batch(batch) => {
                 entry.session.listing.push_batch(&batch);
+                if last_sent.is_some_and(|at| at.elapsed() < DELTA_EVERY) {
+                    return;
+                }
+            }
+            // Search results: each entry keeps the folder it was found in.
+            ListingEvent::Found(found) => {
+                entry.session.listing.push_found(found);
                 if last_sent.is_some_and(|at| at.elapsed() < DELTA_EVERY) {
                     return;
                 }
@@ -1166,10 +1400,10 @@ fn read_into(shared: &Mutex<PaneEntry>, dir: &Path, cancel: &AtomicBool) {
                 notice_repo(&mut entry);
                 relabel(&mut entry);
             }
-            // SIMPLIFICATION: logged until the notification bell exists (DESIGN 13).
+            // Logged, and shown under the list with the listing it is about.
             ListingEvent::Note(note) => {
-                tracing::warn!(folder = %dir.display(), "{note}");
-                return;
+                tracing::warn!(folder = %at.display(), "{note}");
+                entry.note = Some(note);
             }
         }
         last_sent = Some(Instant::now());
@@ -1195,6 +1429,7 @@ fn delta_of(entry: &PaneEntry, live: bool) -> ListingDelta {
         bytes,
         done: entry.is_done,
         error: entry.error.clone(),
+        note: entry.note.clone(),
         // Only once every row is in: until then the folder's place can still move.
         select_row: entry
             .select_name
@@ -1473,6 +1708,129 @@ fn relabel_git(entry: &mut PaneEntry) {
     entry.session.listing.set_group_labels(labels);
 }
 
+/// An operation may act on the tab's chosen rows: they're of the listing shown now
+/// (`generation`), and not This PC's drives.
+fn check_chosen(entry: &PaneEntry, generation: u64) -> Result<(), IpcError> {
+    if entry.session.listing.first_version() != generation {
+        return Err(IpcError::new(
+            ErrorCode::Busy,
+            "The list changed before that could start. Try again.",
+        )
+        .retryable());
+    }
+    if matches!(entry.session.address, Address::Pc) {
+        return Err(IpcError::new(
+            ErrorCode::Unsupported,
+            "Drives aren't copied, moved or deleted from This PC.",
+        ));
+    }
+    if matches!(entry.session.address, Address::Archive { .. }) {
+        return Err(IpcError::new(
+            ErrorCode::Unsupported,
+            "What is inside an archive can't be changed. Extract it first.",
+        ));
+    }
+    if matches!(entry.session.address, Address::Bin) {
+        return Err(IpcError::new(
+            ErrorCode::Unsupported,
+            "Items in the Recycle Bin are restored first: Restore is in their menu.",
+        ));
+    }
+    Ok(())
+}
+
+/// A file inside an archive, copied out to Files' temporary folder so its program can open
+/// it: each entry has a folder of its own there, and the copy's name is one Windows takes
+/// whatever the archive called it.
+//
+// SIMPLIFICATION: copies stay until Windows clears its temporary folder; the program that
+// opened one may still hold it when Files quits. Upgrade: clear copies older than a day.
+fn copy_out(file: &str, inner: &str, password: Option<&str>) -> Result<PathBuf, IpcError> {
+    use std::hash::{Hash, Hasher};
+    let archive = Path::new(file);
+    let index = files_vfs::archive_index(archive, password)
+        .map_err(|e| files_vfs::archive_error(archive, e))?;
+    let mut hasher = std::hash::DefaultHasher::new();
+    file.to_lowercase().hash(&mut hasher);
+    inner.hash(&mut hasher);
+    let folder = std::env::temp_dir()
+        .join("Files")
+        .join("archive")
+        .join(format!("{:016x}", hasher.finish()));
+    std::fs::create_dir_all(&folder)?;
+    let name = inner.rsplit('\\').next().unwrap_or(inner);
+    let name = files_core::safe_name(name, files_core::SafeStyle::LookAlike);
+    let (copy, mut out) = new_copy(&folder, &name)?;
+    match index.extract_entry(inner, password, &mut out) {
+        Ok(_) => {
+            drop(out);
+            // A downloaded archive's file stays "from the internet", as Explorer keeps it,
+            // so Protected View and SmartScreen still look at the copy.
+            if let Some(zone) = files_archive::zone_of(&files_win::verbatim(archive))
+                && let Err(e) = files_archive::mark(&copy, &zone)
+            {
+                tracing::warn!("the Mark of the Web couldn't be kept on a copy: {e}");
+            }
+            Ok(copy)
+        }
+        Err(e) => {
+            drop(out);
+            let _ = std::fs::remove_file(&copy);
+            Err(files_vfs::archive_error(archive, e))
+        }
+    }
+}
+
+/// How many names a copy out of an archive tries before it gives up.
+const COPY_TRIES: u32 = 1000;
+
+/// A new file named `name` in `folder`, or "name (2)" and on when an earlier copy is
+/// there: that one may have been edited and saved in its program, so it is never emptied.
+fn new_copy(folder: &Path, name: &str) -> std::io::Result<(PathBuf, std::fs::File)> {
+    let (stem, ending) = match name.rfind('.') {
+        Some(at) if at > 0 => name.split_at(at),
+        _ => (name, ""),
+    };
+    for n in 1..=COPY_TRIES {
+        let candidate = if n == 1 {
+            name.to_owned()
+        } else {
+            format!("{stem} ({n}){ending}")
+        };
+        let path = folder.join(candidate);
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(file) => return Ok((path, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists))
+}
+
+/// Where entry `id` named `name` is on disk: in the folder it was found in for a search
+/// result, else in the tab's folder; None in This PC and in the Recycle Bin.
+fn path_of_row(entry: &PaneEntry, id: EntryId, name: &str) -> Option<PathBuf> {
+    // An item in the Recycle Bin is found in the folder it came from, but isn't there:
+    // nothing may act on that path (something new could be there now).
+    if matches!(entry.session.address, Address::Bin) {
+        return None;
+    }
+    match (
+        entry.session.listing.found_folder(id),
+        &entry.session.address,
+    ) {
+        (Some(folder), _) => Some(folder.join(name)),
+        (None, Address::Local(_)) => {
+            Some(PathBuf::from(entry.session.address.join(name).display()))
+        }
+        _ => None,
+    }
+}
+
 /// The folder a tab shows, when it is one on disk.
 fn local_folder(address: &Address) -> Option<PathBuf> {
     match address {
@@ -1583,15 +1941,26 @@ fn entry_target(
         )
         .retryable());
     }
+    if matches!(entry.session.address, Address::Bin) {
+        return Err(IpcError::new(
+            ErrorCode::Unsupported,
+            "Restore it to open it: Restore is in its menu.",
+        ));
+    }
     let row =
         entry.session.listing.entry(id).ok_or_else(|| {
             IpcError::new(ErrorCode::NotFound, "That item is no longer in the list.")
         })?;
     // A drive's row in This PC is named by its label; it opens the drive's root.
-    let target = match entry.drives.get(&row.name) {
-        Some(drive) => Address::parse(&format!(r"{}:\", drive.letter))
+    let target = match (
+        entry.drives.get(&row.name),
+        path_of_row(entry, id, &row.name),
+    ) {
+        (Some(drive), _) => Address::parse(&format!(r"{}:\", drive.letter))
             .map_err(|e| IpcError::new(ErrorCode::Invalid, e.to_string()))?,
-        None => entry.session.address.join(&row.name),
+        // A search result opens where it really is.
+        (None, Some(path)) => Address::Local(path.display().to_string()),
+        (None, None) => entry.session.address.join(&row.name),
     };
     Ok((target, row.is_dir))
 }
@@ -1834,6 +2203,364 @@ mod tests {
         rx.iter().find(|d| d.done).unwrap()
     }
 
+    /// A zip in `dir` holding docs\pic.png and readme.txt; encrypted with `password` (AES).
+    fn zip_in(dir: &Path, password: Option<&str>) -> PathBuf {
+        use std::io::Write as _;
+        let path = dir.join("pack.zip");
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        let plain = zip::write::SimpleFileOptions::default();
+        for (name, data) in [
+            ("docs/pic.png", b"not really a png".as_slice()),
+            ("readme.txt", b"hello"),
+        ] {
+            match password {
+                Some(password) => writer
+                    .start_file(
+                        name,
+                        plain.with_aes_encryption(zip::AesMode::Aes256, password),
+                    )
+                    .unwrap(),
+                None => writer.start_file(name, plain).unwrap(),
+            }
+            writer.write_all(data).unwrap();
+        }
+        writer.finish().unwrap();
+        path
+    }
+
+    /// The id of the row named `name` in tab 1's listing.
+    fn row_id(panes: &Panes, name: &str) -> EntryId {
+        panes
+            .window(&tab(1), 0, 50)
+            .unwrap()
+            .rows
+            .into_iter()
+            .find(|row| row.name == name)
+            .unwrap_or_else(|| panic!("no row {name}"))
+            .id
+    }
+
+    #[test]
+    fn an_archive_opens_as_a_folder_and_its_files_open_from_a_copy() {
+        let d = tempfile::tempdir().unwrap();
+        let zip = zip_in(d.path(), None);
+        let panes = Panes::default();
+        let rx = open(&panes, &tab(1), &d.path().display().to_string());
+        let generation = last(&rx).generation;
+        // Enter on the zip goes inside it.
+        let outcome = panes
+            .entry_open(&tab(1), row_id(&panes, "pack.zip"), generation, true)
+            .unwrap();
+        let OpenOutcome::Navigated { view } = outcome else {
+            panic!("an archive opens as a folder");
+        };
+        assert_eq!(view.address, format!("zip://{}|", zip.display()));
+        let generation = last(&rx).generation;
+        let mut names: Vec<String> = panes
+            .window(&tab(1), 0, 50)
+            .unwrap()
+            .rows
+            .into_iter()
+            .map(|r| r.name)
+            .collect();
+        names.sort();
+        assert_eq!(names, ["docs", "readme.txt"]);
+        // A folder inside opens as one too.
+        panes
+            .entry_open(&tab(1), row_id(&panes, "docs"), generation, true)
+            .unwrap();
+        let generation = last(&rx).generation;
+        // A file inside opens from a copy outside the archive (a picture, so nothing runs here).
+        let OpenOutcome::Picture { path } = panes
+            .entry_open(&tab(1), row_id(&panes, "pic.png"), generation, true)
+            .unwrap()
+        else {
+            panic!("a picture inside opens in the viewer");
+        };
+        assert!(Path::new(&path).is_absolute(), "{path}");
+        assert!(path.ends_with("pic.png"), "{path}");
+        assert_eq!(std::fs::read(&path).unwrap(), b"not really a png");
+        // Nothing inside an archive is a file on disk the operations could change.
+        assert!(
+            panes
+                .chosen(&tab(1), generation, Some(row_id(&panes, "pic.png")))
+                .is_err()
+        );
+        panes.close(&tab(1));
+    }
+
+    #[test]
+    fn a_file_opened_from_a_downloaded_archive_keeps_its_mark() {
+        // Explorer keeps a downloaded zip's Mark of the Web on what it opens from it, so
+        // Protected View and SmartScreen still look at the copy.
+        let d = tempfile::tempdir().unwrap();
+        let zip = zip_in(d.path(), None);
+        let zone = "[ZoneTransfer]\r\nZoneId=3\r\n";
+        std::fs::write(format!("{}:Zone.Identifier", zip.display()), zone).unwrap();
+        let copy = copy_out(&zip.display().to_string(), "readme.txt", None).unwrap();
+        let marked = format!("{}:Zone.Identifier", copy.display());
+        assert_eq!(std::fs::read_to_string(marked).unwrap(), zone);
+    }
+
+    #[test]
+    fn opening_a_file_from_an_archive_again_keeps_the_first_copy() {
+        // The first copy may have been edited and saved in its program; opening the entry
+        // again gives a copy of its own and leaves that one as it is.
+        let d = tempfile::tempdir().unwrap();
+        let zip = zip_in(d.path(), None);
+        let file = zip.display().to_string();
+        let first = copy_out(&file, "readme.txt", None).unwrap();
+        std::fs::write(&first, "edited in its program").unwrap();
+        let second = copy_out(&file, "readme.txt", None).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(
+            std::fs::read_to_string(&first).unwrap(),
+            "edited in its program"
+        );
+        assert_eq!(std::fs::read(&second).unwrap(), b"hello");
+    }
+
+    #[test]
+    fn entries_chosen_inside_an_archive_name_their_paths_inside() {
+        let d = tempfile::tempdir().unwrap();
+        let zip = zip_in(d.path(), None);
+        let panes = Panes::default();
+        // A folder pane isn't inside an archive.
+        let rx = open(&panes, &tab(1), &d.path().display().to_string());
+        let generation = last(&rx).generation;
+        assert_eq!(
+            panes.archive_chosen(&tab(1), generation, None).unwrap(),
+            None
+        );
+        // At the archive's top: the cursor's row while nothing is chosen.
+        let rx = open(&panes, &tab(1), &format!("zip://{}|", zip.display()));
+        let generation = last(&rx).generation;
+        let docs = row_id(&panes, "docs");
+        assert_eq!(
+            panes
+                .archive_chosen(&tab(1), generation, Some(docs))
+                .unwrap(),
+            Some(ArchiveChosen {
+                file: zip.display().to_string(),
+                base: String::new(),
+                inner: vec!["docs".to_owned()],
+            })
+        );
+        // In a folder inside, named from the top.
+        let rx = open(&panes, &tab(1), &format!("zip://{}|docs", zip.display()));
+        let generation = last(&rx).generation;
+        let pic = row_id(&panes, "pic.png");
+        let chosen = panes
+            .archive_chosen(&tab(1), generation, Some(pic))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (chosen.base.as_str(), chosen.inner),
+            ("docs", vec![r"docs\pic.png".to_owned()])
+        );
+        // A listing replaced since is refused, as for any operation.
+        assert!(
+            panes
+                .archive_chosen(&tab(1), generation + 99, Some(pic))
+                .is_err()
+        );
+        // The password given for it is kept for the extraction too.
+        assert_eq!(panes.archive_password(&zip.display().to_string()), None);
+        panes.set_archive_password(&zip.display().to_string().to_uppercase(), "pw".into());
+        assert_eq!(
+            panes
+                .archive_password(&zip.display().to_string())
+                .as_deref(),
+            Some("pw")
+        );
+        panes.close(&tab(1));
+    }
+
+    #[test]
+    fn an_encrypted_entry_asks_for_the_password_and_then_opens() {
+        let d = tempfile::tempdir().unwrap();
+        let zip = zip_in(d.path(), Some("right"));
+        let panes = Panes::default();
+        let rx = open(&panes, &tab(1), &format!("zip://{}|docs", zip.display()));
+        let generation = last(&rx).generation;
+        let pic = row_id(&panes, "pic.png");
+        let asked = panes
+            .entry_open(&tab(1), pic, generation, true)
+            .unwrap_err();
+        assert_eq!(asked.code, ErrorCode::NeedsPassword);
+        assert_eq!(asked.message, "pack.zip needs a password.");
+        panes.set_archive_password(&zip.display().to_string(), "wrong".to_owned());
+        let wrong = panes
+            .entry_open(&tab(1), pic, generation, true)
+            .unwrap_err();
+        assert_eq!(wrong.message, "Wrong password for pack.zip.");
+        panes.set_archive_password(&zip.display().to_string(), "right".to_owned());
+        let OpenOutcome::Picture { path } =
+            panes.entry_open(&tab(1), pic, generation, true).unwrap()
+        else {
+            panic!("the right password opens it");
+        };
+        assert_eq!(std::fs::read(path).unwrap(), b"not really a png");
+        panes.close(&tab(1));
+    }
+
+    #[test]
+    fn a_contents_search_lists_files_with_their_first_match() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir(d.path().join("a")).unwrap();
+        std::fs::write(
+            d.path().join("a").join("notes.txt"),
+            "first\nthe needle line\nneedle again\n",
+        )
+        .unwrap();
+        std::fs::write(d.path().join("other.txt"), "nothing here\n").unwrap();
+        let panes = Panes::default();
+        let query = files_index::ContentQuery {
+            text: "needle".to_owned(),
+            ..files_index::ContentQuery::default()
+        };
+        let id = panes
+            .searches()
+            .add(crate::commands::search::SearchSpec::under(
+                d.path(),
+                crate::commands::search::SearchQuery::Contents(query),
+                files_index::Visible::default(),
+            ));
+        let rx = open(&panes, &tab(1), &format!("search://{id}"));
+        assert_eq!(last(&rx).total, 1);
+        let rows = panes
+            .window_with(
+                &tab(1),
+                0,
+                10,
+                None,
+                &["match".to_owned(), "folder".to_owned()],
+            )
+            .unwrap()
+            .rows;
+        assert_eq!(rows[0].name, "notes.txt");
+        assert_eq!(
+            rows[0].values,
+            [
+                ColumnValue::Text {
+                    text: "2: the needle line".to_owned()
+                },
+                ColumnValue::Text {
+                    text: d.path().join("a").display().to_string()
+                },
+            ]
+        );
+        panes.close(&tab(1));
+    }
+
+    /// Puts a recycled file back when dropped, if it isn't back yet, so a failing test
+    /// leaves nothing in the Recycle Bin.
+    struct BackOnDrop {
+        file: PathBuf,
+        id: String,
+    }
+
+    impl Drop for BackOnDrop {
+        fn drop(&mut self) {
+            if !self.file.exists() {
+                let _ = files_shell::restore_from_bin(&self.id);
+            }
+        }
+    }
+
+    #[test]
+    fn the_bin_lists_where_items_were_and_restores_them() {
+        let _com = files_win::ComApartment::enter();
+        let d = tempfile::tempdir().unwrap();
+        let name = format!("files-bin-pane-{}.txt", std::process::id());
+        let file = d.path().join(&name);
+        std::fs::write(&file, "pane").unwrap();
+        let files_win::Recycled::Bin(item) = files_win::recycle(&file).unwrap() else {
+            panic!("{name} didn't go to the bin");
+        };
+        let _back = BackOnDrop {
+            file: file.clone(),
+            id: item.in_bin.display().to_string(),
+        };
+        let panes = Panes::default();
+        let rx = open(&panes, &tab(1), "bin://Recycle Bin");
+        let done = last(&rx);
+        let columns = ["origin".to_owned(), "deleted".to_owned()];
+        let rows = panes
+            .window_with(&tab(1), 0, done.rows_in_view, None, &columns)
+            .unwrap()
+            .rows;
+        let row = rows.iter().find(|r| r.name == name).cloned();
+        let cursor = row.as_ref().map(|r| r.id);
+        let copied = panes.chosen(&tab(1), done.generation, cursor);
+        let opened = cursor.map(|at| panes.entry_open(&tab(1), at, done.generation, false));
+        let restored =
+            crate::commands::bin::restore_chosen(&panes, &tab(1), done.generation, cursor);
+        panes.close(&tab(1));
+        let row = row.expect("the recycled file is listed");
+        // Where it came from goes as its cell only, never as its place.
+        assert_eq!(row.folder, None);
+        let ColumnValue::Text { text: origin } = &row.values[0] else {
+            panic!("an item says where it was: {:?}", row.values);
+        };
+        // As the shell wrote it: compare the folders themselves (a temp path may be short).
+        assert_eq!(
+            std::fs::canonicalize(origin).unwrap(),
+            std::fs::canonicalize(d.path()).unwrap()
+        );
+        let ColumnValue::Date { ms: deleted } = row.values[1] else {
+            panic!("an item says when it was deleted: {:?}", row.values);
+        };
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        assert!((now_ms - deleted).abs() < 60_000, "deleted just now");
+        // Restore is what the bin does; copying and opening wait until it's back.
+        assert_eq!(copied.unwrap_err().code, ErrorCode::Unsupported);
+        assert_eq!(opened.unwrap().unwrap_err().code, ErrorCode::Unsupported);
+        let restored = restored.unwrap();
+        assert_eq!((restored.restored, restored.problems.len()), (1, 0));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "pane");
+    }
+
+    #[test]
+    fn a_place_s_note_shows_with_its_listing() {
+        struct Noting;
+        impl files_vfs::Place for Noting {
+            fn list(
+                &self,
+                _at: &Address,
+                _cancel: &AtomicBool,
+                on_event: &mut dyn FnMut(ListingEvent),
+            ) {
+                on_event(ListingEvent::Note("Everything didn't answer.".to_owned()));
+                on_event(ListingEvent::Done);
+            }
+            fn caps(&self, _at: &Address) -> files_vfs::PlaceCaps {
+                files_vfs::PlaceCaps {
+                    writable: false,
+                    recycle_bin: false,
+                    watch: false,
+                }
+            }
+        }
+        let d = folder_with(&["a.txt"]);
+        let panes = Panes::default();
+        let rx = open(&panes, &tab(1), &d.path().display().to_string());
+        assert_eq!(last(&rx).note, None);
+        let shared = panes.tab(&tab(1)).unwrap();
+        read_into(
+            &shared,
+            &Noting,
+            &Address::Search("1".to_owned()),
+            &AtomicBool::new(false),
+        );
+        let noted = rx.try_iter().last().unwrap();
+        assert_eq!(noted.note.as_deref(), Some("Everything didn't answer."));
+        panes.close(&tab(1));
+    }
+
     #[test]
     fn open_streams_deltas_and_serves_windows() {
         let d = tempfile::tempdir().unwrap();
@@ -2026,6 +2753,73 @@ mod tests {
         panes.close(&tab(1));
     }
     #[test]
+    fn a_search_tab_lists_what_it_finds_each_with_its_folder() {
+        let d = tempfile::tempdir().unwrap();
+        for folder in ["a", "b", "c"] {
+            std::fs::create_dir(d.path().join(folder)).unwrap();
+        }
+        for file in [r"a\report.txt", r"b\report.txt", r"c\other.txt"] {
+            std::fs::write(d.path().join(file), "x").unwrap();
+        }
+        let panes = Panes::default();
+        let query = files_index::NameQuery {
+            text: "report".to_owned(),
+            ..files_index::NameQuery::default()
+        };
+        let id = panes
+            .searches()
+            .add(crate::commands::search::SearchSpec::under(
+                d.path(),
+                crate::commands::search::SearchQuery::Names(query),
+                files_index::Visible::default(),
+            ));
+        let rx = open(&panes, &tab(1), &format!("search://{id}"));
+        let done = last(&rx);
+        assert_eq!((done.total, done.error.is_none()), (2, true));
+        let rows = panes
+            .window_with(&tab(1), 0, 10, None, &["folder".to_owned()])
+            .unwrap()
+            .rows;
+        let mut seen: Vec<(String, ColumnValue)> = rows
+            .iter()
+            .map(|row| (row.name.clone(), row.values[0].clone()))
+            .collect();
+        seen.sort_by(|x, y| format!("{x:?}").cmp(&format!("{y:?}")));
+        let folder = |name: &str| ColumnValue::Text {
+            text: d.path().join(name).display().to_string(),
+        };
+        assert_eq!(
+            seen,
+            [
+                ("report.txt".to_owned(), folder("a")),
+                ("report.txt".to_owned(), folder("b")),
+            ]
+        );
+        // An operation acts on a result where it really is.
+        let first = &rows[0];
+        let ColumnValue::Text { text: its_folder } = &first.values[0] else {
+            panic!("a result names its folder");
+        };
+        assert_eq!(
+            panes
+                .chosen(&tab(1), done.generation, Some(first.id))
+                .unwrap(),
+            [Path::new(its_folder).join("report.txt")]
+        );
+        // Each row says its folder even without the Folder column: the preview, an inline
+        // rename and "Go to the result's folder" need it.
+        let bare = panes.window_with(&tab(1), 0, 10, None, &[]).unwrap().rows;
+        assert!(
+            bare.iter().all(|row| row
+                .folder
+                .as_deref()
+                .is_some_and(|f| f.starts_with(&*d.path().display().to_string()))),
+            "{bare:?}"
+        );
+        panes.close(&tab(1));
+    }
+
+    #[test]
     fn only_a_change_to_dot_git_looks_for_the_work_tree_again() {
         let entry = |name: &str| files_win::RawEntry {
             name: name.encode_utf16().collect(),
@@ -2035,6 +2829,7 @@ mod tests {
             modified: 0,
             accessed: 0,
             file_id: 0,
+            reparse_tag: 0,
         };
         let name = |name: &str| name.encode_utf16().collect::<Vec<u16>>();
         assert!(!touches_git(&[Change::Upsert(entry("src"))]));

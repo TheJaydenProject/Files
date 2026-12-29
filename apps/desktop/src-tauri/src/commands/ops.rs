@@ -269,6 +269,20 @@ fn describe(step: &UndoStep) -> String {
             "the delete of {}",
             things(items.iter().map(|i| i.original.as_path()).collect())
         ),
+        UndoStep::Renames { renamed } => match renamed.as_slice() {
+            [one] => format!("the rename of “{}” to “{}”", name(&one.from), name(&one.to)),
+            many => format!("renaming {} items", many.len()),
+        },
+        UndoStep::Sync { created, replaced } => format!(
+            "the sync of {}",
+            things(
+                created
+                    .iter()
+                    .map(|c| c.path.as_path())
+                    .chain(replaced.iter().map(|r| r.copy.path.as_path()))
+                    .collect()
+            )
+        ),
     }
 }
 
@@ -723,6 +737,30 @@ pub fn new_queue() -> files_jobs::Queue {
     files_jobs::Queue::new(|disk| files_win::seek_penalty(Path::new(&disk.0)).unwrap_or(true))
 }
 
+/// Why Open, Open with and a picture's viewer won't take a name only `\\?\` reaches.
+pub(crate) const PROGRAMS_CANT_OPEN: &str =
+    "Programs can't open it under that name: rename it first (F2).";
+
+/// Why files with such a name aren't put on the clipboard or dragged out: other programs
+/// read the plain path, which reaches the file beside it.
+pub(crate) const OTHER_PROGRAMS_GET_ANOTHER: &str = "Other programs would get another file under that name: rename it first (F2), or use Copy Files (F7) or Move (F8).";
+
+/// Refuses `paths` when one has a name only a `\\?\` path reaches, such as `nul` or `a.`,
+/// anywhere along it (B-19): programs and the shell take plain paths, which would reach
+/// another file, or none. The refusal names the rule, then `cannot`: what can't be done,
+/// and what to do.
+pub(crate) fn refuse_unreachable(paths: &[PathBuf], cannot: &str) -> Result<(), IpcError> {
+    for path in paths {
+        if let Some((name, problem)) = files_core::plain_path_problem_in(path) {
+            return Err(IpcError::new(
+                ErrorCode::Unsupported,
+                format!("{} {cannot}", problem.explain(&name)),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The paths an operation acts on; paths from the window must be full ones.
 pub(crate) fn paths_of(items: Items, chosen: Chosen) -> Result<Vec<PathBuf>, IpcError> {
     let paths = match items {
@@ -772,8 +810,9 @@ fn job_of(
         } => {
             let sources = paths_of(items, chosen)?;
             let target = full_path(&target)?;
-            // A typed folder that isn't there is said at once, not as a job that fails.
-            if !target.is_dir() {
+            // A typed folder that isn't there is said at once, not as a job that fails;
+            // looked for through `\\?\`, so a folder such as `x.` is found (B-19).
+            if !files_win::verbatim(&target).is_dir() {
                 return Err(IpcError::new(
                     ErrorCode::NotFound,
                     format!("There's no folder at “{}”.", target.display()),
@@ -879,6 +918,39 @@ pub(crate) fn full_path(text: &str) -> Result<PathBuf, IpcError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn programs_and_the_shell_are_kept_from_names_plain_paths_miss() {
+        let open = "Programs can't open it under that name: rename it first (F2).";
+        let refused = refuse_unreachable(
+            &[PathBuf::from(r"C:\x\a.txt"), PathBuf::from(r"C:\x\a.")],
+            open,
+        )
+        .unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Unsupported);
+        assert_eq!(
+            refused.message,
+            format!("“a.” ends with a dot or a space, which Windows doesn't allow. {open}")
+        );
+        let device = refuse_unreachable(&[PathBuf::from(r"\\?\C:\x\nul")], open).unwrap_err();
+        assert_eq!(
+            device.message,
+            format!("Windows keeps “nul” as a device name. {open}")
+        );
+        for fine in [r"C:\x\a.txt", r"C:\x\console.txt", r"C:\"] {
+            assert!(
+                refuse_unreachable(&[PathBuf::from(fine)], open).is_ok(),
+                "{fine}"
+            );
+        }
+        // A folder higher up counts too: C:\d\x.\report.docx would open C:\d\x\report.docx.
+        let inside =
+            refuse_unreachable(&[PathBuf::from(r"C:\d\x.\report.docx")], open).unwrap_err();
+        assert_eq!(
+            inside.message,
+            format!("“x.” ends with a dot or a space, which Windows doesn't allow. {open}")
+        );
+    }
 
     #[test]
     fn only_a_partial_file_is_deleted_as_one() {

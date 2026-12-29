@@ -1,5 +1,11 @@
+import { archiveParts } from "../archive/archive-model";
+import { isSearchAddress } from "../search/search-model";
+
 /** This PC's address, as Rust writes it (files-core `Address::Pc`). */
 export const PC_ADDRESS = "pc://This PC";
+
+/** The Recycle Bin's address, as Rust writes it (files-core `Address::Bin`, B-17). */
+export const BIN_ADDRESS = "bin://Recycle Bin";
 
 /** One segment of a pane's breadcrumb trail. */
 export interface Crumb {
@@ -16,6 +22,24 @@ export interface Crumb {
 export function crumbs(address: string): Crumb[] {
   if (address === "") return [];
   if (address === PC_ADDRESS) return [{ label: "This PC", address }];
+  if (isSearchAddress(address)) return [{ label: "Search results", address }];
+  if (address === BIN_ADDRESS) return [{ label: "Recycle Bin", address }];
+  // Inside an archive: the archive's own folders, the archive, then its folders inside.
+  const archive = archiveParts(address);
+  if (archive !== null) {
+    const top = `zip://${archive.file}|`;
+    const outside = crumbs(archive.file);
+    const trail: Crumb[] = [
+      ...outside.slice(0, -1),
+      { label: outside.at(-1)?.label ?? archive.file, address: top },
+    ];
+    let inner = "";
+    for (const name of archive.inner.split("\\").filter((n) => n !== "")) {
+      inner = inner === "" ? name : `${inner}\\${name}`;
+      trail.push({ label: name, address: `${top}${inner}` });
+    }
+    return trail;
+  }
   const drive = /^([A-Za-z]:)\\?(.*)$/.exec(address);
   const share = /^(\\\\[^\\]+\\[^\\]+)\\?(.*)$/.exec(address);
   const match = drive ?? share;

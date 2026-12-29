@@ -23,4 +23,7 @@ export const frameControls: FrameControls = {
   moveArea: (by) => active?.moveArea(by),
   openPlace: (place, fromTab, where) =>
     active?.openPlace(place, fromTab, where),
+  showFileInOtherPane: (folder, name) =>
+    active?.showFileInOtherPane(folder, name),
+  panePlaces: () => active?.panePlaces() ?? { left: null, right: null },
 };

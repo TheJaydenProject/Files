@@ -8,15 +8,21 @@
 mod admin;
 mod admin_client;
 mod ask;
+mod batch_rename;
 mod clash;
+mod compress_job;
 mod copy;
 mod create;
 mod delete;
+mod extract_job;
 mod held;
 mod journal;
 mod leftovers;
 mod queue;
 mod rename;
+#[cfg(test)]
+mod rename_props;
+mod sync;
 mod undo;
 
 use files_core::IpcError;
@@ -24,15 +30,25 @@ use serde::{Deserialize, Serialize};
 
 pub use admin::perform;
 pub use admin_client::{AdminHelper, Elevator, LaunchedHelper, Launcher, accept_helper, launch};
+pub use batch_rename::{
+    BatchRenameJob, DEFAULT_FIND, DEFAULT_PATTERN, RenameItem, RenameOutcome, RenamePlan, Rule,
+    RuleError, plan_on_disk, plan_renames, plan_renames_beside,
+};
+pub use compress_job::{CompressJob, compress_refusal};
 pub use copy::{CopyEnv, CopyFn, CopyJob, CopyMode};
 pub use create::{NewContent, NewFile, new_file, new_folder};
 pub use delete::{DeleteEnv, DeleteJob, NoBinReason, bin_refusal};
+pub use extract_job::{ExtractInto, ExtractJob, ExtractSource, Limits, own_folder_name};
 pub use held::{Checked, Held, HeldBy, what_holds};
 pub use journal::{Journal, OpRecord, now_ms};
 pub use leftovers::partials_in;
 pub use queue::{JobCtx, Queue};
 pub use rename::rename;
-pub use undo::{BinItemRecord, Created, Moved, UndoPlan, UndoStep, undo};
+pub use sync::{
+    CompareBy, CompareRow, CompareState, Seen, SyncAction, SyncDirection, SyncEntry, SyncEnv,
+    SyncJob, compare, list_tree, same_contents, settles, sync_plan,
+};
+pub use undo::{BinItemRecord, Created, Moved, Replaced, UndoPlan, UndoStep, undo};
 
 /// One job, unique for the life of the queue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
@@ -64,6 +80,19 @@ pub struct ItemInfo {
     pub modified_ms: i64,
 }
 
+/// One name Windows can't take, as the question about names lists it (B-20).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct NameMap {
+    /// Where it is in what was chosen: `tree\a:b.txt`.
+    pub item: String,
+    /// The rule its name breaks, in a few words: "holds “:”".
+    pub why: String,
+    /// The name it gets with look-alike characters, and with underscores.
+    pub look_alike: String,
+    pub underscores: String,
+}
+
 /// What a job asks before it goes on.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -72,6 +101,26 @@ pub enum Question {
     Clash { source: ItemInfo, target: ItemInfo },
     /// One item failed; `error.adminWouldHelp` offers "Retry as admin".
     Failed { item: String, error: IpcError },
+    /// An archive unpacks past 20 GB, or to more than 100 times its size, as a zip bomb
+    /// does: asked before anything is written (Extract anyway, or Skip it).
+    BigUnpack {
+        archive: String,
+        /// Bytes it says it unpacks to.
+        #[specta(type = u32)]
+        total: u64,
+        /// How many times its own size that is.
+        #[specta(type = u32)]
+        ratio: u64,
+    },
+    /// Names Windows can't take, found before anything moved (B-20): copied or moved
+    /// under names it takes, in one style or the other, or skipped. The first
+    /// `NAMES_LISTED` are listed; `more` counts the rest, renamed the same way.
+    Names {
+        renames: Vec<NameMap>,
+        #[specta(type = u32)]
+        more: u64,
+        moving: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -84,6 +133,12 @@ pub enum Answer {
     Retry,
     RetryAsAdmin,
     Wait,
+    /// A big unpack goes ahead (Question::BigUnpack).
+    ExtractAnyway,
+    /// Names Windows can't take become ones it does, with look-alike characters (B-20).
+    LookAlike,
+    /// The same, with underscores.
+    Underscores,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]

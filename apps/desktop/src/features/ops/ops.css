@@ -61,6 +61,84 @@
   outline-offset: 2px;
 }
 
+/* Names Windows can't take (B-20): the style, then every rename before anything moves. */
+.name-map {
+  width: min(600px, calc(100vw - 32px));
+  max-height: calc(100vh - 128px);
+}
+
+.name-map-styles {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.name-map-styles legend {
+  padding: 0 4px;
+  color: var(--muted);
+}
+
+.name-map-styles label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.name-map-list {
+  max-height: min(280px, calc(100vh - 400px));
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+/* Old name, the new one beside it, and the rule broken under them. */
+.name-map-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: 0 8px;
+  padding: 4px 8px;
+}
+
+.name-map-row + .name-map-row {
+  border-top: 1px solid var(--border);
+}
+
+.name-map-old,
+.name-map-new {
+  overflow-wrap: anywhere;
+}
+
+.name-map-arrow,
+.name-map-why {
+  color: var(--muted);
+}
+
+.name-map-why {
+  grid-column: 1 / -1;
+  font-size: 12px;
+}
+
+.name-map-more {
+  margin: 0;
+  color: var(--muted);
+}
+
+.name-map-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 /* Properties: a long address wraps; its Copy button sits after it. */
 .properties-rows dd {
   overflow-wrap: anywhere;

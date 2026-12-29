@@ -8,20 +8,23 @@ use files_core::{ErrorCode, IpcError, name_problem};
 
 use crate::create::already_there;
 
-/// Gives `path` the name `name` in the same folder; the new path.
+/// Gives `path` the name `name` in the same folder; the new path, in `path`'s form.
 pub fn rename(path: &Path, name: &str) -> Result<PathBuf, IpcError> {
     if let Some(problem) = name_problem(name) {
         return Err(IpcError::new(ErrorCode::Invalid, problem.explain(name)));
     }
-    let to = path.with_file_name(name);
-    let only_case = path
+    // In `\\?\` form, so a name such as `nul` or `a.` is the one renamed, never another a
+    // plain path would reach (B-19).
+    let from = files_win::verbatim(path);
+    let to = from.with_file_name(name);
+    let only_case = from
         .file_name()
         .is_some_and(|old| old.to_string_lossy().to_lowercase() == name.to_lowercase());
     if !only_case && std::fs::symlink_metadata(&to).is_ok() {
         return Err(already_there(name));
     }
-    match files_win::move_path(path, &to) {
-        Ok(()) => Ok(to),
+    match files_win::move_path(&from, &to) {
+        Ok(()) => Ok(path.with_file_name(name)),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Err(already_there(name)),
         Err(e) => Err(e.into()),
     }

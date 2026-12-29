@@ -45,6 +45,11 @@ beforeEach(() => {
     marks: inert,
     sizes: inert,
     git: inert,
+    search: inert,
+    archive: inert,
+    rename: inert,
+    bin: inert,
+    compare: inert,
   } as AllControls);
 });
 

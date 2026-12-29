@@ -1,7 +1,7 @@
 //! The clipboard for the window (DESIGN Part II): copy, cut and paste files, paste a
 //! picture as a file, copy paths and pictures.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use files_core::{ErrorCode, IpcError};
@@ -13,7 +13,10 @@ use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
 
 use crate::AppState;
-use crate::commands::ops::{Items, ItemsRequest, full_path, record_now, resolve};
+use crate::commands::ops::{
+    Items, ItemsRequest, OTHER_PROGRAMS_GET_ANOTHER, PROGRAMS_CANT_OPEN, full_path, record_now,
+    refuse_unreachable, resolve,
+};
 
 #[derive(Debug, Deserialize, specta::Type)]
 pub struct ClipboardCopyRequest {
@@ -62,7 +65,18 @@ pub fn clipboard_copy(
     request: ClipboardCopyRequest,
 ) -> Result<(), IpcError> {
     let paths = resolve(request.items, &window, &state)?;
-    files_shell::copy_files(&SystemClipboard, &paths, request.cut)?;
+    copy_to_clipboard(&SystemClipboard, &paths, request.cut)
+}
+
+/// `paths` as files on `clipboard`, unless one has a name only `\\?\` reaches (B-19):
+/// a program pasting the plain path would get the file beside it.
+fn copy_to_clipboard(
+    clipboard: &dyn Clipboard,
+    paths: &[PathBuf],
+    cut: bool,
+) -> Result<(), IpcError> {
+    refuse_unreachable(paths, OTHER_PROGRAMS_GET_ANOTHER)?;
+    files_shell::copy_files(clipboard, paths, cut)?;
     Ok(())
 }
 
@@ -92,6 +106,8 @@ pub fn clipboard_copy_picture(
             "Copy the picture copies one picture: choose just one.",
         ));
     };
+    // Windows' picture reader takes the plain path, which reaches the file beside it.
+    refuse_unreachable(&paths, PROGRAMS_CANT_OPEN)?;
     let _com = ComApartment::enter();
     files_shell::copy_picture(&SystemClipboard, path).map_err(|e| {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
@@ -348,6 +364,28 @@ mod tests {
         assert!(
             matches!(again, PasteOutcome::Picture { name } if name == "Pasted 2026-12-24 10-30-00 (2).png")
         );
+    }
+
+    #[test]
+    fn names_other_programs_would_mistake_stay_off_the_clipboard() {
+        // Explorer reads C:\d\a. as C:\d\a, so it would paste the file beside it.
+        let clipboard = Memory::default();
+        let paths = [std::path::PathBuf::from(r"C:\d\a.")];
+        let refused = copy_to_clipboard(&clipboard, &paths, false).unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Unsupported);
+        assert_eq!(
+            refused.message,
+            format!(
+                "“a.” ends with a dot or a space, which Windows doesn't allow. {OTHER_PROGRAMS_GET_ANOTHER}"
+            )
+        );
+        assert!(
+            clipboard.get(ClipFormat::Files).unwrap().is_none(),
+            "nothing went on the clipboard"
+        );
+        // A name inside such a folder, cut or copied.
+        let inside = [std::path::PathBuf::from(r"C:\d\x.\f.txt")];
+        assert!(copy_to_clipboard(&clipboard, &inside, true).is_err());
     }
 
     #[test]

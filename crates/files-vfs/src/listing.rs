@@ -3,15 +3,16 @@
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use files_core::SortField;
 use files_win::{RawEntry, sort_key};
 use serde::{Deserialize, Serialize};
 
-use crate::Selection;
 use crate::columns::{ColumnValue, GitBadge};
 use crate::groups::{GroupBy, GroupFacts, GroupLabel, Tz, group_of, unread_group};
+use crate::{Found, Selection};
 
 /// FILETIME of the Unix epoch, in 100 ns ticks since 1601.
 const UNIX_EPOCH_FILETIME: i64 = 116_444_736_000_000_000;
@@ -71,6 +72,9 @@ pub struct Row {
     /// Git's state for the badges and the name's colour; the app fills it in (None outside
     /// git, for entries git ignores, and for clean ones unless `git.clean` marks them).
     pub git: Option<GitBadge>,
+    /// The folder a search result is in, for its path; the app fills it in (None outside
+    /// search results).
+    pub folder: Option<String>,
 }
 
 /// A group's header row: Part II's bucket name, and how many rows the group holds.
@@ -201,6 +205,23 @@ pub struct Listing {
     sized_at: HashMap<u32, i64>,
     /// The header rows: where each group starts in `view` and how many rows it holds.
     spans: Vec<Span>,
+    /// Each search result's folder, by record, as an index into `found_folders`; empty in
+    /// a folder's listing.
+    found: Vec<u32>,
+    /// The folders results were found in, each once.
+    found_folders: Vec<FoundFolder>,
+    found_index: HashMap<PathBuf, u32>,
+    /// What a content search matched in each result, by record; beside `found`.
+    found_details: Vec<Option<Box<str>>>,
+}
+
+/// A folder search results were found in.
+struct FoundFolder {
+    path: PathBuf,
+    /// As the Folder column and its group show it.
+    shown: String,
+    /// `shown` lower-cased, for sorting.
+    key: String,
 }
 
 /// One group's run of rows in the view.
@@ -258,6 +279,10 @@ impl Listing {
             group_given: HashMap::new(),
             sized_at: HashMap::new(),
             spans: Vec::new(),
+            found: Vec::new(),
+            found_folders: Vec::new(),
+            found_index: HashMap::new(),
+            found_details: Vec::new(),
         }
     }
 
@@ -265,6 +290,56 @@ impl Listing {
     /// the keys of entries already here stay as they were.
     pub fn set_name_key(&mut self, key: fn(&[u16]) -> Vec<u8>) {
         self.name_key = key;
+    }
+
+    /// Search results, each with the folder it was found in (`found_folder`); a search's
+    /// listing takes all its entries this way, so every record has its folder.
+    pub fn push_found(&mut self, found: Vec<Found>) {
+        let mut entries = Vec::with_capacity(found.len());
+        for Found {
+            folder,
+            entry,
+            detail,
+        } in found
+        {
+            self.found_details.push(detail.map(String::into_boxed_str));
+            let at = match self.found_index.get(&folder) {
+                Some(&at) => at,
+                None => {
+                    let at = index(self.found_folders.len());
+                    let shown = folder.display().to_string();
+                    self.found_folders.push(FoundFolder {
+                        path: folder.clone(),
+                        key: shown.to_lowercase(),
+                        shown,
+                    });
+                    self.found_index.insert(folder, at);
+                    at
+                }
+            };
+            self.found.push(at);
+            entries.push(entry);
+        }
+        self.push_batch(&entries);
+    }
+
+    /// The folder search result `id` was found in; None in a folder's listing.
+    pub fn found_folder(&self, id: EntryId) -> Option<&Path> {
+        let at = *self.found.get(usize::try_from(id.0).ok()?)?;
+        Some(&self.found_folders[at as usize].path)
+    }
+
+    /// What a content search matched in result `id`; None for any other entry.
+    pub fn found_detail(&self, id: EntryId) -> Option<&str> {
+        self.found_details
+            .get(usize::try_from(id.0).ok()?)?
+            .as_deref()
+    }
+
+    /// Record `i`'s folder as shown, when it is a search result.
+    fn found_shown(&self, i: u32) -> Option<&FoundFolder> {
+        let at = *self.found.get(i as usize)?;
+        self.found_folders.get(at as usize)
     }
 
     /// Sorts the batch on its own and merges it into the view in one linear pass, so a
@@ -482,6 +557,7 @@ impl Listing {
             selected: false,
             values: Vec::new(),
             git: None,
+            folder: None,
             group: Some(GroupHeader {
                 title,
                 count: span.count,
@@ -672,6 +748,17 @@ impl Listing {
 
     /// What an operation acts on, in view order: the chosen rows that are shown, or,
     /// while the selection follows the cursor, the entry `cursor` if it is still shown.
+    /// What an operation acts on, as `chosen_names` says, by entry.
+    pub fn chosen_ids(&self, cursor: Option<EntryId>) -> Vec<EntryId> {
+        if self.selection.is_following() {
+            return cursor
+                .filter(|&id| self.row_of(id).is_some())
+                .into_iter()
+                .collect();
+        }
+        self.chosen_rows().map(EntryId).collect()
+    }
+
     pub fn chosen_names(&self, cursor: Option<EntryId>) -> Vec<String> {
         if self.selection.is_following() {
             return cursor
@@ -1094,6 +1181,7 @@ impl Listing {
             created_ms: r.created_ms,
             accessed_ms: r.accessed_ms,
             type_name: &type_name,
+            folder: self.found_shown(i).map(|f| f.shown.as_str()),
         };
         let label = if self.group_by.is_given() {
             self.group_given
@@ -1152,6 +1240,8 @@ impl Listing {
                 self.record_groups.get(a as usize),
                 self.record_groups.get(b as usize),
             )
+            // Two rows of one group need no look at its label.
+            && ga != gb
         {
             let by_group = self.group_labels[ga as usize].cmp(&self.group_labels[gb as usize]);
             if by_group != Ordering::Equal {
@@ -1174,6 +1264,10 @@ impl Listing {
             SortField::Accessed => ra.accessed_ms.cmp(&rb.accessed_ms),
             SortField::Extension => cmp_ignoring_case(self.ext_of(a), self.ext_of(b)),
             SortField::Type => self.types.get(a as usize).cmp(&self.types.get(b as usize)),
+            SortField::Folder => {
+                let key = |i| self.found_shown(i).map_or("", |f| f.key.as_str());
+                key(a).cmp(key(b))
+            }
         };
         let order = by_field
             .then_with(|| self.key_of(ra).cmp(self.key_of(rb)))
@@ -1213,6 +1307,7 @@ impl Listing {
             values: Vec::new(),
             group: None,
             git: None,
+            folder: self.found_shown(i).map(|f| f.shown.clone()),
         }
     }
 }
@@ -1263,6 +1358,7 @@ mod tests {
             modified: modified_ms * 10_000 + UNIX_EPOCH_FILETIME,
             accessed: 0,
             file_id: 0,
+            reparse_tag: 0,
         }
     }
 
@@ -1271,6 +1367,71 @@ mod tests {
             .into_iter()
             .map(|r| r.name)
             .collect()
+    }
+
+    #[test]
+    fn search_results_keep_their_folders_and_sort_and_group_by_them() {
+        let found = |folder: &str, name: &str| crate::Found {
+            folder: std::path::PathBuf::from(folder),
+            entry: raw(name, false, 1, 0),
+            detail: None,
+        };
+        let mut l = Listing::new(SortSpec::default());
+        l.push_found(vec![found(r"C:\b", "x.txt"), found(r"C:\Docs", "y.txt")]);
+        l.push_found(vec![found(r"C:\a", "z.txt")]);
+        let rows = l.window(0, usize::MAX);
+        let folder_of = |name: &str| {
+            let row = rows.iter().find(|r| r.name == name).unwrap();
+            l.found_folder(row.id).map(|f| f.display().to_string())
+        };
+        assert_eq!(folder_of("x.txt").as_deref(), Some(r"C:\b"));
+        assert_eq!(folder_of("z.txt").as_deref(), Some(r"C:\a"));
+        // By folder, ignoring case, then by name.
+        l.set_sort(SortSpec {
+            field: SortField::Folder,
+            descending: false,
+            folders_first: true,
+        });
+        assert_eq!(names(&l), ["z.txt", "x.txt", "y.txt"]);
+        // One group per folder, each named by its path, in the same order.
+        l.set_group(GroupBy::Folder, true, 0, Tz::default());
+        let headers: Vec<String> = l
+            .window(0, usize::MAX)
+            .into_iter()
+            .filter_map(|r| r.group.map(|g| g.title))
+            .collect();
+        assert_eq!(headers, [r"C:\a", r"C:\b", r"C:\Docs"]);
+        // A folder's listing has no found folders.
+        let mut plain = Listing::new(SortSpec::default());
+        plain.push_batch(&[raw("q.txt", false, 1, 0)]);
+        assert_eq!(plain.found_folder(plain.window(0, 1)[0].id), None);
+    }
+
+    #[test]
+    fn a_content_result_keeps_what_it_matched() {
+        let mut l = Listing::new(SortSpec::default());
+        l.push_found(vec![
+            crate::Found {
+                folder: std::path::PathBuf::from(r"C:\a"),
+                entry: raw("x.txt", false, 1, 0),
+                detail: Some("12: the needle line".to_owned()),
+            },
+            crate::Found {
+                folder: std::path::PathBuf::from(r"C:\a"),
+                entry: raw("named.txt", false, 1, 0),
+                detail: None,
+            },
+        ]);
+        let detail_of = |name: &str| {
+            let row = l
+                .window(0, 10)
+                .into_iter()
+                .find(|r| r.name == name)
+                .unwrap();
+            l.found_detail(row.id).map(str::to_owned)
+        };
+        assert_eq!(detail_of("x.txt").as_deref(), Some("12: the needle line"));
+        assert_eq!(detail_of("named.txt"), None);
     }
 
     #[test]

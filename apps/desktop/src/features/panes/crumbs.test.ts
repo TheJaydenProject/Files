@@ -29,6 +29,32 @@ test("This PC is one crumb, named as Explorer names it", () => {
   ]);
 });
 
+test("inside an archive, the crumbs go through the archive's folder to the archive", () => {
+  expect(crumbs(String.raw`zip://C:\x\a.zip|docs\deep`)).toEqual([
+    { label: "C:", address: "C:\\" },
+    { label: "x", address: String.raw`C:\x` },
+    { label: "a.zip", address: String.raw`zip://C:\x\a.zip|` },
+    { label: "docs", address: String.raw`zip://C:\x\a.zip|docs` },
+    { label: "deep", address: String.raw`zip://C:\x\a.zip|docs\deep` },
+  ]);
+  expect(crumbs(String.raw`zip://C:\a.zip|`).map((c) => c.label)).toEqual([
+    "C:",
+    "a.zip",
+  ]);
+});
+
+test("a search's results are one crumb that says so", () => {
+  expect(crumbs("search://4")).toEqual([
+    { label: "Search results", address: "search://4" },
+  ]);
+});
+
+test("the Recycle Bin is one crumb, named as Explorer names it", () => {
+  expect(crumbs("bin://Recycle Bin")).toEqual([
+    { label: "Recycle Bin", address: "bin://Recycle Bin" },
+  ]);
+});
+
 test("an address of another kind stays whole", () => {
   expect(crumbs("")).toEqual([]);
   expect(crumbs("somewhere")).toEqual([

@@ -24,6 +24,9 @@ const frame: FrameControls = {
   moveArea: (by) => calls.push(`area ${by}`),
   openPlace: (place, fromTab, where) =>
     calls.push(`open ${place} from ${fromTab} in ${where}`),
+  showFileInOtherPane: (folder, name) =>
+    calls.push(`show ${name} in ${folder}`),
+  panePlaces: () => ({ left: null, right: null }),
 };
 const pane = {
   moveCursor() {},

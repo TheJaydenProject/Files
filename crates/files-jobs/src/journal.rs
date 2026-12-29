@@ -47,6 +47,12 @@ CREATE TABLE IF NOT EXISTS copying (
     target TEXT NOT NULL,
     started_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS sync_pairs (
+    a TEXT NOT NULL,
+    b TEXT NOT NULL,
+    synced_at INTEGER NOT NULL,
+    PRIMARY KEY (a, b)
+);
 ";
 
 /// One finished operation, as the Finished jobs dialog (`ops.finished`) lists it.
@@ -119,7 +125,9 @@ impl Journal {
         .map_err(db_error)?;
         let op_id = tx.last_insert_rowid();
         for step in steps {
-            let payload = serde_json::to_string(step).map_err(|e| {
+            // In the form people read: jobs work in `\\?\` form, and undo goes back to it.
+            let step = step.with_paths(files_win::plain);
+            let payload = serde_json::to_string(&step).map_err(|e| {
                 IpcError::new(ErrorCode::Internal, "Something unexpected went wrong.")
                     .with_detail(e.to_string())
             })?;
@@ -209,6 +217,33 @@ impl Journal {
         rows.collect::<Result<Vec<_>, _>>().map_err(db_error)
     }
 
+    /// When the folders `one` and `other` were last synced, either way round; None if
+    /// never.
+    pub fn synced(&self, one: &Path, other: &Path) -> Result<Option<i64>, IpcError> {
+        let (a, b) = pair_key(one, other);
+        self.lock()
+            .query_row(
+                "SELECT synced_at FROM sync_pairs WHERE a = ?1 AND b = ?2",
+                params![a, b],
+                |row| row.get::<_, i64>(0),
+            )
+            .optional()
+            .map_err(db_error)
+    }
+
+    /// Keeps `at_ms` as when `one` and `other` were last synced.
+    pub fn set_synced(&self, one: &Path, other: &Path, at_ms: i64) -> Result<(), IpcError> {
+        let (a, b) = pair_key(one, other);
+        self.lock()
+            .execute(
+                "INSERT INTO sync_pairs (a, b, synced_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (a, b) DO UPDATE SET synced_at = excluded.synced_at",
+                params![a, b, at_ms],
+            )
+            .map(drop)
+            .map_err(db_error)
+    }
+
     /// The newest rename not undone yet, which "Undo rename" takes.
     pub fn newest_undoable_rename(&self) -> Result<Option<(i64, UndoStep)>, IpcError> {
         self.newest(Some("rename"))
@@ -272,6 +307,14 @@ impl Journal {
         .map_err(db_error)?;
         Ok(())
     }
+}
+
+/// Two folders as one pair, whichever is named first: as Windows compares names (ignoring
+/// case) and without a trailing backslash.
+fn pair_key(one: &Path, other: &Path) -> (String, String) {
+    let key = |p: &Path| p.to_string_lossy().trim_end_matches('\\').to_lowercase();
+    let (x, y) = (key(one), key(other));
+    if x <= y { (x, y) } else { (y, x) }
 }
 
 /// SQLite keeps integers signed; no count of items comes near the limit.

@@ -51,6 +51,10 @@ export interface FrameControls {
     fromTab: number,
     where: "newTab" | "otherPane",
   ): void;
+  /** Shows `name` in `folder` in the pane that isn't the source, its cursor on it. */
+  showFileInOtherPane(folder: string, name: string): void;
+  /** The folders the left and right panes show (Compare names its sides by them). */
+  panePlaces(): { left: string | null; right: string | null };
 }
 
 /** How far "Widen the left/right pane" moves the split. */

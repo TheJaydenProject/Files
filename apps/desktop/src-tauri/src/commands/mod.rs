@@ -1,6 +1,9 @@
 pub mod admin;
 pub mod app;
+pub mod archive;
+pub mod bin;
 pub mod clipboard;
+pub mod compare;
 pub mod dragdrop;
 pub mod explorer;
 pub mod git;
@@ -15,6 +18,8 @@ pub mod ops;
 pub mod places;
 pub mod preview;
 pub mod properties;
+pub mod rename;
+pub mod search;
 pub mod settings;
 pub mod shell_menu;
 pub mod sizes;

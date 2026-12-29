@@ -1,8 +1,10 @@
 //! Copying and moving files and folders (DESIGN D-16): through `.files-partial` files,
 //! with free space and Windows' name rules checked before the first byte moves. A link is
 //! copied as a link and never followed, and a move deletes a link itself, never what it
-//! points at. A taken name asks Replace, Skip, Keep both or Merge (Part II `ops.ask:<job>`).
+//! points at. A taken name asks Replace, Skip, Keep both or Merge (Part II `ops.ask:<job>`);
+//! names Windows can't take are offered names it does, all shown first (B-20).
 
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader};
@@ -10,7 +12,9 @@ use std::os::windows::fs::{FileTypeExt, MetadataExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use files_core::{ErrorCode, IpcError, format_size, name_problem};
+use files_core::{
+    ErrorCode, IpcError, NameProblem, SafeStyle, format_size, name_problem, safe_name,
+};
 use files_win::{CopyControl, copy_file, copy_link, move_path, move_replacing};
 use serde::{Deserialize, Serialize};
 
@@ -20,8 +24,12 @@ use crate::held::{check_free, explain_folder_refusal};
 use crate::journal::{Journal, OpRecord, now_ms};
 use crate::queue::cancelled_error;
 use crate::undo::{Created, Moved, UndoStep};
-use crate::{Answer, DiskId, JobCtx, JobState, JobSummary, JobWork, Question};
+use crate::{Answer, DiskId, JobCtx, JobState, JobSummary, JobWork, NameMap, Question};
 use files_ipc::{AdminRequest, admin_path};
+
+/// How many names the question about names lists; the rest are counted, and renamed the
+/// same way.
+const NAMES_LISTED: usize = 1_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -69,8 +77,10 @@ pub struct CopyJob {
 impl CopyJob {
     pub fn new(sources: Vec<PathBuf>, target_dir: PathBuf, mode: CopyMode) -> Self {
         Self {
-            sources,
-            target_dir,
+            // In `\\?\` form, as is every path read from them, so names such as `nul` or
+            // `a.` are the ones copied, never another a plain path would reach (B-19).
+            sources: sources.iter().map(|s| files_win::verbatim(s)).collect(),
+            target_dir: files_win::verbatim(&target_dir),
             mode,
             verify_bytes: false,
             env: CopyEnv::default(),
@@ -137,11 +147,12 @@ impl CopyJob {
 impl JobWork for CopyJob {
     fn run(&mut self, ctx: &mut JobCtx) -> Result<JobSummary, IpcError> {
         let started_ms = now_ms();
-        // Known while it runs: should Files stop first, the next start looks here.
+        // Known while it runs: should Files stop first, the next start looks here, and
+        // lists what it finds in the form people read.
         let running = self
             .journal
             .as_ref()
-            .and_then(|j| j.begin_copy(&self.target_dir).ok());
+            .and_then(|j| j.begin_copy(&files_win::plain(&self.target_dir)).ok());
         let mut run = Run::new(self);
         let result = run.whole(ctx);
         if let Some(journal) = &self.journal {
@@ -245,9 +256,11 @@ impl<'a> Run<'a> {
             self.job.sources.len(),
         );
         self.refuse_into_itself()?;
-        let items = self.plan(ctx)?;
+        let mut items = self.plan(ctx)?;
+        self.settle_names(&mut items, ctx)?;
         let bytes = items
             .iter()
+            .filter(|i| !self.skipped.iter().any(|f| i.src.starts_with(f)))
             .map(|i| {
                 if let Kind::File(size) = i.kind {
                     size
@@ -297,7 +310,7 @@ impl<'a> Run<'a> {
         Ok(())
     }
 
-    /// Counts the job: every item in order, every name checked before anything moves.
+    /// Counts the job: every item in order, under the names it has where it is.
     fn plan(&mut self, ctx: &mut JobCtx) -> Result<Vec<Item>, IpcError> {
         let job = self.job;
         let mut items = Vec::new();
@@ -307,13 +320,12 @@ impl<'a> Run<'a> {
                     ErrorCode::Invalid,
                     format!(
                         "“{}” has no name to {} it under.",
-                        src.display(),
+                        files_win::plain(src).display(),
                         job.verb()
                     ),
                 ));
             };
             let label = label_of(src);
-            self.check_name(&label, &label)?;
             let dst = job.target_dir.join(name);
             if job.mode == CopyMode::Move && (job.env.same_volume)(src, &job.target_dir) {
                 items.push(Item {
@@ -366,7 +378,6 @@ impl<'a> Run<'a> {
             };
             for name in names.into_iter().rev() {
                 let child_label = format!("{label}\\{}", name.to_string_lossy());
-                self.check_name(&name.to_string_lossy(), &child_label)?;
                 stack.push((src.join(&name), dst.join(&name), child_label));
             }
             // Its children are queued but none is taken yet, so the folder still comes
@@ -382,18 +393,52 @@ impl<'a> Run<'a> {
         Ok(())
     }
 
-    fn check_name(&self, name: &str, label: &str) -> Result<(), IpcError> {
-        match name_problem(name) {
-            None => Ok(()),
-            Some(problem) => Err(IpcError::new(
-                ErrorCode::Invalid,
-                format!(
-                    "{} Rename it at the source, then {} it.",
-                    problem.explain(label),
-                    self.job.verb()
-                ),
-            )),
+    /// Names Windows can't take, found by the count (B-20): one question, before anything
+    /// moves, listing each with the name it gets in either style; the answer gives them
+    /// those names, or skips them with all they hold.
+    fn settle_names(&mut self, items: &mut [Item], ctx: &mut JobCtx) -> Result<(), IpcError> {
+        let misnamed: Vec<usize> = (0..items.len())
+            .filter(|&at| name_problem(&name_of(&items[at].dst)).is_some())
+            .collect();
+        if misnamed.is_empty() {
+            return Ok(());
         }
+        let planned: Vec<&Path> = items.iter().map(|i| i.dst.as_path()).collect();
+        let look_alike = safe_names(&planned, SafeStyle::LookAlike);
+        let underscores = safe_names(&planned, SafeStyle::Underscore);
+        let renames = misnamed
+            .iter()
+            .take(NAMES_LISTED)
+            .map(|&at| {
+                let item = &items[at];
+                NameMap {
+                    item: item.label.clone(),
+                    why: name_problem(&name_of(&item.dst))
+                        .map_or_else(String::new, NameProblem::rule),
+                    look_alike: look_alike[&item.dst].clone(),
+                    underscores: underscores[&item.dst].clone(),
+                }
+            })
+            .collect();
+        let given = ctx.ask(Question::Names {
+            renames,
+            more: misnamed.len().saturating_sub(NAMES_LISTED) as u64,
+            moving: self.job.mode == CopyMode::Move,
+        })?;
+        let safe = match given.answer {
+            Answer::LookAlike => look_alike,
+            Answer::Underscores => underscores,
+            _ => {
+                for &at in &misnamed {
+                    self.skipped.push(items[at].src.clone());
+                }
+                return Ok(());
+            }
+        };
+        for item in items.iter_mut() {
+            item.dst = renamed_path(&self.job.target_dir, &item.dst, &safe);
+        }
+        Ok(())
     }
 
     /// Fails the job before it starts when the target can't hold it (DESIGN 9.2 table:
@@ -948,7 +993,7 @@ pub(crate) fn verify_copy(source: &Path, copy: &Path, bytes: bool) -> io::Result
     Ok(())
 }
 
-fn same_bytes(a: &Path, b: &Path) -> io::Result<bool> {
+pub(crate) fn same_bytes(a: &Path, b: &Path) -> io::Result<bool> {
     const CHUNK: usize = 1 << 20;
     let mut a = BufReader::with_capacity(CHUNK, File::open(a)?);
     let mut b = BufReader::with_capacity(CHUNK, File::open(b)?);
@@ -988,9 +1033,62 @@ pub(crate) fn partial_path(dst: &Path) -> PathBuf {
 
 fn label_of(path: &Path) -> String {
     path.file_name().map_or_else(
-        || path.display().to_string(),
+        || files_win::plain(path).display().to_string(),
         |n| n.to_string_lossy().into_owned(),
     )
+}
+
+/// The last name in `path`; empty for a root.
+fn name_of(path: &Path) -> String {
+    path.file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+}
+
+/// The name each planned path whose name Windows can't take gets in `style` (B-20):
+/// Windows' own (`safe_name`), numbered as Keep both numbers a name when another landing
+/// in the same folder in this job has it already, so two never meet there.
+fn safe_names(planned: &[&Path], style: SafeStyle) -> HashMap<PathBuf, String> {
+    // By folder, the names landing there as they are.
+    let mut taken: HashMap<&Path, HashSet<String>> = HashMap::new();
+    for path in planned {
+        let name = name_of(path);
+        if name_problem(&name).is_none() {
+            let folder = path.parent().unwrap_or(path);
+            taken.entry(folder).or_default().insert(name.to_lowercase());
+        }
+    }
+    let mut safe = HashMap::new();
+    for path in planned {
+        let name = name_of(path);
+        if name_problem(&name).is_none() {
+            continue;
+        }
+        let names = taken.entry(path.parent().unwrap_or(path)).or_default();
+        let mut chosen = safe_name(&name, style);
+        if names.contains(&chosen.to_lowercase()) {
+            chosen = keep_both_name(&chosen, &|n| names.contains(&n.to_lowercase()));
+        }
+        names.insert(chosen.to_lowercase());
+        safe.insert(path.to_path_buf(), chosen);
+    }
+    safe
+}
+
+/// `planned` under `target`, with each name on its way that `safe` replaces replaced: a
+/// folder's new name carries everything inside it.
+fn renamed_path(target: &Path, planned: &Path, safe: &HashMap<PathBuf, String>) -> PathBuf {
+    let Ok(inside) = planned.strip_prefix(target) else {
+        return planned.to_path_buf();
+    };
+    let (mut walked, mut renamed) = (target.to_path_buf(), target.to_path_buf());
+    for name in inside.components() {
+        walked.push(name);
+        match safe.get(&walked) {
+            Some(new) => renamed.push(new),
+            None => renamed.push(name),
+        }
+    }
+    renamed
 }
 
 /// Whether two paths name one file or folder.
@@ -1042,6 +1140,41 @@ mod tests {
             partial_path(Path::new(r"C:\t\a.txt")),
             Path::new(r"C:\t\a.txt.files-partial")
         );
+    }
+
+    #[test]
+    fn misnamed_items_get_names_free_beside_them() {
+        let planned: Vec<PathBuf> = [r"C:\t\a:b", r"C:\t\a?b", r"C:\t\A_B", r"C:\t\d\a:b"]
+            .map(PathBuf::from)
+            .to_vec();
+        let planned: Vec<&Path> = planned.iter().map(PathBuf::as_path).collect();
+        let under = safe_names(&planned, SafeStyle::Underscore);
+        // "A_B" lands there as it is, so the two that would become it are numbered.
+        assert_eq!(under[Path::new(r"C:\t\a:b")], "a_b (2)");
+        assert_eq!(under[Path::new(r"C:\t\a?b")], "a_b (3)");
+        assert_eq!(
+            under[Path::new(r"C:\t\d\a:b")],
+            "a_b",
+            "another folder's names are its own"
+        );
+        assert!(!under.contains_key(Path::new(r"C:\t\A_B")));
+        let look = safe_names(&planned, SafeStyle::LookAlike);
+        assert_eq!(look[Path::new(r"C:\t\a:b")], "a꞉b");
+        assert_eq!(look[Path::new(r"C:\t\a?b")], "a？b");
+    }
+
+    #[test]
+    fn a_folder_renamed_carries_what_it_holds() {
+        let target = Path::new(r"\\?\C:\t");
+        let safe = HashMap::from([
+            (target.join("x."), "x".to_owned()),
+            (target.join(r"x.\nul"), "nul_".to_owned()),
+        ]);
+        let renamed = |p: &str| renamed_path(target, &target.join(p), &safe);
+        assert_eq!(renamed("x."), target.join("x"));
+        assert_eq!(renamed(r"x.\nul"), target.join(r"x\nul_"));
+        assert_eq!(renamed(r"x.\a.txt"), target.join(r"x\a.txt"));
+        assert_eq!(renamed("fine.txt"), target.join("fine.txt"));
     }
 
     #[test]

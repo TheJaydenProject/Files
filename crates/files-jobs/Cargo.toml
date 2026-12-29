@@ -7,9 +7,14 @@ publish.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+# Extract and compress (Task 6.5); the archive index is the one the panes keep.
+files-archive.workspace = true
 files-core.workspace = true
 files-ipc.workspace = true
+files-vfs.workspace = true
 files-win.workspace = true
+# Batch rename's find expressions (DESIGN Part II "File operations").
+regex = "1"
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -17,4 +22,6 @@ specta.workspace = true
 tracing = "0.1"
 
 [dev-dependencies]
+# Batch rename's property tests (the Slice 6 gate, DESIGN §15).
+proptest = "1"
 tempfile.workspace = true

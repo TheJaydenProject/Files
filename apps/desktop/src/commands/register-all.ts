@@ -4,6 +4,11 @@ import {
 } from "../features/viewer/viewer-commands";
 import { type AppOpeners, registerAppCommands } from "./app-commands";
 import {
+  type ArchiveControls,
+  registerArchiveCommands,
+} from "./archive-commands";
+import { type BinControls, registerBinCommands } from "./bin-commands";
+import {
   type ChecksumControls,
   registerChecksumCommands,
 } from "./checksum-commands";
@@ -11,6 +16,10 @@ import {
   type ColumnsControls,
   registerColumnsCommands,
 } from "./columns-commands";
+import {
+  type CompareControls,
+  registerCompareCommands,
+} from "./compare-commands";
 import { type FrameControls, registerFrameCommands } from "./frame-commands";
 import { type GitControls, registerGitCommands } from "./git-commands";
 import { type GroupControls, registerGroupCommands } from "./group-commands";
@@ -28,6 +37,8 @@ import {
   type PreviewControls,
   registerPreviewCommands,
 } from "./preview-commands";
+import { type RenameControls, registerRenameCommands } from "./rename-commands";
+import { registerSearchCommands, type SearchControls } from "./search-commands";
 import { registerSelectCommands, type SelectControls } from "./select-commands";
 import { registerSizesCommands, type SizesControls } from "./sizes-commands";
 import { registerTabCommands } from "./tab-commands";
@@ -58,6 +69,11 @@ export interface AllControls {
   marks: MarksControls;
   sizes: SizesControls;
   git: GitControls;
+  search: SearchControls;
+  archive: ArchiveControls;
+  rename: RenameControls;
+  bin: BinControls;
+  compare: CompareControls;
 }
 
 /** The main window's whole registry, as the app and the parity suite build it. */
@@ -81,4 +97,9 @@ export function registerAllCommands(controls: AllControls): void {
   registerMarksCommands(controls.marks);
   registerSizesCommands(controls.sizes);
   registerGitCommands(controls.git);
+  registerSearchCommands(controls.search);
+  registerArchiveCommands(controls.archive);
+  registerRenameCommands(controls.rename);
+  registerBinCommands(controls.bin);
+  registerCompareCommands(controls.compare);
 }

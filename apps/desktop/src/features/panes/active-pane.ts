@@ -84,6 +84,10 @@ export interface ActivePane
   openFilesMenu(): void;
   /** Where the cursor's row is, in viewport pixels: a menu opened by key opens there. */
   cursorPoint(): { x: number; y: number };
+  /** The listing is still coming in. */
+  isReading(): boolean;
+  /** The cursor's entry's full path (a search result's own); null without one. */
+  cursorPath(): string | null;
 }
 
 let active: ActivePane | null = null;

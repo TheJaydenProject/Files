@@ -1,0 +1,25 @@
+[package]
+name = "files-archive"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+# Names Windows refuses, mapped for extraction (B-20); the only files-* crate allowed here.
+files-core.workspace = true
+thiserror.workspace = true
+# Every decoder here is Rust: no C library to build or ship.
+# zip: WinZip AES entries, Deflate and Deflate64, bzip2, LZMA and XZ.
+zip = { version = "9.10", default-features = false, features = ["aes-crypto", "deflate-flate2-zlib-rs", "deflate64", "bzip2", "lzma", "xz"] }
+# 7z, its AES-256 included; it also writes 7z (Task 6.5).
+sevenz-rust2 = { version = "0.30", default-features = false, features = ["aes256", "bzip2", "compress", "util"] }
+tar = { version = "0.4", default-features = false }
+flate2 = "1.1"
+lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "xz", "encoder"] }
+ruzstd = "0.9"
+bzip2 = "0.6"
+
+[dev-dependencies]
+tempfile.workspace = true

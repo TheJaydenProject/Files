@@ -60,8 +60,21 @@ struct Menu {
     _lists: Lists,
 }
 
-/// The shell's context menu for `paths`, which share one folder.
+/// The shell's context menu for `paths`, which must share one folder: refused otherwise,
+/// as the menu is made from the first one's folder.
 fn context_menu(owner: HWND, paths: &[PathBuf]) -> io::Result<Menu> {
+    let folder_of = |path: &PathBuf| {
+        path.parent()
+            .map(|parent| parent.as_os_str().to_string_lossy().to_lowercase())
+    };
+    if let Some(first) = paths.first().map(folder_of)
+        && paths.iter().any(|path| folder_of(path) != first)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "The Windows menu works on items in one folder.",
+        ));
+    }
     let mut lists = Lists(Vec::with_capacity(paths.len()));
     for path in paths {
         let mut list = std::ptr::null_mut();
@@ -81,8 +94,8 @@ fn context_menu(owner: HWND, paths: &[PathBuf]) -> io::Result<Menu> {
         .0
         .first()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "Nothing was picked."))?;
-    // SAFETY: the parent folder of the first item; the others share it, so their last
-    // ids are children of the same folder. The lists outlive the call.
+    // SAFETY: the parent folder of the first item; the others share it (checked above), so
+    // their last ids are children of the same folder. The lists outlive the call.
     let menu = unsafe {
         let folder: IShellFolder = SHBindToParent(first, None)?;
         let children: Vec<*const ITEMIDLIST> = lists
@@ -366,5 +379,22 @@ mod tests {
         for wanted in ["copy", "delete", "properties"] {
             assert!(verbs.iter().any(|v| v == wanted), "{wanted} in {verbs:?}");
         }
+    }
+
+    #[test]
+    fn a_menu_for_items_in_two_folders_is_refused() {
+        let _com = ComApartment::enter();
+        let dir = tempfile::tempdir().unwrap();
+        for folder in ["a", "b"] {
+            std::fs::create_dir(dir.path().join(folder)).unwrap();
+            std::fs::write(dir.path().join(folder).join("same.txt"), "x").unwrap();
+        }
+        // Search results can come from two folders; the menu acts on one folder's items.
+        let refused = shell_verbs(&[
+            dir.path().join("a").join("same.txt"),
+            dir.path().join("b").join("same.txt"),
+        ])
+        .unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidInput);
     }
 }

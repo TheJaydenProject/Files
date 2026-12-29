@@ -26,6 +26,7 @@ export const ANSWERS: readonly {
   { answer: "retry", label: "Retry", key: "T" },
   { answer: "retryAsAdmin", label: "Retry as admin", key: "D" },
   { answer: "wait", label: "Wait", key: "W" },
+  { answer: "extractAnyway", label: "Extract anyway", key: "E" },
 ];
 
 /** The answer a key stands for, whatever its case; null for any other key. */
@@ -57,7 +58,8 @@ export function describeSide(
 /**
  * The answers that fit: Replace only between two files and Merge only between two
  * folders; Retry for any failure, Wait for one that may pass by itself, and Retry as
- * admin where admin rights would help.
+ * admin where admin rights would help; Extract anyway for a big unpack. A question about
+ * names has a dialog of its own.
  */
 export function answersFor(question: Question): Answer[] {
   const fits = new Set<Answer>(["skip"]);
@@ -66,12 +68,72 @@ export function answersFor(question: Question): Answer[] {
     fits.add("keepBoth");
     if (!source.isDir && !target.isDir) fits.add("replace");
     if (source.isDir && target.isDir) fits.add("merge");
-  } else {
+  } else if (question.kind === "failed") {
     fits.add("retry");
     if (question.error.adminWouldHelp) fits.add("retryAsAdmin");
     if (question.error.retryable) fits.add("wait");
+  } else if (question.kind === "bigUnpack") {
+    fits.add("extractAnyway");
   }
   return ANSWERS.map((a) => a.answer).filter((a) => fits.has(a));
+}
+
+/** How many times its size an archive unpacks to before Rust asks (files-jobs `Limits`). */
+const BOMB_RATIO = 100;
+
+/**
+ * A big unpack's question (Rust asks past 20 GB, or past 100 times the archive's size):
+ * what it unpacks to and, when its ratio tripped it, that zip bombs look like this.
+ */
+export function bigUnpackWords(
+  archive: string,
+  total: number,
+  ratio: number,
+): { title: string; message: string } {
+  return {
+    title: `“${archive}” unpacks to ${withoutTrailingZeros(formatSize(total, 1024))}`,
+    message:
+      ratio > BOMB_RATIO
+        ? `That's ${grouped.format(ratio)} times its size, as an archive made to fill a disk would be.`
+        : "Make sure there's room for it first.",
+  };
+}
+
+/** The question about names Windows can't take (B-20). */
+export type NamesQuestion = Extract<Question, { kind: "names" }>;
+
+/**
+ * What the question about names says: its title, what happens, its two answers, the
+ * names past its list, and whether the two styles name anything differently (a device
+ * name or a trailing dot comes out the same in both).
+ */
+export function nameMapWords(question: NamesQuestion): {
+  title: string;
+  intro: string;
+  go: string;
+  skip: string;
+  more: string | null;
+  hasStyles: boolean;
+} {
+  const count = question.renames.length + question.more;
+  const isOne = count === 1;
+  const [verb, done] = question.moving ? ["move", "moved"] : ["copy", "copied"];
+  const counted = new Intl.NumberFormat("en-US");
+  return {
+    title: isOne
+      ? `“${question.renames[0]?.item ?? ""}” is a name Windows can't take`
+      : `${counted.format(count)} names Windows can't take`,
+    intro: `Files can ${verb} ${isOne ? "it under a name" : "them under names"} Windows takes. Nothing is ${done} until you choose.`,
+    go: `${question.moving ? "Move" : "Copy"} with ${isOne ? "this name" : "these names"}`,
+    skip: isOne ? "Skip it" : "Skip them",
+    more:
+      question.more > 0
+        ? `And ${counted.format(question.more)} more, renamed the same way.`
+        : null,
+    hasStyles:
+      question.more > 0 ||
+      question.renames.some((r) => r.lookAlike !== r.underscores),
+  };
 }
 
 /** Enter's answer: Retry for a failure that may pass, Skip for everything else. */
@@ -252,7 +314,10 @@ export function jobEndText(p: JobProgress, word: string): string | null {
       summary.itemsSkipped > 0
         ? `, ${grouped.format(summary.itemsSkipped)} skipped`
         : "";
-    return `${word} finished: ${items(summary.itemsDone)} done${skipped}`;
+    // What it passed over unasked, when it says (a batch rename's items that kept their
+    // names), after the counts.
+    const note = p.error === null ? "" : `. ${p.error.message}`;
+    return `${word} finished: ${items(summary.itemsDone)} done${skipped}${note}`;
   }
   if (p.state === "failed") return `${word} failed: ${p.error?.message ?? ""}`;
   if (p.state === "cancelled") return `${word} cancelled`;
@@ -264,6 +329,9 @@ const DONE_VERBS: Record<string, string> = {
   move: "Moved",
   delete: "Deleted",
   "delete permanently": "Deleted permanently",
+  sync: "Synced",
+  extract: "Extracted",
+  compress: "Compressed into",
 };
 
 /**
@@ -300,12 +368,18 @@ export function mayAnswer(press: {
   return !press.isRepeat && !press.isAnswered && press.shownMs >= ANSWER_ARM_MS;
 }
 
-/** The buttons a job card offers (Part II `ops.details`; FR-4's pause and resume). */
+/** Jobs a pause would leave half done unseen: a paused batch rename's items wait under
+ * temporary names (final review B, I3). */
+const UNPAUSABLE: ReadonlySet<string> = new Set(["Rename"]);
+
+/** The buttons a job card offers (Part II `ops.details`; FR-4's pause and resume) for a
+ * job of the kind `word` names. */
 export function jobCardButtons(
   p: JobProgress,
+  word: string,
 ): ("pause" | "goOn" | "cancel")[] {
   if (p.state === "running" || p.state === "counting")
-    return ["pause", "cancel"];
+    return UNPAUSABLE.has(word) ? ["cancel"] : ["pause", "cancel"];
   if (p.state === "paused") return ["goOn", "cancel"];
   return ["cancel"];
 }

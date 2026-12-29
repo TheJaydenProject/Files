@@ -15,6 +15,8 @@ pub enum ErrorCode {
     TooBig,
     RemoteDown,
     NeedsAnswer,
+    /// An encrypted archive: the password dialog asks for it (`archive.password`).
+    NeedsPassword,
     Unsupported,
     Internal,
 }

@@ -11,6 +11,7 @@ import { describeProblem } from "./problems";
 import { FoldersSection } from "./sections/folders-section";
 import { GitSection } from "./sections/git-section";
 import { LookSection } from "./sections/look-section";
+import { SearchSection } from "./sections/search-section";
 import { SettingsFileSection } from "./sections/settings-file-section";
 import { WindowSection } from "./sections/window-section";
 import { WindowsSection } from "./sections/windows-section";
@@ -82,6 +83,7 @@ export function SettingsWindow({
     file: isShown(ROW_WORDS.file),
     windows: SECTION_ROWS.windows.some(isShown),
     git: SECTION_ROWS.git.some(isShown),
+    search: SECTION_ROWS.search.some(isShown),
   };
   const sectionProps: SectionProps | null =
     config === null
@@ -170,6 +172,9 @@ export function SettingsWindow({
       )}
       {shows.windows && <WindowsSection isShown={isShown} />}
       {sectionProps !== null && shows.git && <GitSection {...sectionProps} />}
+      {sectionProps !== null && shows.search && (
+        <SearchSection {...sectionProps} />
+      )}
       {!Object.values(shows).some(Boolean) && (
         <p className="settings-empty" role="status">
           No setting matches "{filter.trim()}".

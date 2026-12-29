@@ -18,21 +18,35 @@ import {
 import type { CursorStep } from "../../commands/nav-commands";
 import { getCommand, type MenuArea } from "../../commands/registry";
 import { openMenu } from "../../menu";
+import { givePassword } from "../archive/archive-actions";
+import { archiveParts } from "../archive/archive-model";
 import { frameControls } from "../frame/active-frame";
-import { canMakeIn, dragOut, joinPath } from "../ops/ops-actions";
+import { canMakeIn, dragOut } from "../ops/ops-actions";
 import { nextZoom } from "../preview/preview-model";
 import {
   PREVIEW_WIDTH,
   PreviewPanel,
   type PreviewTarget,
 } from "../preview/preview-panel";
+import {
+  isContentsSearch,
+  searchFolderOf,
+  useSearchConfig,
+} from "../search/search-actions";
+import { isSearchAddress, rowPath, splitPath } from "../search/search-model";
 import { alwaysOnNow, isCounting, stopCounting } from "../usage/sizes-actions";
 import { TreemapView } from "../usage/treemap-view";
 import { type ActivePane, registerPane, setActivePane } from "./active-pane";
 import { AddressBar } from "./address-bar";
 import { BAR_GLYPHS, BarButton } from "./breadcrumbs";
-import { fitWidth, shownColumns, valueText } from "./columns";
-import { PC_ADDRESS } from "./crumbs";
+import {
+  binColumns,
+  fitWidth,
+  searchColumns,
+  shownColumns,
+  valueText,
+} from "./columns";
+import { BIN_ADDRESS, PC_ADDRESS } from "./crumbs";
 import type { Renaming } from "./details-row";
 import { applyFilterKey } from "./quick-filter";
 import { selectedCounts } from "./selection-model";
@@ -110,27 +124,48 @@ export function Pane({
     sortRef.current = sort;
   });
   const layout = viewLayout(view, zoom);
-  // Header rows only where there are rows: the icon views keep the grouped order.
-  const groupSpec: GroupSpec = { by: group, headers: layout.kind === "rows" };
-  const groupRef = useRef(groupSpec);
   // The columns each window asks Rust for: set before the list's effects fetch rows.
   const columnsRef = useRef<readonly string[]>([]);
+  const groupRef = useRef<GroupSpec>({
+    by: group,
+    headers: layout.kind === "rows",
+  });
   const pane = usePane(tab, startAddress, sortRef, columnsRef, groupRef);
   const { state, dispatch } = pane;
   const rows = state.delta?.rowsInView ?? 0;
   const isPc = state.address === PC_ADDRESS;
+  const isSearch = isSearchAddress(state.address);
+  // The Recycle Bin (B-17): its rows name where items were, not where they are now.
+  const isBin = state.address === BIN_ADDRESS;
+  const searchConfig = useSearchConfig();
+  // "Group the results by folder" ([search] by_folder) holds in every results pane; the
+  // tab keeps its own grouping for its folders.
+  const shownGroup: GroupBy =
+    isSearch && searchConfig.by_folder ? "folder" : group;
+  // Header rows only where there are rows: the icon views keep the grouped order.
+  const groupSpec: GroupSpec = {
+    by: shownGroup,
+    headers: layout.kind === "rows",
+  };
   // A changed grouping (or a view with or without headers) goes to Rust; the first one
   // went with the open.
   const { followCursorEntry } = pane;
   useEffect(() => {
     const before = groupRef.current;
-    if (before.by === group && before.headers === groupSpec.headers) return;
-    groupRef.current = { by: group, headers: groupSpec.headers };
+    if (before.by === shownGroup && before.headers === groupSpec.headers) {
+      return;
+    }
+    groupRef.current = { by: shownGroup, headers: groupSpec.headers };
     // The rows renumber; the cursor stays on its file.
     followCursorEntry();
     void commands.listingSetGroup({ tab, group: groupRef.current });
-  }, [group, groupSpec.headers, tab, followCursorEntry]);
-  const shown = shownColumns(columns, isPc);
+  }, [shownGroup, groupSpec.headers, tab, followCursorEntry]);
+  // Search results show Part II's reduced set, whatever the tab's own columns.
+  const shown = isSearch
+    ? searchColumns(isContentsSearch(state.address))
+    : isBin
+      ? binColumns()
+      : shownColumns(columns, isPc);
   // Cells only in the views with columns; the icon views need none.
   const columnsKey =
     layout.kind === "rows" ? shown.map((c) => c.id).join(",") : "";
@@ -172,10 +207,18 @@ export function Pane({
   const isListed =
     state.delta?.done === true && state.error === null && state.address !== "";
   useEffect(() => {
-    if (!isListed || visitedRef.current === state.address) return;
+    // A search's results are no folder to come back to.
+    if (
+      !isListed ||
+      visitedRef.current === state.address ||
+      isSearch ||
+      isBin
+    ) {
+      return;
+    }
     visitedRef.current = state.address;
     void commands.recentsVisit({ folder: state.address });
-  }, [isListed, state.address]);
+  }, [isListed, state.address, isSearch, isBin]);
 
   // The drive bar asks again with each new listing (a navigation or F5), not with every
   // change in the folder.
@@ -205,14 +248,19 @@ export function Pane({
     };
   }, [state.address]);
 
-  // The file the preview shows: the row under the cursor, not a group's header or a
-  // drive in This PC.
+  // The file the preview shows: the row under the cursor, not a group's header, a drive
+  // in This PC, or an entry inside an archive (no file on disk to read).
   const cursorRow = rows > 0 ? pane.rowAt(state.cursor) : undefined;
+  const archive = archiveParts(state.address);
   const previewTarget: PreviewTarget | null =
-    isPc || cursorRow === undefined || cursorRow.group
+    isPc ||
+    isBin ||
+    archive !== null ||
+    cursorRow === undefined ||
+    cursorRow.group
       ? null
       : {
-          path: joinPath(state.address, cursorRow.name),
+          path: rowPath(state.address, cursorRow),
           name: cursorRow.name,
           size: cursorRow.size ?? 0,
           isDir: cursorRow.isDir,
@@ -241,14 +289,27 @@ export function Pane({
     // A group's header opens nothing.
     if (row === undefined || row.group || state.generation === null) return;
     setNotice(null);
-    // The row's listing goes along: Rust refuses an id from a listing it has replaced.
-    const result = await commands.entryOpen({
-      tab,
-      entry: row.id,
-      generation: state.generation,
-    });
-    if (result.status === "error") setNotice(result.error.message);
-    else if (result.data.kind === "navigated") pane.show(result.data.view);
+    // An encrypted file inside an archive: archive.password, then try again, until it
+    // opens or the person gives up.
+    while (true) {
+      // The row's listing goes along: Rust refuses an id from a listing it has replaced.
+      const result = await commands.entryOpen({
+        tab,
+        entry: row.id,
+        generation: state.generation,
+      });
+      if (result.status === "ok") {
+        if (result.data.kind === "navigated") pane.show(result.data.view);
+        return;
+      }
+      const isLocked =
+        result.error.code === "needs_password" && archive !== null;
+      const isWrong = result.error.message.startsWith("Wrong password");
+      if (!isLocked || !(await givePassword(archive.file, isWrong))) {
+        setNotice(result.error.message);
+        return;
+      }
+    }
   };
 
   // Ctrl+Enter and Shift+Enter (Part II): a folder opens in the other pane or a new
@@ -442,10 +503,21 @@ export function Pane({
     rename: () => {
       const row = pane.rowAt(state.cursor);
       if (row === undefined || row.group) return;
+      if (archive !== null) {
+        setNotice(
+          "What is inside an archive can't be changed. Extract it first.",
+        );
+        return;
+      }
+      if (isBin) {
+        setNotice("Restore it to rename it: Restore is in its menu.");
+        return;
+      }
       setRenaming({
         index: state.cursor,
         name: row.name,
         isDir: row.isDir,
+        folder: row.folder,
         error: null,
       });
     },
@@ -471,6 +543,15 @@ export function Pane({
       else openPaneMenu(at.x, at.y);
     },
     cursorPoint,
+    isReading: () => state.delta?.done !== true,
+    cursorPath: () => {
+      const row = pane.rowAt(state.cursor);
+      if (row === undefined || row.group) return null;
+      // A search result carries its folder; elsewhere only a folder's rows have a path.
+      return row.folder !== null || canMakeIn(state.address)
+        ? rowPath(state.address, row)
+        : null;
+    },
     zoom: () => zoom,
     setZoom: onZoomChange,
     view: () => view,
@@ -522,6 +603,44 @@ export function Pane({
 
   useEffect(() => registerPane(tab, controls));
 
+  // A 7z whose names are encrypted lists nothing without its password: ask, then read it
+  // again; after a wrong one, ask again saying so. Giving up leaves the reason shown.
+  const lockedArchive =
+    archive !== null && state.delta?.error?.code === "needs_password"
+      ? archive.file
+      : null;
+  const wasWrong =
+    state.delta?.error?.message.startsWith("Wrong password") === true;
+  // Asked once per listing: giving up isn't asked again until F5 or "Archive password…".
+  // biome-ignore lint/correctness/useExhaustiveDependencies: controls is new each render; the listing it reads again is the one this effect saw.
+  useEffect(() => {
+    void state.generation;
+    if (lockedArchive === null) return;
+    let isCurrent = true;
+    void givePassword(lockedArchive, wasWrong).then((given) => {
+      if (isCurrent && given) controls.refresh();
+    });
+    return () => {
+      isCurrent = false;
+    };
+  }, [lockedArchive, wasWrong, state.generation]);
+
+  // `search.follow`: the other pane shows the folder of the result under the cursor.
+  const followed =
+    isSearch &&
+    isActive &&
+    searchConfig.follow &&
+    cursorRow !== undefined &&
+    !cursorRow.group
+      ? rowPath(state.address, cursorRow)
+      : null;
+  useEffect(() => {
+    const parts = followed === null ? null : splitPath(followed);
+    if (parts !== null) {
+      frameControls.showFileInOtherPane(parts.folder, parts.name);
+    }
+  }, [followed]);
+
   // "Always show folder sizes on local disks": each listing read on this PC's own disks
   // counts its folders once, quietly (no job card or note); the next one stops it.
   const countedRef = useRef<number | null>(null);
@@ -539,7 +658,13 @@ export function Pane({
     const row = pane.rowAt(state.cursor);
     if (name === null || row?.name !== name) return;
     pendingRename.current = null;
-    setRenaming({ index: state.cursor, name, isDir: row.isDir, error: null });
+    setRenaming({
+      index: state.cursor,
+      name,
+      isDir: row.isDir,
+      folder: row.folder,
+      error: null,
+    });
   });
 
   // Another folder: no rename carries over.
@@ -561,7 +686,7 @@ export function Pane({
     }
     isSavingName.current = true;
     const result = await commands.opsRename({
-      path: joinPath(state.address, editing.name),
+      path: rowPath(state.address, editing),
       name: text,
     });
     isSavingName.current = false;
@@ -577,8 +702,14 @@ export function Pane({
     controls.focusList();
   };
 
+  // A search's results end with Files: the tab keeps the folder searched for next time.
   useEffect(() => {
-    if (state.address !== "") onPlaceChange(state.address);
+    if (state.address === "") return;
+    onPlaceChange(
+      isSearchAddress(state.address)
+        ? (searchFolderOf(state.address) ?? state.address)
+        : state.address,
+    );
   }, [state.address, onPlaceChange]);
 
   // Becoming the source pane (Tab, or a command) brings the keyboard focus along, unless
@@ -600,6 +731,10 @@ export function Pane({
   const onShape = useCallback((next: CellShape) => {
     shape.current = next;
   }, []);
+
+  // What the place said about this listing (a search that read every folder) shows
+  // until something newer has to be said.
+  const shownNotice = notice ?? state.delta?.note ?? null;
 
   const recent = getCommand(RECENT_COMMAND);
   const openPaneMenu = (x: number, y: number) =>
@@ -705,9 +840,9 @@ export function Pane({
           />
         )}
       </div>
-      {notice !== null && (
+      {shownNotice !== null && (
         <p id="pane-notice" className="pane-notice" role="status">
-          {notice}
+          {shownNotice}
         </p>
       )}
       <div className="pane-body">

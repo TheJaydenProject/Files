@@ -1,9 +1,9 @@
 use tauri_specta::{ErrorHandlingMode, collect_commands, collect_events};
 
 use crate::commands::{
-    admin, app, clipboard, dragdrop, explorer, git, held, index, instance, keys, layout, links,
-    listing, ops, places, preview, properties, settings, shell_menu, sizes, tray, tree, viewer,
-    window,
+    admin, app, archive, bin, clipboard, dragdrop, explorer, git, held, index, instance, keys,
+    layout, links, listing, ops, places, preview, properties, search, settings, shell_menu, sizes,
+    tray, tree, viewer, window,
 };
 
 /// Every command and event the UI may use; `bindings.ts` is generated from this list.
@@ -54,6 +54,8 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             ops::ops_pause,
             ops::ops_resume,
             ops::ops_cancel,
+            crate::commands::compare::compare_folders,
+            crate::commands::compare::compare_sync,
             ops::ops_new_folder,
             ops::ops_new_file,
             ops::ops_rename,
@@ -99,6 +101,17 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             sizes::sizes_calculate,
             sizes::sizes_stop,
             sizes::sizes_quiet,
+            search::search_start,
+            archive::archive_password_set,
+            archive::archive_extract,
+            archive::archive_compress,
+            archive::archive_count,
+            search::search_stop,
+            search::search_start_everything,
+            crate::commands::rename::rename_sources,
+            crate::commands::rename::rename_preview,
+            crate::commands::rename::rename_run,
+            bin::bin_restore,
             sizes::sizes_note,
             sizes::usage_open,
             sizes::usage_view,

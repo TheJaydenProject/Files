@@ -1,16 +1,21 @@
 #![forbid(unsafe_code)]
 //! Folder listings: the model each pane shows, built from batches as they arrive.
 
+mod archive_place;
 mod columns;
 mod groups;
 mod listing;
 mod local;
 mod pane;
 mod pc;
+mod place;
 mod selection;
 mod tree;
 mod watch;
 
+pub use archive_place::{
+    ArchivePlace, archive_index, archive_index_until, error_of as archive_error,
+};
 pub use columns::{
     COLUMNS, ColumnDef, ColumnKind, ColumnValue, GitBadge, Places, Subject, attr_letters, column,
     dims_of, is_picture, picture_dims, type_name, use_type_names,
@@ -18,9 +23,10 @@ pub use columns::{
 pub use files_core::SortField;
 pub use groups::{GroupBy, GroupFacts, GroupLabel, Tz, git_group, group_of, unread_group};
 pub use listing::{Change, DriveColumns, EntryFacts, EntryId, GroupHeader, Listing, Row, SortSpec};
-pub use local::{ListingEvent, read_local};
+pub use local::{Found, ListingEvent, read_local};
 pub use pane::PaneSession;
 pub use pc::{drive_label, kind_name, pc_entries, pc_name_key, percent_full};
+pub use place::{Place, PlaceCaps, place_for};
 pub use selection::Selection;
 pub use tree::subfolders;
 pub use watch::read_and_watch;

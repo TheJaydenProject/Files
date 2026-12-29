@@ -22,6 +22,10 @@ use crate::fs::wide;
 pub const FILE_ATTRIBUTE_DIRECTORY: u32 = 0x10;
 pub const FILE_ATTRIBUTE_HIDDEN: u32 = 0x2;
 pub const FILE_ATTRIBUTE_SYSTEM: u32 = 0x4;
+pub const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+/// The reparse-tag bit of a tag that names another file or folder (IsReparseTagNameSurrogate):
+/// junctions and symbolic links have it; cloud placeholders such as OneDrive's don't.
+const NAME_SURROGATE: u32 = 0x2000_0000;
 
 /// One batch (DESIGN D-15).
 const BATCH_BYTES: usize = 256 * 1024;
@@ -37,11 +41,21 @@ pub struct RawEntry {
     pub modified: i64,
     pub accessed: i64,
     pub file_id: u128,
+    /// The reparse point's tag when it has one (FILE_ATTRIBUTE_REPARSE_POINT), else 0.
+    pub reparse_tag: u32,
 }
 
 impl RawEntry {
     pub fn is_dir(&self) -> bool {
         self.attributes & FILE_ATTRIBUTE_DIRECTORY != 0
+    }
+
+    /// Whether it leads somewhere else (a junction, a symbolic link), which a walk doesn't
+    /// follow: it could lead back up, or anywhere. A reparse point that names nothing else
+    /// (a OneDrive placeholder) is the folder itself and is walked.
+    pub fn is_link(&self) -> bool {
+        self.attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+            && self.reparse_tag & NAME_SURROGATE != 0
     }
 }
 
@@ -140,6 +154,12 @@ pub fn stat_entry(dir: &Path, name: &[u16]) -> std::io::Result<RawEntry> {
         modified: ticks(data.ftLastWriteTime),
         accessed: ticks(data.ftLastAccessTime),
         file_id: 0,
+        // The find data holds the tag in dwReserved0 when the entry is a reparse point.
+        reparse_tag: if data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            data.dwReserved0
+        } else {
+            0
+        },
     })
 }
 
@@ -177,9 +197,16 @@ fn parse_entry(b: &[u8], at: usize) -> Option<(RawEntry, u32)> {
         .iter()
         .map(|pair| u16::from_le_bytes(*pair))
         .collect();
+    let attributes = read_u32(b, at + offset_of!(Info, FileAttributes))?;
+    // Defined only for a reparse point; other entries leave it undefined.
+    let reparse_tag = if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        read_u32(b, at + offset_of!(Info, ReparsePointTag))?
+    } else {
+        0
+    };
     let entry = RawEntry {
         name,
-        attributes: read_u32(b, at + offset_of!(Info, FileAttributes))?,
+        attributes,
         size: u64::try_from(read_i64(b, at + offset_of!(Info, EndOfFile))?).unwrap_or(0),
         created: read_i64(b, at + offset_of!(Info, CreationTime))?,
         modified: read_i64(b, at + offset_of!(Info, LastWriteTime))?,
@@ -190,6 +217,7 @@ fn parse_entry(b: &[u8], at: usize) -> Option<(RawEntry, u32)> {
                 .try_into()
                 .ok()?,
         ),
+        reparse_tag,
     };
     Some((entry, next))
 }
@@ -276,6 +304,59 @@ mod tests {
         assert!(e.modified > 0);
         let gone = stat_entry(&verbatim(d.path()), &w("gone.txt")).unwrap_err();
         assert_eq!(gone.kind(), std::io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn only_a_name_surrogate_is_a_link() {
+        let entry = |attributes: u32, reparse_tag: u32| RawEntry {
+            name: Vec::new(),
+            attributes,
+            size: 0,
+            created: 0,
+            modified: 0,
+            accessed: 0,
+            file_id: 0,
+            reparse_tag,
+        };
+        let folder = FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT;
+        // A junction and a symbolic link lead somewhere else.
+        assert!(entry(folder, 0xA000_0003).is_link());
+        assert!(entry(folder, 0xA000_000C).is_link());
+        // A cloud placeholder (OneDrive's folders) is the folder itself, contents and all.
+        assert!(!entry(folder, 0x9000_001A).is_link());
+        assert!(!entry(folder, 0x9000_601A).is_link());
+        assert!(!entry(FILE_ATTRIBUTE_DIRECTORY, 0).is_link());
+    }
+
+    #[test]
+    fn a_junction_reads_with_its_reparse_tag() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir(d.path().join("target")).unwrap();
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(d.path().join("link"))
+            .arg(d.path().join("target"))
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+        let mut seen = Vec::new();
+        read_dir_batches(&verbatim(d.path()), &mut |b| {
+            seen.extend_from_slice(b);
+            ControlFlow::Continue(())
+        })
+        .unwrap();
+        let named = |n: &str| {
+            seen.iter()
+                .find(|e| e.name == n.encode_utf16().collect::<Vec<_>>())
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(named("link").reparse_tag, 0xA000_0003);
+        assert!(named("link").is_link());
+        assert!(!named("target").is_link());
+        // One entry read by name says the same.
+        let w: Vec<u16> = "link".encode_utf16().collect();
+        assert!(stat_entry(&verbatim(d.path()), &w).unwrap().is_link());
     }
 
     #[test]
