@@ -47,6 +47,7 @@ pub fn shell_menu_show(
     request: ShellMenuRequest,
 ) -> Result<ShellMenuChoice, IpcError> {
     let paths = resolve(request.items, &window, &state)?;
+    one_folder(&paths)?;
     let origin = window.inner_position().map_err(window_error)?;
     #[allow(clippy::cast_possible_truncation)] // client pixels fit an i32
     let at = (
@@ -72,6 +73,7 @@ pub fn shell_pinned_run(
     let config = state.settings.config();
     let pinned = pinned_for(&config.context_menu, &request.verb)?;
     let paths = resolve(request.items, &window, &state)?;
+    one_folder(&paths)?;
     let timeout = Duration::from_millis(u64::from(config.context_menu.timeout_ms));
     let verb = pinned.verb.clone();
     let mut slow = state
@@ -132,6 +134,22 @@ fn on_window_thread<T: Send + 'static>(
     Ok(shown?)
 }
 
+/// Whether `paths` share one folder, as the Windows menu needs: search results can come
+/// from many.
+fn one_folder(paths: &[std::path::PathBuf]) -> Result<(), IpcError> {
+    let folder_of = |path: &std::path::PathBuf| {
+        path.parent()
+            .map(|parent| parent.as_os_str().to_string_lossy().to_lowercase())
+    };
+    match paths.first().map(folder_of) {
+        Some(first) if paths.iter().any(|path| folder_of(path) != first) => Err(IpcError::new(
+            ErrorCode::Unsupported,
+            "The Windows menu works on items in one folder. Choose items from one folder, or use Files' own menu.",
+        )),
+        _ => Ok(()),
+    }
+}
+
 fn window_error(e: tauri::Error) -> IpcError {
     IpcError::new(
         ErrorCode::Internal,
@@ -160,5 +178,21 @@ mod tests {
         // The page may ask for any verb Windows knows; only the pinned ones run.
         let refused = pinned_for(&config, "delete").unwrap_err();
         assert_eq!(refused.code, ErrorCode::Invalid);
+    }
+
+    #[test]
+    fn the_windows_menu_needs_items_in_one_folder() {
+        use std::path::PathBuf;
+        let paths = |all: &[&str]| all.iter().map(PathBuf::from).collect::<Vec<_>>();
+        assert!(one_folder(&paths(&[r"C:\a\x.txt", r"C:\a\y.txt"])).is_ok());
+        // Windows doesn't tell C:\A from c:\a.
+        assert!(one_folder(&paths(&[r"C:\A\x.txt", r"c:\a\y.txt"])).is_ok());
+        // Search results from two folders.
+        let refused = one_folder(&paths(&[r"C:\a\report.txt", r"D:\b\notes.txt"])).unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Unsupported);
+        assert_eq!(
+            refused.message,
+            "The Windows menu works on items in one folder. Choose items from one folder, or use Files' own menu."
+        );
     }
 }

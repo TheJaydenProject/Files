@@ -15,7 +15,7 @@ import { activePane } from "../panes/active-pane";
 import { isAdminOn, toggleAdmin } from "./admin-mode";
 import { askToConfirm } from "./confirm";
 import { activeJobs, pasteInto, startJob, undoLast } from "./jobs";
-import { deleteQuestion, rowPath } from "./ops-model";
+import { deleteQuestion } from "./ops-model";
 
 type Made =
   | { status: "ok"; data: string }
@@ -197,8 +197,9 @@ export function isProgram(name: string): boolean {
 async function runAsAdmin(): Promise<void> {
   const pane = activePane();
   const name = pane?.cursorName() ?? null;
-  const folder = pane?.address() ?? null;
-  if (pane === null || name === null || folder === null || !isProgram(name)) {
+  // Where the program really is: a search result's own folder, not the results place.
+  const path = pane?.cursorPath() ?? null;
+  if (pane === null || name === null || path === null || !isProgram(name)) {
     return;
   }
   const isWanted = await askToConfirm({
@@ -209,7 +210,7 @@ async function runAsAdmin(): Promise<void> {
   });
   if (!isWanted) return;
   // The row the question named, never a selection elsewhere.
-  const items = { kind: "paths" as const, paths: [rowPath(folder, name)] };
+  const items = { kind: "paths" as const, paths: [path] };
   const result = await commands.adminRunAs({ items });
   if (result.status === "error") pane.notice(result.error.message);
 }
@@ -280,6 +281,13 @@ async function pasteHere(): Promise<void> {
 async function duplicateChosen(): Promise<void> {
   const pane = activePane();
   if (pane === null) return;
+  // A copy goes beside its file: one folder's items, not search results from many.
+  if (!canMakeIn(pane.address())) {
+    pane.notice(
+      "Duplicate works in a folder. Ctrl+Shift+Enter goes to a result's folder.",
+    );
+    return;
+  }
   await pane.whenSelected();
   const items = pane.chosenItems();
   if (items === null) return;

@@ -1240,6 +1240,8 @@ impl Listing {
                 self.record_groups.get(a as usize),
                 self.record_groups.get(b as usize),
             )
+            // Two rows of one group need no look at its label.
+            && ga != gb
         {
             let by_group = self.group_labels[ga as usize].cmp(&self.group_labels[gb as usize]);
             if by_group != Ordering::Equal {

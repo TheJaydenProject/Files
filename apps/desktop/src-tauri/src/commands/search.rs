@@ -26,8 +26,9 @@ pub struct SearchSpec {
     visible: Visible,
     /// A whole-PC search may ask Everything (`search.everything`).
     everything: bool,
-    /// "Stop the search": the results so far stay.
-    stop: Arc<AtomicBool>,
+    /// "Stop the search" for the run going now (the results so far stay). Each run has a
+    /// flag of its own, so a run that a newer read replaced never stops the next one.
+    run: Mutex<Arc<AtomicBool>>,
 }
 
 impl SearchSpec {
@@ -38,8 +39,13 @@ impl SearchSpec {
             query,
             visible,
             everything: false,
-            stop: Arc::new(AtomicBool::new(false)),
+            run: Mutex::new(Arc::new(AtomicBool::new(false))),
         }
+    }
+
+    /// "Stop the search": the run going now ends at its next folder or file.
+    pub fn stop(&self) {
+        lock(&self.run).store(true, Ordering::Relaxed);
     }
 }
 
@@ -72,19 +78,21 @@ pub struct SearchPlace(pub Arc<SearchSpec>);
 impl files_vfs::Place for SearchPlace {
     fn list(&self, _at: &Address, cancel: &AtomicBool, on_event: &mut dyn FnMut(ListingEvent)) {
         let spec = &self.0;
-        // Each run reads afresh (F5 searches again); a stop from the last run is over.
-        spec.stop.store(false, Ordering::Relaxed);
+        // Each run reads afresh (F5 searches again), with a stop of its own.
+        let run = Arc::new(AtomicBool::new(false));
+        *lock(&spec.run) = Arc::clone(&run);
+        // Ends when "Stop the search" stops this run, or a newer read takes the tab.
+        let should_stop = || cancel.load(Ordering::Relaxed) || run.load(Ordering::Relaxed);
         let mut sink = |batch: Vec<Found>| {
-            // A newer read took the tab: the walk stops at its next folder.
+            // A newer read took the tab: it lists, not this one.
             if cancel.load(Ordering::Relaxed) {
-                spec.stop.store(true, Ordering::Relaxed);
                 return;
             }
             on_event(ListingEvent::Found(batch));
         };
         let ran = match (&spec.query, &spec.root) {
             (SearchQuery::Contents(query), Some(root)) => {
-                files_index::search_contents(root, query, spec.visible, &spec.stop, &mut |hits| {
+                files_index::search_contents(root, query, spec.visible, &should_stop, &mut |hits| {
                     sink(hits.into_iter().map(found_of_hit).collect())
                 })
                 .map(|()| None)
@@ -94,14 +102,14 @@ impl files_vfs::Place for SearchPlace {
                 "A contents search needs a folder.".to_owned(),
             )),
             (SearchQuery::Names(query), Some(root)) => {
-                files_index::search_names(root, query, spec.visible, &spec.stop, &mut sink)
+                files_index::search_names(root, query, spec.visible, &should_stop, &mut sink)
                     .map(|()| None)
             }
             // Everything turned off: every drive is walked, as the settings asked.
             (SearchQuery::Names(query), None) if !spec.everything => fixed_drives()
                 .iter()
                 .try_for_each(|root| {
-                    files_index::search_names(root, query, spec.visible, &spec.stop, &mut sink)
+                    files_index::search_names(root, query, spec.visible, &should_stop, &mut sink)
                 })
                 .map(|()| None),
             (SearchQuery::Names(query), None) => files_index::search_everywhere(
@@ -110,7 +118,7 @@ impl files_vfs::Place for SearchPlace {
                 &fixed_drives(),
                 files_index::everything_status(),
                 &files_index::ask_everything,
-                &spec.stop,
+                &should_stop,
                 &mut sink,
             ),
         };
@@ -255,7 +263,7 @@ fn plan_search(
         query,
         visible,
         everything: uses_everything,
-        stop: Arc::new(AtomicBool::new(false)),
+        run: Mutex::new(Arc::new(AtomicBool::new(false))),
     };
     Ok((spec, status))
 }
@@ -292,7 +300,7 @@ pub fn search_stop(state: tauri::State<'_, crate::AppState>, request: SearchStop
     if let Ok(Address::Search(id)) = Address::parse(&request.address)
         && let Some(spec) = state.panes.searches().get(&id)
     {
-        spec.stop.store(true, Ordering::Relaxed);
+        spec.stop();
     }
 }
 
@@ -336,6 +344,67 @@ mod tests {
             everywhere,
             contents: false,
         }
+    }
+
+    #[test]
+    fn a_replaced_run_doesnt_stop_the_next() {
+        use std::sync::mpsc;
+
+        use files_vfs::Place as _;
+        // A match in each of three folders: a run finds them in three deliveries.
+        let d = tempfile::tempdir().unwrap();
+        for folder in ["f1", "f2", "f3"] {
+            std::fs::create_dir(d.path().join(folder)).unwrap();
+            std::fs::write(d.path().join(folder).join("match.txt"), "x").unwrap();
+        }
+        let query = NameQuery {
+            text: "match".to_owned(),
+            ..NameQuery::default()
+        };
+        let spec = Arc::new(SearchSpec::under(
+            d.path(),
+            SearchQuery::Names(query),
+            Visible::default(),
+        ));
+        let at = Address::Search("1".to_owned());
+        let (first_delivered, wait_first) = mpsc::channel();
+        let (second_started, wait_second) = mpsc::channel::<()>();
+        let (first_over, wait_over) = mpsc::channel();
+        // The first run: its tab moves on (its read is cancelled) once the second has begun.
+        let first = {
+            let (spec, at) = (Arc::clone(&spec), at.clone());
+            std::thread::spawn(move || {
+                let cancel = AtomicBool::new(false);
+                SearchPlace(spec).list(&at, &cancel, &mut |event| {
+                    if matches!(event, ListingEvent::Found(_)) && !cancel.load(Ordering::Relaxed) {
+                        first_delivered.send(()).unwrap();
+                        wait_second.recv().unwrap();
+                        cancel.store(true, Ordering::Relaxed);
+                    }
+                });
+                first_over.send(()).unwrap();
+            })
+        };
+        wait_first.recv().unwrap();
+        // The second run (F5, a rename, Back to the results) starts while the first walks.
+        let cancel = AtomicBool::new(false);
+        let (mut found, mut done, mut told) = (0, false, false);
+        SearchPlace(Arc::clone(&spec)).list(&at, &cancel, &mut |event| match event {
+            ListingEvent::Found(batch) => {
+                found += batch.len();
+                if !told {
+                    told = true;
+                    second_started.send(()).unwrap();
+                    // The first run walks on, sees its read is over, and ends.
+                    wait_over.recv().unwrap();
+                }
+            }
+            ListingEvent::Done => done = true,
+            _ => {}
+        });
+        first.join().unwrap();
+        assert!(done);
+        assert_eq!(found, 3, "the replaced run's end mustn't stop this one");
     }
 
     #[test]

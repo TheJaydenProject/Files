@@ -4,7 +4,6 @@
 use std::io;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use files_core::Address;
@@ -81,7 +80,7 @@ pub fn search_everywhere(
     roots: &[PathBuf],
     status: EverythingStatus,
     ask: EverythingAsk<'_>,
-    cancel: &AtomicBool,
+    should_stop: &dyn Fn() -> bool,
     sink: &mut dyn FnMut(Vec<Found>),
 ) -> Result<Option<String>, SearchError> {
     crate::search_names::check_query(query)?;
@@ -90,7 +89,7 @@ pub fn search_everywhere(
             Ok(hits) => {
                 let mut batch = Vec::new();
                 for hit in &hits {
-                    if cancel.load(Ordering::Relaxed) {
+                    if should_stop() {
                         break;
                     }
                     if let Some(found) = recheck(hit, visible) {
@@ -111,10 +110,10 @@ pub fn search_everywhere(
         status.note().unwrap_or_default().to_owned()
     };
     for root in roots {
-        if cancel.load(Ordering::Relaxed) {
+        if should_stop() {
             break;
         }
-        crate::search_names(root, query, visible, cancel, sink)?;
+        crate::search_names(root, query, visible, should_stop, sink)?;
     }
     Ok(Some(note))
 }
@@ -181,7 +180,6 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         std::fs::write(d.path().join("report.txt"), "x").unwrap();
         std::fs::write(d.path().join("other.txt"), "x").unwrap();
-        let cancel = AtomicBool::new(false);
         for status in [
             EverythingStatus::NotRunning,
             EverythingStatus::NotInstalled,
@@ -194,7 +192,7 @@ mod tests {
                 &[d.path().to_path_buf()],
                 status,
                 &|_| panic!("Everything isn't asked unless it's ready"),
-                &cancel,
+                &|| false,
                 &mut |batch| found.extend(batch),
             )
             .unwrap();
@@ -214,7 +212,6 @@ mod tests {
         let kept = d.path().join("report.txt");
         std::fs::write(&kept, "x").unwrap();
         let gone = d.path().join("report-gone.txt");
-        let cancel = AtomicBool::new(false);
         let mut found = Vec::new();
         let hit = |path: &Path| EverythingHit {
             path: path.display().to_string(),
@@ -229,7 +226,7 @@ mod tests {
             &[],
             EverythingStatus::Ready,
             &|_| Ok(vec![kept_hit.clone(), gone_hit.clone()]),
-            &cancel,
+            &|| false,
             &mut |batch| found.extend(batch),
         )
         .unwrap();

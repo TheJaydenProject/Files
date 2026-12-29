@@ -2,7 +2,6 @@
 //! text typed, or a line that matches a regular expression; binary files are passed over.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use files_core::Address;
 use files_win::RawEntry;
@@ -13,8 +12,9 @@ use grep_searcher::{BinaryDetection, SearcherBuilder};
 
 use crate::search_names::{SearchError, Visible, pattern_problem, walk};
 
-/// How many files' hits go to the sink at a time: few, as each file takes a read.
-const BATCH: usize = 32;
+/// FILE_ATTRIBUTE_OFFLINE, RECALL_ON_OPEN and RECALL_ON_DATA_ACCESS: the file's data isn't
+/// on this PC until something reads it.
+const AWAY: u32 = 0x1000 | 0x4_0000 | 0x40_0000;
 /// How much of a long line the Match column shows, in characters, starting a little before
 /// the match.
 const PREVIEW_CHARS: usize = 160;
@@ -63,7 +63,7 @@ fn matcher_for(query: &ContentQuery) -> Result<RegexMatcher, SearchError> {
 }
 
 /// Walks `root` and the folders under it, telling `sink` each file that holds the text,
-/// with its first match, in batches, until it is done or `cancel` is set. A file with a
+/// with its first match, in batches, until it is done or `should_stop` says so. A file with a
 /// NUL byte is binary and passed over; one that starts with a UTF-16 byte-order mark is
 /// read as UTF-16; one that can't be opened is passed over, as an unreadable folder is.
 //
@@ -73,7 +73,7 @@ pub fn search_contents(
     root: &Path,
     query: &ContentQuery,
     visible: Visible,
-    cancel: &AtomicBool,
+    should_stop: &dyn Fn() -> bool,
     sink: &mut dyn FnMut(Vec<ContentHit>),
 ) -> Result<(), SearchError> {
     let matcher = matcher_for(query)?;
@@ -82,9 +82,13 @@ pub fn search_contents(
         .line_number(true)
         .build();
     let mut batch: Vec<ContentHit> = Vec::new();
-    walk(root, visible, cancel, &mut |folder, entries| {
-        for entry in entries.iter().filter(|e| !e.is_dir()) {
-            if cancel.load(Ordering::Relaxed) {
+    walk(root, visible, should_stop, &mut |folder, entries| {
+        // A file kept only online (OneDrive's placeholders) would download to be read.
+        for entry in entries
+            .iter()
+            .filter(|e| !e.is_dir() && e.attributes & AWAY == 0)
+        {
+            if should_stop() {
                 return;
             }
             let path = folder.join(String::from_utf16_lossy(&entry.name));
@@ -102,7 +106,7 @@ pub fn search_contents(
                         .ok()
                         .flatten()
                         .map_or(0, |m| m.start());
-                    let column = line[..start].chars().count() as u64 + 1;
+                    let column = char_index(line, start) as u64 + 1;
                     first = Some((line_number, column, preview_of(line, start)));
                     // The first match is enough to list the file.
                     Ok(false)
@@ -118,20 +122,24 @@ pub fn search_contents(
                 });
             }
         }
-        if batch.len() >= BATCH {
+        // Each file takes a read, so what a folder held shows as soon as it is searched.
+        if !batch.is_empty() {
             sink(std::mem::take(&mut batch));
         }
     });
-    if !batch.is_empty() {
-        sink(batch);
-    }
     Ok(())
+}
+
+/// How many characters of `line` start before byte `at`. A match of raw bytes can start
+/// inside a character; that character counts as before it.
+fn char_index(line: &str, at: usize) -> usize {
+    line.char_indices().take_while(|&(i, _)| i < at).count()
 }
 
 /// `line` without its line end, cut to `PREVIEW_CHARS` around the match at byte `start`.
 fn preview_of(line: &str, start: usize) -> String {
     let line = line.trim_end_matches(['\r', '\n']);
-    let before = line[..start.min(line.len())].chars().count();
+    let before = char_index(line, start);
     let skip = before.saturating_sub(PREVIEW_LEAD);
     let shown: String = line.chars().skip(skip).take(PREVIEW_CHARS).collect();
     let cut_start = if skip > 0 { "…" } else { "" };
@@ -149,9 +157,8 @@ mod tests {
 
     /// Every hit, as "name line:column preview", sorted.
     fn hits(root: &Path, query: &ContentQuery) -> Vec<String> {
-        let cancel = AtomicBool::new(false);
         let mut all = Vec::new();
-        search_contents(root, query, Visible::default(), &cancel, &mut |batch| {
+        search_contents(root, query, Visible::default(), &|| false, &mut |batch| {
             all.extend(batch)
         })
         .unwrap();
@@ -187,6 +194,52 @@ mod tests {
             ..text("ABC")
         };
         assert_eq!(hits(d.path(), &cased), Vec::<String>::new());
+    }
+
+    #[test]
+    fn files_kept_only_online_are_left_unread() {
+        // Opening a OneDrive file that lives only online downloads it: content search
+        // passes over files Windows marks as away (offline, or recalled when read).
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("here.txt"), "a needle\n").unwrap();
+        let away = d.path().join("away.txt");
+        std::fs::write(&away, "a needle\n").unwrap();
+        files_win::set_attributes(&away, 0x20 | 0x1000).unwrap();
+        assert_eq!(hits(d.path(), &text("needle")), ["here.txt 1:3 a needle"]);
+    }
+
+    #[test]
+    fn a_match_inside_a_character_doesnt_break_the_search() {
+        // Raw bytes can match in the middle of "©" (C2 A9): the column and preview count
+        // whole characters, and nothing panics.
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("c.txt"), "a © b\n").unwrap();
+        let raw = ContentQuery {
+            regex: true,
+            ..text(r"(?-u:\xA9)")
+        };
+        assert_eq!(hits(d.path(), &raw).len(), 1);
+    }
+
+    #[test]
+    fn hits_arrive_folder_by_folder() {
+        let d = tempfile::tempdir().unwrap();
+        for folder in ["a", "b"] {
+            std::fs::create_dir(d.path().join(folder)).unwrap();
+            std::fs::write(d.path().join(folder).join("n.txt"), "a needle\n").unwrap();
+        }
+        let mut deliveries = 0;
+        search_contents(
+            d.path(),
+            &text("needle"),
+            Visible::default(),
+            &|| false,
+            &mut |_| {
+                deliveries += 1;
+            },
+        )
+        .unwrap();
+        assert_eq!(deliveries, 2);
     }
 
     #[test]

@@ -3,6 +3,7 @@ import type { PlacesControls } from "../../commands/places-commands";
 import { setOverlay } from "../../overlay";
 import { notify } from "../notifications/notes";
 import { activePane } from "../panes/active-pane";
+import { isSearchAddress } from "../search/search-model";
 
 /** The favourites as config.toml has them now; the app sets it as settings arrive. */
 let favourites: readonly Favourite[] = [];
@@ -22,9 +23,17 @@ function report(action: string) {
   };
 }
 
+/**
+ * The place a favourite can keep for `address`: null for a search's results, whose ids
+ * start again each session, so a kept one would open nothing or another search.
+ */
+export function favouritePlace(address: string): string | null {
+  return isSearchAddress(address) ? null : address;
+}
+
 /** What the places commands act on: the source pane's folder and these favourites. */
 export const placesControls: PlacesControls = {
-  here: () => activePane()?.address() ?? null,
+  here: () => favouritePlace(activePane()?.address() ?? "") || null,
   isFavourite: (place) =>
     favourites.some((f) => f.place.toLowerCase() === place.toLowerCase()),
   addFavourite: (name, place) =>

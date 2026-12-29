@@ -3,7 +3,6 @@
 
 use std::ops::ControlFlow;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use files_core::Address;
 use files_vfs::Found;
@@ -63,7 +62,7 @@ pub(crate) fn pattern_problem(message: &str) -> String {
 }
 
 /// Visits `root` and every folder under it, one folder after another, giving `visit` each
-/// batch of a folder's entries that `visible` shows, until done or `cancel` is set. Links
+/// batch of a folder's entries that `visible` shows, until done or `should_stop` says so. Links
 /// to folders aren't followed (a junction can lead back up), and a folder that can't be
 /// read is passed over.
 //
@@ -73,12 +72,12 @@ pub(crate) fn pattern_problem(message: &str) -> String {
 pub(crate) fn walk(
     root: &Path,
     visible: Visible,
-    cancel: &AtomicBool,
+    should_stop: &dyn Fn() -> bool,
     visit: &mut dyn FnMut(&Path, &[&RawEntry]),
 ) {
     let mut folders = vec![root.to_path_buf()];
     while let Some(folder) = folders.pop() {
-        if cancel.load(Ordering::Relaxed) {
+        if should_stop() {
             break;
         }
         let Some(dir) = Address::Local(folder.display().to_string()).verbatim() else {
@@ -105,17 +104,17 @@ pub(crate) fn walk(
 }
 
 /// Walks `root` and the folders under it, telling `sink` the entries whose names match,
-/// in batches, until it is done or `cancel` is set.
+/// in batches, until it is done or `should_stop` says so.
 pub fn search_names(
     root: &Path,
     query: &NameQuery,
     visible: Visible,
-    cancel: &AtomicBool,
+    should_stop: &dyn Fn() -> bool,
     sink: &mut dyn FnMut(Vec<Found>),
 ) -> Result<(), SearchError> {
     let matcher = Matcher::new(query)?;
     let mut batch: Vec<Found> = Vec::new();
-    walk(root, visible, cancel, &mut |folder, entries| {
+    walk(root, visible, should_stop, &mut |folder, entries| {
         for entry in entries {
             if matcher.is_match(&String::from_utf16_lossy(&entry.name)) {
                 batch.push(Found {
@@ -123,9 +122,13 @@ pub fn search_names(
                     entry: (*entry).clone(),
                     detail: None,
                 });
+                if batch.len() >= BATCH {
+                    sink(std::mem::take(&mut batch));
+                }
             }
         }
-        if batch.len() >= BATCH {
+        // What this folder held shows now, not once a batch fills: a walk can be long.
+        if !batch.is_empty() {
             sink(std::mem::take(&mut batch));
         }
     });
@@ -137,12 +140,31 @@ pub fn search_names(
 
 /// What a name must be like.
 enum Matcher {
-    /// Every word (split at spaces) somewhere in it, as Everything reads a query.
+    /// Every word (split at spaces) somewhere in it, as Everything reads a query; a word
+    /// with `*` or `?` is a wildcard the whole name must match.
     Words {
         words: Vec<String>,
+        wildcards: Vec<regex::Regex>,
         match_case: bool,
     },
     Pattern(regex::Regex),
+}
+
+/// A wildcard word (`*.pdf`, `rep?rt*`) as a pattern for the whole name.
+fn wildcard(word: &str, match_case: bool) -> Result<regex::Regex, SearchError> {
+    let mut pattern = String::from("^");
+    for c in word.chars() {
+        match c {
+            '*' => pattern.push_str(".*"),
+            '?' => pattern.push('.'),
+            other => pattern.push_str(&regex::escape(&other.to_string())),
+        }
+    }
+    pattern.push('$');
+    regex::RegexBuilder::new(&pattern)
+        .case_insensitive(!match_case)
+        .build()
+        .map_err(|e| SearchError::BadPattern(pattern_problem(&e.to_string())))
 }
 
 impl Matcher {
@@ -159,21 +181,33 @@ impl Matcher {
         } else {
             query.text.to_lowercase()
         };
+        let (wild, plain): (Vec<&str>, Vec<&str>) = text
+            .split_whitespace()
+            .partition(|word| word.contains(['*', '?']));
         Ok(Matcher::Words {
-            words: text.split_whitespace().map(str::to_owned).collect(),
+            words: plain.into_iter().map(str::to_owned).collect(),
+            wildcards: wild
+                .into_iter()
+                .map(|word| wildcard(word, query.match_case))
+                .collect::<Result<_, _>>()?,
             match_case: query.match_case,
         })
     }
 
     fn is_match(&self, name: &str) -> bool {
         match self {
-            Matcher::Words { words, match_case } => {
+            Matcher::Words {
+                words,
+                wildcards,
+                match_case,
+            } => {
                 let name = if *match_case {
                     name.to_owned()
                 } else {
                     name.to_lowercase()
                 };
                 words.iter().all(|word| name.contains(word.as_str()))
+                    && wildcards.iter().all(|pattern| pattern.is_match(&name))
             }
             Matcher::Pattern(pattern) => pattern.is_match(name),
         }
@@ -203,9 +237,8 @@ mod tests {
 
     /// Every match, as "folder relative to root | name", sorted.
     fn found(root: &Path, query: &NameQuery) -> Result<Vec<String>, SearchError> {
-        let cancel = AtomicBool::new(false);
         let mut all = Vec::new();
-        search_names(root, query, Visible::default(), &cancel, &mut |batch| {
+        search_names(root, query, Visible::default(), &|| false, &mut |batch| {
             all.extend(batch)
         })?;
         let mut shown: Vec<String> = all
@@ -243,6 +276,47 @@ mod tests {
             found(d.path(), &words("txt rep")).unwrap(),
             [r"a | report.txt", r"a\b | Report-2.txt"]
         );
+    }
+
+    #[test]
+    fn wildcards_match_the_whole_name_as_everything_reads_them() {
+        let d = tree();
+        assert_eq!(
+            found(d.path(), &words("*.md")).unwrap(),
+            [" | top-report.md"]
+        );
+        assert_eq!(
+            found(d.path(), &words("rep*")).unwrap(),
+            [" | reports", r"a | report.txt", r"a\b | Report-2.txt"]
+        );
+        assert_eq!(
+            found(d.path(), &words("*report*.txt")).unwrap(),
+            [r"a | report.txt", r"a\b | Report-2.txt"]
+        );
+        // With other words: every word still has to match.
+        assert_eq!(
+            found(d.path(), &words("*.txt 2")).unwrap(),
+            [r"a\b | Report-2.txt"]
+        );
+    }
+
+    #[test]
+    fn results_arrive_folder_by_folder() {
+        // A few matches in each of three folders: each folder's show as soon as it is read,
+        // not once 256 have gathered (a whole-PC walk could take minutes to get there).
+        let d = tree();
+        let mut deliveries = 0;
+        search_names(
+            d.path(),
+            &words("report"),
+            Visible::default(),
+            &|| false,
+            &mut |_| {
+                deliveries += 1;
+            },
+        )
+        .unwrap();
+        assert_eq!(deliveries, 3);
     }
 
     #[test]

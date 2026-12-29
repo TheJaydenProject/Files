@@ -12,10 +12,10 @@ use windows::Win32::Foundation::{
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, HWND_MESSAGE,
-    MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, QS_ALLINPUT, RegisterClassExW,
-    SendMessageW, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_COPYDATA, WM_USER,
-    WNDCLASSEXW,
+    ChangeWindowMessageFilterEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
+    FindWindowW, HWND_MESSAGE, MSG, MSGFLT_ALLOW, MsgWaitForMultipleObjects, PM_REMOVE,
+    PeekMessageW, QS_ALLINPUT, RegisterClassExW, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
+    TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_COPYDATA, WM_USER, WNDCLASSEXW,
 };
 use windows::core::{PCWSTR, w};
 
@@ -54,19 +54,42 @@ pub struct EverythingHit {
     pub modified: i64,
 }
 
-/// Whether Everything runs and has loaded its index: None when its window isn't there.
+/// How long Everything may take to take a message: a hung Everything is given up on rather
+/// than hanging the search that asked.
+const SEND_TIMEOUT_MS: u32 = 2_000;
+
+/// Sends `message` to Everything's `window`, giving up if it is hung or slower than
+/// `SEND_TIMEOUT_MS`: its answer, or None. This thread still handles messages sent to it
+/// while waiting, as Everything may answer a query before the send returns.
+///
+/// # Safety
+/// `lparam` must point to whatever `message` says, alive until this returns.
+unsafe fn send(window: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> Option<usize> {
+    let mut answer = 0usize;
+    // SAFETY: the caller keeps what `lparam` points to alive; `answer` outlives the call.
+    let sent = unsafe {
+        SendMessageTimeoutW(
+            window,
+            message,
+            wparam,
+            lparam,
+            SMTO_ABORTIFHUNG,
+            SEND_TIMEOUT_MS,
+            Some(&raw mut answer),
+        )
+    };
+    (sent.0 != 0).then_some(answer)
+}
+
+/// Whether Everything runs and has loaded its index: None when its window isn't there or
+/// it doesn't answer.
 pub fn everything_is_loaded() -> Option<bool> {
     // SAFETY: looks a window up by class; Everything answers IS_DB_LOADED with 0 or 1 and
     // reads nothing from the parameters.
     unsafe {
         let window = FindWindowW(EVERYTHING_WINDOW, PCWSTR::null()).ok()?;
-        let loaded = SendMessageW(
-            window,
-            EVERYTHING_WM_IPC,
-            Some(WPARAM(IS_DB_LOADED)),
-            Some(LPARAM(0)),
-        );
-        Some(loaded.0 != 0)
+        let loaded = send(window, EVERYTHING_WM_IPC, WPARAM(IS_DB_LOADED), LPARAM(0))?;
+        Some(loaded != 0)
     }
 }
 
@@ -87,8 +110,8 @@ pub fn everything_query(
 ) -> io::Result<Vec<EverythingHit>> {
     register_reply_class()?;
     // SAFETY: a message-only window of our class on this thread, destroyed before
-    // returning; the query buffer outlives the SendMessageW that reads it; the reply is
-    // copied out by `reply_proc` while this thread pumps its messages below.
+    // returning; the query buffer outlives the send that reads it; the reply is copied out
+    // by `reply_proc` while this thread pumps its messages below.
     unsafe {
         let everything = FindWindowW(EVERYTHING_WINDOW, PCWSTR::null())
             .map_err(|_| io::Error::new(io::ErrorKind::NotFound, "Everything isn't running"))?;
@@ -106,6 +129,9 @@ pub fn everything_query(
             Some(GetModuleHandleW(None)?.into()),
             None,
         )?;
+        // Run as administrator, Windows drops messages from a less trusted program such as
+        // Everything unless the window lets them in; harmless otherwise.
+        let _ = ChangeWindowMessageFilterEx(reply_window, WM_COPYDATA, MSGFLT_ALLOW, None);
         REPLY.with(|reply| reply.borrow_mut().take());
         let flags = if match_case { MATCH_CASE } else { 0 } | if regex { REGEX } else { 0 };
         // Everything takes a 32-bit window handle (window handles fit in 32 bits).
@@ -120,16 +146,19 @@ pub fn everything_query(
             cbData: u32::try_from(query.len()).unwrap_or(u32::MAX),
             lpData: query.as_ptr() as *mut _,
         };
-        let accepted = SendMessageW(
+        let accepted = send(
             everything,
             WM_COPYDATA,
-            Some(WPARAM(reply_window.0 as usize)),
-            Some(LPARAM(&raw const data as isize)),
+            WPARAM(reply_window.0 as usize),
+            LPARAM(&raw const data as isize),
         );
-        let answer = if accepted.0 == 0 {
-            Err(io::Error::other("Everything didn't take the query"))
-        } else {
-            wait_for_reply(timeout)
+        let answer = match accepted {
+            None => Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "Everything didn't answer in time",
+            )),
+            Some(0) => Err(io::Error::other("Everything didn't take the query")),
+            Some(_) => wait_for_reply(timeout),
         };
         let _ = DestroyWindow(reply_window);
         answer.and_then(|bytes| {

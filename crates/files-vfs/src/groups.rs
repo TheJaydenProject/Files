@@ -94,11 +94,15 @@ pub struct GroupLabel {
 
 impl Ord for GroupLabel {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        // Lower-cased as it is compared, character by character: sorting calls this for
+        // pairs of rows, so it makes no strings of its own.
         self.rank
             .cmp(&other.rank)
             .then_with(|| {
-                let lower = |s: &str| s.chars().flat_map(char::to_lowercase).collect::<String>();
-                lower(&self.title).cmp(&lower(&other.title))
+                self.title
+                    .chars()
+                    .flat_map(char::to_lowercase)
+                    .cmp(other.title.chars().flat_map(char::to_lowercase))
             })
             // Equal only when the same, as Eq says.
             .then_with(|| self.title.cmp(&other.title))
