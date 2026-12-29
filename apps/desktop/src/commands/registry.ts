@@ -28,7 +28,11 @@ export type MenuArea =
   | "tree"
   | "view"
   | "sort"
-  | "group";
+  | "group"
+  /** The column titles' right-click menu. */
+  | "header"
+  /** Its Columns submenu: a toggle per column, grouped by subject. */
+  | "columns";
 
 /** What a command sees when it runs or decides how to show itself. Later slices add the pane, selection and clipboard. */
 export interface Ctx {

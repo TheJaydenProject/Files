@@ -1,0 +1,91 @@
+import { COLUMNS, type ColumnValue, type SortField } from "../../bindings";
+import { formatDate } from "../../lib/format-date";
+import { formatSize } from "../../lib/format-size";
+
+/** One of Part II's columns, as bindings.ts carries Rust's table (DESIGN Part II). */
+export type ColumnDef = (typeof COLUMNS)[number];
+
+/** The name takes whatever room the other columns leave, but never under 120 px. */
+const NAME_COLUMN = "minmax(120px, 1fr)";
+
+/** Room for a cell's padding either side, and for the sort arrow in its header. */
+const FIT_PADDING = 24;
+const FIT_MIN = 40;
+const FIT_MAX = 600;
+
+/** The columns whose header sorts, with the field each sorts by (Part II). */
+const SORTS: Readonly<Record<string, SortField>> = {
+  size: "size",
+  type: "type",
+  modified: "modified",
+  created: "created",
+  accessed: "accessed",
+  ext: "extension",
+};
+
+/**
+ * The columns shown after the name, in Part II's places: the tab's own in a folder, the
+ * drive columns in This PC.
+ */
+export function shownColumns(
+  tabColumns: readonly string[],
+  isPc: boolean,
+): ColumnDef[] {
+  const chosen = new Set(tabColumns);
+  return COLUMNS.filter((c) =>
+    isPc
+      ? c.places === "pc" || c.places === "foldersAndPc"
+      : (c.places === "folders" || c.places === "foldersAndPc") &&
+        chosen.has(c.id),
+  ).sort((a, b) => a.place - b.place);
+}
+
+/**
+ * The grid's columns: the name, then each column at its width (a fitted one at the width
+ * it was fitted to), shrinking to 60% of it before the name goes under 120 px.
+ */
+export function gridTemplate(
+  columns: readonly ColumnDef[],
+  widths: Readonly<Record<string, number>>,
+): string {
+  const each = columns.map((c) => {
+    const width = widths[c.id] ?? c.width;
+    return `minmax(${Math.max(FIT_MIN, Math.round(width * 0.6))}px, ${width}px)`;
+  });
+  return [NAME_COLUMN, ...each].join(" ");
+}
+
+/** A cell as the details view shows it; "" for nothing (a folder's size, no picture). */
+export function valueText(
+  value: ColumnValue | undefined,
+  nowMs: number,
+): string {
+  switch (value?.kind) {
+    case "text":
+      return value.text;
+    case "amount":
+      return formatSize(value.bytes, 1024);
+    case "date":
+      return formatDate(value.ms, nowMs, "relative");
+    case "dims":
+      return `${value.width} x ${value.height}`;
+    case "percent":
+      return `${value.percent}% full`;
+    default:
+      return "";
+  }
+}
+
+/** The field a column's header sorts by; null for a column with no order. */
+export function sortFieldOf(columnId: string): SortField | null {
+  return SORTS[columnId] ?? null;
+}
+
+/** "Size column to fit": the widest text measured, plus padding, within bounds. */
+export function fitWidth(
+  texts: readonly string[],
+  measure: (text: string) => number,
+): number {
+  const widest = Math.max(0, ...texts.map(measure));
+  return Math.min(FIT_MAX, Math.max(FIT_MIN, Math.ceil(widest) + FIT_PADDING));
+}

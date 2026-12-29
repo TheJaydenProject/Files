@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 //! Folder listings: the model each pane shows, built from batches as they arrive.
 
+mod columns;
 mod listing;
 mod local;
 mod pane;
@@ -9,6 +10,10 @@ mod selection;
 mod tree;
 mod watch;
 
+pub use columns::{
+    COLUMNS, ColumnDef, ColumnKind, ColumnValue, Places, Subject, attr_letters, column, dims_of,
+    is_picture, picture_dims, type_name, use_type_names,
+};
 pub use files_core::SortField;
 pub use listing::{Change, DriveColumns, EntryFacts, EntryId, Listing, Row, SortSpec};
 pub use local::{ListingEvent, read_local};

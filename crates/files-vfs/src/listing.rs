@@ -3,12 +3,14 @@
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use files_core::SortField;
 use files_win::{RawEntry, sort_key};
 use serde::{Deserialize, Serialize};
 
 use crate::Selection;
+use crate::columns::ColumnValue;
 
 /// FILETIME of the Unix epoch, in 100 ns ticks since 1601.
 const UNIX_EPOCH_FILETIME: i64 = 116_444_736_000_000_000;
@@ -59,6 +61,9 @@ pub struct Row {
     /// Chosen (Space, Ctrl+A, Shift+movement); false for every row while the selection
     /// follows the cursor, which only the window knows.
     pub selected: bool,
+    /// The cells of the columns the window asked for, in the same order; the app fills
+    /// them in (empty when it asked for none).
+    pub values: Vec<ColumnValue>,
 }
 
 /// A drive's columns in This PC (DESIGN Part II): Free Space, Percent Full, Filesystem;
@@ -83,6 +88,9 @@ pub struct EntryFacts {
     pub is_dir: bool,
     pub size: u64,
     pub modified_ms: i64,
+    pub created_ms: i64,
+    pub accessed_ms: i64,
+    pub attributes: u32,
     /// 0 when the drive doesn't give one.
     pub file_id: u128,
 }
@@ -106,6 +114,8 @@ struct Record {
     attributes: u32,
     size: u64,
     modified_ms: i64,
+    created_ms: i64,
+    accessed_ms: i64,
     /// 0 when the drive doesn't give one, or the entry came from a single lookup.
     file_id: u128,
     /// Removed from the folder; the record stays so other entries keep their ids.
@@ -152,6 +162,10 @@ pub struct Listing {
     /// says otherwise (This PC sorts drives by letter).
     name_key: fn(&[u16]) -> Vec<u8>,
     selection: Selection,
+    /// Each record's type name while the listing sorts by Type (one shared copy per
+    /// extension); empty otherwise, so other sorts never ask for type names.
+    types: Vec<Arc<str>>,
+    type_by_ext: HashMap<String, Arc<str>>,
 }
 
 impl Listing {
@@ -181,6 +195,8 @@ impl Listing {
             by_name: None,
             name_key: sort_key,
             selection: Selection::FollowsCursor,
+            types: Vec::new(),
+            type_by_ext: HashMap::new(),
         }
     }
 
@@ -222,6 +238,7 @@ impl Listing {
 
     pub fn set_sort(&mut self, sort: SortSpec) {
         self.sort = sort;
+        self.note_types();
         self.rebuild_view();
     }
 
@@ -311,6 +328,9 @@ impl Listing {
             is_dir: record.is_dir(),
             size: record.size,
             modified_ms: record.modified_ms,
+            created_ms: record.created_ms,
+            accessed_ms: record.accessed_ms,
+            attributes: record.attributes,
             file_id: record.file_id,
         })
     }
@@ -532,9 +552,12 @@ impl Listing {
             attributes: entry.attributes,
             size: entry.size,
             modified_ms: to_unix_ms(entry.modified),
+            created_ms: to_unix_ms(entry.created),
+            accessed_ms: to_unix_ms(entry.accessed),
             file_id: entry.file_id,
             is_gone: false,
         });
+        self.note_types();
         self.tally(i, true);
         if let Some(by_name) = &mut self.by_name {
             by_name.insert(lower(&entry.name), i);
@@ -595,6 +618,8 @@ impl Listing {
             || r.attributes != entry.attributes
             || r.size != entry.size
             || r.modified_ms != to_unix_ms(entry.modified)
+            || r.created_ms != to_unix_ms(entry.created)
+            || r.accessed_ms != to_unix_ms(entry.accessed)
             || (entry.file_id != 0 && r.file_id != entry.file_id)
     }
 
@@ -612,10 +637,57 @@ impl Listing {
         r.attributes = entry.attributes;
         r.size = entry.size;
         r.modified_ms = to_unix_ms(entry.modified);
+        r.created_ms = to_unix_ms(entry.created);
+        r.accessed_ms = to_unix_ms(entry.accessed);
         // A single lookup reports no file id; the one from the folder read stays.
         if entry.file_id != 0 {
             r.file_id = entry.file_id;
         }
+        // A new name may be a new type.
+        if !is_same_name && (i as usize) < self.types.len() {
+            self.types[i as usize] = self.type_of(i);
+        }
+    }
+
+    /// While sorting by Type: the type names of records that have none yet.
+    fn note_types(&mut self) {
+        if self.sort.field != SortField::Type {
+            return;
+        }
+        while self.types.len() < self.records.len() {
+            let name = self.type_of(index(self.types.len()));
+            self.types.push(name);
+        }
+    }
+
+    /// Record `i`'s type name in lower case, as Type sorts by it, shared with every other
+    /// record of its extension.
+    fn type_of(&mut self, i: u32) -> Arc<str> {
+        let name = self.name_of(i);
+        let is_dir = self.record(i).is_dir();
+        let ext = if is_dir {
+            String::new()
+        } else {
+            name.rsplit_once('.')
+                .map(|(_, ext)| format!(".{}", ext.to_lowercase()))
+                .unwrap_or_else(|| ".".to_owned())
+        };
+        self.type_by_ext
+            .entry(ext)
+            .or_insert_with(|| Arc::from(crate::columns::type_name(&name, is_dir).to_lowercase()))
+            .clone()
+    }
+
+    /// The extension's part of a name: after the last dot, empty for a folder.
+    fn ext_of(&self, i: u32) -> &[u16] {
+        let r = self.record(i);
+        if r.is_dir() {
+            return &[];
+        }
+        let name = &self.names[r.name.0 as usize..(r.name.0 + r.name.1) as usize];
+        name.iter()
+            .rposition(|&c| c == u16::from(b'.'))
+            .map_or(&[], |dot| &name[dot + 1..])
     }
 
     /// Adds record `i` to the counts, or takes it out.
@@ -746,6 +818,10 @@ impl Listing {
             SortField::Name => Ordering::Equal,
             SortField::Size => ra.size().cmp(&rb.size()),
             SortField::Modified => ra.modified_ms.cmp(&rb.modified_ms),
+            SortField::Created => ra.created_ms.cmp(&rb.created_ms),
+            SortField::Accessed => ra.accessed_ms.cmp(&rb.accessed_ms),
+            SortField::Extension => cmp_ignoring_case(self.ext_of(a), self.ext_of(b)),
+            SortField::Type => self.types.get(a as usize).cmp(&self.types.get(b as usize)),
         };
         let order = by_field
             .then_with(|| self.key_of(ra).cmp(self.key_of(rb)))
@@ -782,6 +858,7 @@ impl Listing {
             type_name: String::new(),
             drive: None,
             selected: self.selection.contains(EntryId(i)),
+            values: Vec::new(),
         }
     }
 }
@@ -789,6 +866,18 @@ impl Listing {
 /// Listings hold far fewer than 2^32 entries, names and key bytes.
 fn index(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+/// Compares UTF-16 text ignoring ASCII case, as extensions are compared.
+fn cmp_ignoring_case(a: &[u16], b: &[u16]) -> Ordering {
+    let fold = |c: u16| {
+        if (u16::from(b'A')..=u16::from(b'Z')).contains(&c) {
+            c + 32
+        } else {
+            c
+        }
+    };
+    a.iter().map(|&c| fold(c)).cmp(b.iter().map(|&c| fold(c)))
 }
 
 /// A FILETIME as milliseconds since 1970.
@@ -833,6 +922,8 @@ mod tests {
         let mut l = Listing::new(SortSpec::default());
         let mut photo = raw("photo.jpg", false, 2048, 1_700_000_000_000);
         photo.file_id = 0xABCD;
+        photo.created = 1_600_000_000_000 * 10_000 + UNIX_EPOCH_FILETIME;
+        photo.accessed = 1_800_000_000_000 * 10_000 + UNIX_EPOCH_FILETIME;
         l.push_batch(&[photo]);
         let id = l.window(0, 1)[0].id;
         assert_eq!(
@@ -842,10 +933,74 @@ mod tests {
                 is_dir: false,
                 size: 2048,
                 modified_ms: 1_700_000_000_000,
+                created_ms: 1_600_000_000_000,
+                accessed_ms: 1_800_000_000_000,
+                attributes: 0x20,
                 file_id: 0xABCD,
             })
         );
         assert_eq!(l.facts(EntryId(99)), None);
+    }
+
+    fn sorted_by(field: SortField) -> SortSpec {
+        SortSpec {
+            field,
+            descending: false,
+            folders_first: true,
+        }
+    }
+
+    /// A file created and last opened at these times (milliseconds since 1970).
+    fn timed(name: &str, created_ms: i64, accessed_ms: i64) -> RawEntry {
+        RawEntry {
+            created: created_ms * 10_000 + UNIX_EPOCH_FILETIME,
+            accessed: accessed_ms * 10_000 + UNIX_EPOCH_FILETIME,
+            ..raw(name, false, 1, 0)
+        }
+    }
+
+    #[test]
+    fn sorts_by_created_and_by_accessed() {
+        let mut l = Listing::new(sorted_by(SortField::Created));
+        l.push_batch(&[
+            timed("a", 300, 100),
+            timed("b", 100, 300),
+            timed("c", 200, 200),
+        ]);
+        assert_eq!(names(&l), ["b", "c", "a"]);
+        l.set_sort(sorted_by(SortField::Accessed));
+        assert_eq!(names(&l), ["a", "c", "b"]);
+    }
+
+    #[test]
+    fn sorts_by_extension_ignoring_case_then_name() {
+        let mut l = Listing::new(sorted_by(SortField::Extension));
+        l.push_batch(&[
+            raw("b.TXT", false, 1, 0),
+            raw("a.png", false, 1, 0),
+            raw("c.txt", false, 1, 0),
+            raw("noext", false, 1, 0),
+            raw("dir", true, 0, 0),
+        ]);
+        assert_eq!(names(&l), ["dir", "noext", "a.png", "b.TXT", "c.txt"]);
+    }
+
+    #[test]
+    fn sorts_by_type_then_name_and_follows_a_rename() {
+        // Without the app's names, types read "PNG File" and "TXT File".
+        let mut l = Listing::new(sorted_by(SortField::Type));
+        l.push_batch(&[
+            raw("b.txt", false, 1, 0),
+            raw("z.png", false, 1, 0),
+            raw("a.txt", false, 1, 0),
+            raw("dir", true, 0, 0),
+        ]);
+        assert_eq!(names(&l), ["dir", "z.png", "a.txt", "b.txt"]);
+        l.apply(Change::Renamed {
+            from: "z.png".encode_utf16().collect(),
+            to: raw("z.zip", false, 1, 0),
+        });
+        assert_eq!(names(&l), ["dir", "a.txt", "b.txt", "z.zip"]);
     }
 
     #[test]

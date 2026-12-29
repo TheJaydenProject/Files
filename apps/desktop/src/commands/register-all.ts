@@ -1,4 +1,8 @@
 import { type AppOpeners, registerAppCommands } from "./app-commands";
+import {
+  type ColumnsControls,
+  registerColumnsCommands,
+} from "./columns-commands";
 import { type FrameControls, registerFrameCommands } from "./frame-commands";
 import { type PaneControls, registerNavCommands } from "./nav-commands";
 import { type NotesControls, registerNotesCommands } from "./notes-commands";
@@ -25,6 +29,7 @@ export interface AllControls {
   frame: FrameControls;
   paneView: PaneViewControls;
   viewPane: ViewPaneControls;
+  columns: ColumnsControls;
   view: ViewControls;
   places: PlacesControls;
   windowTabs: WindowTabControls;
@@ -42,6 +47,7 @@ export function registerAllCommands(controls: AllControls): void {
   registerWindowTabCommands(controls.windowTabs);
   registerPaneCommands(controls.paneView, controls.view);
   registerViewCommands(controls.viewPane);
+  registerColumnsCommands(controls.columns);
   registerPlacesCommands(controls.places);
   registerOpsCommands(controls.ops);
   registerNotesCommands(controls.notes);

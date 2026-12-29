@@ -9,4 +9,10 @@ pub enum SortField {
     Name,
     Size,
     Modified,
+    Created,
+    Accessed,
+    /// The part after the last dot, ignoring case; no extension first.
+    Extension,
+    /// The type's name, as the Type column shows it.
+    Type,
 }

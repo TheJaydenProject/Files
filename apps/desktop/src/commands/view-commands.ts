@@ -55,11 +55,14 @@ export function registerViewCommands(pane: ViewPaneControls): void {
     { area: "main", group: "settings", order: 5 },
     { area: "pane", group: "view", order: 900 },
   ]);
+  // Also in the column titles' menu (Part II "Columns, sorting, grouping").
   submenu("view.sort-menu", "Sort By", "sort", [
     { area: "view", group: "arrange", order: 50 },
+    { area: "header", group: "arrange", order: 20 },
   ]);
   submenu("view.group-menu", "Group By", "group", [
     { area: "view", group: "arrange", order: 60 },
+    { area: "header", group: "arrange", order: 21 },
   ]);
 
   const tileSize = (id: string, title: string, by: 1 | -1, order: number) =>

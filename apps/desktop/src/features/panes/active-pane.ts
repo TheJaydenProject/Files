@@ -1,4 +1,5 @@
 import type { Items_Deserialize, SortSpec } from "../../bindings";
+import type { ColumnsControls } from "../../commands/columns-commands";
 import type { PaneControls } from "../../commands/nav-commands";
 import type { PaneViewControls } from "../../commands/pane-commands";
 import type { MenuArea } from "../../commands/registry";
@@ -7,7 +8,12 @@ import type { ViewPaneControls } from "../../commands/view-commands";
 import type { ViewId } from "./views/views";
 
 /** What a mounted pane offers to keys and to the frame. */
-export interface ActivePane extends PaneControls, SelectControls {
+export interface ActivePane
+  extends PaneControls,
+    SelectControls,
+    Omit<ColumnsControls, "columns"> {
+  /** The tab's columns (Part II's ids, "name" first). */
+  columns(): readonly string[];
   /** A key the dispatcher didn't use, for the quick filter; true when it was used. */
   filterKey(key: string): boolean;
   /** Opens a folder here, as typing it into the address box would. */
@@ -103,6 +109,15 @@ export const paneViewControls: PaneViewControls = {
   setSort: (sort) => active?.setSort(sort),
   zoom: () => active?.zoom() ?? null,
   setZoom: (zoom) => active?.setZoom(zoom),
+};
+
+/** The same, for the column commands. */
+export const columnsControls: ColumnsControls = {
+  columns: () => active?.columns() ?? null,
+  setColumns: (columns) => active?.setColumns(columns),
+  isPc: () => active?.isPc() ?? false,
+  fit: (column) => active?.fit(column),
+  focusHeader: () => active?.focusHeader(),
 };
 
 /** The same, for the view commands. */

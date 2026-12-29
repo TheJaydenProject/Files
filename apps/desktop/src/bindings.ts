@@ -290,6 +290,9 @@ export const tauriEvents = {
 	dragLeave: makeEvent<null>("tauri://drag-leave"),
 };
 
+/* Constants */
+export const COLUMNS = [{"default":true,"id":"progress","kind":"bar","place":1,"places":"books","subject":"general","title":"Progress","width":72},{"default":false,"id":"git","kind":"badge","place":5,"places":"folders","subject":"general","title":"Git","width":40},{"default":true,"id":"size","kind":"amount","place":10,"places":"foldersAndPc","subject":"general","title":"Size","width":72},{"default":true,"id":"type","kind":"text","place":20,"places":"foldersAndPc","subject":"general","title":"Type","width":150},{"default":true,"id":"server","kind":"text","place":35,"places":"books","subject":"general","title":"Server","width":150},{"default":true,"id":"modified","kind":"date","place":30,"places":"folders","subject":"dateAndTime","title":"Modified","width":156},{"default":false,"id":"created","kind":"date","place":40,"places":"folders","subject":"dateAndTime","title":"Created","width":156},{"default":false,"id":"accessed","kind":"date","place":45,"places":"folders","subject":"dateAndTime","title":"Accessed","width":156},{"default":true,"id":"attr","kind":"letters","place":50,"places":"folders","subject":"general","title":"Attr","width":64},{"default":true,"id":"fs","kind":"text","place":50,"places":"pc","subject":"general","title":"Filesystem","width":72},{"default":true,"id":"full","kind":"bar","place":40,"places":"pc","subject":"general","title":"Percent Full","width":100},{"default":true,"id":"free","kind":"amount","place":30,"places":"pc","subject":"general","title":"Free Space","width":80},{"default":false,"id":"ext","kind":"text","place":60,"places":"folders","subject":"nameAndPath","title":"Extension","width":70},{"default":false,"id":"path","kind":"text","place":70,"places":"folders","subject":"nameAndPath","title":"Path","width":240},{"default":false,"id":"dims","kind":"dims","place":80,"places":"folders","subject":"picture","title":"Dimensions","width":90},{"default":false,"id":"title","kind":"text","place":85,"places":"books","subject":"book","title":"Title","width":240},{"default":false,"id":"author","kind":"text","place":86,"places":"books","subject":"book","title":"Author","width":160},{"default":false,"id":"sha256","kind":"hash","place":90,"places":"folders","subject":"checksums","title":"SHA-256","width":240},{"default":false,"id":"md5","kind":"hash","place":91,"places":"folders","subject":"checksums","title":"MD5","width":230},{"default":false,"id":"sha1","kind":"hash","place":92,"places":"folders","subject":"checksums","title":"SHA-1","width":240},{"default":false,"id":"crc32","kind":"hash","place":93,"places":"folders","subject":"checksums","title":"CRC32","width":72},{"default":false,"id":"blake3","kind":"hash","place":94,"places":"folders","subject":"checksums","title":"BLAKE3","width":240},{"default":false,"id":"sha512","kind":"hash","place":95,"places":"folders","subject":"checksums","title":"SHA-512","width":240}] as const;
+
 /* Types */
 /**  Sent to every window when admin mode turns on or off. */
 export type AdminChanged = AdminChanged_Serialize | AdminChanged_Deserialize;
@@ -382,6 +385,17 @@ export type ClipboardCopyRequest_Serialize = {
  *  greyed with nothing to paste (Part II).
  */
 export type ClipboardHolds = "files" | "picture" | "nothing";
+
+/**  One cell's value, for the column in the same place of the request's list. */
+export type ColumnValue = 
+/**  Nothing to show: a folder's dimensions, a checksum not read yet. */
+{ kind: "none" } | { kind: "text"; text: string } | 
+/**  A size in bytes, typed as a number for TypeScript as Row's sizes are. */
+{ kind: "amount"; bytes: number } | 
+/**  Milliseconds since 1970. */
+{ kind: "date"; ms: number } | { kind: "dims"; width: number; height: number } | 
+/**  A percent for a bar. */
+{ kind: "percent"; percent: number };
 
 /**
  *  `config.toml`: your preferences (DESIGN 8.2). Every field has a default, so a
@@ -1133,6 +1147,11 @@ export type ListingWindowRequest_Deserialize = {
 	count: number,
 	/**  An entry whose row to report too: the cursor's, after a change on disk. */
 	follow?: EntryId | null,
+	/**
+	 *  The tab's columns in the order shown (Part II's ids); each row's `values` follow
+	 *  them. None asked for, none sent.
+	 */
+	columns?: string[],
 };
 
 export type ListingWindowRequest_Serialize = {
@@ -1141,6 +1160,11 @@ export type ListingWindowRequest_Serialize = {
 	count: number,
 	/**  An entry whose row to report too: the cursor's, after a change on disk. */
 	follow: EntryId | null,
+	/**
+	 *  The tab's columns in the order shown (Part II's ids); each row's `values` follow
+	 *  them. None asked for, none sent.
+	 */
+	columns: string[],
 };
 
 export type LookConfig = LookConfig_Serialize | LookConfig_Deserialize;
@@ -1487,6 +1511,11 @@ export type Row_Deserialize = {
 	 *  follows the cursor, which only the window knows.
 	 */
 	selected: boolean,
+	/**
+	 *  The cells of the columns the window asked for, in the same order; the app fills
+	 *  them in (empty when it asked for none).
+	 */
+	values: ColumnValue[],
 };
 
 /**
@@ -1515,6 +1544,11 @@ export type Row_Serialize = {
 	 *  follows the cursor, which only the window knows.
 	 */
 	selected: boolean,
+	/**
+	 *  The cells of the columns the window asked for, in the same order; the app fills
+	 *  them in (empty when it asked for none).
+	 */
+	values: ColumnValue[],
 };
 
 /**  What a job does, in a word, and its latest progress: its card, in any window. */
@@ -1693,7 +1727,11 @@ export type ShortcutsRequest = {
  *  What a listing sorts by. Here rather than in `files-vfs` because `state.toml` keeps it
  *  for every tab (DESIGN 8.3).
  */
-export type SortField = "name" | "size" | "modified";
+export type SortField = "name" | "size" | "modified" | "created" | "accessed" | 
+/**  The part after the last dot, ignoring case; no extension first. */
+"extension" | 
+/**  The type's name, as the Type column shows it. */
+"type";
 
 export type SortSpec = {
 	field: SortField,

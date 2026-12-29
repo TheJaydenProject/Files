@@ -194,12 +194,14 @@ export function paneReducer(s: PaneState, a: PaneAction): PaneState {
 /**
  * One pane tab: its state, the rows fetched so far, and the calls that change it. Rust
  * owns the listing; this keeps only counts and the windows of rows asked for. `sortRef`
- * holds the tab's sort, which every open sends so the first rows come sorted.
+ * holds the tab's sort, which every open sends so the first rows come sorted;
+ * `columnsRef` the columns whose cells each window asks for.
  */
 export function usePane(
   tab: number,
   startAddress: string | null,
   sortRef: RefObject<SortSpec>,
+  columnsRef: RefObject<readonly string[]>,
 ) {
   const [state, dispatch] = useReducer(
     paneReducer,
@@ -298,10 +300,15 @@ export function usePane(
     [tab, cache, show, sortRef],
   );
 
-  /** Asks Rust for rows of the current version; a stale answer is dropped. */
+  /**
+   * Asks Rust for rows of the current version, with the cells of the columns shown; a
+   * stale answer, or one for columns no longer shown, is dropped.
+   */
   const fetchRows = useCallback(
     async (firstRow: number, count: number) => {
-      const key = `${cache.version}:${firstRow}:${count}`;
+      const columns = [...(columnsRef.current ?? [])];
+      const columnsKey = columns.join(",");
+      const key = `${cache.version}:${firstRow}:${count}:${columnsKey}`;
       if (inFlight.current.has(key)) return;
       inFlight.current.add(key);
       const follow = followRef.current;
@@ -310,9 +317,11 @@ export function usePane(
         firstRow,
         count,
         follow: follow?.id ?? null,
+        columns,
       });
       inFlight.current.delete(key);
-      if (result.status === "ok" && cache.accept(result.data)) {
+      const isCurrent = (columnsRef.current ?? []).join(",") === columnsKey;
+      if (result.status === "ok" && isCurrent && cache.accept(result.data)) {
         setRows(cache.view());
       }
       // Gone or filtered out, the entry leaves the cursor on the row that took its place.
@@ -326,8 +335,14 @@ export function usePane(
         if (row !== null) dispatch({ type: "follow", from: follow.from, row });
       }
     },
-    [tab, cache],
+    [tab, cache, columnsRef],
   );
+
+  /** The columns changed: the rows on screen stay until they come again with their cells. */
+  const restale = useCallback(() => {
+    cache.stale();
+    setRows(cache.view());
+  }, [cache]);
 
   return {
     state,
@@ -336,6 +351,7 @@ export function usePane(
     isFresh: rows.isFresh,
     open,
     fetchRows,
+    restale,
     show,
     whenSelected,
   };

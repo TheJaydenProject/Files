@@ -27,8 +27,9 @@ export function menuEntries(
   const placed = commands
     .flatMap((command) => {
       const place = command.menus?.find((m) => m.area === area);
-      const isShown = command.when?.(ctx) ?? true;
-      return place !== undefined && isShown ? [{ command, place }] : [];
+      // `when` is asked only of the commands this menu holds.
+      if (place === undefined || !(command.when?.(ctx) ?? true)) return [];
+      return [{ command, place }];
     })
     .sort((a, b) => a.place.order - b.place.order);
   const entries: MenuEntry[] = [];

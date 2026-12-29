@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use files_core::{Address, ErrorCode, IpcError};
 use files_vfs::{
-    DriveColumns, EntryFacts, EntryId, Listing, ListingEvent, PaneSession, Row, SortSpec,
-    read_and_watch,
+    ColumnValue, DriveColumns, EntryFacts, EntryId, Listing, ListingEvent, PaneSession, Row,
+    SortSpec, read_and_watch,
 };
 use files_win::DriveInfo;
 use serde::{Deserialize, Serialize};
@@ -23,6 +23,9 @@ const DELTA_EVERY: Duration = Duration::from_millis(16);
 
 /// The most rows a window asked for counts as the rows on screen.
 const SHOWN_MAX: u32 = 1000;
+
+/// How many pictures' sizes are remembered.
+const DIMS_KEPT: usize = 10_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, specta::Type)]
 pub struct TabId(pub u32);
@@ -167,6 +170,10 @@ pub struct ListingWindowRequest {
     pub count: u32,
     /// An entry whose row to report too: the cursor's, after a change on disk.
     pub follow: Option<EntryId>,
+    /// The tab's columns in the order shown (Part II's ids); each row's `values` follow
+    /// them. None asked for, none sent.
+    #[serde(default)]
+    pub columns: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, specta::Type)]
@@ -249,7 +256,14 @@ pub struct Panes {
     /// `[folders] hidden` and `system`, for every tab: (show hidden, show system). The
     /// default hides both, as config.toml's defaults do.
     visibility: Mutex<(bool, bool)>,
+    /// Pictures' sizes for the Dimensions column, by path, size and modified time.
+    dims: Mutex<HashMap<PictureKey, PictureSize>>,
 }
+
+/// A picture's path, size and modified time: the version of it a size was read from.
+type PictureKey = (String, u64, i64);
+/// Width and height; None when its header couldn't be read.
+type PictureSize = Option<(u32, u32)>;
 
 impl Panes {
     /// Parses the address, keeps `sink` as the tab's channel for every later read, and
@@ -321,27 +335,39 @@ impl Panes {
 
     /// Rows of the current version; the UI drops windows older than its newest delta.
     pub fn window(&self, key: &TabKey, first_row: u32, count: u32) -> Result<WindowDto, IpcError> {
-        self.window_with(key, first_row, count, None)
+        self.window_with(key, first_row, count, None, &[])
     }
 
     /// As `window`, also saying where `follow` is now, read under the same lock as the
-    /// rows so the two agree.
+    /// rows so the two agree, and with each row's cells for `columns` (Part II's ids).
     pub fn window_with(
         &self,
         key: &TabKey,
         first_row: u32,
         count: u32,
         follow: Option<EntryId>,
+        columns: &[String],
     ) -> Result<WindowDto, IpcError> {
         let shared = self.tab(key)?;
-        let (version, mut rows, drives, follow_row) = {
+        let (version, mut rows, drives, follow_row, facts, folder) = {
             let mut entry = lock(&shared);
             let listing = &entry.session.listing;
+            let rows = listing.window(first_row as usize, count as usize);
+            // Created and accessed times come with the facts, read under the same lock.
+            let facts: Vec<Option<EntryFacts>> = if columns.is_empty() {
+                Vec::new()
+            } else {
+                rows.iter().map(|row| listing.facts(row.id)).collect()
+            };
+            let folder = matches!(entry.session.address, Address::Local(_))
+                .then(|| entry.session.address.clone());
             let answer = (
                 listing.version(),
-                listing.window(first_row as usize, count as usize),
+                rows,
                 entry.drives.clone(),
                 follow.and_then(|id| listing.row_of(id)).map(self::count),
+                facts,
+                folder,
             );
             // A screenful, not a whole folder read in one go.
             if count <= SHOWN_MAX {
@@ -365,12 +391,98 @@ impl Panes {
                 None => row.type_name = files_shell::type_name_of(&row.name, row.is_dir),
             }
         }
+        // Still outside the lock: Dimensions reads picture headers.
+        if !columns.is_empty() {
+            for (row, facts) in rows.iter_mut().zip(&facts) {
+                let drive = drives.get(&row.name);
+                row.values = columns
+                    .iter()
+                    .map(|id| self.cell(id, row, facts.as_ref(), folder.as_ref(), drive))
+                    .collect();
+            }
+        }
         Ok(WindowDto {
             version,
             first_row,
             rows,
             follow_row,
         })
+    }
+
+    /// Row `row`'s cell for column `id`; nothing for a column with nothing to show here
+    /// (checksums and git until they're read, Books columns outside the shelf).
+    fn cell(
+        &self,
+        id: &str,
+        row: &Row,
+        facts: Option<&EntryFacts>,
+        folder: Option<&Address>,
+        drive: Option<&DriveInfo>,
+    ) -> ColumnValue {
+        use ColumnValue as V;
+        if let Some(drive) = drive {
+            return match id {
+                "size" => V::Amount { bytes: drive.total },
+                "free" => V::Amount { bytes: drive.free },
+                "full" => V::Percent {
+                    percent: files_vfs::percent_full(drive.total, drive.free),
+                },
+                "fs" => V::Text {
+                    text: drive.filesystem.clone(),
+                },
+                "type" => V::Text {
+                    text: row.type_name.clone(),
+                },
+                _ => V::None,
+            };
+        }
+        match id {
+            "size" => row.size.map_or(V::None, |bytes| V::Amount { bytes }),
+            "type" => V::Text {
+                text: row.type_name.clone(),
+            },
+            "modified" => V::Date {
+                ms: row.modified_ms,
+            },
+            "created" => facts.map_or(V::None, |f| V::Date { ms: f.created_ms }),
+            "accessed" => facts.map_or(V::None, |f| V::Date { ms: f.accessed_ms }),
+            "attr" => V::Text {
+                text: files_vfs::attr_letters(row.attributes),
+            },
+            "ext" if !row.is_dir => row
+                .name
+                .rsplit_once('.')
+                .map_or(V::None, |(_, ext)| V::Text {
+                    text: ext.to_owned(),
+                }),
+            "path" => folder.map_or(V::None, |folder| V::Text {
+                text: folder.join(&row.name).display(),
+            }),
+            "dims" if !row.is_dir && files_vfs::is_picture(&row.name) => match (folder, facts) {
+                (Some(folder), Some(facts)) => self
+                    .picture_size(&folder.join(&row.name).display(), facts)
+                    .map_or(V::None, |(width, height)| V::Dims { width, height }),
+                _ => V::None,
+            },
+            _ => V::None,
+        }
+    }
+
+    /// A picture's width and height, read from its header once per version of the file.
+    fn picture_size(&self, path: &str, facts: &EntryFacts) -> Option<(u32, u32)> {
+        let key = (path.to_owned(), facts.size, facts.modified_ms);
+        if let Some(&known) = lock(&self.dims).get(&key) {
+            return known;
+        }
+        let found = files_vfs::picture_dims(Path::new(path));
+        let mut dims = lock(&self.dims);
+        // SIMPLIFICATION: past the cap the whole cache starts again; a busy session reads
+        // a few headers twice. Upgrade: least recently used eviction.
+        if dims.len() >= DIMS_KEPT {
+            dims.clear();
+        }
+        dims.insert(key, found);
+        found
     }
 
     pub fn set_sort(&self, key: &TabKey, sort: SortSpec) -> Result<u64, IpcError> {
@@ -828,9 +940,13 @@ pub fn listing_window(
     request: ListingWindowRequest,
 ) -> Result<WindowDto, IpcError> {
     let key = TabKey::of(&window, request.tab);
-    state
-        .panes
-        .window_with(&key, request.first_row, request.count, request.follow)
+    state.panes.window_with(
+        &key,
+        request.first_row,
+        request.count,
+        request.follow,
+        &request.columns,
+    )
 }
 
 #[tauri::command(async)]
@@ -984,6 +1100,64 @@ mod tests {
             std::fs::write(d.path().join(n), "x").unwrap();
         }
         d
+    }
+
+    #[test]
+    fn a_window_carries_the_cells_of_the_columns_asked_for() {
+        let d = folder_with(&["notes.txt"]);
+        // A PNG header naming 640 x 480 is all the Dimensions column reads.
+        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        png.extend_from_slice(&13u32.to_be_bytes());
+        png.extend_from_slice(b"IHDR");
+        png.extend_from_slice(&640u32.to_be_bytes());
+        png.extend_from_slice(&480u32.to_be_bytes());
+        png.extend_from_slice(&[8, 2, 0, 0, 0, 0, 0, 0, 0]);
+        std::fs::write(d.path().join("pic.png"), &png).unwrap();
+        let panes = Panes::default();
+        last(&open(&panes, &tab(1), &d.path().display().to_string()));
+        let columns: Vec<String> = [
+            "size", "type", "attr", "ext", "dims", "created", "path", "sha256", "nope",
+        ]
+        .map(String::from)
+        .to_vec();
+        let rows = panes
+            .window_with(&tab(1), 0, 10, None, &columns)
+            .unwrap()
+            .rows;
+        let pic = rows.iter().find(|r| r.name == "pic.png").unwrap();
+        assert_eq!(pic.values.len(), columns.len());
+        assert_eq!(
+            pic.values[0],
+            ColumnValue::Amount {
+                bytes: png.len() as u64
+            }
+        );
+        assert!(matches!(&pic.values[1], ColumnValue::Text { text } if !text.is_empty()));
+        assert!(matches!(&pic.values[2], ColumnValue::Text { text } if text.contains('A')));
+        assert_eq!(pic.values[3], ColumnValue::Text { text: "png".into() });
+        assert_eq!(
+            pic.values[4],
+            ColumnValue::Dims {
+                width: 640,
+                height: 480
+            }
+        );
+        assert!(matches!(pic.values[5], ColumnValue::Date { ms } if ms > 0));
+        match &pic.values[6] {
+            ColumnValue::Text { text } => assert_eq!(
+                std::fs::canonicalize(text).unwrap(),
+                std::fs::canonicalize(d.path().join("pic.png")).unwrap()
+            ),
+            other => panic!("path: {other:?}"),
+        }
+        // Checksums are read in Task 5.5; an unknown column has nothing.
+        assert_eq!(pic.values[7], ColumnValue::None);
+        assert_eq!(pic.values[8], ColumnValue::None);
+        let notes = rows.iter().find(|r| r.name == "notes.txt").unwrap();
+        assert_eq!(notes.values[4], ColumnValue::None, "not a picture");
+        // Asking for no columns sends no cells.
+        let plain = panes.window(&tab(1), 0, 10).unwrap().rows;
+        assert!(plain.iter().all(|r| r.values.is_empty()));
     }
 
     #[test]
@@ -1238,7 +1412,7 @@ mod tests {
             .recv_timeout(Duration::from_secs(1))
             .expect("a delta for the new file");
         assert!(live.live);
-        let w = panes.window_with(&tab(1), 0, 10, Some(c)).unwrap();
+        let w = panes.window_with(&tab(1), 0, 10, Some(c), &[]).unwrap();
         assert_eq!(w.follow_row, Some(2), "c.txt moved down a row");
         assert_eq!(panes.window(&tab(1), 0, 10).unwrap().follow_row, None);
         panes.close(&tab(1));

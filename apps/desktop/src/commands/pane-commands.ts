@@ -19,10 +19,14 @@ export interface ViewControls {
   zoomWindow(by: 1 | -1 | 0): void;
 }
 
+/** The sort menu's columns: name, then the ones Part II names (Type sorts by its header). */
 const COLUMNS: readonly [SortField, string][] = [
   ["name", "Sort by name"],
   ["size", "Sort by size"],
   ["modified", "Sort by modified"],
+  ["created", "Sort by created"],
+  ["accessed", "Sort by accessed"],
+  ["extension", "Sort by extension"],
 ];
 
 /**
@@ -110,21 +114,21 @@ export function registerPaneCommands(
   sortItem(
     "sort.ascending",
     "Sort ascending",
-    { group: "direction", order: 40 },
+    { group: "direction", order: 140 },
     (s) => ({ ...s, descending: false }),
     (s) => !s.descending,
   );
   sortItem(
     "sort.descending",
     "Sort descending",
-    { group: "direction", order: 50 },
+    { group: "direction", order: 150 },
     (s) => ({ ...s, descending: true }),
     (s) => s.descending,
   );
   sortItem(
     "sort.folders-first",
     "Folders first",
-    { group: "folders", order: 60 },
+    { group: "folders", order: 160 },
     (s) => ({ ...s, foldersFirst: !s.foldersFirst }),
     (s) => s.foldersFirst,
     ["Ctrl+Shift+F"],

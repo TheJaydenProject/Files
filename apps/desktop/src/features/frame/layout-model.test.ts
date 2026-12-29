@@ -76,6 +76,23 @@ test("a new view starts at its own size, unless the pane keeps its zoom", () => 
   expect(kept.panes[1]?.tabs[0]?.view).toBe("details");
 });
 
+test("a tab keeps the columns chosen for it", () => {
+  const key = two.panes[1]?.tabs[0]?.key ?? -1;
+  const chosen = layoutReducer(two, {
+    type: "tabColumns",
+    key,
+    columns: ["name", "size", "dims"],
+  });
+  expect(chosen.panes[1]?.tabs[0]?.columns).toEqual(["name", "size", "dims"]);
+  expect(chosen.panes[0]?.tabs[0]?.columns).toEqual([
+    "name",
+    "size",
+    "type",
+    "modified",
+    "attr",
+  ]);
+});
+
 test("F9 hides and shows the folder tree", () => {
   const hidden = layoutReducer(two, { type: "toggleTree" });
   expect(hidden.frame.tree).toBe(false);

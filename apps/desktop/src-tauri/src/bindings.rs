@@ -107,6 +107,8 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             links::LinkWaiting,
             crate::updates::UpdateNotice
         ])
+        // Part II's column table, so the UI's headers and menus and Rust's cells share it.
+        .constant("COLUMNS", files_vfs::COLUMNS)
         // Commands resolve to { status: "ok", data } or { status: "error", error: IpcError },
         // so the UI sees typed errors (DESIGN 7.2) instead of a thrown unknown.
         .error_handling(ErrorHandlingMode::Result)

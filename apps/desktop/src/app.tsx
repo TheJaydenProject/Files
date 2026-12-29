@@ -128,6 +128,8 @@ const MENU_LABELS: Partial<Record<MenuArea, string>> = {
   view: "View menu",
   sort: "Sort menu",
   group: "Group menu",
+  header: "Column menu",
+  columns: "Columns menu",
 };
 
 /** `args` come from a menu, such as the tab it was opened on. */

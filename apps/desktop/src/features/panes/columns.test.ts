@@ -1,0 +1,86 @@
+import { expect, test } from "bun:test";
+import { formatDate } from "../../lib/format-date";
+import { formatSize } from "../../lib/format-size";
+import {
+  fitWidth,
+  gridTemplate,
+  shownColumns,
+  sortFieldOf,
+  valueText,
+} from "./columns";
+
+const ids = (columns: readonly { id: string }[]) => columns.map((c) => c.id);
+
+test("a folder tab shows its columns in Part II's places; This PC its drive columns", () => {
+  expect(
+    ids(shownColumns(["name", "size", "type", "modified", "attr"], false)),
+  ).toEqual(["size", "type", "modified", "attr"]);
+  expect(
+    ids(shownColumns(["attr", "dims", "name", "git", "size"], false)),
+  ).toEqual(["git", "size", "attr", "dims"]);
+  expect(
+    ids(shownColumns(["name", "size", "type", "modified", "attr"], true)),
+  ).toEqual(["size", "type", "free", "full", "fs"]);
+  // Books columns and ids no column has never show in a folder.
+  expect(ids(shownColumns(["title", "nope", "size"], false))).toEqual(["size"]);
+});
+
+test("the name takes the room left; each column up to its width, fitted or not", () => {
+  const columns = shownColumns(["size", "type"], false);
+  expect(gridTemplate(columns, {})).toBe(
+    "minmax(120px, 1fr) minmax(43px, 72px) minmax(90px, 150px)",
+  );
+  expect(gridTemplate(columns, { size: 100 })).toBe(
+    "minmax(120px, 1fr) minmax(60px, 100px) minmax(90px, 150px)",
+  );
+});
+
+test("cells read as the details view shows them", () => {
+  const now = Date.UTC(2026, 11, 29, 12);
+  expect(valueText({ kind: "amount", bytes: 2048 }, now)).toBe(
+    formatSize(2048, 1024),
+  );
+  expect(valueText({ kind: "date", ms: now - 3_600_000 }, now)).toBe(
+    formatDate(now - 3_600_000, now, "relative"),
+  );
+  expect(valueText({ kind: "dims", width: 640, height: 480 }, now)).toBe(
+    "640 x 480",
+  );
+  expect(valueText({ kind: "text", text: "RHA" }, now)).toBe("RHA");
+  expect(valueText({ kind: "percent", percent: 42 }, now)).toBe("42% full");
+  expect(valueText({ kind: "none" }, now)).toBe("");
+  expect(valueText(undefined, now)).toBe("");
+});
+
+test("a column's header sorts by its field; columns without an order don't sort", () => {
+  expect(
+    [
+      "size",
+      "type",
+      "modified",
+      "created",
+      "accessed",
+      "ext",
+      "attr",
+      "dims",
+      "path",
+    ].map(sortFieldOf),
+  ).toEqual([
+    "size",
+    "type",
+    "modified",
+    "created",
+    "accessed",
+    "extension",
+    null,
+    null,
+    null,
+  ]);
+});
+
+test("a column fits its widest text, between 40 and 600 pixels", () => {
+  const measure = (text: string) => text.length * 7;
+  expect(fitWidth(["Size", "1.23 MB", "12 KB"], measure)).toBe(7 * 7 + 24);
+  expect(fitWidth([], measure)).toBe(40);
+  expect(fitWidth(["x".repeat(500)], measure)).toBe(600);
+});

@@ -554,6 +554,10 @@ export function Frame({
               onKeepZoomChange={(on) =>
                 dispatch({ type: "tabKeepZoom", key: tab.key, on })
               }
+              columns={tab.columns}
+              onColumnsChange={(columns) =>
+                dispatch({ type: "tabColumns", key: tab.key, columns })
+              }
             />
           </div>
         ))}

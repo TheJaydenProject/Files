@@ -31,6 +31,8 @@ beforeEach(() => {
     select: inert,
     frame: inert,
     paneView: inert,
+    viewPane: inert,
+    columns: inert,
     view: inert,
     places: inert,
     windowTabs,

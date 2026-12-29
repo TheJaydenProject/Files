@@ -402,6 +402,8 @@ pub fn run(cli: cli::Cli) {
         })
         .setup(move |app| {
             specta.mount_events(app)?;
+            // Sorting by Type follows the names the Type column shows (the shell's).
+            files_vfs::use_type_names(files_shell::type_name_of);
             commands::admin::tell_windows(app.handle());
             let look = settings.config().look.clone();
             // The main window opens last, so it ends up in front with the keys.

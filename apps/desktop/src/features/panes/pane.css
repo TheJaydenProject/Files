@@ -129,12 +129,6 @@
   overflow: hidden;
 }
 
-/* This PC: Name, Size (the total), Type, Free Space, Percent Full, Filesystem. */
-.pane-grid[data-view="pc"] {
-  --pane-columns: minmax(120px, 1fr) minmax(56px, 72px) minmax(80px, 170px)
-    minmax(64px, 80px) minmax(60px, 100px) minmax(48px, 72px);
-}
-
 .pane-full-bar {
   display: block;
   height: 8px;
@@ -270,6 +264,21 @@
 .pane-size,
 .pane-date {
   font-variant-numeric: tabular-nums;
+}
+
+/* Room before the next column's text. */
+.pane-date,
+.pane-letters,
+.pane-hash {
+  padding-right: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Checksums line up digit under digit. */
+.pane-hash {
+  font-family: "Cascadia Mono", Consolas, monospace;
+  font-size: 0.92em;
 }
 
 .pane-type,

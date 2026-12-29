@@ -10,6 +10,7 @@ import { notesControls, notify } from "./features/notifications/notes";
 import { opsControls } from "./features/ops/ops-actions";
 import {
   activePane,
+  columnsControls,
   paneControls,
   paneViewControls,
   selectControls,
@@ -61,6 +62,7 @@ registerAllCommands({
   frame: frameControls,
   paneView: paneViewControls,
   viewPane: viewPaneControls,
+  columns: columnsControls,
   // Rust saves both [folders] keys and tells every window, as after an edit on disk.
   view: {
     toggleHidden: () =>

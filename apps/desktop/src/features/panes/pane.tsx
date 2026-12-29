@@ -1,9 +1,16 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   commands,
   type DriveDto,
   type IpcError_Serialize,
   type PaneView_Serialize,
+  type Row_Serialize,
   type SortSpec,
 } from "../../bindings";
 import type { CursorStep } from "../../commands/nav-commands";
@@ -14,6 +21,7 @@ import { canMakeIn, dragOut, joinPath } from "../ops/ops-actions";
 import { type ActivePane, registerPane, setActivePane } from "./active-pane";
 import { AddressBar } from "./address-bar";
 import { BAR_GLYPHS, BarButton } from "./breadcrumbs";
+import { fitWidth, shownColumns, valueText } from "./columns";
 import { PC_ADDRESS } from "./crumbs";
 import type { Renaming } from "./details-row";
 import { applyFilterKey } from "./quick-filter";
@@ -52,10 +60,16 @@ interface PaneProps {
   /** "Keep the pane's zoom" for this tab. */
   keepZoom: boolean;
   onKeepZoomChange(on: boolean): void;
+  /** The tab's columns (Part II's ids, "name" first), as the layout keeps them. */
+  columns: readonly string[];
+  onColumnsChange(columns: string[]): void;
 }
 
 /** Task 2.11 registers it; until then the bar has no clock button. */
 const RECENT_COMMAND = "places.recent";
+
+/** How many rows either side of the cursor "Size column to fit" measures. */
+const FIT_ROWS = 200;
 
 /** One folder pane: address, the tab's view and status line (DESIGN Part II). */
 export function Pane({
@@ -72,14 +86,31 @@ export function Pane({
   onViewChange,
   keepZoom,
   onKeepZoomChange,
+  columns,
+  onColumnsChange,
 }: PaneProps) {
   const sortRef = useRef(sort);
   useEffect(() => {
     sortRef.current = sort;
   });
-  const pane = usePane(tab, startAddress, sortRef);
+  // The columns each window asks Rust for: set before the list's effects fetch rows.
+  const columnsRef = useRef<readonly string[]>([]);
+  const pane = usePane(tab, startAddress, sortRef, columnsRef);
   const { state, dispatch } = pane;
   const rows = state.delta?.rowsInView ?? 0;
+  const isPc = state.address === PC_ADDRESS;
+  const layout = viewLayout(view, zoom);
+  const shown = shownColumns(columns, isPc);
+  // Cells only in the views with columns; the icon views need none.
+  const columnsKey =
+    layout.kind === "rows" ? shown.map((c) => c.id).join(",") : "";
+  const { restale } = pane;
+  useLayoutEffect(() => {
+    columnsRef.current = columnsKey === "" ? [] : columnsKey.split(",");
+    restale();
+  }, [columnsKey, restale]);
+  // Columns sized to fit, by id, for this pane while Files runs.
+  const [widths, setWidths] = useState<Record<string, number>>({});
   const [notice, setNotice] = useState<string | null>(null);
   const [drive, setDrive] = useState<DriveDto | null>(null);
   // Why nothing here can go to the recycle bin, for the chip and for Del.
@@ -134,7 +165,6 @@ export function Pane({
   const startRef = useRef(startAddress);
   // How the arrows and PageUp/PageDown move: one cell a row in the details views.
   const shape = useRef<CellShape>({ across: 1, flow: "rows", perPage: 20 });
-  const layout = viewLayout(view, zoom);
   const pendingFilter = useRef<string | null>(null);
   const { open } = pane;
 
@@ -240,6 +270,37 @@ export function Pane({
     }
   };
 
+  /**
+   * Fitted widths with column `id` sized to fit (null: every column shown): the widest
+   * of its title and its cells in the rows fetched near the cursor, as the list draws them.
+   */
+  const fitColumns = (id: string | null): Record<string, number> => {
+    const list = grid();
+    const context = document.createElement("canvas").getContext("2d");
+    if (list === null || context === null) return widths;
+    context.font = getComputedStyle(
+      list.querySelector(".pane-row .pane-cell") ?? list,
+    ).font;
+    const measure = (text: string) => context.measureText(text).width;
+    const nowMs = Date.now();
+    const near: Row_Serialize[] = [];
+    const end = Math.min(rows, state.cursor + FIT_ROWS);
+    for (let i = Math.max(0, state.cursor - FIT_ROWS); i < end; i++) {
+      const row = pane.rowAt(i);
+      if (row !== undefined && row.values.length === shown.length)
+        near.push(row);
+    }
+    const next = { ...widths };
+    shown.forEach((column, k) => {
+      if (id !== null && column.id !== id) return;
+      next[column.id] = fitWidth(
+        [column.title, ...near.map((row) => valueText(row.values[k], nowMs))],
+        measure,
+      );
+    });
+    return next;
+  };
+
   const controls: ActivePane = {
     moveCursor: (by) => moveTo(by, "plain"),
     moveSelecting: moveTo,
@@ -314,6 +375,12 @@ export function Pane({
       const at = cursorPoint();
       openMenu({ area, x: at.x, y: at.y, returnFocus: grid() });
     },
+    columns: () => columns,
+    setColumns: onColumnsChange,
+    isPc: () => isPc,
+    fit: (id) => setWidths(fitColumns(id)),
+    focusHeader: () =>
+      grid()?.querySelector<HTMLButtonElement>(".pane-column-button")?.focus(),
     sort: () => sort,
     setSort: (next) => {
       void commands.listingSetSort({ tab, sort: next });
@@ -564,7 +631,8 @@ export function Pane({
           }}
           sort={sort}
           folder={state.address}
-          isPc={state.address === PC_ADDRESS}
+          columns={shown}
+          widths={widths}
           onSort={(field) =>
             controls.setSort(
               // The sorted column again turns it round, as in Explorer.
@@ -573,14 +641,13 @@ export function Pane({
                 : { ...sort, field, descending: false },
             )
           }
-          onSortMenu={(x, y) =>
+          onHeaderMenu={(column, x, y) =>
             openMenu({
-              area: "sort",
+              area: "header",
               x,
               y,
-              returnFocus:
-                sectionRef.current?.querySelector<HTMLElement>(".pane-grid") ??
-                null,
+              args: { column },
+              returnFocus: grid(),
             })
           }
           onPaneMenu={openPaneMenu}
@@ -609,7 +676,7 @@ export function Pane({
           state.delta?.selected ?? null,
         )}
         filter={state.filter}
-        isPc={state.address === PC_ADDRESS}
+        isPc={isPc}
         drive={drive}
         noBin={noBin}
         zoom={zoom}

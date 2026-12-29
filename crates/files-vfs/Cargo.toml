@@ -9,6 +9,7 @@ rust-version.workspace = true
 [dependencies]
 files-core.workspace = true
 files-win.workspace = true
+imagesize.workspace = true
 serde.workspace = true
 specta.workspace = true
 
