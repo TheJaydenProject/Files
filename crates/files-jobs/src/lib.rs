@@ -10,9 +10,11 @@ mod admin_client;
 mod ask;
 mod batch_rename;
 mod clash;
+mod compress_job;
 mod copy;
 mod create;
 mod delete;
+mod extract_job;
 mod held;
 mod journal;
 mod leftovers;
@@ -30,9 +32,11 @@ pub use batch_rename::{
     BatchRenameJob, DEFAULT_FIND, DEFAULT_PATTERN, RenameItem, RenameOutcome, RenamePlan, Rule,
     RuleError, plan_on_disk, plan_renames, plan_renames_beside,
 };
+pub use compress_job::{CompressJob, compress_refusal};
 pub use copy::{CopyEnv, CopyFn, CopyJob, CopyMode};
 pub use create::{NewContent, NewFile, new_file, new_folder};
 pub use delete::{DeleteEnv, DeleteJob, NoBinReason, bin_refusal};
+pub use extract_job::{ExtractInto, ExtractJob, ExtractSource, Limits, own_folder_name};
 pub use held::{Checked, Held, HeldBy, what_holds};
 pub use journal::{Journal, OpRecord, now_ms};
 pub use leftovers::partials_in;
@@ -82,6 +86,17 @@ pub enum Question {
     Clash { source: ItemInfo, target: ItemInfo },
     /// One item failed; `error.adminWouldHelp` offers "Retry as admin".
     Failed { item: String, error: IpcError },
+    /// An archive unpacks past 20 GB, or to more than 100 times its size, as a zip bomb
+    /// does: asked before anything is written (Extract anyway, or Skip it).
+    BigUnpack {
+        archive: String,
+        /// Bytes it says it unpacks to.
+        #[specta(type = u32)]
+        total: u64,
+        /// How many times its own size that is.
+        #[specta(type = u32)]
+        ratio: u64,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -94,6 +109,8 @@ pub enum Answer {
     Retry,
     RetryAsAdmin,
     Wait,
+    /// A big unpack goes ahead (Question::BigUnpack).
+    ExtractAnyway,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]

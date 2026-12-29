@@ -18,6 +18,7 @@ const WAIT_BETWEEN_TRIES: Duration = Duration::from_secs(1);
 pub(crate) enum Asked {
     Clash(ClashKind),
     Failed,
+    BigUnpack,
 }
 
 /// A clash's two sides: two files, two folders, or one of each.

@@ -262,6 +262,23 @@ export const commands = {
 	 * it. Kept only while Files runs.
 	 */
 	archivePasswordSet: (request: ArchivePasswordRequest, options?: InvokeOptions) => __TAURI_INVOKE<void>("archive_password_set", { request }, options),
+	/**
+	 * Extract here, to a folder of its name, to… or to the other pane, as a job on
+	 * `channel`. Every archive's password is checked first, so nothing is written before
+	 * archive.password has what it needs. Off the window's thread: it reads the archives.
+	 */
+	archiveExtract: (request: ArchiveExtractRequest_Deserialize, channel: Channel<JobProgress_Serialize>, options?: InvokeOptions) => typedError<ExtractStart, IpcError_Serialize>(__TAURI_INVOKE("archive_extract", { request, channel }, options)),
+	/**
+	 * Compress to zip or 7z…, and the one-click Compress to "<name>.zip" and ".7z": one
+	 * archive of the chosen items, as a job on `channel`. A folder that isn't on the local
+	 * disk is refused here, before a job starts.
+	 */
+	archiveCompress: (request: ArchiveCompressRequest_Deserialize, channel: Channel<JobProgress_Serialize>, options?: InvokeOptions) => typedError<JobId, IpcError_Serialize>(__TAURI_INVOKE("archive_compress", { request, channel }, options)),
+	/**
+	 * How many items Extract to… and Compress to zip or 7z… act on ("Extract 3 items to"):
+	 * entries chosen inside an archive too, where the operations' own count refuses.
+	 */
+	archiveCount: (request: ArchiveCountRequest_Deserialize, options?: InvokeOptions) => typedError<number, IpcError_Serialize>(__TAURI_INVOKE("archive_count", { request }, options)),
 	/** "Stop the search": the walk ends at its next folder, and what it found stays. */
 	searchStop: (request: SearchStopRequest, options?: InvokeOptions) => __TAURI_INVOKE<void>("search_stop", { request }, options),
 	/** "Start Everything", under the note that it isn't running: it starts in the background. */
@@ -463,13 +480,62 @@ export type AdminStatus_Serialize = {
 /**  The six algorithms, as Part II's checksum columns name them. */
 export type Algo = "sha256" | "md5" | "sha1" | "crc32" | "blake3" | "sha512";
 
-export type Answer = "replace" | "skip" | "keepBoth" | "merge" | "retry" | "retryAsAdmin" | "wait";
+export type Answer = "replace" | "skip" | "keepBoth" | "merge" | "retry" | "retryAsAdmin" | "wait" | 
+/**  A big unpack goes ahead (Question::BigUnpack). */
+"extractAnyway";
 
 export type AnswerDto = {
 	answer: Answer,
 	/**  The same answer for every remaining question of this kind in this job. */
 	forAll: boolean,
 };
+
+export type ArchiveCompressRequest = ArchiveCompressRequest_Serialize | ArchiveCompressRequest_Deserialize;
+
+export type ArchiveCompressRequest_Deserialize = {
+	items: Items_Deserialize,
+	/**  The folder it is made in: on the local disk. */
+	folder: string,
+	/**  Its name, with or without the format's ending. */
+	name: string,
+	format: ArchiveFormat,
+};
+
+export type ArchiveCompressRequest_Serialize = {
+	items: Items_Serialize,
+	/**  The folder it is made in: on the local disk. */
+	folder: string,
+	/**  Its name, with or without the format's ending. */
+	name: string,
+	format: ArchiveFormat,
+};
+
+export type ArchiveCountRequest = ArchiveCountRequest_Serialize | ArchiveCountRequest_Deserialize;
+
+export type ArchiveCountRequest_Deserialize = {
+	items: Items_Deserialize,
+};
+
+export type ArchiveCountRequest_Serialize = {
+	items: Items_Serialize,
+};
+
+export type ArchiveExtractRequest = ArchiveExtractRequest_Serialize | ArchiveExtractRequest_Deserialize;
+
+export type ArchiveExtractRequest_Deserialize = {
+	/**  The archives chosen in a folder, or the entries chosen inside an archive. */
+	items: Items_Deserialize,
+	to: ExtractWhere,
+};
+
+export type ArchiveExtractRequest_Serialize = {
+	/**  The archives chosen in a folder, or the entries chosen inside an archive. */
+	items: Items_Serialize,
+	to: ExtractWhere,
+};
+
+/**  The two kinds of archive the Compress dialog offers. */
+export type ArchiveFormat = "zip" | "sevenZ";
 
 export type ArchivePasswordRequest = {
 	/**  The archive's path, as its `zip://` address names it. */
@@ -908,6 +974,20 @@ export type ExplorerConfig_Serialize = {
 	/**  The tray holds Win+E itself: instant, with no new process. */
 	tray_holds_win_e: boolean,
 };
+
+/**  How an extraction started: as a job, or not before a password is given. */
+export type ExtractStart = { kind: "started"; job: JobId } | 
+/**  archive.password for `file`, then Extract again; `wasWrong` after a refused one. */
+{ kind: "needsPassword"; file: string; wasWrong: boolean };
+
+/**  Where an extraction puts what it takes out. */
+export type ExtractWhere = 
+/**  The archive's own folder (Extract here). */
+{ kind: "here" } | 
+/**  A folder named for the archive, in the archive's folder (Alt+F9). */
+{ kind: "ownFolder" } | 
+/**  A folder typed in Extract to…, or the other pane's: made when it isn't there. */
+{ kind: "folder"; path: string };
 
 /**  A favourite place: shown in the tree and the favourites bar. */
 export type Favourite = {
@@ -1922,14 +2002,32 @@ export type Question_Deserialize =
 /**  The target's name is taken. */
 { kind: "clash"; source: ItemInfo_Deserialize; target: ItemInfo_Deserialize } | 
 /**  One item failed; `error.adminWouldHelp` offers "Retry as admin". */
-{ kind: "failed"; item: string; error: IpcError_Deserialize };
+{ kind: "failed"; item: string; error: IpcError_Deserialize } | 
+/**
+ *  An archive unpacks past 20 GB, or to more than 100 times its size, as a zip bomb
+ *  does: asked before anything is written (Extract anyway, or Skip it).
+ */
+{ kind: "bigUnpack"; archive: string; 
+/**  Bytes it says it unpacks to. */
+total: number; 
+/**  How many times its own size that is. */
+ratio: number };
 
 /**  What a job asks before it goes on. */
 export type Question_Serialize = 
 /**  The target's name is taken. */
 { kind: "clash"; source: ItemInfo_Serialize; target: ItemInfo_Serialize } | 
 /**  One item failed; `error.adminWouldHelp` offers "Retry as admin". */
-{ kind: "failed"; item: string; error: IpcError_Serialize };
+{ kind: "failed"; item: string; error: IpcError_Serialize } | 
+/**
+ *  An archive unpacks past 20 GB, or to more than 100 times its size, as a zip bomb
+ *  does: asked before anything is written (Extract anyway, or Skip it).
+ */
+{ kind: "bigUnpack"; archive: string; 
+/**  Bytes it says it unpacks to. */
+total: number; 
+/**  How many times its own size that is. */
+ratio: number };
 
 /**  Sent to a window when quitting would stop jobs still running: it asks first. */
 export type QuitAsked = {

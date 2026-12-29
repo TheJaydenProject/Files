@@ -1537,6 +1537,7 @@ slice = 2
 [[menu]]
 menu = "pane"
 item = "Extract here / to a folder of its name / to… / to the other pane"
+files = "Extract here"
 slice = 6
 
 [[menu]]
@@ -1918,10 +1919,12 @@ slice = 3
 
 [[dialog]]
 dialog = "archive.compress"
+command = "archive.compress"
 slice = 6
 
 [[dialog]]
 dialog = "archive.extractTo"
+command = "archive.extract-to"
 slice = 6
 
 [[dialog]]

@@ -3,14 +3,20 @@
 //! Rust decoders, each listed as a folder tree; the format is told by content, not by
 //! the name.
 
+mod compress;
 mod detect;
+mod extract;
 mod index;
+mod safe_path;
 
 #[cfg(test)]
 mod fixtures;
 
+pub use compress::{NewArchive, Pack, Planned, ToPack, pack, plan_pack};
 pub use detect::is_archive_name;
+pub use extract::{Item, Unpack, Unpacking, check_password, unpack};
 pub use index::{ArchiveEntry, ArchiveIndex, Format, When};
+pub use safe_path::{UnsafePath, safe_join};
 
 /// More entries than Files lists (decided in the Slice 6 plan; Part II names the refusal).
 pub const MAX_ENTRIES: u64 = 1_000_000;
@@ -33,6 +39,9 @@ pub enum ArchiveError {
     NotFound,
     #[error("{0}")]
     Io(String),
+    /// Extracting: an entry couldn't be written where it goes, said in full.
+    #[error("{0}")]
+    Unwritable(String),
 }
 
 impl From<std::io::Error> for ArchiveError {

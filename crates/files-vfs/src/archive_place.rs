@@ -161,6 +161,8 @@ pub fn error_of(file: &Path, e: ArchiveError) -> IpcError {
         ArchiveError::Io(why) => {
             IpcError::new(ErrorCode::Internal, format!("{name} couldn't be read.")).with_detail(why)
         }
+        // Already in full: which entry, and Windows' reason.
+        ArchiveError::Unwritable(why) => IpcError::new(ErrorCode::AccessDenied, why),
     }
 }
 

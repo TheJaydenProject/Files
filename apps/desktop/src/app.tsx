@@ -21,6 +21,12 @@ import {
   titleOf,
 } from "./commands/registry";
 import { ContextMenu } from "./components/context-menu";
+import {
+  compressAskNow,
+  extractToAskNow,
+} from "./features/archive/archive-actions";
+import { CompressDialog } from "./features/archive/compress-dialog";
+import { ExtractToDialog } from "./features/archive/extract-to-dialog";
 import { PasswordDialog } from "./features/archive/password-dialog";
 import { CompareOverlay } from "./features/compare/compare-view";
 import { DiagnosticsPage } from "./features/diagnostics/diagnostics-page";
@@ -185,6 +191,9 @@ export function App() {
   const { windowTabs, update: updateWindowTabs } = useWindowTabs(home);
   const overlay = useSyncExternalStore(subscribeOverlay, getOverlay);
   const menu = useSyncExternalStore(subscribeMenu, getMenu);
+  // What Extract to… and Compress to zip or 7z… ask about, kept when they opened.
+  const extractToAsk = overlay === "extractTo" ? extractToAskNow() : null;
+  const compressAsk = overlay === "compress" ? compressAskNow() : null;
 
   // The palette's last commands, from state.toml.
   useEffect(() => {
@@ -511,6 +520,12 @@ export function App() {
       )}
       {overlay === "compare" && (
         <CompareOverlay onClose={() => setOverlay(null)} />
+      )}
+      {overlay === "extractTo" && extractToAsk !== null && (
+        <ExtractToDialog ask={extractToAsk} onClose={() => setOverlay(null)} />
+      )}
+      {overlay === "compress" && compressAsk !== null && (
+        <CompressDialog ask={compressAsk} onClose={() => setOverlay(null)} />
       )}
       {overlay === "notes" && <NotesList onClose={() => setOverlay(null)} />}
       {overlay === "diagnostics" && (

@@ -143,7 +143,7 @@ fn parent_of(path: &str) -> &str {
 
 /// A name as stored ("docs/guide.md", "./a\b/") as a path inside: parts joined by `\`,
 /// with empty and "." parts dropped. ".." stays a name here; extraction refuses it.
-fn normalize(name: &str) -> String {
+pub(crate) fn normalize(name: &str) -> String {
     name.split(['/', '\\'])
         .filter(|part| !part.is_empty() && *part != ".")
         .collect::<Vec<_>>()
@@ -179,14 +179,14 @@ fn with_folders(entries: Vec<ArchiveEntry>) -> Vec<ArchiveEntry> {
 }
 
 /// A file's first 512 bytes, or all of a shorter one.
-fn read_head(path: &Path) -> Result<Vec<u8>, ArchiveError> {
+pub(crate) fn read_head(path: &Path) -> Result<Vec<u8>, ArchiveError> {
     let mut head = Vec::with_capacity(512);
     File::open(path)?.take(512).read_to_end(&mut head)?;
     Ok(head)
 }
 
 /// A compressed stream's reader, which unpacks as it is read.
-fn decoder(path: &Path, stream: Magic) -> Result<Box<dyn Read>, ArchiveError> {
+pub(crate) fn decoder(path: &Path, stream: Magic) -> Result<Box<dyn Read>, ArchiveError> {
     let file = BufReader::new(File::open(path)?);
     Ok(match stream {
         Magic::Gz => Box::new(flate2::read::MultiGzDecoder::new(file)),
@@ -202,7 +202,7 @@ fn decoder(path: &Path, stream: Magic) -> Result<Box<dyn Read>, ArchiveError> {
 
 /// Whether a compressed stream holds a tar (its unpacked start says "ustar"), and so its
 /// format; `true` beside the format when it is one file on its own.
-fn stream_format(path: &Path, stream: Magic) -> Result<(Format, bool), ArchiveError> {
+pub(crate) fn stream_format(path: &Path, stream: Magic) -> Result<(Format, bool), ArchiveError> {
     let mut head = Vec::with_capacity(512);
     decoder(path, stream)?
         .take(512)
@@ -248,7 +248,7 @@ fn single_entry(path: &Path, mut stream: Box<dyn Read>) -> Result<ArchiveEntry, 
 
 /// "notes.txt.gz" holds "notes.txt"; a name without a compression ending loses its last
 /// extension ("x.bin" holds "x").
-fn single_name(path: &Path) -> String {
+pub(crate) fn single_name(path: &Path) -> String {
     let name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -269,12 +269,19 @@ fn copy(mut from: Box<dyn Read>, out: &mut dyn Write) -> Result<u64, ArchiveErro
 }
 
 /// FILETIME ticks of Unix seconds.
-fn unix_ticks(secs: i64) -> i64 {
+pub(crate) fn unix_ticks(secs: i64) -> i64 {
     (secs + FILETIME_TO_UNIX) * TICKS_PER_SECOND
 }
 
 /// FILETIME ticks of a clock reading, counted as if it were UTC.
-fn clock_ticks(year: i64, month: i64, day: i64, hour: i64, minute: i64, second: i64) -> i64 {
+pub(crate) fn clock_ticks(
+    year: i64,
+    month: i64,
+    day: i64,
+    hour: i64,
+    minute: i64,
+    second: i64,
+) -> i64 {
     // Days from 1970-01-01 to the date (H. Hinnant's days_from_civil).
     let y = if month <= 2 { year - 1 } else { year };
     let era = y.div_euclid(400);
@@ -285,7 +292,7 @@ fn clock_ticks(year: i64, month: i64, day: i64, hour: i64, minute: i64, second: 
     unix_ticks(days * 86_400 + hour * 3_600 + minute * 60 + second)
 }
 
-fn zip_error(e: zip::result::ZipError) -> ArchiveError {
+pub(crate) fn zip_error(e: zip::result::ZipError) -> ArchiveError {
     match e {
         zip::result::ZipError::InvalidPassword => ArchiveError::WrongPassword,
         zip::result::ZipError::UnsupportedArchive(why)
@@ -362,7 +369,7 @@ fn zip_extract(
 
 /// A 7z error as Files says it: a password asked for, or wrong; given a password, a
 /// header that doesn't decode means it was wrong.
-fn sevenz_error(e: sevenz_rust2::Error, has_password: bool) -> ArchiveError {
+pub(crate) fn sevenz_error(e: sevenz_rust2::Error, has_password: bool) -> ArchiveError {
     use sevenz_rust2::Error as E;
     match e {
         E::PasswordRequired => ArchiveError::NeedsPassword,
@@ -377,7 +384,7 @@ fn sevenz_error(e: sevenz_rust2::Error, has_password: bool) -> ArchiveError {
     }
 }
 
-fn sevenz_password(password: Option<&str>) -> sevenz_rust2::Password {
+pub(crate) fn sevenz_password(password: Option<&str>) -> sevenz_rust2::Password {
     password.map_or_else(sevenz_rust2::Password::empty, sevenz_rust2::Password::from)
 }
 
@@ -447,7 +454,7 @@ fn sevenz_extract(
     written.ok_or(ArchiveError::NotFound)
 }
 
-fn tar_error(e: std::io::Error) -> ArchiveError {
+pub(crate) fn tar_error(e: std::io::Error) -> ArchiveError {
     ArchiveError::Corrupt(e.to_string())
 }
 

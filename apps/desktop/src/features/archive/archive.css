@@ -19,3 +19,47 @@
   outline: 2px solid var(--cursor-outline);
   outline-offset: 2px;
 }
+
+/* Compress to zip or 7z…: each choice a row of radios under its name. */
+.archive-choices {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 16px;
+  margin: 0;
+  padding: 4px 16px;
+  border: none;
+}
+
+.archive-choices legend {
+  float: left;
+  min-width: 80px;
+  padding: 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.archive-choice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  font-size: 13px;
+  color: var(--fg);
+}
+
+.archive-choice:has(.archive-radio:disabled) {
+  color: var(--muted);
+}
+
+.archive-radio {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--cursor-row);
+}
+
+.archive-radio:focus-visible {
+  outline: 2px solid var(--cursor-outline);
+  outline-offset: 2px;
+}

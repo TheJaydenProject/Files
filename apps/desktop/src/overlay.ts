@@ -36,6 +36,10 @@ export type Overlay =
   | "rename"
   /** Compare and sync the two panes (B-15): the comparison and the sync's preview. */
   | "compare"
+  /** Extract to… (archive.extractTo): the folder the chosen items go in. */
+  | "extractTo"
+  /** Compress to zip or 7z… (archive.compress): the archive's name, kind and folder. */
+  | "compress"
   | null;
 
 /** Whether the overlay is the Settings window, whose keys are the "settings" area's. */
