@@ -29,6 +29,16 @@ impl Unpack for Everything {
         Ok(())
     }
 
+    fn put(
+        &mut self,
+        item: &Item,
+        partial: &Path,
+        at: &Path,
+    ) -> Result<Option<PathBuf>, ArchiveError> {
+        fs::rename(partial, at).map_err(|e| item.unwritable(&e))?;
+        Ok(Some(at.to_path_buf()))
+    }
+
     fn done(&mut self, _item: &Item, at: &Path) {
         self.made.push(at.to_path_buf());
     }
@@ -71,6 +81,42 @@ fn landing_spots(root: &Path) -> Vec<PathBuf> {
         spots.push(here.join("zip-slip-drive-relative.txt"));
     }
     spots
+}
+
+#[test]
+fn an_entry_named_like_a_partial_file_keeps_its_own_place() {
+    // "a.txt" is written through "a.txt.files-partial": an entry of that very name, put
+    // there first, must be neither emptied nor taken away by it.
+    use std::io::Write;
+    let root = tempfile::tempdir().unwrap();
+    let archive = root.path().join("partial-names.zip");
+    let mut writer = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+    let options = zip::write::SimpleFileOptions::default();
+    writer.start_file("a.txt.files-partial", options).unwrap();
+    writer.write_all(b"first").unwrap();
+    writer.start_file("a.txt", options).unwrap();
+    writer.write_all(b"second").unwrap();
+    writer.finish().unwrap();
+    let target = root.path().join("target");
+    fs::create_dir(&target).unwrap();
+    unpack(
+        &Unpacking {
+            archive: &archive,
+            password: None,
+            target: &target,
+            only: &[],
+            base: "",
+            utc_offset_minutes: 0,
+        },
+        &mut Everything::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        fs::read_to_string(target.join("a.txt.files-partial")).unwrap(),
+        "first"
+    );
+    assert_eq!(fs::read_to_string(target.join("a.txt")).unwrap(), "second");
+    assert_eq!(listed(&target), ["a.txt", "a.txt.files-partial"]);
 }
 
 #[test]

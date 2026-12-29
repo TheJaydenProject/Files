@@ -358,3 +358,130 @@ fn compressing_makes_the_archive_through_a_partial_file_and_asks_on_a_clash() {
         ["photos (2).zip", "photos.7z", "photos.zip"]
     );
 }
+
+#[test]
+fn extracting_to_a_typed_folder_undoes_every_folder_it_made() {
+    // "Extract to…" a path whose parents aren't there makes them all; undo takes away the
+    // topmost it made, not only the last.
+    let d = tempfile::tempdir().unwrap();
+    let archive = zip_in(d.path(), "pack.zip", &[("readme.txt", b"r".to_vec())]);
+    let out = d.path().join("out");
+    fs::create_dir(&out).unwrap();
+    let target = out.join("new1").join("new2");
+    let journal = Arc::new(Journal::in_memory().unwrap());
+    let job = ExtractJob::new(vec![whole(&archive, ExtractInto::Folder(target.clone()))])
+        .journal(Arc::clone(&journal));
+    let (last, _) = finish(Box::new(job), &[], |_| {});
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    assert!(target.join("readme.txt").is_file());
+    let (_, step) = journal.newest_undoable().unwrap().unwrap();
+    assert!(
+        matches!(&step, UndoStep::Copy { created } if created.len() == 1 && created[0].path == out.join("new1")),
+        "{step:?}"
+    );
+}
+
+/// What Windows writes beside a downloaded file: the Mark of the Web.
+const ZONE: &str = "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=about:internet\r\n";
+
+#[test]
+fn extracted_files_keep_the_archives_mark_of_the_web() {
+    // A downloaded archive's files must stay "from the internet", as Explorer keeps them,
+    // so Office's Protected View and SmartScreen still look at them.
+    let d = tempfile::tempdir().unwrap();
+    let archive = zip_in(
+        d.path(),
+        "download.zip",
+        &[("report.docm", b"macros".to_vec())],
+    );
+    fs::write(format!("{}:Zone.Identifier", archive.display()), ZONE).unwrap();
+    let target = d.path().join("out");
+    fs::create_dir(&target).unwrap();
+    let job = ExtractJob::new(vec![whole(&archive, ExtractInto::Folder(target.clone()))]);
+    let (last, _) = finish(Box::new(job), &[], |_| {});
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    let marked = format!("{}:Zone.Identifier", target.join("report.docm").display());
+    assert_eq!(fs::read_to_string(marked).unwrap(), ZONE);
+    // An archive without the mark gives none.
+    let plain = zip_in(d.path(), "made-here.zip", &[("notes.txt", b"n".to_vec())]);
+    let job = ExtractJob::new(vec![whole(&plain, ExtractInto::Folder(target.clone()))]);
+    let (last, _) = finish(Box::new(job), &[], |_| {});
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    let unmarked = format!("{}:Zone.Identifier", target.join("notes.txt").display());
+    assert!(fs::read(unmarked).is_err());
+}
+
+/// `root\rel` as only a `\\?\` path reaches it: a name ending in a dot, or a device name.
+fn made(root: &Path, rel: &str) -> PathBuf {
+    PathBuf::from(format!(r"\\?\{}\{rel}", root.display()))
+}
+
+#[test]
+fn extract_and_compress_reach_awkward_names_from_plain_paths() {
+    // The app hands jobs plain paths ("…\x.\pack.zip"), which Windows reads as "…\x\pack.zip"
+    // unless the job turns them into `\\?\` form (B-19). Each awkward name has a decoy
+    // beside it that the plain path would reach instead.
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    fs::create_dir(made(root, "x.")).unwrap();
+    fs::create_dir(root.join("x")).unwrap();
+    zip_in(
+        &made(root, "x."),
+        "pack.zip",
+        &[("readme.txt", b"from x-dot".to_vec())],
+    );
+    zip_in(
+        &root.join("x"),
+        "pack.zip",
+        &[("readme.txt", b"from the decoy".to_vec())],
+    );
+    fs::create_dir(made(root, "into.")).unwrap();
+    fs::create_dir(root.join("into")).unwrap();
+
+    let job = ExtractJob::new(vec![whole(
+        &root.join("x.").join("pack.zip"),
+        ExtractInto::Folder(root.join("into.")),
+    )]);
+    let (last, asked) = finish(Box::new(job), &[], |_| {});
+    assert_eq!(
+        (last.state, asked.len()),
+        (JobState::Done, 0),
+        "{:?}",
+        last.error
+    );
+    assert_eq!(
+        fs::read_to_string(made(root, r"into.\readme.txt")).unwrap(),
+        "from x-dot"
+    );
+    assert!(names_in(&root.join("into")).is_empty(), "the decoy folder");
+
+    // Compressing a. (beside a decoy a) and nul into a folder ending in a dot.
+    fs::create_dir(root.join("src")).unwrap();
+    fs::write(made(root, r"src\a."), "dot a").unwrap();
+    fs::write(root.join("src").join("a"), "decoy a").unwrap();
+    fs::write(made(root, r"src\nul"), "the nul file").unwrap();
+    fs::create_dir(made(root, "made.")).unwrap();
+    fs::create_dir(root.join("made")).unwrap();
+    let job = CompressJob::new(
+        vec![root.join(r"src\a."), root.join(r"src\nul")],
+        root.join("made."),
+        "pack.zip".to_owned(),
+        NewArchive::Zip,
+    );
+    let (last, asked) = finish(Box::new(job), &[], |_| {});
+    assert_eq!(
+        (last.state, asked.len()),
+        (JobState::Done, 0),
+        "{:?}",
+        last.error
+    );
+    assert!(names_in(&root.join("made")).is_empty(), "the decoy folder");
+    let index = files_archive::ArchiveIndex::open(&made(root, r"made.\pack.zip"), None).unwrap();
+    let read = |name: &str| {
+        let mut out = Vec::new();
+        index.extract_entry(name, None, &mut out).unwrap();
+        String::from_utf8(out).unwrap()
+    };
+    assert_eq!(read("a."), "dot a");
+    assert_eq!(read("nul"), "the nul file");
+}

@@ -72,6 +72,15 @@ pub trait Unpack {
     fn refused(&mut self, item: &Item, why: UnsafePath);
     /// `bytes` more were written; an error (Stop) ends the unpacking there.
     fn wrote(&mut self, bytes: u64) -> Result<(), Self::Error>;
+    /// `item` is whole in `partial`, a new file beside `at`: give it `at`'s name, never
+    /// over a file that came there while it was written unless the person chose Replace.
+    /// Where it landed, or None when it is left out after all (`partial` is then removed).
+    fn put(
+        &mut self,
+        item: &Item,
+        partial: &Path,
+        at: &Path,
+    ) -> Result<Option<PathBuf>, Self::Error>;
     /// `item` is in place at `at`.
     fn done(&mut self, item: &Item, at: &Path);
 }
@@ -167,7 +176,8 @@ impl<U: Unpack> Run<'_, U> {
         Ok(())
     }
 
-    /// Writes `item`'s data through its partial file, which takes `at`'s name once whole.
+    /// Writes `item`'s data through a partial file of its own, which the caller gives
+    /// `at`'s name once whole.
     fn file(
         &mut self,
         item: &Item,
@@ -178,27 +188,36 @@ impl<U: Unpack> Run<'_, U> {
         if let Some(folder) = at.parent() {
             fs::create_dir_all(folder).map_err(|e| unwritable(item, &e))?;
         }
-        let partial = partial_of(at);
-        if let Err(e) = self.write(item, &partial, data, read_error) {
+        let (partial, mut out) = new_partial(at).map_err(|e| unwritable(item, &e))?;
+        let written = self.write(item, &mut out, data, read_error);
+        drop(out);
+        if let Err(e) = written {
             let _ = fs::remove_file(&partial);
             return Err(e);
         }
-        if let Err(e) = fs::rename(&partial, at) {
-            let _ = fs::remove_file(&partial);
-            return Err(unwritable(item, &e).into());
+        match self.hooks.put(item, &partial, at) {
+            Ok(Some(landed)) => {
+                self.hooks.done(item, &landed);
+                Ok(())
+            }
+            Ok(None) => {
+                let _ = fs::remove_file(&partial);
+                Ok(())
+            }
+            Err(e) => {
+                let _ = fs::remove_file(&partial);
+                Err(e)
+            }
         }
-        self.hooks.done(item, at);
-        Ok(())
     }
 
     fn write(
         &mut self,
         item: &Item,
-        partial: &Path,
+        out: &mut File,
         data: &mut dyn Read,
         read_error: &dyn Fn(io::Error) -> ArchiveError,
     ) -> Result<(), U::Error> {
-        let mut out = File::create(partial).map_err(|e| unwritable(item, &e))?;
         let mut written = 0u64;
         loop {
             let n = match data.read(&mut self.buffer) {
@@ -460,14 +479,49 @@ fn sevenz_read_error(e: io::Error, has_password: bool) -> ArchiveError {
 }
 
 fn unwritable(item: &Item, e: &io::Error) -> ArchiveError {
-    ArchiveError::Unwritable(format!("“{}” couldn't be written: {e}", item.path))
+    item.unwritable(e)
 }
 
-/// `at` while it is written: `name.files-partial`, the name shortened when the whole
-/// would pass the 255 characters Windows allows in a name.
-fn partial_of(at: &Path) -> PathBuf {
+impl Item {
+    /// Its failure to be written, naming it as the listing does.
+    pub fn unwritable(&self, e: &io::Error) -> ArchiveError {
+        ArchiveError::Unwritable(format!("“{}” couldn't be written: {e}", self.path))
+    }
+}
+
+/// How many partial names one entry tries before it gives up.
+const PARTIAL_TRIES: u32 = 100;
+
+/// A new partial file for `at`, never one that is there already: `name.files-partial`,
+/// else `name (2).files-partial` and on, when another extraction into the same folder,
+/// or an entry of that very name, holds it.
+fn new_partial(at: &Path) -> io::Result<(PathBuf, File)> {
+    for n in 1..=PARTIAL_TRIES {
+        let partial = partial_of(at, n);
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&partial)
+        {
+            Ok(file) => return Ok((partial, file)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::Error::from(io::ErrorKind::AlreadyExists))
+}
+
+/// `at` while it is written, the `n`th try: `name.files-partial`, then `name
+/// (2).files-partial`; the name shortened when the whole would pass the 255 characters
+/// Windows allows in a name.
+fn partial_of(at: &Path, n: u32) -> PathBuf {
     let name = at.file_name().unwrap_or_default().to_string_lossy();
-    let room = 255 - PARTIAL.len();
+    let suffix = if n > 1 {
+        format!(" ({n}){PARTIAL}")
+    } else {
+        PARTIAL.to_owned()
+    };
+    let room = 255 - suffix.len();
     let mut kept = String::new();
     let mut units = 0;
     for c in name.chars() {
@@ -477,7 +531,7 @@ fn partial_of(at: &Path) -> PathBuf {
         }
         kept.push(c);
     }
-    at.with_file_name(format!("{kept}{PARTIAL}"))
+    at.with_file_name(format!("{kept}{suffix}"))
 }
 
 /// An entry's time as the file's; a zip's clock time counts as this PC's.
@@ -519,6 +573,15 @@ mod tests {
         fn wrote(&mut self, bytes: u64) -> Result<(), ArchiveError> {
             self.bytes += bytes;
             Ok(())
+        }
+        fn put(
+            &mut self,
+            item: &Item,
+            partial: &Path,
+            at: &Path,
+        ) -> Result<Option<PathBuf>, ArchiveError> {
+            fs::rename(partial, at).map_err(|e| item.unwritable(&e))?;
+            Ok(Some(at.to_path_buf()))
         }
         fn done(&mut self, item: &Item, _at: &Path) {
             self.done.push(item.path.clone());

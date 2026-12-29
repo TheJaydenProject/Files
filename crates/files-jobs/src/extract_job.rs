@@ -5,6 +5,7 @@
 
 use std::collections::HashSet;
 use std::fs;
+use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
@@ -13,7 +14,7 @@ use files_core::{ErrorCode, IpcError, format_size};
 
 use crate::ask::{Asked, ClashKind, ForAll};
 use crate::clash::{item_info, keep_both_name};
-use crate::copy::{failure_of, state_of, summary_of};
+use crate::copy::{failure_of, move_over, state_of, summary_of};
 use crate::journal::{Journal, OpRecord, now_ms};
 use crate::undo::{Created, UndoStep};
 use crate::{Answer, DiskId, ItemInfo, JobCtx, JobState, JobSummary, JobWork, Question};
@@ -95,7 +96,22 @@ pub struct ExtractJob {
 impl ExtractJob {
     pub fn new(sources: Vec<ExtractSource>) -> Self {
         Self {
-            sources,
+            // In `\\?\` form, as is every path made from them, so an archive in `x.` or a
+            // target named `x.` is the one read and written, never another a plain path
+            // would reach (B-19).
+            sources: sources
+                .into_iter()
+                .map(|source| ExtractSource {
+                    archive: files_win::verbatim(&source.archive),
+                    into: match source.into {
+                        ExtractInto::Folder(f) => ExtractInto::Folder(files_win::verbatim(&f)),
+                        ExtractInto::OwnFolder(f) => {
+                            ExtractInto::OwnFolder(files_win::verbatim(&f))
+                        }
+                    },
+                    ..source
+                })
+                .collect(),
             limits: Limits::ASK,
             journal: None,
         }
@@ -121,7 +137,7 @@ impl JobWork for ExtractJob {
         let running: Vec<i64> = self.journal.as_ref().map_or_else(Vec::new, |journal| {
             self.sources
                 .iter()
-                .filter_map(|s| journal.begin_copy(s.into.folder()).ok())
+                .filter_map(|s| journal.begin_copy(&files_win::plain(s.into.folder())).ok())
                 .collect()
         });
         let mut run = Run::default();
@@ -174,11 +190,23 @@ impl ExtractJob {
         let mut bytes_total = 0;
         for source in &self.sources {
             ctx.checkpoint()?;
-            // SIMPLIFICATION: reading an index can't be stopped partway, so Stop waits for
-            // it (a big .tar.gz is unpacked once to be listed). Upgrade: a stop flag
-            // through ArchiveIndex::open.
-            let index = files_vfs::archive_index(&source.archive, source.password.as_deref())
-                .map_err(|e| files_vfs::archive_error(&source.archive, e))?;
+            // A big .tar.gz is unpacked once to be counted: Stop ends that read too.
+            let read = files_vfs::archive_index_until(
+                &source.archive,
+                source.password.as_deref(),
+                &|| ctx.is_cancelled(),
+            );
+            let index = match read {
+                Ok(index) => index,
+                Err(ArchiveError::Stopped) => {
+                    ctx.checkpoint()?;
+                    return Err(files_vfs::archive_error(
+                        &source.archive,
+                        ArchiveError::Stopped,
+                    ));
+                }
+                Err(e) => return Err(files_vfs::archive_error(&source.archive, e)),
+            };
             let (files, bytes) = index
                 .entries
                 .iter()
@@ -206,6 +234,8 @@ impl ExtractJob {
                 root: &target,
                 is_fresh,
                 seen: HashSet::new(),
+                replacing: HashSet::new(),
+                zone: files_archive::zone_of(&source.archive),
                 current: String::new(),
                 offset,
             };
@@ -296,15 +326,26 @@ fn target_of(source: &ExtractSource, run: &mut Run) -> Result<(PathBuf, bool), I
     if target.is_dir() {
         return Ok((target, false));
     }
-    fs::create_dir_all(&target)
-        .map_err(|e| IpcError::from(e).with_detail(format!("making {}", target.display())))?;
-    run.tops.push(target.clone());
+    // Undo takes away the topmost folder made, so parents made with it go too.
+    let mut top = target.as_path();
+    while let Some(parent) = top.parent()
+        && !parent.exists()
+    {
+        top = parent;
+    }
+    let top = top.to_path_buf();
+    fs::create_dir_all(&target).map_err(|e| {
+        IpcError::from(e).with_detail(format!("making {}", files_win::plain(&target).display()))
+    })?;
+    run.tops.push(top);
     Ok((target, true))
 }
 
 /// Fails the job before it starts when the target can't hold it (DESIGN 9.2 table: "Not
 /// enough space on E: (needs 4.2 GB, 1.1 GB free)").
 fn check_space(target: &Path, needed: u64) -> Result<(), IpcError> {
+    // Only the drive counts here, which the plain form names as well.
+    let target = &files_win::plain(target);
     // Where Windows can't say how much is free, there's nothing to check up front.
     let Ok(free) = files_win::free_space(target) else {
         return Ok(());
@@ -326,6 +367,10 @@ fn check_space(target: &Path, needed: u64) -> Result<(), IpcError> {
         ),
     ))
 }
+
+/// Where an entry goes once a clash is settled, and whether over what is there; None
+/// leaves it out.
+type Settled = Option<(PathBuf, bool)>;
 
 /// Why the unpacking stopped: the archive's own failure, or the job's (Stop, a refusal).
 enum Halt {
@@ -354,6 +399,10 @@ struct Hooks<'a> {
     is_fresh: bool,
     /// The root's first-level paths already looked at.
     seen: HashSet<PathBuf>,
+    /// Where the person chose Replace: those alone may land over a file.
+    replacing: HashSet<PathBuf>,
+    /// The archive's Mark of the Web, which every file taken out of it keeps.
+    zone: Option<Vec<u8>>,
     current: String,
     offset: i32,
 }
@@ -366,11 +415,12 @@ impl Hooks<'_> {
     }
 
     /// A taken name for a file asks, as a copy's clash does, or takes a "for all
-    /// remaining" answer; None when it is skipped.
-    fn settle(&mut self, item: &Item, at: &Path) -> Result<Option<PathBuf>, Halt> {
+    /// remaining" answer: where it goes and whether over what is there; None when it is
+    /// skipped.
+    fn settle(&mut self, item: &Item, at: &Path) -> Result<Settled, Halt> {
         // Free, or a side that can't be read: the write itself fails and says so.
         let Ok(target) = item_info(at) else {
-            return Ok(Some(at.to_path_buf()));
+            return Ok(Some((at.to_path_buf(), false)));
         };
         let modified_ms = match item.modified {
             When::Unknown => 0,
@@ -406,15 +456,14 @@ impl Hooks<'_> {
             }
         };
         Ok(match (answer, kind) {
-            (Answer::Replace, ClashKind::Files) => Some(at.to_path_buf()),
+            (Answer::Replace, ClashKind::Files) => Some((at.to_path_buf(), true)),
             (Answer::KeepBoth, _) => {
                 let folder = at.parent().unwrap_or(at);
                 let name = at
                     .file_name()
                     .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-                Some(folder.join(keep_both_name(&name, &|n| {
-                    fs::symlink_metadata(folder.join(n)).is_ok()
-                })))
+                let free = keep_both_name(&name, &|n| fs::symlink_metadata(folder.join(n)).is_ok());
+                Some((folder.join(free), false))
             }
             _ => {
                 self.run.skipped += 1;
@@ -453,12 +502,38 @@ impl Unpack for Hooks<'_> {
             // A folder already there is merged into, as Explorer's Extract all does.
             Some(at.to_path_buf())
         } else {
-            self.settle(item, at)?
+            match self.settle(item, at)? {
+                Some((dst, replace)) => {
+                    if replace {
+                        self.replacing.insert(dst.clone());
+                    }
+                    Some(dst)
+                }
+                None => None,
+            }
         };
         if let Some(dst) = &placed {
             self.note_top(dst);
         }
         Ok(placed)
+    }
+
+    fn put(&mut self, item: &Item, partial: &Path, at: &Path) -> Result<Option<PathBuf>, Halt> {
+        let replace = self.replacing.remove(at);
+        let landed = land(partial, at, replace, &mut |taken| {
+            let answer = self.settle(item, taken)?;
+            if let Some((next, _)) = &answer {
+                self.note_top(next);
+            }
+            Ok(answer)
+        })?;
+        // A downloaded archive's files stay "from the internet", as Explorer keeps them.
+        if let (Some(landed), Some(zone)) = (&landed, &self.zone)
+            && let Err(e) = files_archive::mark(landed, zone)
+        {
+            tracing::warn!(entry = %item.path, "the Mark of the Web couldn't be kept: {e}");
+        }
+        Ok(landed)
     }
 
     // SIMPLIFICATION: why an entry was left out goes to the log; its card counts it as
@@ -483,6 +558,46 @@ impl Unpack for Hooks<'_> {
         }
         self.progress();
     }
+}
+
+/// How often a name taken while it was written is asked about again before the entry
+/// fails: each Keep both name is free when chosen, so a second try is rare already.
+const LAND_TRIES: u32 = 10;
+
+/// Gives the whole `partial` `at`'s name (DESIGN D-16), over what is there only when the
+/// person chose Replace. A name taken while it was written (another program, another
+/// extraction into the same folder) is asked about as a clash, through `ask`, whose answer
+/// says where it goes instead; None leaves it out.
+fn land(
+    partial: &Path,
+    at: &Path,
+    replace: bool,
+    ask: &mut dyn FnMut(&Path) -> Result<Settled, Halt>,
+) -> Result<Option<PathBuf>, Halt> {
+    let (mut to, mut replace) = (at.to_path_buf(), replace);
+    for _ in 0..LAND_TRIES {
+        let moved = if replace {
+            move_over(partial, &to)
+        } else {
+            files_win::move_path(partial, &to)
+        };
+        match moved {
+            Ok(()) => return Ok(Some(to)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists && !replace => match ask(&to)? {
+                Some((next, next_replace)) => (to, replace) = (next, next_replace),
+                None => return Ok(None),
+            },
+            Err(e) => return Err(Halt::Archive(unwritable_at(&to, &e))),
+        }
+    }
+    Err(Halt::Archive(unwritable_at(
+        &to,
+        &io::Error::from(io::ErrorKind::AlreadyExists),
+    )))
+}
+
+fn unwritable_at(at: &Path, e: &io::Error) -> ArchiveError {
+    ArchiveError::Unwritable(format!("“{}” couldn't be written: {e}", label_of(at)))
 }
 
 /// Writes the finished job to the journal: its `ops` row, and the step undoing what it
@@ -526,7 +641,7 @@ fn record(
 
 fn label_of(path: &Path) -> String {
     path.file_name().map_or_else(
-        || path.display().to_string(),
+        || files_win::plain(path).display().to_string(),
         |n| n.to_string_lossy().into_owned(),
     )
 }
@@ -534,6 +649,46 @@ fn label_of(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_taken_while_writing_is_asked_about_never_replaced() {
+        // Another program or job put "a.txt" there while the entry was being written.
+        let d = tempfile::tempdir().unwrap();
+        let at = d.path().join("a.txt");
+        let partial = d.path().join("a.txt.files-partial");
+        fs::write(&at, "came meanwhile").unwrap();
+        let mut asked = Vec::new();
+
+        // Skip: the entry is left out, and what came stays.
+        fs::write(&partial, "unpacked").unwrap();
+        let landed = land(&partial, &at, false, &mut |taken| {
+            asked.push(taken.to_path_buf());
+            Ok(None)
+        })
+        .ok()
+        .unwrap();
+        assert_eq!((landed, asked.len()), (None, 1));
+        assert_eq!(fs::read_to_string(&at).unwrap(), "came meanwhile");
+
+        // Keep both: under a name of its own.
+        let other = d.path().join("a (2).txt");
+        let landed = land(&partial, &at, false, &mut |_| {
+            Ok(Some((other.clone(), false)))
+        })
+        .ok()
+        .unwrap();
+        assert_eq!(landed, Some(other.clone()));
+        assert_eq!(fs::read_to_string(&other).unwrap(), "unpacked");
+        assert_eq!(fs::read_to_string(&at).unwrap(), "came meanwhile");
+
+        // Replace, chosen when it was asked at the start: over what is there.
+        fs::write(&partial, "replacing").unwrap();
+        let landed = land(&partial, &at, true, &mut |_| panic!("not asked again"))
+            .ok()
+            .unwrap();
+        assert_eq!(landed, Some(at.clone()));
+        assert_eq!(fs::read_to_string(&at).unwrap(), "replacing");
+    }
 
     #[test]
     fn a_folder_of_its_name_drops_every_archive_ending() {

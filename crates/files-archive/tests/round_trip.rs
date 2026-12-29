@@ -39,6 +39,15 @@ impl Unpack for Taker {
     fn wrote(&mut self, _bytes: u64) -> Result<(), ArchiveError> {
         Ok(())
     }
+    fn put(
+        &mut self,
+        item: &Item,
+        partial: &Path,
+        at: &Path,
+    ) -> Result<Option<PathBuf>, ArchiveError> {
+        std::fs::rename(partial, at).map_err(|e| item.unwritable(&e))?;
+        Ok(Some(at.to_path_buf()))
+    }
     fn done(&mut self, _item: &Item, _at: &Path) {}
 }
 

@@ -1,6 +1,7 @@
 import { beforeEach, expect, test } from "bun:test";
 import {
   answerPassword,
+  askForAll,
   askPassword,
   currentAsk,
   giveUpPasswords,
@@ -40,6 +41,24 @@ test("Use for the others answers every archive waiting", async () => {
   answerPassword("same", true);
   expect(await Promise.all(asks)).toEqual(["same", "same", "same"]);
   expect(currentAsk()).toBeNull();
+});
+
+test("an extraction's archives are asked about together, so one answer for the others serves all", async () => {
+  const given = askForAll([
+    { file: String.raw`C:\a.zip`, wasWrong: false },
+    { file: String.raw`C:\b.7z`, wasWrong: true },
+  ]);
+  expect(currentAsk()).toEqual({ file: String.raw`C:\a.zip`, wasWrong: false });
+  answerPassword("same", true);
+  expect(await given).toEqual(["same", "same"]);
+  // Giving up on any of them gives up the extraction.
+  const stopped = askForAll([
+    { file: String.raw`C:\a.zip`, wasWrong: true },
+    { file: String.raw`C:\c.zip`, wasWrong: false },
+  ]);
+  answerPassword("one", false);
+  giveUpPasswords();
+  expect(await stopped).toBeNull();
 });
 
 test("a wrong password asks again saying so; giving up answers every waiting one", async () => {

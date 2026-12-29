@@ -2,7 +2,7 @@
 //! reads the archive's index and sends the entries directly in that folder.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
@@ -32,6 +32,20 @@ pub fn archive_index(
     file: &Path,
     password: Option<&str>,
 ) -> Result<Arc<ArchiveIndex>, ArchiveError> {
+    archive_index_until(file, password, &|| false)
+}
+
+/// As `archive_index`, asking `stop` while it reads: a read stopped part way ends with
+/// `Stopped` and keeps nothing.
+pub fn archive_index_until(
+    file: &Path,
+    password: Option<&str>,
+    stop: &dyn Fn() -> bool,
+) -> Result<Arc<ArchiveIndex>, ArchiveError> {
+    // In `\\?\` form, so an archive in `x.` is the one read, never `x`'s (B-19); kept
+    // under that form, whichever form a caller gave.
+    let verbatim = files_win::verbatim(file);
+    let file = verbatim.as_path();
     let meta = std::fs::metadata(file)?;
     let (size, time) = (meta.len(), meta.modified().ok());
     let lock = || INDEXES.lock().unwrap_or_else(PoisonError::into_inner);
@@ -47,7 +61,7 @@ pub fn archive_index(
             return Ok(index);
         }
     }
-    let index = Arc::new(ArchiveIndex::open(file, password)?);
+    let index = Arc::new(ArchiveIndex::open_with(file, password, stop)?);
     let mut kept = lock();
     kept.retain(|(path, ..)| path != file);
     kept.insert(0, (file.to_path_buf(), size, time, Arc::clone(&index)));
@@ -67,7 +81,7 @@ impl ArchivePlace {
 }
 
 impl Place for ArchivePlace {
-    fn list(&self, at: &Address, _cancel: &AtomicBool, on_event: &mut dyn FnMut(ListingEvent)) {
+    fn list(&self, at: &Address, cancel: &AtomicBool, on_event: &mut dyn FnMut(ListingEvent)) {
         let Address::Archive { file, inner } = at else {
             on_event(ListingEvent::Failed(IpcError::new(
                 ErrorCode::Unsupported,
@@ -75,14 +89,20 @@ impl Place for ArchivePlace {
             )));
             return;
         };
+        // Once a newer read takes over, this one stops reading and says nothing more.
+        let is_cancelled = || cancel.load(Ordering::Relaxed);
         let file = Path::new(file);
-        let index = match archive_index(file, self.password.as_deref()) {
+        let index = match archive_index_until(file, self.password.as_deref(), &is_cancelled) {
             Ok(index) => index,
+            Err(_) if is_cancelled() => return,
             Err(e) => {
                 on_event(ListingEvent::Failed(error_of(file, e)));
                 return;
             }
         };
+        if is_cancelled() {
+            return;
+        }
         if !inner.is_empty() && !index.entries.iter().any(|e| e.is_dir && e.path == *inner) {
             on_event(ListingEvent::Failed(IpcError::new(
                 ErrorCode::NotFound,
@@ -164,6 +184,9 @@ pub fn error_of(file: &Path, e: ArchiveError) -> IpcError {
         }
         // Already in full: which entry, and Windows' reason.
         ArchiveError::Unwritable(why) => IpcError::new(ErrorCode::AccessDenied, why),
+        ArchiveError::Stopped => {
+            IpcError::new(ErrorCode::Cancelled, format!("Reading {name} was stopped."))
+        }
     }
 }
 
@@ -255,6 +278,54 @@ mod tests {
             refused.message,
             "plain.zip isn't an archive Files can open."
         );
+    }
+
+    #[test]
+    fn an_archive_in_a_folder_ending_in_a_dot_is_the_one_listed() {
+        // A pane's address names the archive by its plain path, which reaches x\t.zip for
+        // x.\t.zip; the place reads it in `\\?\` form (B-19).
+        let d = tempfile::tempdir().unwrap();
+        let dot = std::path::PathBuf::from(format!(r"\\?\{}\x.", d.path().display()));
+        std::fs::create_dir(&dot).unwrap();
+        std::fs::create_dir(d.path().join("x")).unwrap();
+        let real = zip_in(&dot);
+        // The decoy holds another file.
+        let decoy = d.path().join("x").join("t.zip");
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(&decoy).unwrap());
+        writer
+            .start_file("decoy.txt", zip::write::SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(b"decoy").unwrap();
+        writer.finish().unwrap();
+        assert!(real.starts_with(r"\\?\"));
+        let plain = d.path().join("x.").join("t.zip").display().to_string();
+        let names = listed(&Address::Archive {
+            file: plain,
+            inner: String::new(),
+        })
+        .unwrap();
+        assert_eq!(
+            names,
+            ["docs | folder", "readme.txt | 13 bytes, dated true"]
+        );
+    }
+
+    #[test]
+    fn a_cancelled_listing_sends_nothing() {
+        // A newer read for the pane took over: this one says nothing more, as a folder's
+        // read doesn't.
+        let d = tempfile::tempdir().unwrap();
+        let file = zip_in(d.path());
+        let mut events = 0;
+        ArchivePlace::new(None).list(
+            &Address::Archive {
+                file,
+                inner: String::new(),
+            },
+            &AtomicBool::new(true),
+            &mut |_| events += 1,
+        );
+        assert_eq!(events, 0);
     }
 
     #[test]

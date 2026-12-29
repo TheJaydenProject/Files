@@ -56,19 +56,53 @@ pub struct ArchiveExtractRequest {
     pub to: ExtractWhere,
 }
 
-/// How an extraction started: as a job, or not before a password is given.
+/// An archive archive.password asks about: its path as the dialog names it, and whether
+/// the password given last was refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PasswordAsk {
+    pub file: String,
+    pub was_wrong: bool,
+}
+
+/// How an extraction started: as a job, or not before passwords are given.
 #[derive(Debug, Serialize, specta::Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ExtractStart {
     Started {
         job: JobId,
     },
-    /// archive.password for `file`, then Extract again; `wasWrong` after a refused one.
-    #[serde(rename_all = "camelCase")]
+    /// archive.password for every one of `asks` together, so "Use for the others" can
+    /// answer them all, then Extract again.
     NeedsPassword {
-        file: String,
-        was_wrong: bool,
+        asks: Vec<PasswordAsk>,
     },
+}
+
+/// How an archive's password is checked: `files_archive::check_password`, or a test's.
+type PasswordCheck = dyn Fn(&Path, Option<&str>) -> Result<(), ArchiveError>;
+
+/// Every archive of `sources` whose password is missing or wrong, named as the dialog
+/// shows it; a damaged archive fails instead.
+fn password_asks(
+    sources: &[ExtractSource],
+    check: &PasswordCheck,
+) -> Result<Vec<PasswordAsk>, IpcError> {
+    let mut asks: Vec<PasswordAsk> = Vec::new();
+    for source in sources {
+        let was_wrong = match check(&source.archive, source.password.as_deref()) {
+            Ok(()) => continue,
+            Err(ArchiveError::NeedsPassword) => false,
+            Err(ArchiveError::WrongPassword) => true,
+            Err(e) => return Err(files_vfs::archive_error(&source.archive, e)),
+        };
+        // Named as the dialog shows it, and as its password is kept: the plain path.
+        let file = files_win::plain(&source.archive).display().to_string();
+        if !asks.iter().any(|ask| ask.file.eq_ignore_ascii_case(&file)) {
+            asks.push(PasswordAsk { file, was_wrong });
+        }
+    }
+    Ok(asks)
 }
 
 /// What an extraction acts on.
@@ -86,15 +120,20 @@ fn sources_of(
     to: &ExtractWhere,
     password_of: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Vec<ExtractSource>, IpcError> {
-    // A typed folder: a full path, and not a file; it is made when it isn't there.
+    // A typed folder: a full path, and not a file; it is made when it isn't there. In
+    // `\\?\` form, as every path here is, so a folder named `x.` is that one (B-19).
     let folder = match to {
         ExtractWhere::Folder { path } => {
-            let folder = full_path(path)?;
+            let typed = full_path(path)?;
+            let folder = files_win::verbatim(&typed);
             if folder.exists() && !folder.is_dir() {
                 return Err(IpcError::new(
                     ErrorCode::Invalid,
-                    format!("“{}” is a file, not a folder.", folder.display()),
+                    format!("“{}” is a file, not a folder.", typed.display()),
                 ));
+            }
+            if let Some(why) = new_name_problem(&folder) {
+                return Err(IpcError::new(ErrorCode::Invalid, why));
             }
             Some(folder)
         }
@@ -110,7 +149,7 @@ fn sources_of(
     };
     match picked {
         Picked::Inside(chosen) => {
-            let archive = PathBuf::from(&chosen.file);
+            let archive = files_win::verbatim(Path::new(&chosen.file));
             Ok(vec![ExtractSource {
                 into: into(&archive),
                 password: password_of(&chosen.file),
@@ -121,7 +160,8 @@ fn sources_of(
         }
         Picked::Archives(archives) => archives
             .into_iter()
-            .map(|archive| {
+            .map(|plain| {
+                let archive = files_win::verbatim(&plain);
                 let name = archive
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
@@ -134,7 +174,8 @@ fn sources_of(
                 }
                 Ok(ExtractSource {
                     into: into(&archive),
-                    password: password_of(&archive.display().to_string()),
+                    // Passwords are kept under the plain path the dialog names.
+                    password: password_of(&files_win::plain(&archive).display().to_string()),
                     only: Vec::new(),
                     base: String::new(),
                     archive,
@@ -142,6 +183,27 @@ fn sources_of(
             })
             .collect(),
     }
+}
+
+/// Why a folder an extraction would make can't be: the first name in `folder`, below its
+/// deepest folder that is there, that Windows can't take, in words. Names already there
+/// are folders Files reaches through `\\?\` paths (B-19), so they stand.
+fn new_name_problem(folder: &Path) -> Option<String> {
+    let mut missing = Vec::new();
+    let mut at = folder;
+    while !at.exists() {
+        match (at.file_name(), at.parent()) {
+            (Some(name), Some(parent)) => {
+                missing.push(name.to_string_lossy().into_owned());
+                at = parent;
+            }
+            _ => break,
+        }
+    }
+    missing
+        .iter()
+        .rev()
+        .find_map(|name| name_problem(name).map(|problem| problem.explain(name)))
 }
 
 /// The archive's file name: `name` as typed, with the format's ending once.
@@ -198,24 +260,9 @@ pub fn archive_extract(
     };
     let password_of = |file: &str| state.panes.archive_password(file);
     let sources = sources_of(picked, &request.to, &password_of)?;
-    for source in &sources {
-        let file = source.archive.display().to_string();
-        match files_archive::check_password(&source.archive, source.password.as_deref()) {
-            Ok(()) => {}
-            Err(ArchiveError::NeedsPassword) => {
-                return Ok(ExtractStart::NeedsPassword {
-                    file,
-                    was_wrong: false,
-                });
-            }
-            Err(ArchiveError::WrongPassword) => {
-                return Ok(ExtractStart::NeedsPassword {
-                    file,
-                    was_wrong: true,
-                });
-            }
-            Err(e) => return Err(files_vfs::archive_error(&source.archive, e)),
-        }
+    let asks = password_asks(&sources, &files_archive::check_password)?;
+    if !asks.is_empty() {
+        return Ok(ExtractStart::NeedsPassword { asks });
     }
     let job = ExtractJob::new(sources).journal(Arc::clone(&state.journal));
     let sink = job_sink(window.app_handle(), "Extract", channel, |_| {});
@@ -297,7 +344,8 @@ pub fn archive_compress(
     if let Some(refusal) = compress_refusal(&folder, files_win::drive_kind(&folder)) {
         return Err(refusal);
     }
-    if !folder.is_dir() {
+    // In `\\?\` form, so a folder named `x.` is that one, not `x` (B-19).
+    if !files_win::verbatim(&folder).is_dir() {
         return Err(IpcError::new(
             ErrorCode::NotFound,
             format!("There's no folder at “{}”.", folder.display()),
@@ -329,15 +377,17 @@ mod tests {
         }
         let picked = || Picked::Archives(vec![zip.clone(), tgz.clone()]);
         let password_of = |file: &str| file.ends_with(".zip").then(|| "pw".to_owned());
+        // Every path in `\\?\` form (B-19).
+        let v = |path: &Path| files_win::verbatim(path);
 
         let here = sources_of(picked(), &ExtractWhere::Here, &password_of).unwrap();
         assert_eq!(
             here.iter()
-                .map(|s| (&s.archive, &s.into))
+                .map(|s| (s.archive.clone(), s.into.clone()))
                 .collect::<Vec<_>>(),
             [
-                (&zip, &ExtractInto::Folder(d.path().to_path_buf())),
-                (&tgz, &ExtractInto::Folder(d.path().to_path_buf())),
+                (v(&zip), ExtractInto::Folder(v(d.path()))),
+                (v(&tgz), ExtractInto::Folder(v(d.path()))),
             ]
         );
         assert_eq!(here[0].password.as_deref(), Some("pw"));
@@ -345,14 +395,107 @@ mod tests {
         assert!(here.iter().all(|s| s.only.is_empty() && s.base.is_empty()));
 
         let own = sources_of(picked(), &ExtractWhere::OwnFolder, &no_password).unwrap();
-        assert_eq!(own[1].into, ExtractInto::OwnFolder(d.path().to_path_buf()));
+        assert_eq!(own[1].into, ExtractInto::OwnFolder(v(d.path())));
 
         let elsewhere = d.path().join("new folder");
         let to = ExtractWhere::Folder {
             path: elsewhere.display().to_string(),
         };
         let typed = sources_of(picked(), &to, &no_password).unwrap();
-        assert_eq!(typed[0].into, ExtractInto::Folder(elsewhere));
+        assert_eq!(typed[0].into, ExtractInto::Folder(v(&elsewhere)));
+    }
+
+    #[test]
+    fn an_archive_in_a_folder_ending_in_a_dot_is_the_one_read() {
+        // A plain path to x.\pack.zip reads x\pack.zip; extraction works in `\\?\` form
+        // (B-19), and keeps the password under the plain path the dialog names.
+        let d = tempfile::tempdir().unwrap();
+        let dot = PathBuf::from(format!(r"\\?\{}\x.", d.path().display()));
+        std::fs::create_dir(&dot).unwrap();
+        std::fs::write(dot.join("pack.zip"), b"x").unwrap();
+        let plain = d.path().join("x.").join("pack.zip");
+        let plain_text = plain.display().to_string();
+        let password_of = |file: &str| (file == plain_text).then(|| "pw".to_owned());
+        let sources = sources_of(
+            Picked::Archives(vec![plain.clone()]),
+            &ExtractWhere::Here,
+            &password_of,
+        )
+        .unwrap();
+        assert_eq!(sources[0].archive, dot.join("pack.zip"));
+        assert_eq!(sources[0].password.as_deref(), Some("pw"));
+        assert_eq!(sources[0].into, ExtractInto::Folder(dot.clone()));
+        // A typed folder ending in a dot is that folder, too.
+        let to = ExtractWhere::Folder {
+            path: d.path().join("x.").display().to_string(),
+        };
+        let typed = sources_of(Picked::Archives(vec![plain]), &to, &password_of).unwrap();
+        assert_eq!(typed[0].into, ExtractInto::Folder(dot));
+    }
+
+    #[test]
+    fn every_archive_that_needs_a_password_is_asked_about_at_once() {
+        // "Use for the others" can answer only archives asked about together.
+        let sources: Vec<ExtractSource> = [r"C:\x\a.zip", r"C:\x\b.7z", r"C:\x\c.zip"]
+            .iter()
+            .map(|file| ExtractSource {
+                archive: PathBuf::from(format!(r"\\?\{file}")),
+                password: None,
+                only: Vec::new(),
+                base: String::new(),
+                into: ExtractInto::Folder(PathBuf::from(r"\\?\C:\x")),
+            })
+            .collect();
+        let check = |path: &Path, _: Option<&str>| match path.file_name().and_then(|n| n.to_str()) {
+            Some("a.zip") => Err(ArchiveError::NeedsPassword),
+            Some("b.7z") => Err(ArchiveError::WrongPassword),
+            _ => Ok(()),
+        };
+        assert_eq!(
+            password_asks(&sources, &check).unwrap(),
+            [
+                PasswordAsk {
+                    file: r"C:\x\a.zip".to_owned(),
+                    was_wrong: false
+                },
+                PasswordAsk {
+                    file: r"C:\x\b.7z".to_owned(),
+                    was_wrong: true
+                },
+            ]
+        );
+        // A damaged archive says so instead.
+        let broken = |_: &Path, _: Option<&str>| Err(ArchiveError::Corrupt("bad".to_owned()));
+        assert!(password_asks(&sources, &broken).is_err());
+    }
+
+    #[test]
+    fn a_typed_folder_name_windows_cant_take_is_refused_with_why() {
+        // Refused here, so the dialog keeps the text and says why, instead of a job that
+        // starts and fails "Something unexpected went wrong."
+        let d = tempfile::tempdir().unwrap();
+        let zip = d.path().join("pack.zip");
+        std::fs::write(&zip, b"x").unwrap();
+        for name in ["bad|name", "con", "trail."] {
+            let to = ExtractWhere::Folder {
+                path: d.path().join("out").join(name).display().to_string(),
+            };
+            let refused =
+                sources_of(Picked::Archives(vec![zip.clone()]), &to, &no_password).unwrap_err();
+            let why = name_problem(name).unwrap().explain(name);
+            assert_eq!(
+                (refused.code, refused.message),
+                (ErrorCode::Invalid, why),
+                "{name}"
+            );
+        }
+        // An awkward name already there is that folder, which Files reaches (B-19).
+        let dot = PathBuf::from(format!(r"\\?\{}\x.", d.path().display()));
+        std::fs::create_dir(&dot).unwrap();
+        let to = ExtractWhere::Folder {
+            path: d.path().join("x.").display().to_string(),
+        };
+        assert!(sources_of(Picked::Archives(vec![zip]), &to, &no_password).is_ok());
     }
 
     #[test]
@@ -395,12 +538,12 @@ mod tests {
         assert_eq!(
             sources,
             [ExtractSource {
-                archive: PathBuf::from(r"C:\x\pack.zip"),
+                archive: PathBuf::from(r"\\?\C:\x\pack.zip"),
                 password: Some("pw".to_owned()),
                 only: vec![r"docs\guide.md".to_owned(), r"docs\deep".to_owned()],
                 base: "docs".to_owned(),
                 // Here, inside an archive, is the folder the archive is in.
-                into: ExtractInto::Folder(PathBuf::from(r"C:\x")),
+                into: ExtractInto::Folder(PathBuf::from(r"\\?\C:\x")),
             }]
         );
     }
