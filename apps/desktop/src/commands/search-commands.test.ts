@@ -16,16 +16,18 @@ let isSearching = false;
 let matchCase = false;
 let byFolder = false;
 let canStart = false;
+let isContents = false;
 const calls: string[] = [];
 const controls: SearchControls = {
   isResults: () => isResults,
+  isContents: () => isContents,
   isSearching: () => isSearching,
   matchCase: () => matchCase,
   regex: () => false,
   byFolder: () => byFolder,
   canStartEverything: () => canStart,
   startEverything: () => calls.push("start everything"),
-  open: () => calls.push("open"),
+  open: (what) => calls.push(`open ${what}`),
   everywhere: () => calls.push("everywhere"),
   toggle: (option) => calls.push(`toggle ${option}`),
   toggleByFolder: () => calls.push("by folder"),
@@ -41,6 +43,7 @@ beforeEach(() => {
   matchCase = false;
   byFolder = false;
   canStart = false;
+  isContents = false;
   calls.length = 0;
   registerSearchCommands(controls);
 });
@@ -50,13 +53,21 @@ const items = (area: MenuArea) =>
     e.kind === "item" ? [e.isOn ? `[x] ${e.title}` : e.title] : [],
   );
 
-test("Ctrl+F searches names, from the main menu too", async () => {
-  expect(items("main")).toEqual(["Search names"]);
+test("Ctrl+F searches names and Ctrl+E contents, from the main menu too", async () => {
+  expect(items("main")).toEqual(["Search names", "Search contents"]);
   const keymap = buildKeymap(listCommands(), {});
-  const id = keymap.lookup("main", formatSequence(parseSequence("Ctrl+F")));
-  expect(id).toBe("search.names");
-  await getCommand("search.names")?.run(CTX);
-  expect(calls).toEqual(["open"]);
+  for (const keys of ["Ctrl+F", "Ctrl+E"]) {
+    const id = keymap.lookup("main", formatSequence(parseSequence(keys)));
+    await getCommand(id ?? "")?.run(CTX);
+  }
+  expect(calls).toEqual(["open names", "open contents"]);
+});
+
+test("contents results can't widen to the whole PC", () => {
+  isResults = true;
+  isContents = true;
+  expect(items("pane")).not.toContain("Search everywhere");
+  expect(items("pane")).toContain("Match case");
 });
 
 test("a results pane's menu has the search items; a folder's has none", () => {

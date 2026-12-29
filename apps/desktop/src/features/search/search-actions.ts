@@ -10,15 +10,17 @@ import { canMakeIn } from "../ops/ops-actions";
 import { type ActivePane, activePane } from "../panes/active-pane";
 import { isSearchAddress, splitPath } from "./search-model";
 
-/** A name search as it was asked. */
+/** A search as it was asked. */
 export interface SearchAsk {
   /** The folder searched: the tab's when it began. */
   folder: string;
   text: string;
   matchCase: boolean;
   regex: boolean;
-  /** The whole PC rather than the folder. */
+  /** The whole PC rather than the folder (names only). */
   everywhere: boolean;
+  /** The text inside files (`Ctrl+E`) rather than names. */
+  contents: boolean;
 }
 
 /** What Files knows of a search it ran, by its results' address (lower case). */
@@ -36,16 +38,17 @@ let config: SearchConfig_Serialize = {
 };
 const listeners = new Set<() => void>();
 /** Where the search box starts: the active pane's search, or its folder. */
-let start: SearchAsk = blankAsk("");
+let start: SearchAsk = blankAsk("", false);
 
-function blankAsk(folder: string): SearchAsk {
-  // Nowhere to walk from This PC: it searches everywhere.
+function blankAsk(folder: string, contents: boolean): SearchAsk {
+  // Nowhere to walk from This PC: a name search there searches everywhere.
   return {
     folder,
     text: "",
     matchCase: false,
     regex: false,
-    everywhere: !canMakeIn(folder),
+    everywhere: !contents && !canMakeIn(folder),
+    contents,
   };
 }
 
@@ -77,6 +80,11 @@ export function searchFolderOf(address: string): string | null {
   return ran.get(address.toLowerCase())?.ask.folder ?? null;
 }
 
+/** A results place holds files found by their contents. */
+export function isContentsSearch(address: string): boolean {
+  return ran.get(address.toLowerCase())?.ask.contents ?? false;
+}
+
 /**
  * Runs `ask` and shows its results in `pane`; a note says why a whole-PC search reads
  * every folder (Everything stopped, missing or indexing). Resolves with why it was
@@ -86,7 +94,7 @@ export async function runSearch(
   pane: ActivePane,
   ask: SearchAsk,
 ): Promise<string | null> {
-  const result = await commands.searchNamesStart(ask);
+  const result = await commands.searchStart(ask);
   if (result.status === "error") return result.error.message;
   ran.set(result.data.address.toLowerCase(), {
     ask,
@@ -125,6 +133,7 @@ function rerun(change: (ask: SearchAsk) => SearchAsk): void {
 
 export const searchControls: SearchControls = {
   isResults: () => isSearchAddress(activePane()?.address() ?? ""),
+  isContents: () => ranHere()?.ask.contents ?? false,
   isSearching: () => {
     const pane = activePane();
     return pane !== null && isSearchAddress(pane.address()) && pane.isReading();
@@ -143,10 +152,16 @@ export const searchControls: SearchControls = {
       );
     });
   },
-  open: () => {
+  open: (what) => {
     const pane = activePane();
     if (pane === null) return;
-    start = ranHere()?.ask ?? blankAsk(pane.address());
+    const contents = what === "contents";
+    // In results of the same kind, the box starts from that search, to change it.
+    const here = ranHere()?.ask;
+    start =
+      here !== undefined && here.contents === contents
+        ? here
+        : blankAsk(here?.folder ?? pane.address(), contents);
     setOverlay("search");
   },
   everywhere: () => rerun((ask) => ({ ...ask, everywhere: true })),

@@ -138,6 +138,7 @@ fn recheck(hit: &EverythingHit, visible: Visible) -> Option<Found> {
     Some(Found {
         folder: folder.to_path_buf(),
         entry,
+        detail: None,
     })
 }
 

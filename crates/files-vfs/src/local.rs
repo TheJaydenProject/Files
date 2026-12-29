@@ -29,6 +29,9 @@ pub enum ListingEvent {
 pub struct Found {
     pub folder: std::path::PathBuf,
     pub entry: RawEntry,
+    /// What a content search matched in it ("12: the line"), for the Match column; None
+    /// for a name search.
+    pub detail: Option<String>,
 }
 
 /// Sends each batch as Windows returns it, then `Done`, or `Failed` with the reason.

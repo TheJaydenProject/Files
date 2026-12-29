@@ -120,6 +120,17 @@ pub const COLUMNS: &[ColumnDef] = &[
         K::Text,
         P::Search,
     ),
+    // A content search's first match in each file: "12: the line".
+    col(
+        "match",
+        "Match",
+        9,
+        240,
+        true,
+        S::General,
+        K::Text,
+        P::Search,
+    ),
     col(
         "size",
         "Size",
@@ -464,6 +475,7 @@ mod tests {
                 ("progress", 1, 72, true),
                 ("git", 5, 40, false),
                 ("folder", 8, 240, true),
+                ("match", 9, 240, true),
                 ("size", 10, 72, true),
                 ("type", 20, 150, true),
                 ("server", 35, 150, true),

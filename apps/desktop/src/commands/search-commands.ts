@@ -4,6 +4,8 @@ import { registerCommand } from "./registry";
 export interface SearchControls {
   /** The active pane shows a search's results. */
   isResults(): boolean;
+  /** Those results come from a search of the text inside files. */
+  isContents(): boolean;
   /** Those results are still coming. */
   isSearching(): boolean;
   /** The results' search, as it was asked; null outside results. */
@@ -14,8 +16,8 @@ export interface SearchControls {
   /** The results' search read every folder because Everything is stopped. */
   canStartEverything(): boolean;
   startEverything(): void;
-  /** `Ctrl+F`: the search box over the active pane. */
-  open(): void;
+  /** `Ctrl+F` and `Ctrl+E`: the search box over the active pane. */
+  open(what: "names" | "contents"): void;
   /** Widens the results' search to the whole PC. */
   everywhere(): void;
   /** Runs the results' search again with an option flipped. */
@@ -29,10 +31,11 @@ export interface SearchControls {
 }
 
 /**
- * Name search (DESIGN Part II "Search"): `Ctrl+F` opens the search box; a results
- * pane's menu widens the search, flips Match case and Regular expression, groups by
- * folder, stops it, and goes to a result's folder (`Ctrl+Shift+Enter`) here or in the
- * other pane (`Alt+O`). The Search button sits at slot 900.
+ * Search (DESIGN Part II "Search"): `Ctrl+F` searches names and `Ctrl+E` the text inside
+ * files; a results pane's menu widens a name search, flips Match case and Regular
+ * expression, groups by folder, stops it, and goes to a result's folder
+ * (`Ctrl+Shift+Enter`) here or in the other pane (`Alt+O`). The Search button sits at
+ * slot 900.
  */
 export function registerSearchCommands(controls: SearchControls): void {
   const results = () => controls.isResults();
@@ -50,7 +53,16 @@ export function registerSearchCommands(controls: SearchControls): void {
     bar: 900,
     barKept: true,
     icon: "search",
-    run: () => controls.open(),
+    run: () => controls.open("names"),
+  });
+  registerCommand({
+    id: "search.contents",
+    on: "tab",
+    areas: ["main"],
+    title: "Search contents",
+    keys: ["Ctrl+E"],
+    menus: [{ area: "main", group: "search", order: 151 }],
+    run: () => controls.open("contents"),
   });
   registerCommand({
     id: "search.everywhere",
@@ -58,7 +70,8 @@ export function registerSearchCommands(controls: SearchControls): void {
     areas: ["main"],
     title: "Search everywhere",
     menus: pane(10),
-    when: results,
+    // Reading every file on the PC would take hours: contents stay in their folder.
+    when: () => results() && !controls.isContents(),
     run: () => controls.everywhere(),
   });
   registerCommand({

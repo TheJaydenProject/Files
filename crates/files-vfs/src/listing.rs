@@ -211,6 +211,8 @@ pub struct Listing {
     /// The folders results were found in, each once.
     found_folders: Vec<FoundFolder>,
     found_index: HashMap<PathBuf, u32>,
+    /// What a content search matched in each result, by record; beside `found`.
+    found_details: Vec<Option<Box<str>>>,
 }
 
 /// A folder search results were found in.
@@ -280,6 +282,7 @@ impl Listing {
             found: Vec::new(),
             found_folders: Vec::new(),
             found_index: HashMap::new(),
+            found_details: Vec::new(),
         }
     }
 
@@ -293,7 +296,13 @@ impl Listing {
     /// listing takes all its entries this way, so every record has its folder.
     pub fn push_found(&mut self, found: Vec<Found>) {
         let mut entries = Vec::with_capacity(found.len());
-        for Found { folder, entry } in found {
+        for Found {
+            folder,
+            entry,
+            detail,
+        } in found
+        {
+            self.found_details.push(detail.map(String::into_boxed_str));
             let at = match self.found_index.get(&folder) {
                 Some(&at) => at,
                 None => {
@@ -318,6 +327,13 @@ impl Listing {
     pub fn found_folder(&self, id: EntryId) -> Option<&Path> {
         let at = *self.found.get(usize::try_from(id.0).ok()?)?;
         Some(&self.found_folders[at as usize].path)
+    }
+
+    /// What a content search matched in result `id`; None for any other entry.
+    pub fn found_detail(&self, id: EntryId) -> Option<&str> {
+        self.found_details
+            .get(usize::try_from(id.0).ok()?)?
+            .as_deref()
     }
 
     /// Record `i`'s folder as shown, when it is a search result.
@@ -1355,6 +1371,7 @@ mod tests {
         let found = |folder: &str, name: &str| crate::Found {
             folder: std::path::PathBuf::from(folder),
             entry: raw(name, false, 1, 0),
+            detail: None,
         };
         let mut l = Listing::new(SortSpec::default());
         l.push_found(vec![found(r"C:\b", "x.txt"), found(r"C:\Docs", "y.txt")]);
@@ -1385,6 +1402,33 @@ mod tests {
         let mut plain = Listing::new(SortSpec::default());
         plain.push_batch(&[raw("q.txt", false, 1, 0)]);
         assert_eq!(plain.found_folder(plain.window(0, 1)[0].id), None);
+    }
+
+    #[test]
+    fn a_content_result_keeps_what_it_matched() {
+        let mut l = Listing::new(SortSpec::default());
+        l.push_found(vec![
+            crate::Found {
+                folder: std::path::PathBuf::from(r"C:\a"),
+                entry: raw("x.txt", false, 1, 0),
+                detail: Some("12: the needle line".to_owned()),
+            },
+            crate::Found {
+                folder: std::path::PathBuf::from(r"C:\a"),
+                entry: raw("named.txt", false, 1, 0),
+                detail: None,
+            },
+        ]);
+        let detail_of = |name: &str| {
+            let row = l
+                .window(0, 10)
+                .into_iter()
+                .find(|r| r.name == name)
+                .unwrap();
+            l.found_detail(row.id).map(str::to_owned)
+        };
+        assert_eq!(detail_of("x.txt").as_deref(), Some("12: the needle line"));
+        assert_eq!(detail_of("named.txt"), None);
     }
 
     #[test]

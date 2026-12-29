@@ -242,10 +242,10 @@ export const commands = {
 	 */
 	sizesQuiet: (request: SizesQuietRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("sizes_quiet", { request }, options)),
 	/**
-	 * `Ctrl+F` and "Search everywhere": starts a name search and names the place its
+	 * `Ctrl+F`, `Ctrl+E` and "Search everywhere": starts a search and names the place its
 	 * results are, for the tab to open; the note says why Everything isn't answering.
 	 */
-	searchNamesStart: (request: SearchNamesRequest, options?: InvokeOptions) => typedError<SearchStarted_Serialize, IpcError_Serialize>(__TAURI_INVOKE("search_names_start", { request }, options)),
+	searchStart: (request: SearchRequest, options?: InvokeOptions) => typedError<SearchStarted_Serialize, IpcError_Serialize>(__TAURI_INVOKE("search_start", { request }, options)),
 	/** "Stop the search": the walk ends at its next folder, and what it found stays. */
 	searchStop: (request: SearchStopRequest, options?: InvokeOptions) => __TAURI_INVOKE<void>("search_stop", { request }, options),
 	/** "Start Everything", under the note that it isn't running: it starts in the background. */
@@ -387,7 +387,7 @@ export const tauriEvents = {
 };
 
 /* Constants */
-export const COLUMNS = [{"default":true,"id":"progress","kind":"bar","place":1,"places":"books","subject":"general","title":"Progress","width":72},{"default":false,"id":"git","kind":"badge","place":5,"places":"folders","subject":"general","title":"Git","width":40},{"default":true,"id":"folder","kind":"text","place":8,"places":"search","subject":"nameAndPath","title":"Folder","width":240},{"default":true,"id":"size","kind":"amount","place":10,"places":"foldersAndPc","subject":"general","title":"Size","width":72},{"default":true,"id":"type","kind":"text","place":20,"places":"foldersAndPc","subject":"general","title":"Type","width":150},{"default":true,"id":"server","kind":"text","place":35,"places":"books","subject":"general","title":"Server","width":150},{"default":true,"id":"modified","kind":"date","place":30,"places":"folders","subject":"dateAndTime","title":"Modified","width":156},{"default":false,"id":"created","kind":"date","place":40,"places":"folders","subject":"dateAndTime","title":"Created","width":156},{"default":false,"id":"accessed","kind":"date","place":45,"places":"folders","subject":"dateAndTime","title":"Accessed","width":156},{"default":false,"id":"attr","kind":"letters","place":50,"places":"folders","subject":"general","title":"Attr","width":64},{"default":true,"id":"fs","kind":"text","place":50,"places":"pc","subject":"general","title":"Filesystem","width":72},{"default":true,"id":"full","kind":"bar","place":40,"places":"pc","subject":"general","title":"Percent Full","width":100},{"default":true,"id":"free","kind":"amount","place":30,"places":"pc","subject":"general","title":"Free Space","width":80},{"default":false,"id":"ext","kind":"text","place":60,"places":"folders","subject":"nameAndPath","title":"Extension","width":70},{"default":false,"id":"path","kind":"text","place":70,"places":"folders","subject":"nameAndPath","title":"Path","width":240},{"default":false,"id":"dims","kind":"dims","place":80,"places":"folders","subject":"picture","title":"Dimensions","width":90},{"default":false,"id":"title","kind":"text","place":85,"places":"books","subject":"book","title":"Title","width":240},{"default":false,"id":"author","kind":"text","place":86,"places":"books","subject":"book","title":"Author","width":160},{"default":false,"id":"sha256","kind":"hash","place":90,"places":"folders","subject":"checksums","title":"SHA-256","width":240},{"default":false,"id":"md5","kind":"hash","place":91,"places":"folders","subject":"checksums","title":"MD5","width":230},{"default":false,"id":"sha1","kind":"hash","place":92,"places":"folders","subject":"checksums","title":"SHA-1","width":240},{"default":false,"id":"crc32","kind":"hash","place":93,"places":"folders","subject":"checksums","title":"CRC32","width":72},{"default":false,"id":"blake3","kind":"hash","place":94,"places":"folders","subject":"checksums","title":"BLAKE3","width":240},{"default":false,"id":"sha512","kind":"hash","place":95,"places":"folders","subject":"checksums","title":"SHA-512","width":240}] as const;
+export const COLUMNS = [{"default":true,"id":"progress","kind":"bar","place":1,"places":"books","subject":"general","title":"Progress","width":72},{"default":false,"id":"git","kind":"badge","place":5,"places":"folders","subject":"general","title":"Git","width":40},{"default":true,"id":"folder","kind":"text","place":8,"places":"search","subject":"nameAndPath","title":"Folder","width":240},{"default":true,"id":"match","kind":"text","place":9,"places":"search","subject":"general","title":"Match","width":240},{"default":true,"id":"size","kind":"amount","place":10,"places":"foldersAndPc","subject":"general","title":"Size","width":72},{"default":true,"id":"type","kind":"text","place":20,"places":"foldersAndPc","subject":"general","title":"Type","width":150},{"default":true,"id":"server","kind":"text","place":35,"places":"books","subject":"general","title":"Server","width":150},{"default":true,"id":"modified","kind":"date","place":30,"places":"folders","subject":"dateAndTime","title":"Modified","width":156},{"default":false,"id":"created","kind":"date","place":40,"places":"folders","subject":"dateAndTime","title":"Created","width":156},{"default":false,"id":"accessed","kind":"date","place":45,"places":"folders","subject":"dateAndTime","title":"Accessed","width":156},{"default":false,"id":"attr","kind":"letters","place":50,"places":"folders","subject":"general","title":"Attr","width":64},{"default":true,"id":"fs","kind":"text","place":50,"places":"pc","subject":"general","title":"Filesystem","width":72},{"default":true,"id":"full","kind":"bar","place":40,"places":"pc","subject":"general","title":"Percent Full","width":100},{"default":true,"id":"free","kind":"amount","place":30,"places":"pc","subject":"general","title":"Free Space","width":80},{"default":false,"id":"ext","kind":"text","place":60,"places":"folders","subject":"nameAndPath","title":"Extension","width":70},{"default":false,"id":"path","kind":"text","place":70,"places":"folders","subject":"nameAndPath","title":"Path","width":240},{"default":false,"id":"dims","kind":"dims","place":80,"places":"folders","subject":"picture","title":"Dimensions","width":90},{"default":false,"id":"title","kind":"text","place":85,"places":"books","subject":"book","title":"Title","width":240},{"default":false,"id":"author","kind":"text","place":86,"places":"books","subject":"book","title":"Author","width":160},{"default":false,"id":"sha256","kind":"hash","place":90,"places":"folders","subject":"checksums","title":"SHA-256","width":240},{"default":false,"id":"md5","kind":"hash","place":91,"places":"folders","subject":"checksums","title":"MD5","width":230},{"default":false,"id":"sha1","kind":"hash","place":92,"places":"folders","subject":"checksums","title":"SHA-1","width":240},{"default":false,"id":"crc32","kind":"hash","place":93,"places":"folders","subject":"checksums","title":"CRC32","width":72},{"default":false,"id":"blake3","kind":"hash","place":94,"places":"folders","subject":"checksums","title":"BLAKE3","width":240},{"default":false,"id":"sha512","kind":"hash","place":95,"places":"folders","subject":"checksums","title":"SHA-512","width":240}] as const;
 
 /* Types */
 /**  Sent to every window when admin mode turns on or off. */
@@ -1982,14 +1982,16 @@ export type SearchConfig_Serialize = {
 	by_folder: boolean,
 };
 
-export type SearchNamesRequest = {
+export type SearchRequest = {
 	/**  The folder searched (the tab's); left out of a whole-PC search. */
 	folder: string,
 	text: string,
 	matchCase: boolean,
 	regex: boolean,
-	/**  "Search everywhere": the whole PC, through Everything when it can. */
+	/**  "Search everywhere": the whole PC, through Everything when it can (names only). */
 	everywhere: boolean,
+	/**  The text inside files (`Ctrl+E`) rather than names. */
+	contents: boolean,
 };
 
 /**  A search started: where its results are, and why it reads every folder, if it does. */

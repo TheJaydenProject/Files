@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use files_core::Address;
 use files_vfs::Found;
-use files_win::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM};
+use files_win::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM, RawEntry};
 
 /// FILE_ATTRIBUTE_REPARSE_POINT: a junction or symbolic link, which could lead back up.
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
@@ -46,11 +46,10 @@ pub fn check_query(query: &NameQuery) -> Result<(), SearchError> {
     Matcher::new(query).map(|_| ())
 }
 
-/// Why a pattern doesn't read, in one line ("unclosed group."): the regex crate's last
-/// line, without its drawing of the pattern above.
-pub(crate) fn pattern_problem(e: &regex::Error) -> String {
-    let text = e.to_string();
-    let last = text
+/// Why a pattern doesn't read, in one line ("unclosed group."): the last line of the regex
+/// crate's message, without its drawing of the pattern above.
+pub(crate) fn pattern_problem(message: &str) -> String {
+    let last = message
         .lines()
         .rev()
         .find(|l| !l.trim().is_empty())
@@ -63,23 +62,21 @@ pub(crate) fn pattern_problem(e: &regex::Error) -> String {
     }
 }
 
-/// Walks `root` and the folders under it, telling `sink` the entries whose names match,
-/// in batches, until it is done or `cancel` is set. Links to folders aren't followed (a
-/// junction can lead back up), and a folder that can't be read is passed over.
+/// Visits `root` and every folder under it, one folder after another, giving `visit` each
+/// batch of a folder's entries that `visible` shows, until done or `cancel` is set. Links
+/// to folders aren't followed (a junction can lead back up), and a folder that can't be
+/// read is passed over.
 //
 // SIMPLIFICATION: one thread walks; a whole drive takes as long as its folders take to
 // read one after another. Upgrade: a pool of walkers sharing the folders left (Everything
-// already answers whole-drive searches in a moment).
-pub fn search_names(
+// already answers whole-drive name searches in a moment).
+pub(crate) fn walk(
     root: &Path,
-    query: &NameQuery,
     visible: Visible,
     cancel: &AtomicBool,
-    sink: &mut dyn FnMut(Vec<Found>),
-) -> Result<(), SearchError> {
-    let matcher = Matcher::new(query)?;
+    visit: &mut dyn FnMut(&Path, &[&RawEntry]),
+) {
     let mut folders = vec![root.to_path_buf()];
-    let mut batch: Vec<Found> = Vec::new();
     while let Some(folder) = folders.pop() {
         if cancel.load(Ordering::Relaxed) {
             break;
@@ -88,29 +85,50 @@ pub fn search_names(
             continue;
         };
         let _unreadable = files_win::read_dir_batches(&dir, &mut |entries| {
-            for entry in entries {
-                let is_hidden = entry.attributes & FILE_ATTRIBUTE_HIDDEN != 0;
-                let is_system = entry.attributes & FILE_ATTRIBUTE_SYSTEM != 0;
-                if (is_hidden && !visible.hidden) || (is_system && !visible.system) {
-                    continue;
-                }
-                let name = String::from_utf16_lossy(&entry.name);
+            let shown: Vec<&RawEntry> = entries
+                .iter()
+                .filter(|entry| {
+                    let is_hidden = entry.attributes & FILE_ATTRIBUTE_HIDDEN != 0;
+                    let is_system = entry.attributes & FILE_ATTRIBUTE_SYSTEM != 0;
+                    (visible.hidden || !is_hidden) && (visible.system || !is_system)
+                })
+                .collect();
+            for entry in &shown {
                 if entry.is_dir() && entry.attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
-                    folders.push(folder.join(&name));
-                }
-                if matcher.is_match(&name) {
-                    batch.push(Found {
-                        folder: folder.clone(),
-                        entry: entry.clone(),
-                    });
+                    folders.push(folder.join(String::from_utf16_lossy(&entry.name)));
                 }
             }
+            visit(&folder, &shown);
             ControlFlow::Continue(())
         });
+    }
+}
+
+/// Walks `root` and the folders under it, telling `sink` the entries whose names match,
+/// in batches, until it is done or `cancel` is set.
+pub fn search_names(
+    root: &Path,
+    query: &NameQuery,
+    visible: Visible,
+    cancel: &AtomicBool,
+    sink: &mut dyn FnMut(Vec<Found>),
+) -> Result<(), SearchError> {
+    let matcher = Matcher::new(query)?;
+    let mut batch: Vec<Found> = Vec::new();
+    walk(root, visible, cancel, &mut |folder, entries| {
+        for entry in entries {
+            if matcher.is_match(&String::from_utf16_lossy(&entry.name)) {
+                batch.push(Found {
+                    folder: folder.to_path_buf(),
+                    entry: (*entry).clone(),
+                    detail: None,
+                });
+            }
+        }
         if batch.len() >= BATCH {
             sink(std::mem::take(&mut batch));
         }
-    }
+    });
     if !batch.is_empty() {
         sink(batch);
     }
@@ -134,7 +152,7 @@ impl Matcher {
                 .case_insensitive(!query.match_case)
                 .build()
                 .map(Matcher::Pattern)
-                .map_err(|e| SearchError::BadPattern(pattern_problem(&e)));
+                .map_err(|e| SearchError::BadPattern(pattern_problem(&e.to_string())));
         }
         let text = if query.match_case {
             query.text.clone()

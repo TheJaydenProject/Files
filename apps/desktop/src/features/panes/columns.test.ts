@@ -29,7 +29,14 @@ test("a folder tab shows its columns in Part II's places; This PC its drive colu
 });
 
 test("search results show Part II's reduced set: Name, Folder, Size, Modified", () => {
-  expect(ids(searchColumns())).toEqual(["folder", "size", "modified"]);
+  expect(ids(searchColumns(false))).toEqual(["folder", "size", "modified"]);
+  // A contents search adds what each file matched.
+  expect(ids(searchColumns(true))).toEqual([
+    "folder",
+    "match",
+    "size",
+    "modified",
+  ]);
 });
 
 test("the name takes the room left; each column up to its width, fitted or not", () => {

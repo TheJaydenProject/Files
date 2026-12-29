@@ -8,6 +8,7 @@ mod checksums;
 mod dupes;
 mod everything;
 mod git;
+mod search_contents;
 mod search_names;
 mod sizes;
 mod store;
@@ -25,6 +26,7 @@ pub use git::{
     GitBadge, GitError, RepoMap, RepoStatus, RepoSummary, ahead_behind_text, conflicts_text,
     relative_to, work_tree_of,
 };
+pub use search_contents::{ContentHit, ContentQuery, check_contents, search_contents};
 pub use search_names::{NameQuery, SearchError, Visible, check_query, search_names};
 pub use sizes::{Caps, SizeResult, StopReason, walk_size};
 pub use store::{HashStore, Known};

@@ -45,11 +45,14 @@ export function shownColumns(
 /** What a search pane shows after the name (Part II): Folder, Size, Modified. */
 const SEARCH_COLUMNS = new Set(["folder", "size", "modified"]);
 
-/** A search's results' columns after the name, whatever the tab's own are. */
-export function searchColumns(): ColumnDef[] {
-  return COLUMNS.filter((c) => SEARCH_COLUMNS.has(c.id)).sort(
-    (a, b) => a.place - b.place,
-  );
+/**
+ * A search's results' columns after the name, whatever the tab's own are; a contents
+ * search's add each file's first match.
+ */
+export function searchColumns(isContents: boolean): ColumnDef[] {
+  return COLUMNS.filter(
+    (c) => SEARCH_COLUMNS.has(c.id) || (isContents && c.id === "match"),
+  ).sort((a, b) => a.place - b.place);
 }
 
 /**

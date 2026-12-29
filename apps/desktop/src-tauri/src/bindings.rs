@@ -99,7 +99,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             sizes::sizes_calculate,
             sizes::sizes_stop,
             sizes::sizes_quiet,
-            search::search_names_start,
+            search::search_start,
             search::search_stop,
             search::search_start_everything,
             sizes::sizes_note,

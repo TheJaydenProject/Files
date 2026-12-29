@@ -344,6 +344,8 @@ struct Place<'a> {
     hashes: Option<&'a HashStore>,
     /// The row's git state, clean included.
     git: Option<GitBadge>,
+    /// What a content search matched in the row's file.
+    detail: Option<&'a str>,
 }
 
 /// A picture's path, size and modified time: the version of it a size was read from.
@@ -541,15 +543,23 @@ impl Panes {
         columns: &[String],
     ) -> Result<WindowDto, IpcError> {
         let shared = self.tab(key)?;
-        let (version, mut rows, drives, follow_row, facts, folder, repo, paths) = {
+        let (version, mut rows, drives, follow_row, (facts, details), folder, repo, paths) = {
             let mut entry = lock(&shared);
             let listing = &entry.session.listing;
             let rows = listing.window(first_row as usize, count as usize);
-            // Created and accessed times come with the facts, read under the same lock.
+            // Created and accessed times come with the facts, read under the same lock, as
+            // do the content search's matches.
             let facts: Vec<Option<EntryFacts>> = if columns.is_empty() {
                 Vec::new()
             } else {
                 rows.iter().map(|row| listing.facts(row.id)).collect()
+            };
+            let details: Vec<Option<String>> = if columns.iter().any(|id| id == "match") {
+                rows.iter()
+                    .map(|row| listing.found_detail(row.id).map(str::to_owned))
+                    .collect()
+            } else {
+                vec![None; rows.len()]
             };
             let folder = matches!(entry.session.address, Address::Local(_))
                 .then(|| entry.session.address.clone());
@@ -562,7 +572,7 @@ impl Panes {
                 rows,
                 entry.drives.clone(),
                 follow.and_then(|id| listing.row_of(id)).map(self::count),
-                facts,
+                (facts, details),
                 folder,
                 entry.repos.clone().zip(entry.work_tree.clone()),
                 paths,
@@ -599,7 +609,12 @@ impl Panes {
         // Still outside the lock: Dimensions reads picture headers.
         if !columns.is_empty() {
             let hashes = lock(&self.hashes).clone();
-            for (((row, facts), &git), path) in rows.iter_mut().zip(&facts).zip(&states).zip(&paths)
+            for ((((row, facts), &git), path), detail) in rows
+                .iter_mut()
+                .zip(&facts)
+                .zip(&states)
+                .zip(&paths)
+                .zip(&details)
             {
                 let drive = drives.get(&row.name);
                 let place = Place {
@@ -608,6 +623,7 @@ impl Panes {
                     drive,
                     hashes: hashes.as_deref(),
                     git,
+                    detail: detail.as_deref(),
                 };
                 row.values = columns
                     .iter()
@@ -633,6 +649,7 @@ impl Panes {
             drive,
             hashes,
             git,
+            detail,
         } = *place;
         if let Some(algo) = files_index::Algo::from_id(id) {
             return match (hashes, path, facts) {
@@ -692,6 +709,9 @@ impl Panes {
                 .map_or(V::None, |folder| V::Text {
                     text: folder.display().to_string(),
                 }),
+            "match" => detail.map_or(V::None, |text| V::Text {
+                text: text.to_owned(),
+            }),
             "dims" if !row.is_dir && files_vfs::is_picture(&row.name) => match (path, facts) {
                 (Some(path), Some(facts)) => self
                     .picture_size(&path.display().to_string(), facts)
@@ -1927,6 +1947,55 @@ mod tests {
     }
 
     #[test]
+    fn a_contents_search_lists_files_with_their_first_match() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir(d.path().join("a")).unwrap();
+        std::fs::write(
+            d.path().join("a").join("notes.txt"),
+            "first\nthe needle line\nneedle again\n",
+        )
+        .unwrap();
+        std::fs::write(d.path().join("other.txt"), "nothing here\n").unwrap();
+        let panes = Panes::default();
+        let query = files_index::ContentQuery {
+            text: "needle".to_owned(),
+            ..files_index::ContentQuery::default()
+        };
+        let id = panes
+            .searches()
+            .add(crate::commands::search::SearchSpec::under(
+                d.path(),
+                crate::commands::search::SearchQuery::Contents(query),
+                files_index::Visible::default(),
+            ));
+        let rx = open(&panes, &tab(1), &format!("search://{id}"));
+        assert_eq!(last(&rx).total, 1);
+        let rows = panes
+            .window_with(
+                &tab(1),
+                0,
+                10,
+                None,
+                &["match".to_owned(), "folder".to_owned()],
+            )
+            .unwrap()
+            .rows;
+        assert_eq!(rows[0].name, "notes.txt");
+        assert_eq!(
+            rows[0].values,
+            [
+                ColumnValue::Text {
+                    text: "2: the needle line".to_owned()
+                },
+                ColumnValue::Text {
+                    text: d.path().join("a").display().to_string()
+                },
+            ]
+        );
+        panes.close(&tab(1));
+    }
+
+    #[test]
     fn a_place_s_note_shows_with_its_listing() {
         struct Noting;
         impl files_vfs::Place for Noting {
@@ -2172,7 +2241,7 @@ mod tests {
             .searches()
             .add(crate::commands::search::SearchSpec::under(
                 d.path(),
-                query,
+                crate::commands::search::SearchQuery::Names(query),
                 files_index::Visible::default(),
             ));
         let rx = open(&panes, &tab(1), &format!("search://{id}"));

@@ -26,7 +26,11 @@ import {
   PreviewPanel,
   type PreviewTarget,
 } from "../preview/preview-panel";
-import { searchFolderOf, useSearchConfig } from "../search/search-actions";
+import {
+  isContentsSearch,
+  searchFolderOf,
+  useSearchConfig,
+} from "../search/search-actions";
 import { isSearchAddress, rowPath, splitPath } from "../search/search-model";
 import { alwaysOnNow, isCounting, stopCounting } from "../usage/sizes-actions";
 import { TreemapView } from "../usage/treemap-view";
@@ -147,7 +151,9 @@ export function Pane({
     void commands.listingSetGroup({ tab, group: groupRef.current });
   }, [shownGroup, groupSpec.headers, tab, followCursorEntry]);
   // Search results show Part II's reduced set, whatever the tab's own columns.
-  const shown = isSearch ? searchColumns() : shownColumns(columns, isPc);
+  const shown = isSearch
+    ? searchColumns(isContentsSearch(state.address))
+    : shownColumns(columns, isPc);
   // Cells only in the views with columns; the icon views need none.
   const columnsKey =
     layout.kind === "rows" ? shown.map((c) => c.id).join(",") : "";

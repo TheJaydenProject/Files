@@ -23,8 +23,10 @@ interface SearchDialogProps {
 
 /**
  * Search names (Ctrl+F, DESIGN Part II "Search"): the words to look for, every one in a
- * name, in the pane's folder and under it or on the whole PC. Match case and Regular
- * expression are buttons with no keys; Enter searches and a refusal stays, with why.
+ * name, in the pane's folder and under it or on the whole PC. Search contents (Ctrl+E):
+ * the text to find inside the files under the folder, as typed unless Regular expression
+ * is on. Match case and Regular expression are buttons with no keys; Enter searches and
+ * a refusal stays, with why.
  */
 export function SearchDialog({ start, onSearch, onClose }: SearchDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -53,6 +55,10 @@ export function SearchDialog({ start, onSearch, onClose }: SearchDialogProps) {
   };
 
   const where = ask.everywhere ? "this PC" : tabTitle(ask.folder);
+  // A contents search stays in its folder: reading every file on the PC takes hours.
+  const options = ask.contents
+    ? OPTIONS.filter((o) => o.option !== "everywhere")
+    : OPTIONS;
 
   return (
     // biome-ignore lint/a11y/useKeyWithClickEvents: the click is on the backdrop; keyboard users close with Esc through the dialog's cancel event.
@@ -74,7 +80,11 @@ export function SearchDialog({ start, onSearch, onClose }: SearchDialogProps) {
         aria-labelledby="search-label"
         aria-describedby="search-problem"
         aria-invalid={error !== null}
-        placeholder={`Names to look for in ${where}`}
+        placeholder={
+          ask.contents
+            ? `Text to look for in the files in ${where}`
+            : `Names to look for in ${where}`
+        }
         value={ask.text}
         onChange={(e) => {
           setAsk({ ...ask, text: e.target.value });
@@ -85,7 +95,7 @@ export function SearchDialog({ start, onSearch, onClose }: SearchDialogProps) {
         autoComplete="off"
       />
       <div className="search-options">
-        {OPTIONS.map(({ option, label }) => (
+        {options.map(({ option, label }) => (
           <button
             key={option}
             type="button"
@@ -101,7 +111,9 @@ export function SearchDialog({ start, onSearch, onClose }: SearchDialogProps) {
         {error ?? ""}
       </p>
       <p className="palette-footer">
-        <span id="search-label">Search names</span>
+        <span id="search-label">
+          {ask.contents ? "Search contents" : "Search names"}
+        </span>
         <span>Enter searches, Esc closes</span>
       </p>
     </dialog>
