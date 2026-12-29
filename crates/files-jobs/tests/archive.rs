@@ -359,6 +359,28 @@ fn compressing_makes_the_archive_through_a_partial_file_and_asks_on_a_clash() {
     );
 }
 
+#[test]
+fn extracting_to_a_typed_folder_undoes_every_folder_it_made() {
+    // "Extract to…" a path whose parents aren't there makes them all; undo takes away the
+    // topmost it made, not only the last.
+    let d = tempfile::tempdir().unwrap();
+    let archive = zip_in(d.path(), "pack.zip", &[("readme.txt", b"r".to_vec())]);
+    let out = d.path().join("out");
+    fs::create_dir(&out).unwrap();
+    let target = out.join("new1").join("new2");
+    let journal = Arc::new(Journal::in_memory().unwrap());
+    let job = ExtractJob::new(vec![whole(&archive, ExtractInto::Folder(target.clone()))])
+        .journal(Arc::clone(&journal));
+    let (last, _) = finish(Box::new(job), &[], |_| {});
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    assert!(target.join("readme.txt").is_file());
+    let (_, step) = journal.newest_undoable().unwrap().unwrap();
+    assert!(
+        matches!(&step, UndoStep::Copy { created } if created.len() == 1 && created[0].path == out.join("new1")),
+        "{step:?}"
+    );
+}
+
 /// What Windows writes beside a downloaded file: the Mark of the Web.
 const ZONE: &str = "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=about:internet\r\n";
 

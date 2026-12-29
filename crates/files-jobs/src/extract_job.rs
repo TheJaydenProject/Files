@@ -314,9 +314,18 @@ fn target_of(source: &ExtractSource, run: &mut Run) -> Result<(PathBuf, bool), I
     if target.is_dir() {
         return Ok((target, false));
     }
-    fs::create_dir_all(&target)
-        .map_err(|e| IpcError::from(e).with_detail(format!("making {}", target.display())))?;
-    run.tops.push(target.clone());
+    // Undo takes away the topmost folder made, so parents made with it go too.
+    let mut top = target.as_path();
+    while let Some(parent) = top.parent()
+        && !parent.exists()
+    {
+        top = parent;
+    }
+    let top = top.to_path_buf();
+    fs::create_dir_all(&target).map_err(|e| {
+        IpcError::from(e).with_detail(format!("making {}", files_win::plain(&target).display()))
+    })?;
+    run.tops.push(top);
     Ok((target, true))
 }
 

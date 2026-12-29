@@ -98,6 +98,9 @@ fn sources_of(
                     format!("“{}” is a file, not a folder.", typed.display()),
                 ));
             }
+            if let Some(why) = new_name_problem(&folder) {
+                return Err(IpcError::new(ErrorCode::Invalid, why));
+            }
             Some(folder)
         }
         ExtractWhere::Here | ExtractWhere::OwnFolder => None,
@@ -146,6 +149,27 @@ fn sources_of(
             })
             .collect(),
     }
+}
+
+/// Why a folder an extraction would make can't be: the first name in `folder`, below its
+/// deepest folder that is there, that Windows can't take, in words. Names already there
+/// are folders Files reaches through `\\?\` paths (B-19), so they stand.
+fn new_name_problem(folder: &Path) -> Option<String> {
+    let mut missing = Vec::new();
+    let mut at = folder;
+    while !at.exists() {
+        match (at.file_name(), at.parent()) {
+            (Some(name), Some(parent)) => {
+                missing.push(name.to_string_lossy().into_owned());
+                at = parent;
+            }
+            _ => break,
+        }
+    }
+    missing
+        .iter()
+        .rev()
+        .find_map(|name| name_problem(name).map(|problem| problem.explain(name)))
 }
 
 /// The archive's file name: `name` as typed, with the format's ending once.
@@ -389,6 +413,35 @@ mod tests {
         };
         let typed = sources_of(Picked::Archives(vec![plain]), &to, &password_of).unwrap();
         assert_eq!(typed[0].into, ExtractInto::Folder(dot));
+    }
+
+    #[test]
+    fn a_typed_folder_name_windows_cant_take_is_refused_with_why() {
+        // Refused here, so the dialog keeps the text and says why, instead of a job that
+        // starts and fails "Something unexpected went wrong."
+        let d = tempfile::tempdir().unwrap();
+        let zip = d.path().join("pack.zip");
+        std::fs::write(&zip, b"x").unwrap();
+        for name in ["bad|name", "con", "trail."] {
+            let to = ExtractWhere::Folder {
+                path: d.path().join("out").join(name).display().to_string(),
+            };
+            let refused =
+                sources_of(Picked::Archives(vec![zip.clone()]), &to, &no_password).unwrap_err();
+            let why = name_problem(name).unwrap().explain(name);
+            assert_eq!(
+                (refused.code, refused.message),
+                (ErrorCode::Invalid, why),
+                "{name}"
+            );
+        }
+        // An awkward name already there is that folder, which Files reaches (B-19).
+        let dot = PathBuf::from(format!(r"\\?\{}\x.", d.path().display()));
+        std::fs::create_dir(&dot).unwrap();
+        let to = ExtractWhere::Folder {
+            path: d.path().join("x.").display().to_string(),
+        };
+        assert!(sources_of(Picked::Archives(vec![zip]), &to, &no_password).is_ok());
     }
 
     #[test]
