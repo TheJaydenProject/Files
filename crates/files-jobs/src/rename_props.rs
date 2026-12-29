@@ -240,7 +240,11 @@ fn tree_state(dir: &Path) -> HashMap<String, String> {
             if path.is_dir() {
                 folders.push(path);
             } else {
-                let below = path.strip_prefix(dir).unwrap().to_string_lossy().into_owned();
+                let below = path
+                    .strip_prefix(dir)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned();
                 files.insert(below, fs::read_to_string(&path).unwrap());
             }
         }

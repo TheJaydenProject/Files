@@ -17,8 +17,8 @@ use crate::ask::{ForAll, attempt};
 use crate::clash::{keep_both_name, split_extension};
 use crate::copy::{failure_of, state_of, summary_of};
 use crate::held::{check_free, explain_folder_refusal};
-use crate::queue::cancelled_error;
 use crate::journal::{Journal, OpRecord, now_ms};
+use crate::queue::cancelled_error;
 use crate::undo::{Moved, UndoStep, not_there, taken};
 use crate::{DiskId, JobCtx, JobState, JobSummary, JobWork};
 
@@ -1098,15 +1098,23 @@ mod tests {
     #[test]
     fn names_that_meet_are_skipped_not_lost() {
         // Two items to one name: the first takes it.
-        let plan =
-            plan_renames(&[item("a.txt"), item("b.txt")], &[rule(None, "c.{ext}")], &utc).unwrap();
+        let plan = plan_renames(
+            &[item("a.txt"), item("b.txt")],
+            &[rule(None, "c.{ext}")],
+            &utc,
+        )
+        .unwrap();
         assert_eq!(
             shown(&plan),
             ["c.txt", "skipped: Another item would get this name too."]
         );
         // A rename onto an item that stays as it is.
-        let plan =
-            plan_renames(&[item("x_y.txt"), item("x - y.txt")], &[Rule::default()], &utc).unwrap();
+        let plan = plan_renames(
+            &[item("x_y.txt"), item("x - y.txt")],
+            &[Rule::default()],
+            &utc,
+        )
+        .unwrap();
         assert_eq!(
             shown(&plan),
             ["skipped: “x - y.txt” is already there.", "="]
@@ -1133,7 +1141,8 @@ mod tests {
             folder: r"C:\y".to_owned(),
             ..item("b.txt")
         };
-        let plan = plan_renames(&[item("a.txt"), elsewhere], &[rule(None, "c.{ext}")], &utc).unwrap();
+        let plan =
+            plan_renames(&[item("a.txt"), elsewhere], &[rule(None, "c.{ext}")], &utc).unwrap();
         assert_eq!(shown(&plan), ["c.txt", "c.txt"]);
     }
 
@@ -1160,11 +1169,15 @@ mod tests {
             ..item("c_2.txt")
         };
         let why = "skipped: Its folder “z_old” is renamed in this batch too. Rename it on its own.";
-        let plan = |items: &[RenameItem]| {
-            shown(&plan_renames(items, &[Rule::default()], &utc).unwrap())
-        };
+        let plan =
+            |items: &[RenameItem]| shown(&plan_renames(items, &[Rule::default()], &utc).unwrap());
         assert_eq!(
-            plan(&[inside.clone(), folder.clone(), deeper.clone(), beside.clone()]),
+            plan(&[
+                inside.clone(),
+                folder.clone(),
+                deeper.clone(),
+                beside.clone()
+            ]),
             [why, "z - old", why, "c - 2.txt"]
         );
         assert_eq!(

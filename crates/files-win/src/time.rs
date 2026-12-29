@@ -134,12 +134,7 @@ mod tests {
         assert_eq!(utc_offset_minutes_at(now_ms), utc_offset_minutes());
         // Any moment's offset is a real one, in quarter hours: winter and summer of 2026,
         // 1970 and a day before it.
-        for ms in [
-            1_767_268_800_000,
-            1_782_907_200_000,
-            0,
-            -86_400_000,
-        ] {
+        for ms in [1_767_268_800_000, 1_782_907_200_000, 0, -86_400_000] {
             let offset = utc_offset_minutes_at(ms);
             assert!((-720..=840).contains(&offset), "{ms}: {offset}");
             assert_eq!(offset % 15, 0, "{ms}: {offset}");

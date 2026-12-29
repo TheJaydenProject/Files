@@ -83,7 +83,11 @@ fn pausing_a_batch_never_parks_its_items() {
     assert!(!rec.states(id).contains(&JobState::Paused));
     let names = names_in(d.path());
     assert_eq!(names.len(), 2000);
-    assert!(names.iter().all(|n| n.starts_with('g')), "{:?}", &names[..3]);
+    assert!(
+        names.iter().all(|n| n.starts_with('g')),
+        "{:?}",
+        &names[..3]
+    );
 }
 
 #[test]

@@ -113,7 +113,11 @@ mod quit_tests {
             }
         };
         // A copy stops where it is; a batch rename first puts its items back.
-        let jobs = [running("Copy", 1), running("Rename", 2), running("Rename", 3)];
+        let jobs = [
+            running("Copy", 1),
+            running("Rename", 2),
+            running("Rename", 3),
+        ];
         assert_eq!(
             put_back_before_quitting(&jobs),
             [files_jobs::JobId(2), files_jobs::JobId(3)]
