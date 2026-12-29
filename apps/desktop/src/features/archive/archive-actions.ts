@@ -19,7 +19,7 @@ import {
   isArchiveAddress,
   isArchiveName,
 } from "./archive-model";
-import { askPassword } from "./password-queue";
+import { askForAll, askPassword } from "./password-queue";
 
 /**
  * Asks for the password of the archive at `file` (saying the last one was wrong when
@@ -37,9 +37,10 @@ export async function givePassword(
 }
 
 /**
- * Starts extracting `items` to `where`: when an archive needs a password first, asks for
- * it (again after a wrong one) and starts again, until it runs or the person gives up.
- * True once it runs; a refusal's words go to `onRefused`.
+ * Starts extracting `items` to `where`: when archives need passwords first, asks for all
+ * of them together (so "Use for the others" answers every one), again after a wrong one,
+ * and starts again, until it runs or the person gives up. True once it runs; a refusal's
+ * words go to `onRefused`.
  */
 export async function runExtract(
   items: Items,
@@ -47,9 +48,7 @@ export async function runExtract(
   onRefused: (message: string) => void,
 ): Promise<boolean> {
   while (true) {
-    const asked: { now: { file: string; wasWrong: boolean } | null } = {
-      now: null,
-    };
+    const asked: { now: { file: string; wasWrong: boolean }[] } = { now: [] };
     const job = await startJobWith(
       "Extract",
       async (channel) => {
@@ -59,10 +58,7 @@ export async function runExtract(
         );
         if (result.status === "error") return result;
         if (result.data.kind === "needsPassword") {
-          asked.now = {
-            file: result.data.file,
-            wasWrong: result.data.wasWrong,
-          };
+          asked.now = result.data.asks;
           return { status: "ok", data: null };
         }
         return { status: "ok", data: result.data.job };
@@ -70,8 +66,17 @@ export async function runExtract(
       onRefused,
     );
     if (job !== null) return true;
-    if (asked.now === null) return false;
-    if (!(await givePassword(asked.now.file, asked.now.wasWrong))) return false;
+    if (asked.now.length === 0) return false;
+    const given = await askForAll(asked.now);
+    if (given === null) return false;
+    await Promise.all(
+      asked.now.map((ask, at) =>
+        commands.archivePasswordSet({
+          file: ask.file,
+          password: given[at] ?? "",
+        }),
+      ),
+    );
   }
 }
 

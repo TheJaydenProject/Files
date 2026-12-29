@@ -979,10 +979,13 @@ export type ExplorerConfig_Serialize = {
 	tray_holds_win_e: boolean,
 };
 
-/**  How an extraction started: as a job, or not before a password is given. */
+/**  How an extraction started: as a job, or not before passwords are given. */
 export type ExtractStart = { kind: "started"; job: JobId } | 
-/**  archive.password for `file`, then Extract again; `wasWrong` after a refused one. */
-{ kind: "needsPassword"; file: string; wasWrong: boolean };
+/**
+ *  archive.password for every one of `asks` together, so "Use for the others" can
+ *  answer them all, then Extract again.
+ */
+{ kind: "needsPassword"; asks: PasswordAsk[] };
 
 /**  Where an extraction puts what it takes out. */
 export type ExtractWhere = 
@@ -1864,6 +1867,15 @@ export type PaneView_Serialize = {
 
 export type PartialsRequest = {
 	paths: string[],
+};
+
+/**
+ *  An archive archive.password asks about: its path as the dialog names it, and whether
+ *  the password given last was refused.
+ */
+export type PasswordAsk = {
+	file: string,
+	wasWrong: boolean,
 };
 
 /**  What a paste did. */

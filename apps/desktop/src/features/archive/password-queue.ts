@@ -48,6 +48,21 @@ export function askPassword(
   });
 }
 
+/**
+ * Waits for a password for each of `asks` (one extraction's archives) at once, so "Use
+ * for the others" answers them all; null when the person gives up on any.
+ */
+export async function askForAll(
+  asks: readonly { file: string; wasWrong: boolean }[],
+): Promise<string[] | null> {
+  const given = await Promise.all(
+    asks.map((ask) => askPassword(ask.file, ask.wasWrong)),
+  );
+  return given.every((password): password is string => password !== null)
+    ? given
+    : null;
+}
+
 /** The archive the dialog asks about now; null when none waits. */
 export function currentAsk(): { file: string; wasWrong: boolean } | null {
   return shown;

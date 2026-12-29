@@ -56,19 +56,53 @@ pub struct ArchiveExtractRequest {
     pub to: ExtractWhere,
 }
 
-/// How an extraction started: as a job, or not before a password is given.
+/// An archive archive.password asks about: its path as the dialog names it, and whether
+/// the password given last was refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PasswordAsk {
+    pub file: String,
+    pub was_wrong: bool,
+}
+
+/// How an extraction started: as a job, or not before passwords are given.
 #[derive(Debug, Serialize, specta::Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ExtractStart {
     Started {
         job: JobId,
     },
-    /// archive.password for `file`, then Extract again; `wasWrong` after a refused one.
-    #[serde(rename_all = "camelCase")]
+    /// archive.password for every one of `asks` together, so "Use for the others" can
+    /// answer them all, then Extract again.
     NeedsPassword {
-        file: String,
-        was_wrong: bool,
+        asks: Vec<PasswordAsk>,
     },
+}
+
+/// How an archive's password is checked: `files_archive::check_password`, or a test's.
+type PasswordCheck = dyn Fn(&Path, Option<&str>) -> Result<(), ArchiveError>;
+
+/// Every archive of `sources` whose password is missing or wrong, named as the dialog
+/// shows it; a damaged archive fails instead.
+fn password_asks(
+    sources: &[ExtractSource],
+    check: &PasswordCheck,
+) -> Result<Vec<PasswordAsk>, IpcError> {
+    let mut asks: Vec<PasswordAsk> = Vec::new();
+    for source in sources {
+        let was_wrong = match check(&source.archive, source.password.as_deref()) {
+            Ok(()) => continue,
+            Err(ArchiveError::NeedsPassword) => false,
+            Err(ArchiveError::WrongPassword) => true,
+            Err(e) => return Err(files_vfs::archive_error(&source.archive, e)),
+        };
+        // Named as the dialog shows it, and as its password is kept: the plain path.
+        let file = files_win::plain(&source.archive).display().to_string();
+        if !asks.iter().any(|ask| ask.file.eq_ignore_ascii_case(&file)) {
+            asks.push(PasswordAsk { file, was_wrong });
+        }
+    }
+    Ok(asks)
 }
 
 /// What an extraction acts on.
@@ -226,25 +260,9 @@ pub fn archive_extract(
     };
     let password_of = |file: &str| state.panes.archive_password(file);
     let sources = sources_of(picked, &request.to, &password_of)?;
-    for source in &sources {
-        // Named as the dialog shows it, and as its password is kept: the plain path.
-        let file = files_win::plain(&source.archive).display().to_string();
-        match files_archive::check_password(&source.archive, source.password.as_deref()) {
-            Ok(()) => {}
-            Err(ArchiveError::NeedsPassword) => {
-                return Ok(ExtractStart::NeedsPassword {
-                    file,
-                    was_wrong: false,
-                });
-            }
-            Err(ArchiveError::WrongPassword) => {
-                return Ok(ExtractStart::NeedsPassword {
-                    file,
-                    was_wrong: true,
-                });
-            }
-            Err(e) => return Err(files_vfs::archive_error(&source.archive, e)),
-        }
+    let asks = password_asks(&sources, &files_archive::check_password)?;
+    if !asks.is_empty() {
+        return Ok(ExtractStart::NeedsPassword { asks });
     }
     let job = ExtractJob::new(sources).journal(Arc::clone(&state.journal));
     let sink = job_sink(window.app_handle(), "Extract", channel, |_| {});
@@ -413,6 +431,42 @@ mod tests {
         };
         let typed = sources_of(Picked::Archives(vec![plain]), &to, &password_of).unwrap();
         assert_eq!(typed[0].into, ExtractInto::Folder(dot));
+    }
+
+    #[test]
+    fn every_archive_that_needs_a_password_is_asked_about_at_once() {
+        // "Use for the others" can answer only archives asked about together.
+        let sources: Vec<ExtractSource> = [r"C:\x\a.zip", r"C:\x\b.7z", r"C:\x\c.zip"]
+            .iter()
+            .map(|file| ExtractSource {
+                archive: PathBuf::from(format!(r"\\?\{file}")),
+                password: None,
+                only: Vec::new(),
+                base: String::new(),
+                into: ExtractInto::Folder(PathBuf::from(r"\\?\C:\x")),
+            })
+            .collect();
+        let check = |path: &Path, _: Option<&str>| match path.file_name().and_then(|n| n.to_str()) {
+            Some("a.zip") => Err(ArchiveError::NeedsPassword),
+            Some("b.7z") => Err(ArchiveError::WrongPassword),
+            _ => Ok(()),
+        };
+        assert_eq!(
+            password_asks(&sources, &check).unwrap(),
+            [
+                PasswordAsk {
+                    file: r"C:\x\a.zip".to_owned(),
+                    was_wrong: false
+                },
+                PasswordAsk {
+                    file: r"C:\x\b.7z".to_owned(),
+                    was_wrong: true
+                },
+            ]
+        );
+        // A damaged archive says so instead.
+        let broken = |_: &Path, _: Option<&str>| Err(ArchiveError::Corrupt("bad".to_owned()));
+        assert!(password_asks(&sources, &broken).is_err());
     }
 
     #[test]
