@@ -57,6 +57,15 @@ export function registerGroupCommands(controls: GroupControls): void {
   GROUPS.forEach(([by, title], i) => {
     item(`group.by-${by}`, by, title, "columns", 20 + i);
   });
+  // The Git column's states, while the column shows (as the checksum columns').
+  item(
+    "group.by-git",
+    "git",
+    "Group by git state",
+    "columns",
+    30,
+    () => controls.columns()?.includes("git") ?? false,
+  );
   CHECKSUM_GROUPS.forEach(([by, title], i) => {
     item(
       `group.by-${by}`,

@@ -3,6 +3,7 @@ pub mod app;
 pub mod clipboard;
 pub mod dragdrop;
 pub mod explorer;
+pub mod git;
 pub mod held;
 pub mod index;
 pub mod instance;

@@ -8,10 +8,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use files_core::{Address, ErrorCode, IpcError};
-use files_index::HashStore;
+use files_index::{GitBadge, HashStore, RepoMap};
 use files_vfs::{
     ColumnValue, DriveColumns, EntryFacts, EntryId, GroupBy, Listing, ListingEvent, PaneSession,
-    Row, SortSpec, Tz, read_and_watch,
+    Row, SortSpec, Tz, git_group, read_and_watch,
 };
 use files_win::DriveInfo;
 use serde::{Deserialize, Serialize};
@@ -19,6 +19,7 @@ use tauri::Manager;
 use tauri::ipc::Channel;
 
 use crate::AppState;
+use crate::commands::git::{GitLine, git_line};
 
 /// After the first batch, deltas go out at most once per 60 Hz frame.
 const DELTA_EVERY: Duration = Duration::from_millis(16);
@@ -79,6 +80,9 @@ pub struct ListingDelta {
     /// What is chosen among the rows shown; None while the selection follows the cursor,
     /// whose row the window counts (DESIGN Part II's status line).
     pub selected: Option<SelectedCounts>,
+    /// The status line's git words, once the state of the repository holding the folder
+    /// has been read; None outside git and while git state is hidden.
+    pub git: Option<GitLine>,
 }
 
 /// Folders, files and the bytes of the files chosen.
@@ -269,6 +273,32 @@ struct PaneEntry {
     shown: Vec<EntryId>,
     /// hashes.db, for the checksum groups worked out when a read ends.
     hashes: Option<Arc<HashStore>>,
+    /// The repository map while git state shows; None hides it.
+    repos: Option<Arc<RepoMap>>,
+    /// The tab, as the repository map knows its viewers.
+    viewer: String,
+    /// The work tree holding the folder, found when its read ends; None outside git.
+    work_tree: Option<PathBuf>,
+}
+
+/// Git state in the tabs (DESIGN Part II "Git overlays"): the repository map and `[git]`.
+struct GitUse {
+    map: Option<Arc<RepoMap>>,
+    /// `git.show`.
+    show: bool,
+    /// `git.clean`: clean entries carry their badge too.
+    clean: bool,
+}
+
+impl Default for GitUse {
+    fn default() -> Self {
+        // config.toml's defaults.
+        Self {
+            map: None,
+            show: true,
+            clean: false,
+        }
+    }
 }
 
 /// Where a row's thumbnail comes from.
@@ -291,6 +321,7 @@ pub struct Panes {
     dims: Mutex<HashMap<PictureKey, PictureSize>>,
     /// hashes.db (DESIGN 8.5): the checksum columns' values, once the app has opened it.
     hashes: Mutex<Option<Arc<HashStore>>>,
+    git: Mutex<GitUse>,
 }
 
 /// What a row's cells are worked out from, besides the row.
@@ -301,6 +332,8 @@ struct Place<'a> {
     folder: Option<&'a Address>,
     drive: Option<&'a DriveInfo>,
     hashes: Option<&'a HashStore>,
+    /// The row's git state, clean included.
+    git: Option<GitBadge>,
 }
 
 /// A picture's path, size and modified time: the version of it a size was read from.
@@ -355,6 +388,9 @@ impl Panes {
                     drives: HashMap::new(),
                     shown: Vec::new(),
                     hashes: lock(&self.hashes).clone(),
+                    repos: self.repos_shown(),
+                    viewer: format!("{}/{}", key.window, key.tab.0),
+                    work_tree: None,
                 };
                 let next = begin_read(&mut entry)?;
                 let shared = Arc::new(Mutex::new(entry));
@@ -369,7 +405,7 @@ impl Panes {
     /// a remount or a closing window may get there first.
     pub fn close(&self, key: &TabKey) {
         if let Some(shared) = lock(&self.tabs).remove(key) {
-            lock(&shared).cancel.store(true, Ordering::Relaxed);
+            let_go(&lock(&shared));
         }
     }
 
@@ -378,10 +414,93 @@ impl Panes {
         lock(&self.tabs).retain(|key, shared| {
             let keep = key.window != window;
             if !keep {
-                lock(shared).cancel.store(true, Ordering::Relaxed);
+                let_go(&lock(shared));
             }
             keep
         });
+    }
+
+    /// The repository map the tabs read git state from (DESIGN Part II "Git overlays").
+    pub fn use_repos(&self, map: Arc<RepoMap>) {
+        lock(&self.git).map = Some(map);
+        self.regit_tabs();
+    }
+
+    /// `[git] show` and `clean`, for every tab.
+    pub fn set_git(&self, show: bool, clean: bool) {
+        {
+            let mut git = lock(&self.git);
+            if (git.show, git.clean) == (show, clean) {
+                return;
+            }
+            (git.show, git.clean) = (show, clean);
+        }
+        self.regit_tabs();
+    }
+
+    /// The map for a tab while git state shows.
+    fn repos_shown(&self) -> Option<Arc<RepoMap>> {
+        let git = lock(&self.git);
+        git.map.clone().filter(|_| git.show)
+    }
+
+    /// Every tab takes git state as `[git]` says now, and asks for its rows again.
+    fn regit_tabs(&self) {
+        let repos = self.repos_shown();
+        let tabs: Vec<_> = lock(&self.tabs).values().cloned().collect();
+        for shared in tabs {
+            let mut entry = lock(&shared);
+            if repos.is_none() {
+                let_go(&entry);
+                entry.work_tree = None;
+            }
+            entry.repos.clone_from(&repos);
+            if entry.is_done {
+                notice_repo(&mut entry);
+            }
+            relabel(&mut entry);
+            entry.session.listing.touch();
+            (entry.sink)(delta_of(&entry, false));
+        }
+    }
+
+    /// A repository's state was read again: every tab showing a folder in it asks for
+    /// its rows and status line again, and a git grouping follows.
+    pub fn git_read(&self, work_tree: &Path) {
+        let tabs: Vec<_> = lock(&self.tabs).values().cloned().collect();
+        for shared in tabs {
+            let mut entry = lock(&shared);
+            if entry.work_tree.as_deref() != Some(work_tree) {
+                continue;
+            }
+            relabel(&mut entry);
+            entry.session.listing.touch();
+            (entry.sink)(delta_of(&entry, false));
+        }
+    }
+
+    /// The tree's badges for `names` in `folder`, as the rows of a tab there would carry
+    /// them; None for each when no tab's repository holds the folder.
+    pub fn git_badges(&self, folder: &Address, names: &[String]) -> Vec<Option<GitBadge>> {
+        let clean = lock(&self.git).clean;
+        let none = vec![None; names.len()];
+        let (Some(map), Address::Local(folder)) = (self.repos_shown(), folder) else {
+            return none;
+        };
+        let folder = Path::new(folder);
+        let Some(work_tree) = files_index::work_tree_of(folder) else {
+            return none;
+        };
+        let (Some(status), Some(prefix)) = (
+            map.status(&work_tree),
+            files_index::relative_to(&work_tree, folder),
+        ) else {
+            return none;
+        };
+        names
+            .iter()
+            .map(|name| shown_badge(status.badge(&join_relative(&prefix, name)), clean))
+            .collect()
     }
 
     /// Rows of the current version; the UI drops windows older than its newest delta.
@@ -400,7 +519,7 @@ impl Panes {
         columns: &[String],
     ) -> Result<WindowDto, IpcError> {
         let shared = self.tab(key)?;
-        let (version, mut rows, drives, follow_row, facts, folder) = {
+        let (version, mut rows, drives, follow_row, facts, folder, repo) = {
             let mut entry = lock(&shared);
             let listing = &entry.session.listing;
             let rows = listing.window(first_row as usize, count as usize);
@@ -419,6 +538,7 @@ impl Panes {
                 follow.and_then(|id| listing.row_of(id)).map(self::count),
                 facts,
                 folder,
+                entry.repos.clone().zip(entry.work_tree.clone()),
             );
             // A screenful, not a whole folder read in one go.
             if count <= SHOWN_MAX {
@@ -426,6 +546,13 @@ impl Panes {
             }
             answer
         };
+        // Each row's git state, clean included (the Git column shows it); the row itself
+        // carries a clean one only when `git.clean` marks clean entries.
+        let states = git_states(repo, folder.as_ref(), &rows);
+        let marks_clean = lock(&self.git).clean;
+        for (row, &state) in rows.iter_mut().zip(&states) {
+            row.git = shown_badge(state, marks_clean);
+        }
         // After the tab's lock: a type the cache doesn't know yet asks the shell.
         for row in &mut rows {
             match drives.get(&row.name) {
@@ -445,13 +572,14 @@ impl Panes {
         // Still outside the lock: Dimensions reads picture headers.
         if !columns.is_empty() {
             let hashes = lock(&self.hashes).clone();
-            for (row, facts) in rows.iter_mut().zip(&facts) {
+            for ((row, facts), &git) in rows.iter_mut().zip(&facts).zip(&states) {
                 let drive = drives.get(&row.name);
                 let place = Place {
                     facts: facts.as_ref(),
                     folder: folder.as_ref(),
                     drive,
                     hashes: hashes.as_deref(),
+                    git,
                 };
                 row.values = columns
                     .iter()
@@ -476,6 +604,7 @@ impl Panes {
             folder,
             drive,
             hashes,
+            git,
         } = *place;
         if let Some(algo) = files_index::Algo::from_id(id) {
             return match (hashes, folder, facts) {
@@ -519,6 +648,7 @@ impl Panes {
             "attr" => V::Text {
                 text: files_vfs::attr_letters(row.attributes),
             },
+            "git" => git.map_or(V::None, |badge| V::Badge { badge }),
             "ext" if !row.is_dir => row
                 .name
                 .rsplit_once('.')
@@ -565,7 +695,7 @@ impl Panes {
         let shared = self.tab(key)?;
         let mut entry = lock(&shared);
         group_listing(&mut entry.session.listing, group);
-        relabel_checksums(&mut entry);
+        relabel(&mut entry);
         (entry.sink)(delta_of(&entry, false));
         Ok(entry.session.listing.version())
     }
@@ -587,7 +717,7 @@ impl Panes {
             if entry.session.address != *folder {
                 continue;
             }
-            relabel_checksums(&mut entry);
+            relabel(&mut entry);
             entry.session.listing.touch();
             (entry.sink)(delta_of(&entry, false));
         }
@@ -1002,8 +1132,9 @@ fn read_into(shared: &Mutex<PaneEntry>, dir: &Path, cancel: &AtomicBool) {
             }
             ListingEvent::Done => {
                 entry.is_done = true;
+                notice_repo(&mut entry);
                 // Every entry is here now: a checksum grouping can say who has a twin.
-                relabel_checksums(&mut entry);
+                relabel(&mut entry);
             }
             ListingEvent::Failed(error) => {
                 entry.is_done = true;
@@ -1019,14 +1150,17 @@ fn read_into(shared: &Mutex<PaneEntry>, dir: &Path, cancel: &AtomicBool) {
                 if !changed {
                     return;
                 }
+                // A .git made or removed moves the work tree.
+                notice_repo(&mut entry);
                 // A changed file's kept checksum no longer applies; a new one has none.
-                relabel_checksums(&mut entry);
+                relabel(&mut entry);
             }
             ListingEvent::Replace(entries) => {
                 if !entry.session.listing.replace_all(entries) {
                     return;
                 }
-                relabel_checksums(&mut entry);
+                notice_repo(&mut entry);
+                relabel(&mut entry);
             }
             // SIMPLIFICATION: logged until the notification bell exists (DESIGN 13).
             ListingEvent::Note(note) => {
@@ -1072,6 +1206,11 @@ fn delta_of(entry: &PaneEntry, live: bool) -> ListingDelta {
                 files,
                 bytes,
             }),
+        git: entry
+            .repos
+            .as_deref()
+            .zip(entry.work_tree.as_deref())
+            .and_then(|(map, work_tree)| git_line(map, work_tree)),
     }
 }
 
@@ -1267,9 +1406,14 @@ pub fn entry_place(
         .entry_place(&key, request.entry, request.generation)
 }
 
-/// A checksum grouping's labels again, from the checksums known now (Part II's rule:
-/// twins need the same size and modified time). Other groupings are left as they are.
-fn relabel_checksums(entry: &mut PaneEntry) {
+/// A checksum or git grouping's labels again, from the checksums known now (Part II's
+/// rule: twins need the same size and modified time) or the git state read last. Other
+/// groupings are left as they are.
+fn relabel(entry: &mut PaneEntry) {
+    if entry.session.listing.group().0 == GroupBy::Git {
+        relabel_git(entry);
+        return;
+    }
     let Some(algo) = crate::commands::index::algo_of(entry.session.listing.group().0) else {
         return;
     };
@@ -1286,6 +1430,113 @@ fn relabel_checksums(entry: &mut PaneEntry) {
         &store,
     );
     entry.session.listing.set_group_labels(labels);
+}
+
+/// A git grouping's labels from the state read last: every row "Not in git" outside a
+/// repository (and while git state is hidden), none ("Not read yet") until a read lands.
+fn relabel_git(entry: &mut PaneEntry) {
+    let names = || {
+        entry
+            .session
+            .listing
+            .window(0, usize::MAX)
+            .into_iter()
+            .filter(|row| row.group.is_none())
+            .map(|row| row.name)
+    };
+    let folder = local_folder(&entry.session.address);
+    let labels: HashMap<String, files_vfs::GroupLabel> =
+        match (&entry.repos, &entry.work_tree, folder) {
+            (Some(map), Some(work_tree), Some(folder)) => {
+                match (
+                    map.status(work_tree),
+                    files_index::relative_to(work_tree, &folder),
+                ) {
+                    (Some(status), Some(prefix)) => names()
+                        .map(|name| {
+                            let state = status.badge(&join_relative(&prefix, &name));
+                            (name, git_group(state))
+                        })
+                        .collect(),
+                    _ => HashMap::new(),
+                }
+            }
+            _ if entry.is_done => names().map(|name| (name, git_group(None))).collect(),
+            _ => HashMap::new(),
+        };
+    entry.session.listing.set_group_labels(labels);
+}
+
+/// The folder a tab shows, when it is one on disk.
+fn local_folder(address: &Address) -> Option<PathBuf> {
+    match address {
+        Address::Local(folder) => Some(PathBuf::from(folder)),
+        _ => None,
+    }
+}
+
+/// Finds the work tree holding the tab's folder, and tells the repository map which one
+/// the tab shows now.
+fn notice_repo(entry: &mut PaneEntry) {
+    let Some(map) = entry.repos.clone() else {
+        return;
+    };
+    let work_tree =
+        local_folder(&entry.session.address).and_then(|folder| files_index::work_tree_of(&folder));
+    if work_tree != entry.work_tree {
+        map.show(&entry.viewer, work_tree.as_deref());
+        entry.work_tree = work_tree;
+    }
+}
+
+/// A closing tab stops its read and no longer holds its repository.
+fn let_go(entry: &PaneEntry) {
+    entry.cancel.store(true, Ordering::Relaxed);
+    if let Some(map) = &entry.repos {
+        map.show(&entry.viewer, None);
+    }
+}
+
+/// `name` in the folder at `prefix` within a work tree ("" for its top).
+fn join_relative(prefix: &str, name: &str) -> String {
+    if prefix.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{prefix}/{name}")
+    }
+}
+
+/// A row's badge: a clean entry carries one only when `git.clean` marks them.
+fn shown_badge(state: Option<GitBadge>, marks_clean: bool) -> Option<GitBadge> {
+    state.filter(|&state| marks_clean || state != GitBadge::Clean)
+}
+
+/// The git state of each of `rows` in `folder`, from the last read of the repository the
+/// tab shows; all None until one lands.
+fn git_states(
+    repo: Option<(Arc<RepoMap>, PathBuf)>,
+    folder: Option<&Address>,
+    rows: &[Row],
+) -> Vec<Option<GitBadge>> {
+    let found = repo
+        .zip(folder.and_then(local_folder))
+        .and_then(|((map, work_tree), folder)| {
+            Some((
+                map.status(&work_tree)?,
+                files_index::relative_to(&work_tree, &folder)?,
+            ))
+        });
+    let Some((status, prefix)) = found else {
+        return vec![None; rows.len()];
+    };
+    rows.iter()
+        .map(|row| {
+            row.group
+                .is_none()
+                .then(|| status.badge(&join_relative(&prefix, &row.name)))
+                .flatten()
+        })
+        .collect()
 }
 
 /// Groups `listing` as asked, its date groups counted from now in the local time zone.
@@ -1757,6 +2008,69 @@ mod tests {
         assert_eq!(panes.window(&tab(1), 0, 10).unwrap().follow_row, None);
         panes.close(&tab(1));
     }
+    #[test]
+    fn status_does_not_block_listing() {
+        let d = folder_with(&["a.txt", "b.txt"]);
+        std::fs::create_dir(d.path().join(".git")).unwrap();
+        // git's read is held until the listing is done: the listing mustn't wait for it.
+        let (release, held) = mpsc::channel::<()>();
+        let held = Mutex::new(held);
+        let (told_tx, told) = mpsc::channel();
+        let map = files_index::RepoMap::with_reader(
+            move |_| {
+                let _ = lock(&held).recv_timeout(Duration::from_secs(10));
+                let summary = files_index::RepoSummary {
+                    branch: "main".to_owned(),
+                    ..files_index::RepoSummary::default()
+                };
+                Ok(files_index::RepoStatus::from_report(
+                    summary,
+                    [("a.txt".to_owned(), GitBadge::Untracked)],
+                    [],
+                    ["b.txt".to_owned()],
+                ))
+            },
+            move |work_tree: &Path| {
+                let _ = told_tx.send(work_tree.to_owned());
+            },
+        );
+        let panes = Panes::default();
+        panes.use_repos(map);
+        panes.set_git(true, false);
+        let rx = open(&panes, &tab(1), &d.path().display().to_string());
+        let done = last(&rx);
+        assert_eq!(done.git, None, "git's state is still being read");
+        let rows = panes.window(&tab(1), 0, 3).unwrap().rows;
+        assert!(rows.iter().all(|row| row.git.is_none()));
+        release.send(()).unwrap();
+        let work_tree = told.recv_timeout(Duration::from_secs(10)).unwrap();
+        panes.git_read(&work_tree);
+        let read = std::iter::from_fn(|| rx.recv_timeout(Duration::from_secs(10)).ok())
+            .find(|delta| delta.git.is_some())
+            .expect("a delta with the git line");
+        assert_eq!(read.git.unwrap().branch, "main");
+        let rows = panes
+            .window_with(&tab(1), 0, 3, None, &["git".to_owned()])
+            .unwrap()
+            .rows;
+        let git_of = |name: &str| {
+            let row = rows.iter().find(|row| row.name == name).unwrap();
+            (row.git, row.values[0].clone())
+        };
+        let badge = |badge| ColumnValue::Badge { badge };
+        assert_eq!(
+            git_of("a.txt"),
+            (Some(GitBadge::Untracked), badge(GitBadge::Untracked))
+        );
+        // Clean shows in the Git column, and on the row itself only with git.clean.
+        assert_eq!(git_of("b.txt"), (None, badge(GitBadge::Clean)));
+        panes.set_git(true, true);
+        let rows = panes.window(&tab(1), 0, 3).unwrap().rows;
+        let b = rows.iter().find(|row| row.name == "b.txt").unwrap();
+        assert_eq!(b.git, Some(GitBadge::Clean));
+        panes.close(&tab(1));
+    }
+
     #[test]
     fn counted_folders_show_their_sizes_in_the_tabs_showing_them() {
         let d = folder_with(&["a.txt"]);

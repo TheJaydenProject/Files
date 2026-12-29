@@ -2,6 +2,7 @@ import { type CSSProperties, useEffect, useRef, useState } from "react";
 import type { Row_Serialize } from "../../../bindings";
 import { formatSize } from "../../../lib/format-size";
 import { RenameBox, type Renaming } from "../details-row";
+import { GitMark } from "../git-badge";
 import {
   cellPlace,
   cellsAcross,
@@ -13,6 +14,9 @@ import type { ViewId, ViewLayout } from "./views";
 
 /** Whole lines (rows, or List's columns) rendered past each edge of the screen. */
 const OVERSCAN = 2;
+
+/** Pictures this big (tiles, large icons and up) carry git's big circles. */
+const BIG_BADGE_FROM = 48;
 
 /** The grid as the arrow keys and PageUp/PageDown need it. */
 export interface CellShape extends GridShape {
@@ -315,16 +319,27 @@ function Tile({
       {/* A header row only arrives while the view switches; it shows nothing here. */}
       {row !== undefined && !row.group && (
         <>
-          <Picture
-            key={`${thumbs?.generation ?? 0}-${row.id}`}
-            row={row}
-            folder={folder}
-            size={layout.icon}
-            thumbs={layout.showsThumbs ? thumbs : null}
-          />
+          <span className="git-holder">
+            <Picture
+              key={`${thumbs?.generation ?? 0}-${row.id}`}
+              row={row}
+              folder={folder}
+              size={layout.icon}
+              thumbs={layout.showsThumbs ? thumbs : null}
+            />
+            {/* Part II: big circles over tiles and large icons. */}
+            {row.git !== null && (
+              <GitMark
+                state={row.git}
+                look={layout.icon >= BIG_BADGE_FROM ? "big" : "small"}
+              />
+            )}
+          </span>
           <span className="pane-tile-text">
             {renaming === null ? (
-              <span className="pane-tile-name">{row.name}</span>
+              <span className="pane-tile-name" data-git={row.git ?? undefined}>
+                {row.name}
+              </span>
             ) : (
               <RenameBox renaming={renaming} onDone={onRenameDone} />
             )}

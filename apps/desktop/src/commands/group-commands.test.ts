@@ -37,6 +37,18 @@ test("a checksum column's Group by item shows only while the column does", async
   expect(calls).toEqual(["sha256"]);
 });
 
+test("the Git column's Group by item shows only while the column does", async () => {
+  const titles = () =>
+    menuEntries(listCommands(), "group", CTX, () => []).flatMap((e) =>
+      e.kind === "item" ? [e.title] : [],
+    );
+  expect(titles()).not.toContain("Group by git state");
+  columns = ["git", "name"];
+  expect(titles()).toContain("Group by git state");
+  await getCommand("group.by-git")?.run(CTX);
+  expect(calls).toEqual(["git"]);
+});
+
 test("the Group menu: No groups, then a Group by item per groupable column", () => {
   const entries = menuEntries(listCommands(), "group", CTX, () => []);
   expect(entries.map((e) => (e.kind === "item" ? e.title : "|"))).toEqual([

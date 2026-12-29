@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   driveBarText,
+  gitWords,
   pcStatusText,
   statusText,
   zoomLabel,
@@ -50,4 +51,43 @@ test("the zoom widget shows the picture size in icon views, the percent elsewher
   expect(zoomLabel(100, 128)).toBe("128");
   expect(zoomLabel(150, 192)).toBe("192");
   expect(zoomLabel(110, null)).toBe("110%");
+});
+
+const LINE = {
+  branch: "main",
+  clean: true,
+  tracking: "Up to date with origin/main",
+  conflicts: null,
+  note: null,
+};
+
+test("the git words: the branch, a tick and clean, then the upstream", () => {
+  expect(gitWords(LINE)).toEqual({
+    branch: "main",
+    isClean: true,
+    rest: "Up to date with origin/main",
+    title: "main: clean. Up to date with origin/main",
+  });
+  const busy = {
+    ...LINE,
+    clean: false,
+    tracking: "2 ahead, 1 behind origin/main",
+    conflicts: "1 in conflict",
+  };
+  expect(gitWords(busy)).toEqual({
+    branch: "main",
+    isClean: false,
+    rest: "2 ahead, 1 behind origin/main  1 in conflict",
+    title: "main. 2 ahead, 1 behind origin/main. 1 in conflict",
+  });
+});
+
+test("a repository whose state couldn't be read says so, with why on hover", () => {
+  const note = "Couldn't read the git state: the index is damaged";
+  expect(gitWords({ ...LINE, branch: "", note })).toEqual({
+    branch: "Couldn't read the git state",
+    isClean: false,
+    rest: "",
+    title: note,
+  });
 });

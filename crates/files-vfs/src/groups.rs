@@ -3,6 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::columns::GitBadge;
+
 /// What a tab groups its rows by; `none` shows no groups.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -23,6 +25,8 @@ pub enum GroupBy {
     Crc32,
     Blake3,
     Sha512,
+    /// The Git column's states, which the app reads and hands to the listing.
+    Git,
 }
 
 impl GroupBy {
@@ -37,6 +41,38 @@ impl GroupBy {
                 | GroupBy::Blake3
                 | GroupBy::Sha512
         )
+    }
+
+    /// Grouped with labels the app gives (`Listing::set_group_labels`).
+    pub fn is_given(self) -> bool {
+        self.is_checksum() || self == GroupBy::Git
+    }
+}
+
+/// The group of a row whose label the app hasn't given yet: its checksum or git state
+/// isn't read.
+pub fn unread_group(by: GroupBy) -> GroupLabel {
+    GroupLabel {
+        // Git's come after every state; a checksum's after the hashes (`checksum_labels`).
+        rank: if by == GroupBy::Git { 6 } else { 3 },
+        title: "Not read yet".to_owned(),
+    }
+}
+
+/// The Git column's group for a state, most pressing first; None is an entry git ignores
+/// (or a folder outside any repository).
+pub fn git_group(state: Option<GitBadge>) -> GroupLabel {
+    let (rank, title) = match state {
+        Some(GitBadge::Conflict) => (0, "In conflict"),
+        Some(GitBadge::Staged) => (1, "Staged"),
+        Some(GitBadge::Modified) => (2, "Changed"),
+        Some(GitBadge::Untracked) => (3, "Untracked"),
+        Some(GitBadge::Clean) => (4, "Clean"),
+        None => (5, "Not in git"),
+    };
+    GroupLabel {
+        rank,
+        title: title.to_owned(),
     }
 }
 
@@ -91,7 +127,8 @@ pub fn group_of(by: GroupBy, row: &GroupFacts<'_>, now_ms: i64, tz: &Tz) -> Opti
         | GroupBy::Sha1
         | GroupBy::Crc32
         | GroupBy::Blake3
-        | GroupBy::Sha512 => None,
+        | GroupBy::Sha512
+        | GroupBy::Git => None,
     }
 }
 

@@ -57,6 +57,7 @@ import {
 } from "./features/palette/palette-model";
 import { activePane } from "./features/panes/active-pane";
 import { listenForDrags } from "./features/panes/drag";
+import { setGitConfig } from "./features/panes/git-state";
 import { setFavourites } from "./features/places/favourites";
 import { FavouritesBar } from "./features/places/favourites-bar";
 import { GoToDialog } from "./features/places/goto-dialog";
@@ -239,6 +240,10 @@ export function App() {
   useEffect(() => {
     if (sizes !== undefined) setSizesConfig(sizes);
   }, [sizes]);
+  const git = settings?.config.git;
+  useEffect(() => {
+    if (git !== undefined) setGitConfig(git);
+  }, [git]);
 
   // Files' drop target (Rust) asks where the panes are and hands drops to them.
   useEffect(() => listenForDrags(), []);
@@ -444,7 +449,7 @@ export function App() {
               home={home}
               favourites={favourites}
               treeFollows={settings?.config.tree.follow ?? true}
-              treeFilter={`${settings?.config.folders.hidden ?? false}:${settings?.config.folders.system ?? false}`}
+              treeFilter={`${settings?.config.folders.hidden ?? false}:${settings?.config.folders.system ?? false}:${settings?.config.git.show ?? true}:${settings?.config.git.clean ?? false}`}
             />
           ))}
       </main>

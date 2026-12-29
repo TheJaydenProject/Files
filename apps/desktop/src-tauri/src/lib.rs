@@ -304,6 +304,8 @@ pub fn run(cli: cli::Cli) {
     let panes = commands::listing::Panes::default();
     let folders = settings.config().folders.clone();
     panes.set_visibility(folders.hidden, folders.system);
+    let git = &settings.config().git;
+    panes.set_git(git.show, git.clean);
     let specta = bindings::specta_builder();
     let windows_dir = settings.clone();
     // Started for a folder (a double-click, Win+E): just that window, as Explorer opens
@@ -450,6 +452,9 @@ pub fn run(cli: cli::Cli) {
         })
         .setup(move |app| {
             specta.mount_events(app)?;
+            // Git state reads in the background and reaches the panes and windows.
+            let repos = commands::git::start_repos(app.handle());
+            app.state::<AppState>().panes.use_repos(repos);
             // Sorting by Type follows the names the Type column shows (the shell's).
             files_vfs::use_type_names(files_shell::type_name_of);
             commands::admin::tell_windows(app.handle());
@@ -587,6 +592,10 @@ fn broadcast(handle: &tauri::AppHandle, settings: &Settings, event: &SettingsEve
                 .state::<AppState>()
                 .panes
                 .set_visibility(config.folders.hidden, config.folders.system);
+            handle
+                .state::<AppState>()
+                .panes
+                .set_git(config.git.show, config.git.clean);
             handle
                 .state::<AppState>()
                 .admin

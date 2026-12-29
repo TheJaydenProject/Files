@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import type { DriveDto } from "../../bindings";
 import {
   driveLabel,
+  gitBadgesByPlace,
   isTreeKey,
   type TreeInput,
   type TreeNode,
@@ -164,4 +165,20 @@ test("the tree keeps its own keys; with Ctrl or Alt they go on to the window", (
   expect(isTreeKey(key("ArrowDown", { ctrlKey: true }))).toBe(false);
   expect(isTreeKey(key("Delete"))).toBe(false);
   expect(isTreeKey(key("F2"))).toBe(false);
+});
+
+test("a folder's git states key its subfolders by place, lower-cased, leaving out none", () => {
+  expect(
+    gitBadgesByPlace(
+      String.raw`C:\Repo`,
+      ["Src", "docs", "target"],
+      ["modified", null, "untracked"],
+    ),
+  ).toEqual([
+    [String.raw`c:\repo\src`, "modified"],
+    [String.raw`c:\repo\target`, "untracked"],
+  ]);
+  expect(gitBadgesByPlace("C:\\", ["Repo"], ["clean"])).toEqual([
+    [String.raw`c:\repo`, "clean"],
+  ]);
 });

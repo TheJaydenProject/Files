@@ -6,6 +6,7 @@
 mod checksum_groups;
 mod checksums;
 mod dupes;
+mod git;
 mod sizes;
 mod store;
 mod treemap;
@@ -14,6 +15,10 @@ mod usage;
 pub use checksum_groups::{ChecksumEntry, checksum_groups};
 pub use checksums::{Algo, AlgoSet, HashError, Hashes, hash_file, hash_file_watching, hash_reader};
 pub use dupes::{DupeProgress, DupeSet, find_duplicates};
+pub use git::{
+    GitBadge, GitError, RepoMap, RepoStatus, RepoSummary, ahead_behind_text, conflicts_text,
+    relative_to, work_tree_of,
+};
 pub use sizes::{Caps, SizeResult, StopReason, walk_size};
 pub use store::{HashStore, Known};
 pub use treemap::{Rect, squarify};

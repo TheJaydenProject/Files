@@ -46,6 +46,7 @@ test("cells read as the details view shows them", () => {
   expect(valueText({ kind: "dims", width: 640, height: 480 }, now)).toBe(
     "640 x 480",
   );
+  expect(valueText({ kind: "badge", badge: "untracked" }, now)).toBe("?");
   expect(valueText({ kind: "text", text: "RHA" }, now)).toBe("RHA");
   expect(valueText({ kind: "percent", percent: 42 }, now)).toBe("42% full");
   expect(valueText({ kind: "none" }, now)).toBe("");

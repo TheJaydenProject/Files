@@ -356,6 +356,24 @@ pub enum ColumnValue {
     Percent {
         percent: u32,
     },
+    /// Git's state of the row (the Git column).
+    Badge {
+        badge: GitBadge,
+    },
+}
+
+/// A file's or folder's git state (DESIGN Part II "Git overlays"), from least to most
+/// pressing: a folder takes the most pressing state of what it holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub enum GitBadge {
+    /// Tracked, with nothing changed.
+    Clean,
+    Untracked,
+    /// Changed since the last commit, not staged.
+    Modified,
+    Staged,
+    Conflict,
 }
 
 /// The attribute letters (R, H, S, A, C, E, L): read-only, hidden, system, archive,

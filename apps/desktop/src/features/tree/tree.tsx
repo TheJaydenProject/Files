@@ -1,9 +1,12 @@
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
-import { commands, type DriveDto } from "../../bindings";
+import { commands, type DriveDto, events, type GitBadge } from "../../bindings";
 import { formatSize } from "../../lib/format-size";
+import { GitMark } from "../panes/git-badge";
 import { computeWindow } from "../panes/virtual-window";
 import {
+  childKey,
   type Favourite,
+  gitBadgesByPlace,
   isTreeKey,
   type TreeNode,
   treeModel,
@@ -18,7 +21,8 @@ interface TreeProps {
   /** The source pane's folder; the tree follows it when `follow` is on. */
   activePath: string | null;
   follow: boolean;
-  /** Changes when `[folders]` shows other folders; every folder is read again then. */
+  /** Changes when `[folders]` shows other folders or `[git]` changes; every folder is
+   * read again then. */
   filterKey: string;
   favourites: readonly Favourite[];
   /** Opens a folder in the source pane. */
@@ -29,6 +33,31 @@ interface TreeProps {
 function without(set: ReadonlySet<string>, id: string): Set<string> {
   const next = new Set(set);
   next.delete(id);
+  return next;
+}
+
+/** A folder's subfolders' git states, as a tab there would show them; null on failure. */
+async function readBadges(
+  place: string,
+  names: readonly string[],
+): Promise<(GitBadge | null)[] | null> {
+  if (names.length === 0) return null;
+  const result = await commands.gitBadges({ folder: place, names: [...names] });
+  return result.status === "ok" ? result.data : null;
+}
+
+/** `now` with `place`'s subfolders' badges replaced by `states`. */
+function withBadges(
+  now: ReadonlyMap<string, GitBadge>,
+  place: string,
+  names: readonly string[],
+  states: readonly (GitBadge | null)[],
+): ReadonlyMap<string, GitBadge> {
+  const next = new Map(now);
+  for (const name of names) next.delete(childKey(place, name));
+  for (const [key, state] of gitBadgesByPlace(place, names, states)) {
+    next.set(key, state);
+  }
   return next;
 }
 
@@ -73,6 +102,32 @@ export function Tree({
   const loadingRef = useRef(new Set<string>());
   /** The filter the folders were read with; an answer read with another is dropped. */
   const filterRef = useRef(filterKey);
+  /** Git states by place (lower-cased), for the folders read (DESIGN Part II). */
+  const [badges, setBadges] = useState<ReadonlyMap<string, GitBadge>>(
+    () => new Map(),
+  );
+  /** The folders read, for the git events, which read their badges again. */
+  const childrenRef = useRef(children);
+
+  useEffect(() => {
+    childrenRef.current = children;
+  }, [children]);
+
+  // A repository's state moved: every folder read gets its badges again.
+  useEffect(() => {
+    const stopping = events.gitChanged.listen(() => {
+      for (const [place, names] of childrenRef.current) {
+        void readBadges(place, names).then((states) => {
+          if (states !== null) {
+            setBadges((now) => withBadges(now, place, names, states));
+          }
+        });
+      }
+    });
+    return () => {
+      void stopping.then((stop) => stop());
+    };
+  }, []);
 
   useEffect(() => {
     void commands.drivesList().then((result) => {
@@ -86,6 +141,7 @@ export function Tree({
     filterRef.current = filterKey;
     loadingRef.current.clear();
     setChildren(new Map());
+    setBadges(new Map());
   }, [filterKey]);
 
   // A new active folder lets follow open what the person closed before.
@@ -128,6 +184,11 @@ export function Tree({
         // A folder that can't be read shows no subfolders, like an empty one.
         const names = result.status === "ok" ? result.data : [];
         setChildren((m) => new Map(m).set(place, names));
+        void readBadges(place, names).then((states) => {
+          if (states !== null && filter === filterRef.current) {
+            setBadges((now) => withBadges(now, place, names, states));
+          }
+        });
       });
     }
   });
@@ -312,6 +373,9 @@ export function Tree({
                   {row.canExpand ? "›" : ""}
                 </span>
                 <span className="tree-label">{row.label}</span>
+                {row.kind === "folder" && row.place !== null && (
+                  <TreeBadge state={badges.get(row.place.toLowerCase())} />
+                )}
                 {row.drive !== undefined && row.drive.total > 0 && (
                   <span className="tree-free">
                     {formatSize(row.drive.free, 1024)} free
@@ -324,4 +388,9 @@ export function Tree({
       </div>
     </nav>
   );
+}
+
+/** A folder's git state after its name; nothing outside git. */
+function TreeBadge({ state }: { state: GitBadge | undefined }) {
+  return state === undefined ? null : <GitMark state={state} look="cell" />;
 }

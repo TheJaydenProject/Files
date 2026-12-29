@@ -20,6 +20,7 @@ import {
   selectControls,
   viewPaneControls,
 } from "./features/panes/active-pane";
+import { gitControls } from "./features/panes/git-state";
 import { scaleStep } from "./features/panes/zoom";
 import { placesControls } from "./features/places/favourites";
 import { sizesControls } from "./features/usage/sizes-actions";
@@ -110,6 +111,7 @@ registerAllCommands({
     },
   },
   sizes: sizesControls,
+  git: gitControls,
 });
 
 // Vite replaces the flag at build time, so normal builds drop this branch and the file.

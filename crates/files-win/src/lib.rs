@@ -83,6 +83,6 @@ pub use time::{LocalTime, local_now, utc_offset_minutes};
 pub use toast::{register_app_id, show_toast};
 pub use tray::{Tray, TrayPick, TrayQuitter};
 pub use volume::{DriveInfo, DriveKind, can_be_ejected, drive_info, drive_kind, drives};
-pub use watch::{WatchEvent, WatchHandle, watch_dir};
+pub use watch::{WatchEvent, WatchHandle, watch_dir, watch_tree};
 pub use window::{Rect, visible_rect};
 pub use window_menu::show_window_menu;

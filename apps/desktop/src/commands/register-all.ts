@@ -12,6 +12,7 @@ import {
   registerColumnsCommands,
 } from "./columns-commands";
 import { type FrameControls, registerFrameCommands } from "./frame-commands";
+import { type GitControls, registerGitCommands } from "./git-commands";
 import { type GroupControls, registerGroupCommands } from "./group-commands";
 import { type MarksControls, registerMarksCommands } from "./marks-commands";
 import { type PaneControls, registerNavCommands } from "./nav-commands";
@@ -56,6 +57,7 @@ export interface AllControls {
   viewer: ViewerControls;
   marks: MarksControls;
   sizes: SizesControls;
+  git: GitControls;
 }
 
 /** The main window's whole registry, as the app and the parity suite build it. */
@@ -78,4 +80,5 @@ export function registerAllCommands(controls: AllControls): void {
   registerViewerCommands(controls.viewer);
   registerMarksCommands(controls.marks);
   registerSizesCommands(controls.sizes);
+  registerGitCommands(controls.git);
 }

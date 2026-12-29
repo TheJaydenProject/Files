@@ -48,6 +48,7 @@ import { gridStep } from "./views/grid-window";
 import { type ViewId, viewLayout } from "./views/views";
 import { VirtualList } from "./virtual-list";
 import "./pane.css";
+import "./git-badge.css";
 
 type ViewResult =
   | { status: "ok"; data: PaneView_Serialize }

@@ -7,10 +7,13 @@ publish.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+files-core.workspace = true
 files-vfs.workspace = true
 files-win.workspace = true
 blake3.workspace = true
 crc32fast = "1.4"
+# Git state (DESIGN D-27): status with its folder walk, SHA-1 object ids, threads.
+gix = { version = "0.91", default-features = false, features = ["status", "sha1", "parallel"] }
 # The 0.11 line, as tauri's own sha2 is: one copy of digest in the build.
 md-5 = "0.11"
 rusqlite.workspace = true

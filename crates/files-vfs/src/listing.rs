@@ -10,8 +10,8 @@ use files_win::{RawEntry, sort_key};
 use serde::{Deserialize, Serialize};
 
 use crate::Selection;
-use crate::columns::ColumnValue;
-use crate::groups::{GroupBy, GroupFacts, GroupLabel, Tz, group_of};
+use crate::columns::{ColumnValue, GitBadge};
+use crate::groups::{GroupBy, GroupFacts, GroupLabel, Tz, group_of, unread_group};
 
 /// FILETIME of the Unix epoch, in 100 ns ticks since 1601.
 const UNIX_EPOCH_FILETIME: i64 = 116_444_736_000_000_000;
@@ -68,6 +68,9 @@ pub struct Row {
     /// Set on a group's header row (DESIGN 8.6), which stands for no entry: its id names
     /// nothing, and the other fields are empty.
     pub group: Option<GroupHeader>,
+    /// Git's state for the badges and the name's colour; the app fills it in (None outside
+    /// git, for entries git ignores, and for clean ones unless `git.clean` marks them).
+    pub git: Option<GitBadge>,
 }
 
 /// A group's header row: Part II's bucket name, and how many rows the group holds.
@@ -309,8 +312,8 @@ impl Listing {
         self.rebuild_view();
     }
 
-    /// The groups of a checksum grouping, by entry name; an entry without one is "Not
-    /// read yet".
+    /// The groups of a checksum or git grouping, by entry name; an entry without one is
+    /// "Not read yet".
     pub fn set_group_labels(&mut self, labels: HashMap<String, GroupLabel>) {
         self.group_given = labels
             .into_iter()
@@ -478,6 +481,7 @@ impl Listing {
             drive: None,
             selected: false,
             values: Vec::new(),
+            git: None,
             group: Some(GroupHeader {
                 title,
                 count: span.count,
@@ -1086,14 +1090,11 @@ impl Listing {
             accessed_ms: r.accessed_ms,
             type_name: &type_name,
         };
-        let label = if self.group_by.is_checksum() {
+        let label = if self.group_by.is_given() {
             self.group_given
                 .get(&name.to_lowercase())
                 .cloned()
-                .unwrap_or_else(|| GroupLabel {
-                    rank: 3,
-                    title: "Not read yet".to_owned(),
-                })
+                .unwrap_or_else(|| unread_group(self.group_by))
         } else {
             group_of(self.group_by, &facts, self.group_now, &self.group_tz).unwrap_or(GroupLabel {
                 rank: 0,
@@ -1206,6 +1207,7 @@ impl Listing {
             selected: self.selection.contains(EntryId(i)),
             values: Vec::new(),
             group: None,
+            git: None,
         }
     }
 }
@@ -1244,7 +1246,8 @@ mod tests {
     use files_win::{FILE_ATTRIBUTE_DIRECTORY, RawEntry};
 
     use super::*;
-    use crate::groups::{GroupBy, GroupLabel, Tz};
+    use crate::columns::GitBadge;
+    use crate::groups::{GroupBy, GroupLabel, Tz, git_group};
 
     fn raw(name: &str, dir: bool, size: u64, modified_ms: i64) -> RawEntry {
         RawEntry {
@@ -1454,6 +1457,40 @@ mod tests {
                 "empty"
             ]
         );
+    }
+
+    #[test]
+    fn git_groups_come_from_the_states_given() {
+        let mut l = sized_folder();
+        l.set_group(GroupBy::Git, true, 0, Tz::default());
+        assert_eq!(
+            shown(&l),
+            ["[Not read yet 4]", "dir", "big", "empty", "small"]
+        );
+        l.set_group_labels(HashMap::from([
+            ("big".to_owned(), git_group(Some(GitBadge::Modified))),
+            ("dir".to_owned(), git_group(Some(GitBadge::Untracked))),
+            ("empty".to_owned(), git_group(Some(GitBadge::Clean))),
+            ("small".to_owned(), git_group(None)),
+        ]));
+        assert_eq!(
+            shown(&l),
+            [
+                "[Changed 1]",
+                "big",
+                "[Untracked 1]",
+                "dir",
+                "[Clean 1]",
+                "empty",
+                "[Not in git 1]",
+                "small"
+            ]
+        );
+        let label = |by| git_group(Some(by)).title;
+        assert_eq!(label(GitBadge::Conflict), "In conflict");
+        assert_eq!(label(GitBadge::Staged), "Staged");
+        assert!(git_group(Some(GitBadge::Conflict)) < git_group(Some(GitBadge::Staged)));
+        assert!(git_group(Some(GitBadge::Staged)) < git_group(Some(GitBadge::Modified)));
     }
 
     #[test]

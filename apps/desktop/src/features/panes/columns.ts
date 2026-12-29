@@ -1,6 +1,7 @@
 import { COLUMNS, type ColumnValue, type SortField } from "../../bindings";
 import { formatDate } from "../../lib/format-date";
 import { formatSize } from "../../lib/format-size";
+import { gitLook } from "./git-badge";
 
 /** One of Part II's columns, as bindings.ts carries Rust's table (DESIGN Part II). */
 export type ColumnDef = (typeof COLUMNS)[number];
@@ -71,6 +72,9 @@ export function valueText(
       return `${value.width} x ${value.height}`;
     case "percent":
       return `${value.percent}% full`;
+    // The Git column's mark, as its cell shows it.
+    case "badge":
+      return gitLook(value.badge).mark;
     default:
       return "";
   }

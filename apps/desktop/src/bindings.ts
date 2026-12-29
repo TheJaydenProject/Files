@@ -64,6 +64,12 @@ export const commands = {
 	drivesList: (options?: InvokeOptions) => typedError<DriveDto[], IpcError_Serialize>(__TAURI_INVOKE("drives_list", undefined, options)),
 	/** The folder's subfolders, hidden and system ones as `[folders]` says, like the panes. */
 	treeChildren: (request: TreeChildrenRequest, options?: InvokeOptions) => typedError<string[], IpcError_Serialize>(__TAURI_INVOKE("tree_children", { request }, options)),
+	/**
+	 * The tree's badges for a folder's subfolders, in the order of `names`: None outside the
+	 * repositories the tabs show, while git state is hidden, and for clean ones unless
+	 * `git.clean` marks them.
+	 */
+	gitBadges: (request: GitBadgesRequest, options?: InvokeOptions) => typedError<(GitBadge | null)[], IpcError_Serialize>(__TAURI_INVOKE("git_badges", { request }, options)),
 	/** One drive's space, for the drive bar at the end of a pane's status line. */
 	driveGet: (request: DriveGetRequest, options?: InvokeOptions) => typedError<DriveDto, IpcError_Serialize>(__TAURI_INVOKE("drive_get", { request }, options)),
 	/**
@@ -316,6 +322,7 @@ export const commands = {
 export const events = {
 	adminChanged: makeEvent<AdminChanged_Serialize, AdminChanged_Deserialize>("admin-changed"),
 	dragOverWindow: makeEvent<DragOverWindow, DragOverWindow>("drag-over-window"),
+	gitChanged: makeEvent<GitChanged, GitChanged>("git-changed"),
 	helperRestarted: makeEvent<HelperRestarted, HelperRestarted>("helper-restarted"),
 	jobChanged: makeEvent<JobChanged_Serialize, JobChanged_Deserialize>("job-changed"),
 	linkWaiting: makeEvent<LinkWaiting, LinkWaiting>("link-waiting"),
@@ -491,7 +498,9 @@ export type ColumnValue =
 /**  Milliseconds since 1970. */
 { kind: "date"; ms: number } | { kind: "dims"; width: number; height: number } | 
 /**  A percent for a bar. */
-{ kind: "percent"; percent: number };
+{ kind: "percent"; percent: number } | 
+/**  Git's state of the row (the Git column). */
+{ kind: "badge"; badge: GitBadge };
 
 /**
  *  `config.toml`: your preferences (DESIGN 8.2). Every field has a default, so a
@@ -522,6 +531,7 @@ export type Config_Deserialize = {
 	pictures?: PicturesConfig_Deserialize,
 	viewer?: ViewerConfig_Deserialize,
 	sizes?: SizesConfig_Deserialize,
+	git?: GitConfig_Deserialize,
 	/**  `[[favourite]]` entries, in the order shown. */
 	favourite?: Favourite[],
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
@@ -551,6 +561,7 @@ export type Config_Serialize = {
 	pictures: PicturesConfig_Serialize,
 	viewer: ViewerConfig_Serialize,
 	sizes: SizesConfig_Serialize,
+	git: GitConfig_Serialize,
 	/**  `[[favourite]]` entries, in the order shown. */
 	favourite: Favourite[],
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
@@ -858,13 +869,97 @@ export type FrameState_Serialize = {
 	tree: boolean,
 };
 
+/**
+ *  A file's or folder's git state (DESIGN Part II "Git overlays"), from least to most
+ *  pressing: a folder takes the most pressing state of what it holds.
+ */
+export type GitBadge = 
+/**  Tracked, with nothing changed. */
+"clean" | "untracked" | 
+/**  Changed since the last commit, not staged. */
+"modified" | "staged" | "conflict";
+
+export type GitBadgesRequest = {
+	/**  A folder the tree shows, as an address the panes accept. */
+	folder: string,
+	/**  Its subfolders' names, as the tree has them. */
+	names: string[],
+};
+
+/**
+ *  Sent to every window when a repository's state has been read again: the tree asks for
+ *  its badges again.
+ */
+export type GitChanged = {
+	workTree: string,
+};
+
+/**  `[git]`: git state in the listings and the status line (DESIGN Part II, FR-22). */
+export type GitConfig = GitConfig_Serialize | GitConfig_Deserialize;
+
+/**  `[git]`: git state in the listings and the status line (DESIGN Part II, FR-22). */
+export type GitConfig_Deserialize = {
+	/**  `git.show`: badges, the Git column's state and the branch in the status line. */
+	show?: boolean,
+	/**  `git.clean`: also mark files and folders git tracks with nothing changed. */
+	clean?: boolean,
+};
+
+/**  `[git]`: git state in the listings and the status line (DESIGN Part II, FR-22). */
+export type GitConfig_Serialize = {
+	/**  `git.show`: badges, the Git column's state and the branch in the status line. */
+	show: boolean,
+	/**  `git.clean`: also mark files and folders git tracks with nothing changed. */
+	clean: boolean,
+};
+
+/**
+ *  A repository's words for a pane's status line (Part II): the branch, a green tick and
+ *  "clean", how the branch stands against its upstream, and conflicts.
+ */
+export type GitLine = GitLine_Serialize | GitLine_Deserialize;
+
+/**
+ *  A repository's words for a pane's status line (Part II): the branch, a green tick and
+ *  "clean", how the branch stands against its upstream, and conflicts.
+ */
+export type GitLine_Deserialize = {
+	/**  The branch, or the commit's short id when HEAD is detached; empty with a note. */
+	branch: string,
+	clean: boolean,
+	/**  "2 ahead, 1 behind origin/main" or "Up to date with origin/main". */
+	tracking?: string | null,
+	/**  "1 in conflict". */
+	conflicts?: string | null,
+	/**  Set instead of the rest when the state couldn't be read. */
+	note?: string | null,
+};
+
+/**
+ *  A repository's words for a pane's status line (Part II): the branch, a green tick and
+ *  "clean", how the branch stands against its upstream, and conflicts.
+ */
+export type GitLine_Serialize = {
+	/**  The branch, or the commit's short id when HEAD is detached; empty with a note. */
+	branch: string,
+	clean: boolean,
+	/**  "2 ahead, 1 behind origin/main" or "Up to date with origin/main". */
+	tracking: string | null,
+	/**  "1 in conflict". */
+	conflicts: string | null,
+	/**  Set instead of the rest when the state couldn't be read. */
+	note: string | null,
+};
+
 /**  What a tab groups its rows by; `none` shows no groups. */
 export type GroupBy = "none" | "name" | "type" | "size" | "modified" | "created" | "accessed" | 
 /**
  *  A checksum column's groups, which the app works out from the checksums it knows
  *  and hands to the listing (`Listing::set_group_labels`).
  */
-"sha256" | "md5" | "sha1" | "crc32" | "blake3" | "sha512";
+"sha256" | "md5" | "sha1" | "crc32" | "blake3" | "sha512" | 
+/**  The Git column's states, which the app reads and hands to the listing. */
+"git";
 
 /**  A group's header row: Part II's bucket name, and how many rows the group holds. */
 export type GroupHeader = {
@@ -1182,6 +1277,11 @@ export type ListingDelta_Deserialize = {
 	 *  whose row the window counts (DESIGN Part II's status line).
 	 */
 	selected?: SelectedCounts | null,
+	/**
+	 *  The status line's git words, once the state of the repository holding the folder
+	 *  has been read; None outside git and while git state is hidden.
+	 */
+	git?: GitLine_Deserialize | null,
 };
 
 /**
@@ -1217,6 +1317,11 @@ export type ListingDelta_Serialize = {
 	 *  whose row the window counts (DESIGN Part II's status line).
 	 */
 	selected: SelectedCounts | null,
+	/**
+	 *  The status line's git words, once the state of the repository holding the folder
+	 *  has been read; None outside git and while git state is hidden.
+	 */
+	git: GitLine_Serialize | null,
 };
 
 export type ListingFilterRequest = {
@@ -1748,6 +1853,11 @@ export type Row_Deserialize = {
 	 *  nothing, and the other fields are empty.
 	 */
 	group?: GroupHeader | null,
+	/**
+	 *  Git's state for the badges and the name's colour; the app fills it in (None outside
+	 *  git, for entries git ignores, and for clean ones unless `git.clean` marks them).
+	 */
+	git?: GitBadge | null,
 };
 
 /**
@@ -1786,6 +1896,11 @@ export type Row_Serialize = {
 	 *  nothing, and the other fields are empty.
 	 */
 	group: GroupHeader | null,
+	/**
+	 *  Git's state for the badges and the name's colour; the app fills it in (None outside
+	 *  git, for entries git ignores, and for clean ones unless `git.clean` marks them).
+	 */
+	git: GitBadge | null,
 };
 
 /**  What a job does, in a word, and its latest progress: its card, in any window. */

@@ -24,6 +24,7 @@ pub struct Config {
     pub pictures: PicturesConfig,
     pub viewer: ViewerConfig,
     pub sizes: SizesConfig,
+    pub git: GitConfig,
     /// `[[favourite]]` entries, in the order shown.
     #[serde(rename = "favourite")]
     pub favourites: Vec<Favourite>,
@@ -52,6 +53,7 @@ impl Default for Config {
             pictures: PicturesConfig::default(),
             viewer: ViewerConfig::default(),
             sizes: SizesConfig::default(),
+            git: GitConfig::default(),
             favourites: Vec::new(),
             keys: IndexMap::new(),
         }
@@ -194,6 +196,25 @@ impl Default for SizesConfig {
             always_on: false,
             max_depth: 16,
             max_entries: 100_000,
+        }
+    }
+}
+
+/// `[git]`: git state in the listings and the status line (DESIGN Part II, FR-22).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct GitConfig {
+    /// `git.show`: badges, the Git column's state and the branch in the status line.
+    pub show: bool,
+    /// `git.clean`: also mark files and folders git tracks with nothing changed.
+    pub clean: bool,
+}
+
+impl Default for GitConfig {
+    fn default() -> Self {
+        Self {
+            show: true,
+            clean: false,
         }
     }
 }
@@ -463,6 +484,16 @@ pub enum KeyBinding {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn git_state_shows_but_clean_trees_go_unmarked_unless_told() {
+        let git = Config::default().git;
+        assert!(git.show);
+        assert!(!git.clean);
+        let config: Config = toml::from_str("[git]\nclean = true\n").unwrap();
+        assert!(config.git.show);
+        assert!(config.git.clean);
+    }
 
     #[test]
     fn folder_sizes_count_on_demand_within_part_twos_caps_unless_told() {

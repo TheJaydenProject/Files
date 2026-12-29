@@ -12,11 +12,11 @@ mod tree;
 mod watch;
 
 pub use columns::{
-    COLUMNS, ColumnDef, ColumnKind, ColumnValue, Places, Subject, attr_letters, column, dims_of,
-    is_picture, picture_dims, type_name, use_type_names,
+    COLUMNS, ColumnDef, ColumnKind, ColumnValue, GitBadge, Places, Subject, attr_letters, column,
+    dims_of, is_picture, picture_dims, type_name, use_type_names,
 };
 pub use files_core::SortField;
-pub use groups::{GroupBy, GroupFacts, GroupLabel, Tz, group_of};
+pub use groups::{GroupBy, GroupFacts, GroupLabel, Tz, git_group, group_of, unread_group};
 pub use listing::{Change, DriveColumns, EntryFacts, EntryId, GroupHeader, Listing, Row, SortSpec};
 pub use local::{ListingEvent, read_local};
 pub use pane::PaneSession;

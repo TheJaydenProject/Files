@@ -21,6 +21,7 @@ function delta(p: Partial<ListingDelta_Serialize>): ListingDelta_Serialize {
     selectRow: null,
     live: false,
     selected: null,
+    git: null,
     ...p,
   };
 }

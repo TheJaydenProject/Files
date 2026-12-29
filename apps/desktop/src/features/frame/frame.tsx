@@ -151,8 +151,8 @@ function tabChange(
  * its pane's column, so swapping the panes or moving a tab across keeps its listing and
  * history. A window tab that isn't shown stays mounted but hidden, so its panes keep
  * their folders, cursors and live listings. `treeFollows` is `[tree] follow`;
- * `treeFilter` names what `[folders]` shows, so the tree reads its folders again when
- * that changes.
+ * `treeFilter` names what `[folders]` and `[git]` show, so the tree reads its folders
+ * and their git badges again when that changes.
  */
 export function Frame({
   layout,

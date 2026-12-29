@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useRef } from "react";
 import type { ColumnValue, Row_Serialize } from "../../bindings";
 import { type ColumnDef, valueText } from "./columns";
+import { GitMark } from "./git-badge";
 import { GroupHeaderRow } from "./group-header";
 import { iconUrl } from "./icon-url";
 import { Picture, type ThumbSource } from "./views/picture";
@@ -109,27 +110,32 @@ export function DetailsRow({
       ) : (
         <>
           <Cell className="pane-cell pane-name">
-            {/* The Type column names it, so the picture is decoration. */}
-            {thumbs === null ? (
-              <img
-                className="pane-icon"
-                src={iconUrl(row, folder, iconSize)}
-                alt=""
-                width={16}
-                height={16}
-                draggable={false}
-              />
-            ) : (
-              <Picture
-                key={`${thumbs.generation}-${row.id}`}
-                row={row}
-                folder={folder}
-                size={pictureSize}
-                thumbs={thumbs}
-              />
-            )}
+            <span className="git-holder">
+              {/* The Type column names it, so the picture is decoration. */}
+              {thumbs === null ? (
+                <img
+                  className="pane-icon"
+                  src={iconUrl(row, folder, iconSize)}
+                  alt=""
+                  width={16}
+                  height={16}
+                  draggable={false}
+                />
+              ) : (
+                <Picture
+                  key={`${thumbs.generation}-${row.id}`}
+                  row={row}
+                  folder={folder}
+                  size={pictureSize}
+                  thumbs={thumbs}
+                />
+              )}
+              {row.git !== null && <GitMark state={row.git} look="small" />}
+            </span>
             {renaming === null ? (
-              <span className="pane-name-text">{row.name}</span>
+              <span className="pane-name-text" data-git={row.git ?? undefined}>
+                {row.name}
+              </span>
             ) : (
               <RenameBox renaming={renaming} onDone={onRenameDone} />
             )}
@@ -171,6 +177,13 @@ function ValueCell({
   value: ColumnValue | undefined;
   nowMs: number;
 }) {
+  if (value?.kind === "badge") {
+    return (
+      <Cell className="pane-cell pane-git-cell">
+        <GitMark state={value.badge} look="cell" />
+      </Cell>
+    );
+  }
   if (value?.kind === "percent") {
     const words = valueText(value, nowMs);
     return (

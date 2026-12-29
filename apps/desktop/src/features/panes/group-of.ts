@@ -15,6 +15,7 @@ const GROUPINGS: readonly GroupBy[] = [
   "crc32",
   "blake3",
   "sha512",
+  "git",
 ];
 
 /** A tab's `group` from state.toml; anything else (a hand edit) shows no groups. */

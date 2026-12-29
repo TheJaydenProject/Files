@@ -44,6 +44,7 @@ beforeEach(() => {
     viewer: inert,
     marks: inert,
     sizes: inert,
+    git: inert,
   } as AllControls);
 });
 
