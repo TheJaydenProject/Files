@@ -93,14 +93,15 @@ impl fmt::Display for RuleError {
 
 impl std::error::Error for RuleError {}
 
-/// What `rules` make of `items`, nothing else on disk counted. `offset_minutes` is this
-/// PC's offset from UTC, for the date parts.
+/// What `rules` make of `items`, nothing else on disk counted. `offset_at` is this PC's
+/// offset from UTC in minutes at a moment (ms since 1970, UTC), for the date parts: with
+/// summer time it differs by date, so each file's own moment is asked.
 pub fn plan_renames(
     items: &[RenameItem],
     rules: &[Rule],
-    offset_minutes: i32,
+    offset_at: &dyn Fn(i64) -> i32,
 ) -> Result<RenamePlan, RuleError> {
-    plan_renames_beside(items, rules, offset_minutes, &|_, _| false)
+    plan_renames_beside(items, rules, offset_at, &|_, _| false)
 }
 
 /// As `plan_renames`; `outside(folder, name)` says a file not in the batch has `name` in
@@ -108,16 +109,15 @@ pub fn plan_renames(
 pub fn plan_renames_beside(
     items: &[RenameItem],
     rules: &[Rule],
-    offset_minutes: i32,
+    offset_at: &dyn Fn(i64) -> i32,
     outside: &dyn Fn(&str, &str) -> bool,
 ) -> Result<RenamePlan, RuleError> {
     let ready = ready(rules)?;
-    let offset_ms = i64::from(offset_minutes) * 60_000;
     let mut outcomes: Vec<RenameOutcome> = items
         .iter()
         .enumerate()
         .map(|(index, item)| {
-            let name = new_name(item, &ready, index, offset_ms);
+            let name = new_name(item, &ready, index, offset_at);
             if name == item.name {
                 RenameOutcome::Unchanged
             } else if let Some(problem) = name_problem(&name) {
@@ -190,7 +190,7 @@ fn skip_meetings(
 pub fn plan_on_disk(
     items: &[RenameItem],
     rules: &[Rule],
-    offset_minutes: i32,
+    offset_at: &dyn Fn(i64) -> i32,
 ) -> Result<(RenamePlan, Option<String>), RuleError> {
     let mut problem = None;
     let mut there: HashMap<String, HashSet<String>> = HashMap::new();
@@ -226,7 +226,7 @@ pub fn plan_on_disk(
             .is_some_and(|names| names.contains(&name))
             && !batch.contains(&(folder, name))
     };
-    let plan = plan_renames_beside(items, rules, offset_minutes, &outside)?;
+    let plan = plan_renames_beside(items, rules, offset_at, &outside)?;
     Ok((plan, problem))
 }
 
@@ -379,8 +379,15 @@ fn pattern_problem(message: &str) -> String {
     }
 }
 
-/// The name the rules make of `item`, the `index`-th of the batch (from 0).
-fn new_name(item: &RenameItem, rules: &[Ready], index: usize, offset_ms: i64) -> String {
+/// The name the rules make of `item`, the `index`-th of the batch (from 0), its dates read
+/// with this PC's offset at its own moment.
+fn new_name(
+    item: &RenameItem,
+    rules: &[Ready],
+    index: usize,
+    offset_at: &dyn Fn(i64) -> i32,
+) -> String {
+    let offset_ms = i64::from(offset_at(item.modified_ms)) * 60_000;
     let when = Clock::of(item.modified_ms.saturating_add(offset_ms));
     let mut name = item.name.clone();
     for rule in rules {
@@ -758,6 +765,11 @@ mod tests {
         }
     }
 
+    /// UTC all year: no offset at any moment.
+    fn utc(_: i64) -> i32 {
+        0
+    }
+
     /// Each outcome as the new name, "=" for unchanged, or "skipped: reason".
     fn shown(plan: &RenamePlan) -> Vec<String> {
         plan.outcomes
@@ -771,7 +783,7 @@ mod tests {
     }
 
     fn rename(name: &str, rules: &[Rule]) -> String {
-        shown(&plan_renames(&[item(name)], rules, 0).unwrap()).remove(0)
+        shown(&plan_renames(&[item(name)], rules, &utc).unwrap()).remove(0)
     }
 
     #[test]
@@ -779,7 +791,7 @@ mod tests {
         assert_eq!(rename("foo_bar.txt", &[Rule::default()]), "foo - bar.txt");
         assert_eq!(rename("a-b c.md", &[Rule::default()]), "a - b c.md");
         // A name the expression doesn't match stays as it is.
-        let plan = plan_renames(&[item("single.txt")], &[Rule::default()], 0).unwrap();
+        let plan = plan_renames(&[item("single.txt")], &[Rule::default()], &utc).unwrap();
         assert_eq!(shown(&plan), ["="]);
         assert_eq!((plan.unchanged, plan.skipped), (1, 0));
         // A folder's name has no extension, and "." before an empty {ext} goes with it.
@@ -788,7 +800,7 @@ mod tests {
             ..item("my_photos.2026")
         };
         assert_eq!(
-            shown(&plan_renames(&[folder], &[Rule::default()], 0).unwrap()),
+            shown(&plan_renames(&[folder], &[Rule::default()], &utc).unwrap()),
             ["my - photos.2026"]
         );
         assert_eq!(rename("notes_draft", &[Rule::default()]), "notes - draft");
@@ -797,14 +809,14 @@ mod tests {
     #[test]
     fn numbers_and_letters() {
         let items = [item("a.txt"), item("b.txt")];
-        let numbered = plan_renames(&items, &[rule(None, "{n:3} {name}.{ext}")], 0).unwrap();
+        let numbered = plan_renames(&items, &[rule(None, "{n:3} {name}.{ext}")], &utc).unwrap();
         assert_eq!(shown(&numbered), ["001 a.txt", "002 b.txt"]);
         assert_eq!(
             rename("a.txt", &[rule(None, "{n}-{name}.{ext}")]),
             "1-a.txt"
         );
         let many: Vec<RenameItem> = (0..27).map(|i| item(&format!("f{i}.txt"))).collect();
-        let lettered = shown(&plan_renames(&many, &[rule(None, "{a}.{ext}")], 0).unwrap());
+        let lettered = shown(&plan_renames(&many, &[rule(None, "{a}.{ext}")], &utc).unwrap());
         assert_eq!(
             [&lettered[0], &lettered[1], &lettered[25], &lettered[26]],
             ["a.txt", "b.txt", "z.txt", "aa.txt"]
@@ -826,10 +838,14 @@ mod tests {
             modified_ms: 1_780_309_805_000,
             ..item("x.txt")
         };
-        let plan = |pattern: &str, offset| {
+        let plan = |pattern: &str, offset: i32| {
             shown(
-                &plan_renames(std::slice::from_ref(&dated), &[rule(None, pattern)], offset)
-                    .unwrap(),
+                &plan_renames(
+                    std::slice::from_ref(&dated),
+                    &[rule(None, pattern)],
+                    &move |_| offset,
+                )
+                .unwrap(),
             )
             .remove(0)
         };
@@ -841,9 +857,38 @@ mod tests {
     }
 
     #[test]
+    fn date_tokens_use_each_files_own_offset() {
+        // A zone with summer time: UTC+0 in winter, UTC+1 from April to October. Each
+        // file's date is read with its own moment's offset, as the Modified column is.
+        let winter = RenameItem {
+            modified_ms: 1_767_268_800_000, // 1 January 2026, 12:00 UTC
+            ..item("winter.txt")
+        };
+        let summer = RenameItem {
+            modified_ms: 1_782_907_200_000, // 1 July 2026, 12:00 UTC
+            ..item("summer.txt")
+        };
+        let summer_time = |ms: i64| {
+            // 1 April to 1 November 2026, UTC.
+            if (1_775_001_600_000..1_793_491_200_000).contains(&ms) {
+                60
+            } else {
+                0
+            }
+        };
+        let plan = plan_renames(
+            &[winter, summer],
+            &[rule(None, "%H {name}.{ext}")],
+            &summer_time,
+        )
+        .unwrap();
+        assert_eq!(shown(&plan), ["12 winter.txt", "13 summer.txt"]);
+    }
+
+    #[test]
     fn bad_date_token_names_the_rule() {
         let items = [item("foo_bar.txt")];
-        let refused = |rules: &[Rule]| plan_renames(&items, rules, 0).unwrap_err().to_string();
+        let refused = |rules: &[Rule]| plan_renames(&items, rules, &utc).unwrap_err().to_string();
         assert_eq!(
             refused(&[Rule::default(), rule(None, "%x")]),
             "Rule 2: '%x' is not a part of a date"
@@ -858,21 +903,21 @@ mod tests {
             "Rule 1: the regular expression doesn't read: unclosed group."
         );
         // Caught even with nothing to rename.
-        assert!(plan_renames(&[], &[rule(None, "%q")], 0).is_err());
+        assert!(plan_renames(&[], &[rule(None, "%q")], &utc).is_err());
     }
 
     #[test]
     fn names_that_meet_are_skipped_not_lost() {
         // Two items to one name: the first takes it.
         let plan =
-            plan_renames(&[item("a.txt"), item("b.txt")], &[rule(None, "c.{ext}")], 0).unwrap();
+            plan_renames(&[item("a.txt"), item("b.txt")], &[rule(None, "c.{ext}")], &utc).unwrap();
         assert_eq!(
             shown(&plan),
             ["c.txt", "skipped: Another item would get this name too."]
         );
         // A rename onto an item that stays as it is.
         let plan =
-            plan_renames(&[item("x_y.txt"), item("x - y.txt")], &[Rule::default()], 0).unwrap();
+            plan_renames(&[item("x_y.txt"), item("x - y.txt")], &[Rule::default()], &utc).unwrap();
         assert_eq!(
             shown(&plan),
             ["skipped: “x - y.txt” is already there.", "="]
@@ -882,7 +927,7 @@ mod tests {
         let swap = plan_renames(
             &[item("2.txt"), item("1.txt")],
             &[rule(None, "{n}.{ext}")],
-            0,
+            &utc,
         )
         .unwrap();
         assert_eq!(shown(&swap), ["1.txt", "2.txt"]);
@@ -890,7 +935,7 @@ mod tests {
         let chained = plan_renames(
             &[item("a.txt"), item("b.txt")],
             &[rule(Some("^a$"), "b.{ext}"), rule(Some("^b$"), "a.{ext}")],
-            0,
+            &utc,
         )
         .unwrap();
         assert_eq!(shown(&chained), ["=", "skipped: “a.txt” is already there."]);
@@ -899,7 +944,7 @@ mod tests {
             folder: r"C:\y".to_owned(),
             ..item("b.txt")
         };
-        let plan = plan_renames(&[item("a.txt"), elsewhere], &[rule(None, "c.{ext}")], 0).unwrap();
+        let plan = plan_renames(&[item("a.txt"), elsewhere], &[rule(None, "c.{ext}")], &utc).unwrap();
         assert_eq!(shown(&plan), ["c.txt", "c.txt"]);
     }
 
@@ -971,7 +1016,7 @@ mod tests {
             folder: d.path().display().to_string(),
             ..item("a.txt")
         };
-        let (plan, problem) = plan_on_disk(&[only_a], &[rule(None, "b.{ext}")], 0).unwrap();
+        let (plan, problem) = plan_on_disk(&[only_a], &[rule(None, "b.{ext}")], &utc).unwrap();
         assert_eq!(problem, None);
         assert_eq!(shown(&plan), ["skipped: “b.txt” is already there."]);
         // Taken by the time the job gets there: still skipped, nothing overwritten.
@@ -986,7 +1031,7 @@ mod tests {
             folder: d.path().join("gone").display().to_string(),
             ..item("a.txt")
         };
-        let (plan, problem) = plan_on_disk(&[gone], &[rule(None, "c.{ext}")], 0).unwrap();
+        let (plan, problem) = plan_on_disk(&[gone], &[rule(None, "c.{ext}")], &utc).unwrap();
         assert_eq!(shown(&plan), ["c.txt"]);
         assert!(problem.unwrap().starts_with("Couldn't check for clashes: "));
     }

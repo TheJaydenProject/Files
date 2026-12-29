@@ -45,13 +45,14 @@ pub struct RenamePreview {
     pub clash_problem: Option<String>,
 }
 
-/// What the rules read of the item at `path`. A link counts as itself, never followed.
+/// What the rules read of the item at `path`. A link counts as itself, never followed; a
+/// name like `a.` is read as itself through its verbatim path, not as its neighbour `a`.
 fn source_of(path: &Path) -> Result<RenameSource, IpcError> {
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .ok_or_else(|| IpcError::new(ErrorCode::Invalid, "A drive can't be renamed by rules."))?;
-    let meta = std::fs::symlink_metadata(path)?;
+    let meta = std::fs::symlink_metadata(files_win::verbatim(path))?;
     let modified_ms = meta
         .modified()
         .ok()
@@ -65,12 +66,13 @@ fn source_of(path: &Path) -> Result<RenameSource, IpcError> {
     })
 }
 
-/// What `rules` make of `sources`, each folder read for names taken; a rule that can't
-/// run is refused with its number.
+/// What `rules` make of `sources`, each folder read for names taken, dates read with the
+/// offset `offset_at` gives for each file's own moment; a rule that can't run is refused
+/// with its number.
 fn plan_of(
     sources: &[RenameSource],
     rules: &[Rule],
-    offset_minutes: i32,
+    offset_at: &dyn Fn(i64) -> i32,
 ) -> Result<(RenamePlan, Option<String>), IpcError> {
     let items: Vec<RenameItem> = sources
         .iter()
@@ -84,7 +86,7 @@ fn plan_of(
             modified_ms: source.modified_ms,
         })
         .collect();
-    files_jobs::plan_on_disk(&items, rules, offset_minutes)
+    files_jobs::plan_on_disk(&items, rules, offset_at)
         .map_err(|e| IpcError::new(ErrorCode::Invalid, e.to_string()))
 }
 
@@ -119,7 +121,7 @@ pub fn rename_preview(request: BatchRenameRequest) -> Result<RenamePreview, IpcE
     let (plan, clash_problem) = plan_of(
         &request.sources,
         &request.rules,
-        files_win::utc_offset_minutes(),
+        &files_win::utc_offset_minutes_at,
     )?;
     Ok(RenamePreview {
         plan,
@@ -139,7 +141,7 @@ pub fn rename_run(
     let (plan, _) = plan_of(
         &request.sources,
         &request.rules,
-        files_win::utc_offset_minutes(),
+        &files_win::utc_offset_minutes_at,
     )?;
     let renames = renames_of(&request.sources, &plan);
     if renames.is_empty() {
@@ -158,6 +160,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_odd_name_is_read_as_itself_not_its_neighbour() {
+        // `a.` beside a folder `a`: a plain path to `a.` reaches the folder, as Windows
+        // drops the trailing dot, so its facts come through its verbatim path (B-19).
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir(d.path().join("a")).unwrap();
+        let odd = d.path().join("a.");
+        std::fs::write(files_win::verbatim(&odd), "trailing dot").unwrap();
+        let source = source_of(&odd).unwrap();
+        assert_eq!(source.name, "a.");
+        assert!(!source.is_dir, "the folder beside it was read");
+    }
+
+    #[test]
     fn a_preview_and_its_run_rename_only_what_it_shows() {
         let d = tempfile::tempdir().unwrap();
         for name in ["foo_bar.txt", "plain.txt", "taken_x.txt", "taken - x.txt"] {
@@ -171,7 +186,7 @@ mod tests {
         assert_eq!(sources[0].name, "foo_bar.txt");
         assert!(sources[3].is_dir && !sources[0].is_dir);
         assert!(sources[0].modified_ms > 0);
-        let (plan, problem) = plan_of(&sources, &[Rule::default()], 0).unwrap();
+        let (plan, problem) = plan_of(&sources, &[Rule::default()], &|_| 0).unwrap();
         assert_eq!(problem, None);
         assert_eq!(
             plan.outcomes,
@@ -200,7 +215,7 @@ mod tests {
             find: None,
             pattern: "%q".to_owned(),
         };
-        let refused = plan_of(&sources, &[bad], 0).unwrap_err();
+        let refused = plan_of(&sources, &[bad], &|_| 0).unwrap_err();
         assert_eq!(
             (refused.code, refused.message.as_str()),
             (ErrorCode::Invalid, "Rule 1: '%q' is not a part of a date")

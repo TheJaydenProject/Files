@@ -88,7 +88,7 @@ proptest! {
         which in 0..6usize,
     ) {
         let items = items_of(&picks);
-        let plan = plan_renames(&items, &rule_sets()[which], 0).unwrap();
+        let plan = plan_renames(&items, &rule_sets()[which], &|_| 0).unwrap();
         prop_assert_eq!(plan.outcomes.len(), items.len());
         let key = |folder: &str, name: &str| (folder.to_lowercase(), name.to_lowercase());
         let staying: HashSet<(String, String)> = items
