@@ -5,12 +5,18 @@ import {
   countsLine,
   firstRows,
   outcomeText,
+  readsAgainAfterRenaming,
   removeRule,
   renamedCount,
   rulesOf,
   setFind,
   setPattern,
 } from "./rename-model";
+
+test("search results read again once a batch renamed in them ends; folders follow by themselves", () => {
+  expect(readsAgainAfterRenaming("search://3")).toBe(true);
+  expect(readsAgainAfterRenaming(String.raw`C:\Users\u\Documents`)).toBe(false);
+});
 
 test("a new dialog starts with Part II's pattern and the default find", () => {
   expect(rulesOf(firstRows())).toEqual([

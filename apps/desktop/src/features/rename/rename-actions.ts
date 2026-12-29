@@ -9,10 +9,13 @@ import {
 import type { RenameControls } from "../../commands/rename-commands";
 import { setOverlay } from "../../overlay";
 import { cancelJob, startJobWith, whenJobEnds } from "../ops/jobs";
-import { activePane } from "../panes/active-pane";
+import { type ActivePane, activePane } from "../panes/active-pane";
+import { readsAgainAfterRenaming } from "./rename-model";
 
 /** What the open dialog renames, in the pane's order. */
 let sources: RenameSource[] = [];
+/** The pane the dialog was opened from. */
+let from: ActivePane | null = null;
 /** The batch that runs now, for Stop renaming. */
 let running: JobId | null = null;
 
@@ -35,8 +38,12 @@ export async function runRenames(rules: Rule[]): Promise<string | null> {
   );
   if (job !== null) {
     running = job;
+    const pane = from;
     void whenJobEnds(job).then(() => {
       if (running === job) running = null;
+      if (pane !== null && readsAgainAfterRenaming(pane.address())) {
+        pane.refresh();
+      }
     });
   }
   return refusal;
@@ -58,6 +65,7 @@ export const renameControls: RenameControls = {
         return;
       }
       sources = result.data;
+      from = pane;
       setOverlay("rename");
     })();
   },
