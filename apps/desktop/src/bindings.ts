@@ -250,6 +250,15 @@ export const commands = {
 	searchStop: (request: SearchStopRequest, options?: InvokeOptions) => __TAURI_INVOKE<void>("search_stop", { request }, options),
 	/** "Start Everything", under the note that it isn't running: it starts in the background. */
 	searchStartEverything: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("search_start_everything", undefined, options)),
+	/** The chosen items, as the rename dialog lists them, in the pane's order. */
+	renameSources: (request: RenameSourcesRequest_Deserialize, options?: InvokeOptions) => typedError<RenameSource[], IpcError_Serialize>(__TAURI_INVOKE("rename_sources", { request }, options)),
+	/** The dialog's live preview of `request.rules` on its items. */
+	renamePreview: (request: BatchRenameRequest_Deserialize, options?: InvokeOptions) => typedError<RenamePreview_Serialize, IpcError_Serialize>(__TAURI_INVOKE("rename_preview", { request }, options)),
+	/**
+	 * Renames what the preview shows, as a job on `channel` that Stop renaming cancels; one
+	 * undo step reverses the batch. Planned again here, as the preview may be a moment old.
+	 */
+	renameRun: (request: BatchRenameRequest_Deserialize, channel: Channel<JobProgress_Serialize>, options?: InvokeOptions) => typedError<JobId, IpcError_Serialize>(__TAURI_INVOKE("rename_run", { request, channel }, options)),
 	/** What the last count in `folder` says of its caps, once: shown under the pane. */
 	sizesNote: (request: SizesNoteRequest, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("sizes_note", { request }, options),
 	/**
@@ -442,6 +451,18 @@ export type AnswerDto = {
 	answer: Answer,
 	/**  The same answer for every remaining question of this kind in this job. */
 	forAll: boolean,
+};
+
+export type BatchRenameRequest = BatchRenameRequest_Serialize | BatchRenameRequest_Deserialize;
+
+export type BatchRenameRequest_Deserialize = {
+	sources: RenameSource[],
+	rules: Rule_Deserialize[],
+};
+
+export type BatchRenameRequest_Serialize = {
+	sources: RenameSource[],
+	rules: Rule_Serialize[],
 };
 
 /**  `[captures]`: the resident helper, and screen captures from Slice 9 (DESIGN 8.2). */
@@ -1831,9 +1852,54 @@ export type Rect = {
 	h: number | null,
 };
 
+/**  What the rules make of one item. */
+export type RenameOutcome = { kind: "unchanged" } | { kind: "renamed"; name: string } | { kind: "skipped"; reason: string };
+
+/**  Every item's outcome, in the items' order, and the preview's counts. */
+export type RenamePlan = {
+	outcomes: RenameOutcome[],
+	unchanged: number,
+	skipped: number,
+};
+
+/**  The live preview: what the rules make of each item, with the counts. */
+export type RenamePreview = RenamePreview_Serialize | RenamePreview_Deserialize;
+
+/**  The live preview: what the rules make of each item, with the counts. */
+export type RenamePreview_Deserialize = {
+	plan: RenamePlan,
+	/**  "Couldn't check for clashes: …" when a folder couldn't be read. */
+	clashProblem?: string | null,
+};
+
+/**  The live preview: what the rules make of each item, with the counts. */
+export type RenamePreview_Serialize = {
+	plan: RenamePlan,
+	/**  "Couldn't check for clashes: …" when a folder couldn't be read. */
+	clashProblem: string | null,
+};
+
 export type RenameRequest = {
 	path: string,
 	name: string,
+};
+
+/**  One item the dialog lists: where it is, and what the rules read of it. */
+export type RenameSource = {
+	path: string,
+	name: string,
+	isDir: boolean,
+	modifiedMs: number,
+};
+
+export type RenameSourcesRequest = RenameSourcesRequest_Serialize | RenameSourcesRequest_Deserialize;
+
+export type RenameSourcesRequest_Deserialize = {
+	items: Items_Deserialize,
+};
+
+export type RenameSourcesRequest_Serialize = {
+	items: Items_Serialize,
 };
 
 /**
@@ -1942,6 +2008,37 @@ export type Row_Serialize = {
 	 *  search results).
 	 */
 	folder: string | null,
+};
+
+/**  One rule. The rules apply in turn, each to the name the one before it made. */
+export type Rule = Rule_Serialize | Rule_Deserialize;
+
+/**  One rule. The rules apply in turn, each to the name the one before it made. */
+export type Rule_Deserialize = {
+	/**
+	 *  A regular expression the name, less its extension, must match for the rule to
+	 *  change it; its groups are `{1}` to `{9}`. None: every name, `{1}` being all of it.
+	 */
+	find?: string | null,
+	/**
+	 *  The new name: tokens `{1}`-`{9}`, `{name}`, `{ext}`, `{n}`, `{n:3}`, `{a}` and the
+	 *  date parts `%Y %y %m %d %H %M %S` of the modified time.
+	 */
+	pattern: string,
+};
+
+/**  One rule. The rules apply in turn, each to the name the one before it made. */
+export type Rule_Serialize = {
+	/**
+	 *  A regular expression the name, less its extension, must match for the rule to
+	 *  change it; its groups are `{1}` to `{9}`. None: every name, `{1}` being all of it.
+	 */
+	find: string | null,
+	/**
+	 *  The new name: tokens `{1}`-`{9}`, `{name}`, `{ext}`, `{n}`, `{n:3}`, `{a}` and the
+	 *  date parts `%Y %y %m %d %H %M %S` of the modified time.
+	 */
+	pattern: string,
 };
 
 /**  What a job does, in a word, and its latest progress: its card, in any window. */

@@ -30,7 +30,7 @@ pub fn copy_name(name: &str, taken: &dyn Fn(&str) -> bool) -> String {
 
 /// The extension a number goes before: the last one, or ".tar.gz" and its kin whole. A
 /// name whose only dot comes first (".gitignore") has none.
-fn split_extension(name: &str) -> (&str, &str) {
+pub(crate) fn split_extension(name: &str) -> (&str, &str) {
     let Some(dot) = name.rfind('.').filter(|&at| at > 0) else {
         return (name, "");
     };

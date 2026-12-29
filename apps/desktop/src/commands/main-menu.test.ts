@@ -61,7 +61,10 @@ test("menu_items_follow_registry_order: the main menu in Part II's order and gro
     "Copy",
     "Paste",
     "|",
+    "Rename by rules…",
     "Undo rename",
+    // Shown here because the test's controls answer null, as Stop calculating is.
+    "Stop renaming",
     "|",
     "Search names",
     "Search contents",

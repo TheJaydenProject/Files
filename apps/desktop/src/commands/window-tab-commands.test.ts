@@ -45,6 +45,7 @@ beforeEach(() => {
     marks: inert,
     sizes: inert,
     git: inert,
+    rename: inert,
   } as AllControls);
 });
 

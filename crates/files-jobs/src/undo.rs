@@ -18,6 +18,10 @@ pub enum UndoStep {
         from: PathBuf,
         to: PathBuf,
     },
+    /// A batch rename (`Ctrl+M`): every item it renamed, undone together.
+    Renames {
+        renamed: Vec<Moved>,
+    },
     Move {
         moved: Vec<Moved>,
     },
@@ -38,7 +42,8 @@ impl UndoStep {
     /// The journal's `kind` column (DESIGN 8.5).
     pub(crate) fn kind_name(&self) -> &'static str {
         match self {
-            Self::Rename { .. } => "rename",
+            // "Undo rename" takes a batch too.
+            Self::Rename { .. } | Self::Renames { .. } => "rename",
             Self::Move { .. } => "move",
             Self::Copy { .. } => "copy",
             Self::MakeFolder { .. } => "mkdir",
@@ -149,6 +154,10 @@ pub fn undo(step: &UndoStep) -> Result<UndoPlan, IpcError> {
         UndoStep::Rename { from, to } => {
             check_back(to, from)?;
             files_win::move_path(to, from)?;
+            Ok(UndoPlan::Done)
+        }
+        UndoStep::Renames { renamed } => {
+            crate::batch_rename::undo_renames(renamed)?;
             Ok(UndoPlan::Done)
         }
         UndoStep::Move { moved } => undo_move(moved),
@@ -265,14 +274,14 @@ fn refuse(message: String) -> IpcError {
     IpcError::new(ErrorCode::Invalid, message)
 }
 
-fn not_there(path: &Path) -> IpcError {
+pub(crate) fn not_there(path: &Path) -> IpcError {
     refuse(format!(
         "“{}” isn't there any more, so there's nothing to undo.",
         name_of(path)
     ))
 }
 
-fn taken(path: &Path) -> IpcError {
+pub(crate) fn taken(path: &Path) -> IpcError {
     refuse(format!(
         "“{}” is taken now, so undo leaves things as they are.",
         name_of(path)

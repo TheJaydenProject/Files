@@ -269,6 +269,10 @@ fn describe(step: &UndoStep) -> String {
             "the delete of {}",
             things(items.iter().map(|i| i.original.as_path()).collect())
         ),
+        UndoStep::Renames { renamed } => match renamed.as_slice() {
+            [one] => format!("the rename of “{}” to “{}”", name(&one.from), name(&one.to)),
+            many => format!("renaming {} items", many.len()),
+        },
     }
 }
 
