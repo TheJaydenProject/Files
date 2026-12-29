@@ -70,7 +70,17 @@ pub struct ArchiveIndex {
 impl ArchiveIndex {
     /// Lists the archive at `path`; `password` opens a 7z whose names are encrypted.
     pub fn open(path: &Path, password: Option<&str>) -> Result<ArchiveIndex, ArchiveError> {
-        ArchiveIndex::open_limited(path, password, MAX_ENTRIES)
+        ArchiveIndex::open_with(path, password, &|| false)
+    }
+
+    /// As `open`, asking `stop` as it goes: once it says so, the read ends where it is
+    /// with `Stopped` (a .tar.gz is unpacked to be listed, which can take minutes).
+    pub fn open_with(
+        path: &Path,
+        password: Option<&str>,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<ArchiveIndex, ArchiveError> {
+        ArchiveIndex::open_limited_with(path, password, MAX_ENTRIES, stop)
     }
 
     /// As `open`, refusing more than `max` entries.
@@ -79,16 +89,25 @@ impl ArchiveIndex {
         password: Option<&str>,
         max: u64,
     ) -> Result<ArchiveIndex, ArchiveError> {
+        ArchiveIndex::open_limited_with(path, password, max, &|| false)
+    }
+
+    fn open_limited_with(
+        path: &Path,
+        password: Option<&str>,
+        max: u64,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<ArchiveIndex, ArchiveError> {
         let (format, entries) = match magic(&read_head(path)?) {
-            Some(Magic::Zip) => (Format::Zip, zip_entries(path, max)?),
+            Some(Magic::Zip) => (Format::Zip, zip_entries(path, max, stop)?),
             Some(Magic::SevenZ) => (Format::SevenZ, sevenz_entries(path, password, max)?),
-            Some(Magic::Tar) => (Format::Tar, tar_entries(File::open(path)?, max)?),
+            Some(Magic::Tar) => (Format::Tar, tar_file_entries(File::open(path)?, max, stop)?),
             Some(stream @ (Magic::Gz | Magic::Xz | Magic::Zst | Magic::Bz2)) => {
                 let (format, single) = stream_format(path, stream)?;
                 let entries = if single {
-                    vec![single_entry(path, decoder(path, stream)?)?]
+                    vec![single_entry(path, decoder(path, stream)?, stop)?]
                 } else {
-                    tar_entries(decoder(path, stream)?, max)?
+                    tar_entries(decoder(path, stream)?, max, stop)?
                 };
                 (format, entries)
             }
@@ -227,10 +246,21 @@ pub(crate) fn stream_format(path: &Path, stream: Magic) -> Result<(Format, bool)
 /// without its compression ending, with the archive's time.
 //
 // SIMPLIFICATION: the stream is unpacked to its end to learn the size, so listing a big
-// .log.gz takes as long as unpacking it. Upgrade: gzip's and xz's own size records.
-fn single_entry(path: &Path, mut stream: Box<dyn Read>) -> Result<ArchiveEntry, ArchiveError> {
-    let size = std::io::copy(&mut stream, &mut std::io::sink())
-        .map_err(|e| ArchiveError::Corrupt(e.to_string()))?;
+// .log.gz takes as long as unpacking it (a stop ends it). Upgrade: gzip's and xz's own
+// size records.
+fn single_entry(
+    path: &Path,
+    stream: Box<dyn Read>,
+    stop: &dyn Fn() -> bool,
+) -> Result<ArchiveEntry, ArchiveError> {
+    let mut stream = Stoppable::new(stream, stop);
+    let size = std::io::copy(&mut stream, &mut std::io::sink()).map_err(|e| {
+        if stop() {
+            ArchiveError::Stopped
+        } else {
+            ArchiveError::Corrupt(e.to_string())
+        }
+    })?;
     let modified = std::fs::metadata(path)
         .and_then(|m| m.modified())
         .ok()
@@ -306,7 +336,11 @@ pub(crate) fn zip_error(e: zip::result::ZipError) -> ArchiveError {
     }
 }
 
-fn zip_entries(path: &Path, max: u64) -> Result<Vec<ArchiveEntry>, ArchiveError> {
+fn zip_entries(
+    path: &Path,
+    max: u64,
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<ArchiveEntry>, ArchiveError> {
     let mut archive = zip::ZipArchive::new(BufReader::new(File::open(path)?)).map_err(zip_error)?;
     let count = archive.len() as u64;
     if count > max {
@@ -314,6 +348,9 @@ fn zip_entries(path: &Path, max: u64) -> Result<Vec<ArchiveEntry>, ArchiveError>
     }
     let mut entries = Vec::with_capacity(archive.len());
     for i in 0..archive.len() {
+        if stop() {
+            return Err(ArchiveError::Stopped);
+        }
         let file = archive.by_index_raw(i).map_err(zip_error)?;
         let modified = file.last_modified().map_or(When::Unknown, |t| {
             When::Local(clock_ticks(
@@ -460,11 +497,82 @@ pub(crate) fn tar_error(e: std::io::Error) -> ArchiveError {
 
 /// A tar's files and folders, counted as they are read; other kinds (links, devices)
 /// aren't listed.
-fn tar_entries(reader: impl Read, max: u64) -> Result<Vec<ArchiveEntry>, ArchiveError> {
-    let mut archive = tar::Archive::new(reader);
+/// How much a stoppable read unpacks between asking whether to stop.
+const ASK_EVERY: usize = 1 << 20;
+
+/// A reader that asks `stop` every megabyte and fails once it says so, so a long unpack
+/// (a .tar.gz listed, a big .log.gz measured) ends where it is.
+struct Stoppable<'a, R> {
+    inner: R,
+    stop: &'a dyn Fn() -> bool,
+    unasked: usize,
+}
+
+impl<'a, R> Stoppable<'a, R> {
+    fn new(inner: R, stop: &'a dyn Fn() -> bool) -> Self {
+        Stoppable {
+            inner,
+            stop,
+            unasked: 0,
+        }
+    }
+}
+
+impl<R: Read> Read for Stoppable<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.unasked >= ASK_EVERY {
+            self.unasked = 0;
+            if (self.stop)() {
+                return Err(std::io::Error::other("stopped"));
+            }
+        }
+        let n = self.inner.read(buf)?;
+        self.unasked += n;
+        Ok(n)
+    }
+}
+
+/// A compressed tar's entries: unpacked as they are read, since tar keeps no index.
+fn tar_entries(
+    reader: impl Read,
+    max: u64,
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<ArchiveEntry>, ArchiveError> {
+    let mut archive = tar::Archive::new(Stoppable::new(reader, stop));
+    let entries = archive.entries().map_err(tar_error)?;
+    tar_list(entries, max, stop)
+}
+
+/// A plain tar's entries: each file's data is skipped by seeking, never read.
+fn tar_file_entries(
+    file: File,
+    max: u64,
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<ArchiveEntry>, ArchiveError> {
+    let mut archive = tar::Archive::new(file);
+    let entries = archive.entries_with_seek().map_err(tar_error)?;
+    tar_list(entries, max, stop)
+}
+
+fn tar_list<R: Read>(
+    found: tar::Entries<'_, R>,
+    max: u64,
+    stop: &dyn Fn() -> bool,
+) -> Result<Vec<ArchiveEntry>, ArchiveError> {
+    // What a read error means, once the read is asked to stop: the stop.
+    let failed = |e: std::io::Error| {
+        if stop() {
+            ArchiveError::Stopped
+        } else {
+            tar_error(e)
+        }
+    };
     let mut entries: Vec<ArchiveEntry> = Vec::new();
-    for entry in archive.entries().map_err(tar_error)? {
-        let entry = entry.map_err(tar_error)?;
+    for entry in found {
+        if stop() {
+            return Err(ArchiveError::Stopped);
+        }
+        let entry = entry.map_err(failed)?;
         let kind = entry.header().entry_type();
         if !(kind.is_file() || kind.is_dir()) {
             continue;
@@ -581,6 +689,38 @@ mod tests {
             index.extract_entry("notes.txt", None, &mut notes).unwrap();
             assert_eq!(notes, b"some notes", "{name}");
         }
+    }
+
+    #[test]
+    fn a_stop_ends_reading_an_index_promptly() {
+        // A .tar.gz keeps no index, so listing one unpacks it; a stop (the pane went
+        // elsewhere, Stop on the job) ends that read where it is, not at the stream's end.
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("big.tar.gz");
+        let gz = flate2::write::GzEncoder::new(
+            File::create(&path).unwrap(),
+            flate2::Compression::fast(),
+        );
+        let mut builder = tar::Builder::new(gz);
+        let size = 64u64 << 20;
+        let mut header = tar::Header::new_gnu();
+        header.set_size(size);
+        header.set_mode(0o644);
+        builder
+            .append_data(&mut header, "zeros.bin", std::io::repeat(0).take(size))
+            .unwrap();
+        builder.into_inner().unwrap().finish().unwrap();
+
+        let asked = std::cell::Cell::new(0);
+        let stopped = ArchiveIndex::open_with(&path, None, &|| {
+            asked.set(asked.get() + 1);
+            true
+        });
+        assert_eq!(stopped.unwrap_err(), ArchiveError::Stopped);
+        assert!(asked.get() >= 1);
+        // Not stopped, it reads to the end.
+        let whole = ArchiveIndex::open_with(&path, None, &|| false).unwrap();
+        assert_eq!(listed(&whole), [format!("zeros.bin | {size}")]);
     }
 
     #[test]

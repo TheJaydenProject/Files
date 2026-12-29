@@ -190,11 +190,23 @@ impl ExtractJob {
         let mut bytes_total = 0;
         for source in &self.sources {
             ctx.checkpoint()?;
-            // SIMPLIFICATION: reading an index can't be stopped partway, so Stop waits for
-            // it (a big .tar.gz is unpacked once to be listed). Upgrade: a stop flag
-            // through ArchiveIndex::open.
-            let index = files_vfs::archive_index(&source.archive, source.password.as_deref())
-                .map_err(|e| files_vfs::archive_error(&source.archive, e))?;
+            // A big .tar.gz is unpacked once to be counted: Stop ends that read too.
+            let read = files_vfs::archive_index_until(
+                &source.archive,
+                source.password.as_deref(),
+                &|| ctx.is_cancelled(),
+            );
+            let index = match read {
+                Ok(index) => index,
+                Err(ArchiveError::Stopped) => {
+                    ctx.checkpoint()?;
+                    return Err(files_vfs::archive_error(
+                        &source.archive,
+                        ArchiveError::Stopped,
+                    ));
+                }
+                Err(e) => return Err(files_vfs::archive_error(&source.archive, e)),
+            };
             let (files, bytes) = index
                 .entries
                 .iter()

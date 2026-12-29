@@ -13,7 +13,9 @@ mod selection;
 mod tree;
 mod watch;
 
-pub use archive_place::{ArchivePlace, archive_index, error_of as archive_error};
+pub use archive_place::{
+    ArchivePlace, archive_index, archive_index_until, error_of as archive_error,
+};
 pub use columns::{
     COLUMNS, ColumnDef, ColumnKind, ColumnValue, GitBadge, Places, Subject, attr_letters, column,
     dims_of, is_picture, picture_dims, type_name, use_type_names,

@@ -44,6 +44,9 @@ pub enum ArchiveError {
     /// Extracting: an entry couldn't be written where it goes, said in full.
     #[error("{0}")]
     Unwritable(String),
+    /// Reading it was stopped: the pane went elsewhere, or Stop on the job.
+    #[error("was stopped")]
+    Stopped,
 }
 
 impl From<std::io::Error> for ArchiveError {
