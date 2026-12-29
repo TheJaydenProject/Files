@@ -157,6 +157,10 @@ fn last() -> std::sync::MutexGuard<'static, Option<Kept>> {
 /// "Compare the two panes…": both folders listed and compared, with each direction's
 /// copies for the preview. Off the window's thread: it walks two trees, and reads files
 /// when contents are compared.
+//
+// SIMPLIFICATION: a plain command, so a long comparison (contents of big files) shows
+// only "Comparing…", with no progress and no Stop; MAX_ENTRIES bounds the walk, not the
+// reading. Upgrade: run it as a job with its card, as Find duplicates does.
 #[tauri::command(async)]
 pub fn compare_folders(
     state: tauri::State<'_, AppState>,
