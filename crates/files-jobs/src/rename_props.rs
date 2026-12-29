@@ -88,7 +88,7 @@ proptest! {
         which in 0..6usize,
     ) {
         let items = items_of(&picks);
-        let plan = plan_renames(&items, &rule_sets()[which], 0).unwrap();
+        let plan = plan_renames(&items, &rule_sets()[which], &|_| 0).unwrap();
         prop_assert_eq!(plan.outcomes.len(), items.len());
         let key = |folder: &str, name: &str| (folder.to_lowercase(), name.to_lowercase());
         let staying: HashSet<(String, String)> = items
@@ -168,4 +168,86 @@ proptest! {
             prop_assert_eq!(files.get(&file_name(i)), Some(&format!("content {i}")));
         }
     }
+
+    #[test]
+    fn a_batch_with_a_folder_and_whats_inside_strands_nothing(
+        (count, order, stop_at) in (1..5usize).prop_flat_map(|n| (
+            Just(n),
+            // The folder (0), its files (1..=n) and a file beside it (n + 1), in any order.
+            Just((0..n + 2).collect::<Vec<usize>>()).prop_shuffle(),
+            // The checkpoint to stop at; past the last never stops.
+            0..2 * (n + 2) + 2,
+        )),
+    ) {
+        let d = tempfile::tempdir().unwrap();
+        let folder = d.path().join("d0");
+        fs::create_dir(&folder).unwrap();
+        for i in 1..=count {
+            fs::write(folder.join(file_name(i)), format!("content {i}")).unwrap();
+        }
+        let beside = d.path().join("t.txt");
+        fs::write(&beside, "beside").unwrap();
+        let renames: Vec<(PathBuf, String)> = order
+            .iter()
+            .map(|&at| match at {
+                0 => (folder.clone(), "d1".to_owned()),
+                at if at <= count => (folder.join(file_name(at)), format!("x{at}.txt")),
+                _ => (beside.clone(), "u.txt".to_owned()),
+            })
+            .collect();
+        let mut seen = 0;
+        let outcome = rename_all(&renames, &mut |_, _, _| {
+            seen += 1;
+            if seen == stop_at + 1 {
+                Err(IpcError::new(ErrorCode::Cancelled, "Cancelled."))
+            } else {
+                Ok(())
+            }
+        });
+        // Every file once, none under a temporary name, the folder's files where they
+        // were inside it, whatever it is called now.
+        let tree = tree_state(d.path());
+        prop_assert!(
+            tree.keys().all(|name| !name.contains("~files-rename-")),
+            "temporary names left: {:?}", tree.keys().collect::<Vec<_>>()
+        );
+        prop_assert_eq!(tree.len(), count + 1);
+        let now = if folder.exists() { "d0" } else { "d1" };
+        for i in 1..=count {
+            prop_assert_eq!(
+                tree.get(&format!(r"{now}\{}", file_name(i))),
+                Some(&format!("content {i}"))
+            );
+        }
+        prop_assert!(outcome.stranded.is_empty());
+        // Undoing what was done puts the tree back as it was.
+        undo_renames(&outcome.done).unwrap();
+        let tree = tree_state(d.path());
+        prop_assert_eq!(tree.get("t.txt"), Some(&"beside".to_owned()));
+        for i in 1..=count {
+            prop_assert_eq!(tree.get(&format!(r"d0\{}", file_name(i))), Some(&format!("content {i}")));
+        }
+    }
+}
+
+/// Every file under `dir`, keyed by its path below it ("d0\f1.txt"), with its content.
+fn tree_state(dir: &Path) -> HashMap<String, String> {
+    let mut files = HashMap::new();
+    let mut folders = vec![dir.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                let below = path
+                    .strip_prefix(dir)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned();
+                files.insert(below, fs::read_to_string(&path).unwrap());
+            }
+        }
+    }
+    files
 }

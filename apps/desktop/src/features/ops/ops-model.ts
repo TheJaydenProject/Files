@@ -314,7 +314,10 @@ export function jobEndText(p: JobProgress, word: string): string | null {
       summary.itemsSkipped > 0
         ? `, ${grouped.format(summary.itemsSkipped)} skipped`
         : "";
-    return `${word} finished: ${items(summary.itemsDone)} done${skipped}`;
+    // What it passed over unasked, when it says (a batch rename's items that kept their
+    // names), after the counts.
+    const note = p.error === null ? "" : `. ${p.error.message}`;
+    return `${word} finished: ${items(summary.itemsDone)} done${skipped}${note}`;
   }
   if (p.state === "failed") return `${word} failed: ${p.error?.message ?? ""}`;
   if (p.state === "cancelled") return `${word} cancelled`;
@@ -365,12 +368,18 @@ export function mayAnswer(press: {
   return !press.isRepeat && !press.isAnswered && press.shownMs >= ANSWER_ARM_MS;
 }
 
-/** The buttons a job card offers (Part II `ops.details`; FR-4's pause and resume). */
+/** Jobs a pause would leave half done unseen: a paused batch rename's items wait under
+ * temporary names (final review B, I3). */
+const UNPAUSABLE: ReadonlySet<string> = new Set(["Rename"]);
+
+/** The buttons a job card offers (Part II `ops.details`; FR-4's pause and resume) for a
+ * job of the kind `word` names. */
 export function jobCardButtons(
   p: JobProgress,
+  word: string,
 ): ("pause" | "goOn" | "cancel")[] {
   if (p.state === "running" || p.state === "counting")
-    return ["pause", "cancel"];
+    return UNPAUSABLE.has(word) ? ["cancel"] : ["pause", "cancel"];
   if (p.state === "paused") return ["goOn", "cancel"];
   return ["cancel"];
 }

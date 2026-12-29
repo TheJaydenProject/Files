@@ -18,6 +18,7 @@ import {
   rulesOf,
   setFind,
   setPattern,
+  startOnce,
 } from "./rename-model";
 
 /** How many items the preview names; the rest are counted. */
@@ -42,6 +43,7 @@ export function RenameDialog({ sources, onRun, onClose }: RenameDialogProps) {
   const [rows, setRows] = useState(firstRows);
   const [preview, setPreview] = useState<RenamePreview | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  const [starter] = useState(startOnce);
 
   useModalDialog(dialogRef, firstRef);
 
@@ -70,10 +72,13 @@ export function RenameDialog({ sources, onRun, onClose }: RenameDialogProps) {
   const renamed = preview === null ? 0 : renamedCount(preview.plan);
 
   const run = async () => {
-    if (renamed === 0) return;
+    if (renamed === 0 || !starter.begin()) return;
     const refusal = await onRun(rulesOf(rows));
     if (refusal === null) onClose();
-    else setProblem(refusal);
+    else {
+      starter.refused();
+      setProblem(refusal);
+    }
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {

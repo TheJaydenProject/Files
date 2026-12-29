@@ -66,7 +66,7 @@ function JobCard({ progress, word }: { progress: JobProgress; word: string }) {
         </details>
       )}
       <div className="job-card-buttons">
-        {jobCardButtons(progress).map((button) => (
+        {jobCardButtons(progress, word).map((button) => (
           <button
             key={button}
             type="button"

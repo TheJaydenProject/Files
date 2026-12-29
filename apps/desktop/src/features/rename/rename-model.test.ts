@@ -11,7 +11,18 @@ import {
   rulesOf,
   setFind,
   setPattern,
+  startOnce,
 } from "./rename-model";
+
+test("a dialog starts its batch once: a second Enter before the first answers does nothing", () => {
+  const starter = startOnce();
+  expect(starter.begin()).toBe(true);
+  // A swap run twice would swap back.
+  expect(starter.begin()).toBe(false);
+  // Refused (a rule broke, nothing to rename): it may try again.
+  starter.refused();
+  expect(starter.begin()).toBe(true);
+});
 
 test("search results read again once a batch renamed in them ends; folders follow by themselves", () => {
   expect(readsAgainAfterRenaming("search://3")).toBe(true);

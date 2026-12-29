@@ -66,6 +66,25 @@ export function readsAgainAfterRenaming(address: string): boolean {
   return isSearchAddress(address);
 }
 
+/**
+ * One batch per dialog: a second Enter before the first answers would run the batch
+ * again (and swap a swap back). `begin` says whether this press may start it; a refusal
+ * (a rule broke, nothing to rename) lets the next press try.
+ */
+export function startOnce(): { begin(): boolean; refused(): void } {
+  let isStarted = false;
+  return {
+    begin: () => {
+      if (isStarted) return false;
+      isStarted = true;
+      return true;
+    },
+    refused: () => {
+      isStarted = false;
+    },
+  };
+}
+
 export function renamedCount(plan: RenamePlan): number {
   return plan.outcomes.filter((o) => o.kind === "renamed").length;
 }
