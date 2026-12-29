@@ -96,6 +96,8 @@ pub struct AppState {
     pub hashes: std::sync::OnceLock<Option<Arc<files_index::HashStore>>>,
     /// Find duplicates' answers, until the window that asked takes them.
     pub duplicates: commands::index::FoundDuplicates,
+    /// Documents opened for a window's pages (the `files-file` protocol), by token.
+    pub file_tokens: protocols::FileTokens,
 }
 
 impl AppState {
@@ -345,6 +347,7 @@ pub fn run(cli: cli::Cli) {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .register_asynchronous_uri_scheme_protocol("files-icon", protocols::serve_icon)
         .register_asynchronous_uri_scheme_protocol("files-thumb", protocols::serve_thumb)
+        .register_asynchronous_uri_scheme_protocol("files-file", protocols::serve_file)
         .manage(AppState {
             settings: settings.clone(),
             panes,
@@ -383,6 +386,7 @@ pub fn run(cli: cli::Cli) {
             thumbs: std::sync::OnceLock::new(),
             hashes: std::sync::OnceLock::new(),
             duplicates: commands::index::FoundDuplicates::default(),
+            file_tokens: protocols::FileTokens::default(),
         })
         .on_window_event(|window, event| match event {
             // Closed by the user; Exit closes windows without asking, and keeps them all.
@@ -409,6 +413,7 @@ pub fn run(cli: cli::Cli) {
             tauri::WindowEvent::Destroyed => {
                 let state = window.state::<AppState>();
                 state.panes.close_window(window.label());
+                state.file_tokens.forget_window(window.label());
                 state.max_buttons.forget(window.label());
                 let mut zones = state.drop_zones.lock().unwrap_or_else(PoisonError::into_inner);
                 zones.remove(window.label());

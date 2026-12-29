@@ -20,6 +20,12 @@ import { getCommand, type MenuArea } from "../../commands/registry";
 import { openMenu } from "../../menu";
 import { frameControls } from "../frame/active-frame";
 import { canMakeIn, dragOut, joinPath } from "../ops/ops-actions";
+import { nextZoom } from "../preview/preview-model";
+import {
+  PREVIEW_WIDTH,
+  PreviewPanel,
+  type PreviewTarget,
+} from "../preview/preview-panel";
 import { type ActivePane, registerPane, setActivePane } from "./active-pane";
 import { AddressBar } from "./address-bar";
 import { BAR_GLYPHS, BarButton } from "./breadcrumbs";
@@ -137,6 +143,16 @@ export function Pane({
   // Why nothing here can go to the recycle bin, for the chip and for Del.
   const [noBin, setNoBin] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<Renaming | null>(null);
+  // The preview beside the list (F12), for this pane while Files runs.
+  // `fitted`: the fraction of its own size a fitted picture shows at, where Zoom in
+  // and out start from.
+  const [preview, setPreview] = useState({
+    isShown: false,
+    width: PREVIEW_WIDTH,
+    zoom: null as number | null,
+    fitted: 1,
+    reload: 0,
+  });
   // A new item to rename once the cursor is on it, and a rename being saved.
   const pendingRename = useRef<string | null>(null);
   const isSavingName = useRef(false);
@@ -181,6 +197,20 @@ export function Pane({
       isCurrent = false;
     };
   }, [state.address]);
+
+  // The file the preview shows: the row under the cursor, not a group's header or a
+  // drive in This PC.
+  const cursorRow = rows > 0 ? pane.rowAt(state.cursor) : undefined;
+  const previewTarget: PreviewTarget | null =
+    isPc || cursorRow === undefined || cursorRow.group
+      ? null
+      : {
+          path: joinPath(state.address, cursorRow.name),
+          name: cursorRow.name,
+          size: cursorRow.size ?? 0,
+          isDir: cursorRow.isDir,
+          modifiedMs: cursorRow.modifiedMs,
+        };
 
   const sectionRef = useRef<HTMLElement>(null);
   const startRef = useRef(startAddress);
@@ -361,6 +391,20 @@ export function Pane({
       });
     },
     tab: () => tab,
+    previewShown: () => preview.isShown,
+    togglePreview: () =>
+      setPreview((p) => ({ ...p, isShown: !p.isShown, zoom: null })),
+    zoomPreview: (way) =>
+      setPreview((p) => ({
+        ...p,
+        zoom:
+          way === "fit"
+            ? null
+            : way === "actual"
+              ? 1
+              : nextZoom(p.zoom, way, p.fitted),
+      })),
+    reloadPreview: () => setPreview((p) => ({ ...p, reload: p.reload + 1 })),
     focusList: () =>
       sectionRef.current
         ?.querySelector<HTMLElement>(".pane-grid")
@@ -624,87 +668,103 @@ export function Pane({
           {notice}
         </p>
       )}
-      {state.error !== null ? (
-        // A folder that's gone keeps its pane menu, with "Remove this folder from the
-        // favourites" when it was one (Review Focus 3); keys reach it from the palette.
-        <p
-          className="pane-error"
-          role="alert"
-          onContextMenu={(e) => {
-            e.preventDefault();
-            openPaneMenu(e.clientX, e.clientY);
-          }}
-        >
-          {state.error}
-        </p>
-      ) : layout.kind === "cells" ? (
-        <CellView
-          view={view}
-          layout={layout}
-          rows={rows}
-          cursor={state.cursor}
-          generation={state.generation}
-          rowAt={pane.rowAt}
-          isFresh={pane.isFresh}
-          fetchRows={(first, count) => void pane.fetchRows(first, count)}
-          isFollowing={!state.selecting.isChosen}
-          onPick={(index, how) => dispatch({ type: "cursor", to: index, how })}
-          onDragOut={() => void dragOut()}
-          onOpen={(index) => void openRow(index)}
-          onShape={onShape}
-          folder={state.address}
-          thumbs={thumbs}
-          onPaneMenu={openPaneMenu}
-          onRowMenu={rowMenu}
-          renaming={renaming}
-          onRenameDone={(text) => void finishRename(text)}
-        />
-      ) : (
-        <VirtualList
-          rows={rows}
-          cursor={state.cursor}
-          generation={state.generation}
-          rowAt={pane.rowAt}
-          isFresh={pane.isFresh}
-          fetchRows={(first, count) => void pane.fetchRows(first, count)}
-          isFollowing={!state.selecting.isChosen}
-          onPick={(index, how) => dispatch({ type: "cursor", to: index, how })}
-          onDragOut={() => void dragOut()}
-          onOpen={(index) => void openRow(index)}
-          onPageRows={(n) => {
-            shape.current = { across: 1, flow: "rows", perPage: n };
-          }}
-          sort={sort}
-          folder={state.address}
-          columns={shown}
-          widths={widths}
-          onSort={(field) =>
-            controls.setSort(
-              // The sorted column again turns it round, as in Explorer.
-              field === sort.field
-                ? { ...sort, descending: !sort.descending }
-                : { ...sort, field, descending: false },
-            )
-          }
-          onHeaderMenu={(column, x, y) =>
-            openMenu({
-              area: "header",
-              x,
-              y,
-              args: { column },
-              returnFocus: grid(),
-            })
-          }
-          onPaneMenu={openPaneMenu}
-          onRowMenu={rowMenu}
-          zoom={zoom}
-          rowHeight={layout.cell.h}
-          iconCss={layout.icon}
-          thumbs={thumbs}
-          renaming={renaming}
-          onRenameDone={(text) => void finishRename(text)}
-        />
-      )}
+      <div className="pane-body">
+        {state.error !== null ? (
+          // A folder that's gone keeps its pane menu, with "Remove this folder from the
+          // favourites" when it was one (Review Focus 3); keys reach it from the palette.
+          <p
+            className="pane-error"
+            role="alert"
+            onContextMenu={(e) => {
+              e.preventDefault();
+              openPaneMenu(e.clientX, e.clientY);
+            }}
+          >
+            {state.error}
+          </p>
+        ) : layout.kind === "cells" ? (
+          <CellView
+            view={view}
+            layout={layout}
+            rows={rows}
+            cursor={state.cursor}
+            generation={state.generation}
+            rowAt={pane.rowAt}
+            isFresh={pane.isFresh}
+            fetchRows={(first, count) => void pane.fetchRows(first, count)}
+            isFollowing={!state.selecting.isChosen}
+            onPick={(index, how) =>
+              dispatch({ type: "cursor", to: index, how })
+            }
+            onDragOut={() => void dragOut()}
+            onOpen={(index) => void openRow(index)}
+            onShape={onShape}
+            folder={state.address}
+            thumbs={thumbs}
+            onPaneMenu={openPaneMenu}
+            onRowMenu={rowMenu}
+            renaming={renaming}
+            onRenameDone={(text) => void finishRename(text)}
+          />
+        ) : (
+          <VirtualList
+            rows={rows}
+            cursor={state.cursor}
+            generation={state.generation}
+            rowAt={pane.rowAt}
+            isFresh={pane.isFresh}
+            fetchRows={(first, count) => void pane.fetchRows(first, count)}
+            isFollowing={!state.selecting.isChosen}
+            onPick={(index, how) =>
+              dispatch({ type: "cursor", to: index, how })
+            }
+            onDragOut={() => void dragOut()}
+            onOpen={(index) => void openRow(index)}
+            onPageRows={(n) => {
+              shape.current = { across: 1, flow: "rows", perPage: n };
+            }}
+            sort={sort}
+            folder={state.address}
+            columns={shown}
+            widths={widths}
+            onSort={(field) =>
+              controls.setSort(
+                // The sorted column again turns it round, as in Explorer.
+                field === sort.field
+                  ? { ...sort, descending: !sort.descending }
+                  : { ...sort, field, descending: false },
+              )
+            }
+            onHeaderMenu={(column, x, y) =>
+              openMenu({
+                area: "header",
+                x,
+                y,
+                args: { column },
+                returnFocus: grid(),
+              })
+            }
+            onPaneMenu={openPaneMenu}
+            onRowMenu={rowMenu}
+            zoom={zoom}
+            rowHeight={layout.cell.h}
+            iconCss={layout.icon}
+            thumbs={thumbs}
+            renaming={renaming}
+            onRenameDone={(text) => void finishRename(text)}
+          />
+        )}
+        {preview.isShown && (
+          <PreviewPanel
+            target={previewTarget}
+            width={preview.width}
+            zoom={preview.zoom}
+            reload={preview.reload}
+            onFitted={(fitted) => setPreview((p) => ({ ...p, fitted }))}
+            onWidth={(width) => setPreview((p) => ({ ...p, width }))}
+          />
+        )}
+      </div>
       <StatusLine
         delta={state.delta}
         selected={selectedCounts(

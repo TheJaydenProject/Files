@@ -18,6 +18,10 @@ import {
   type ViewControls,
 } from "./pane-commands";
 import { type PlacesControls, registerPlacesCommands } from "./places-commands";
+import {
+  type PreviewControls,
+  registerPreviewCommands,
+} from "./preview-commands";
 import { registerSelectCommands, type SelectControls } from "./select-commands";
 import { registerTabCommands } from "./tab-commands";
 import { registerViewCommands, type ViewPaneControls } from "./view-commands";
@@ -42,6 +46,7 @@ export interface AllControls {
   ops: OpsControls;
   notes: NotesControls;
   checksums: ChecksumControls;
+  preview: PreviewControls;
 }
 
 /** The main window's whole registry, as the app and the parity suite build it. */
@@ -60,4 +65,5 @@ export function registerAllCommands(controls: AllControls): void {
   registerOpsCommands(controls.ops);
   registerNotesCommands(controls.notes);
   registerChecksumCommands(controls.checksums);
+  registerPreviewCommands(controls.preview);
 }

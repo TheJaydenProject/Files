@@ -27,6 +27,8 @@ files-settings.workspace = true
 files-shell.workspace = true
 files-vfs.workspace = true
 files-win.workspace = true
+# Tokens for the files-file protocol (DESIGN 7.2); the version tauri itself builds.
+getrandom = "0.3"
 serde.workspace = true
 # tauri::generate_context! writes the plugins config as serde_json values.
 serde_json.workspace = true

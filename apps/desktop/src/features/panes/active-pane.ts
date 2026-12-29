@@ -3,6 +3,7 @@ import type { ColumnsControls } from "../../commands/columns-commands";
 import type { GroupControls } from "../../commands/group-commands";
 import type { PaneControls } from "../../commands/nav-commands";
 import type { PaneViewControls } from "../../commands/pane-commands";
+import type { PreviewControls } from "../../commands/preview-commands";
 import type { MenuArea } from "../../commands/registry";
 import type { SelectControls } from "../../commands/select-commands";
 import type { ViewPaneControls } from "../../commands/view-commands";
@@ -26,6 +27,11 @@ export interface ActivePane
   showFile(folder: string, name: string): void;
   /** The tab this pane shows, as Rust names it. */
   tab(): number;
+  /** The preview panel beside the list (F12). */
+  previewShown(): boolean;
+  togglePreview(): void;
+  zoomPreview(way: "in" | "out" | "fit" | "actual"): void;
+  reloadPreview(): void;
   /** Puts the keyboard focus on the list. */
   focusList(): void;
   /** The place shown, as Rust writes it. */
@@ -126,6 +132,16 @@ export const columnsControls: ColumnsControls = {
   isPc: () => active?.isPc() ?? false,
   fit: (column) => active?.fit(column),
   focusHeader: () => active?.focusHeader(),
+};
+
+/** The same, for the preview commands. */
+export const previewControls: PreviewControls = {
+  isShown: () => active?.previewShown() ?? false,
+  toggle: () => active?.togglePreview(),
+  zoom: (way) => active?.zoomPreview(way),
+  fit: () => active?.zoomPreview("fit"),
+  actualSize: () => active?.zoomPreview("actual"),
+  reload: () => active?.reloadPreview(),
 };
 
 /** The same, for the group commands. */

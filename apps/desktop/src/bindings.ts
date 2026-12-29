@@ -196,6 +196,8 @@ export const commands = {
 	 * job didn't finish or they were taken.
 	 */
 	duplicatesFound: (request: JobRequest, options?: InvokeOptions) => __TAURI_INVOKE<DuplicateSet[] | null>("duplicates_found", { request }, options),
+	/** Opens `path` for this window's preview: a URL good only in this window. */
+	previewOpen: (request: PreviewOpenRequest, options?: InvokeOptions) => typedError<PreviewFile, IpcError_Serialize>(__TAURI_INVOKE("preview_open", { request }, options)),
 	adminStatus: (options?: InvokeOptions) => __TAURI_INVOKE<AdminStatus_Serialize>("admin_status", undefined, options),
 	/**
 	 * Ctrl+Shift+A: admin mode on (one UAC prompt) or off. Off the window's thread: the
@@ -1477,6 +1479,16 @@ export type PinnedRunRequest_Serialize = {
 	items: Items_Serialize,
 	/**  One of `[[context_menu.pinned]]`'s verbs. */
 	verb: string,
+};
+
+/**  Where the page reads an opened file, and its size now. */
+export type PreviewFile = {
+	url: string,
+	size: number,
+};
+
+export type PreviewOpenRequest = {
+	path: string,
 };
 
 /**  What Properties shows. The 64-bit counts are typed as numbers, as Row's are. */

@@ -15,6 +15,7 @@ import {
   groupControls,
   paneControls,
   paneViewControls,
+  previewControls,
   selectControls,
   viewPaneControls,
 } from "./features/panes/active-pane";
@@ -92,6 +93,7 @@ registerAllCommands({
   ops: opsControls,
   notes: notesControls,
   checksums: checksumControls,
+  preview: previewControls,
 });
 
 // Vite replaces the flag at build time, so normal builds drop this branch and the file.

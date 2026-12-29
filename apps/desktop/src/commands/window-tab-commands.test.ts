@@ -40,6 +40,7 @@ beforeEach(() => {
     ops: inert,
     notes: inert,
     checksums: inert,
+    preview: inert,
   } as AllControls);
 });
 

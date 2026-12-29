@@ -12,6 +12,7 @@ pub mod links;
 pub mod listing;
 pub mod ops;
 pub mod places;
+pub mod preview;
 pub mod properties;
 pub mod settings;
 pub mod shell_menu;
