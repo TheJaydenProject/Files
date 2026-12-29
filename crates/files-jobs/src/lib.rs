@@ -8,6 +8,7 @@
 mod admin;
 mod admin_client;
 mod ask;
+mod batch_rename;
 mod clash;
 mod copy;
 mod create;
@@ -24,6 +25,10 @@ use serde::{Deserialize, Serialize};
 
 pub use admin::perform;
 pub use admin_client::{AdminHelper, Elevator, LaunchedHelper, Launcher, accept_helper, launch};
+pub use batch_rename::{
+    BatchRenameJob, DEFAULT_FIND, DEFAULT_PATTERN, RenameItem, RenameOutcome, RenamePlan, Rule,
+    RuleError, plan_on_disk, plan_renames, plan_renames_beside,
+};
 pub use copy::{CopyEnv, CopyFn, CopyJob, CopyMode};
 pub use create::{NewContent, NewFile, new_file, new_folder};
 pub use delete::{DeleteEnv, DeleteJob, NoBinReason, bin_refusal};

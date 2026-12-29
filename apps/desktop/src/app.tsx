@@ -63,6 +63,8 @@ import { setFavourites } from "./features/places/favourites";
 import { FavouritesBar } from "./features/places/favourites-bar";
 import { GoToDialog } from "./features/places/goto-dialog";
 import { RecentDialog } from "./features/places/recent-dialog";
+import { renameSourcesNow, runRenames } from "./features/rename/rename-actions";
+import { RenameDialog } from "./features/rename/rename-dialog";
 import {
   runSearch,
   searchStartNow,
@@ -539,6 +541,16 @@ export function App() {
             return refusal;
           }}
           onClose={() => setOverlay(null)}
+        />
+      )}
+      {overlay === "rename" && (
+        <RenameDialog
+          sources={renameSourcesNow()}
+          onRun={runRenames}
+          onClose={() => {
+            setOverlay(null);
+            requestAnimationFrame(() => activePane()?.focusList());
+          }}
         />
       )}
       {overlay === "recent" && (

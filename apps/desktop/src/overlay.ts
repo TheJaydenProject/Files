@@ -32,6 +32,8 @@ export type Overlay =
   | "duplicates"
   /** Search names (Ctrl+F): what to look for, and where. */
   | "search"
+  /** Rename by rules (Ctrl+M): the rules and their preview (rename.dialog). */
+  | "rename"
   | null;
 
 /** Whether the overlay is the Settings window, whose keys are the "settings" area's. */

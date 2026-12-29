@@ -1863,6 +1863,7 @@ slice = 3
 
 [[dialog]]
 dialog = "rename.dialog"
+command = "rename.rules"
 slice = 6
 
 [[dialog]]
