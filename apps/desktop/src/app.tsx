@@ -29,6 +29,8 @@ import { Toolbar } from "./features/frame/toolbar";
 import { useWindowTabs } from "./features/frame/use-window-tabs";
 import { WindowTabsBar } from "./features/frame/window-tab-strip";
 import { changeLayout } from "./features/frame/window-tabs-model";
+import { duplicatesFolderNow } from "./features/index/checksum-actions";
+import { DuplicatesDialog } from "./features/index/duplicates-dialog";
 import { notify, setNoticeSeconds } from "./features/notifications/notes";
 import { NotesList, PoppedNote } from "./features/notifications/notes-view";
 import { JobQuestion } from "./features/ops/clash-dialog";
@@ -49,7 +51,10 @@ import { PartialsDialog } from "./features/ops/partials-dialog";
 import { PropertiesDialog } from "./features/ops/properties-dialog";
 import { TargetDialog } from "./features/ops/target-dialog";
 import { Palette } from "./features/palette/palette";
-import type { PaletteItem } from "./features/palette/palette-model";
+import {
+  type PaletteItem,
+  paletteItems,
+} from "./features/palette/palette-model";
 import { activePane } from "./features/panes/active-pane";
 import { listenForDrags } from "./features/panes/drag";
 import { setFavourites } from "./features/places/favourites";
@@ -75,6 +80,7 @@ import {
 const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
 const NO_FAVOURITES: readonly Favourite[] = [];
 const NO_PINNED: readonly PinnedEntry[] = [];
+const NO_ITEMS: readonly PaletteItem[] = [];
 const CTX: Ctx = { area: "main" };
 /** The palette's last commands kept, as state.toml's `[palette] commands` keeps them. */
 const RECENT_LIMIT = 50;
@@ -109,6 +115,20 @@ function goToPlace(place: string): void {
   setOverlay(null);
   const pane = activePane();
   pane?.openPlace(place);
+  pane?.focusList();
+}
+
+/** Opens the folder of the file at `path` in the source pane, with the cursor on it. */
+function goToFile(path: string): void {
+  setOverlay(null);
+  const cut = path.lastIndexOf("\\");
+  const folder = path.slice(0, cut);
+  const pane = activePane();
+  // A drive's root keeps its backslash: "D:\".
+  pane?.showFile(
+    folder.endsWith(":") ? `${folder}\\` : folder,
+    path.slice(cut + 1),
+  );
   pane?.focusList();
 }
 
@@ -251,14 +271,13 @@ export function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [keymap]);
 
-  const items: PaletteItem[] = listCommands()
-    .filter((c) => c.palette !== false && (c.when?.(CTX) ?? true))
-    .map((c) => ({
-      id: c.id,
-      title: titleOf(c, CTX),
-      keys: keymap.keysFor(c.id).join(", "),
-      lit: c.lit?.(CTX),
-    }));
+  // Worked out as the palette opens. The React Compiler keeps a value until what it
+  // reads from props or state changes, and a command's `when` reads the pane instead:
+  // kept from the first render, the list showed the commands as they were at startup.
+  const items: readonly PaletteItem[] =
+    overlay === "palette"
+      ? paletteItems(listCommands(), (id) => keymap.keysFor(id))
+      : NO_ITEMS;
   // A command in several areas records the same conflict once per area.
   const conflicts = [
     ...new Set(keymap.conflicts.map((c) => describeConflict(c, commandTitle))),
@@ -434,6 +453,13 @@ export function App() {
         />
       )}
       {overlay === "held" && <HeldDialog onClose={() => setOverlay(null)} />}
+      {overlay === "duplicates" && (
+        <DuplicatesDialog
+          folder={duplicatesFolderNow()}
+          onShow={goToFile}
+          onClose={() => setOverlay(null)}
+        />
+      )}
       {overlay === "notes" && <NotesList onClose={() => setOverlay(null)} />}
       {overlay === "diagnostics" && (
         <DiagnosticsPage

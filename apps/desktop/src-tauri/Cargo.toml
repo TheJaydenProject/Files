@@ -20,6 +20,7 @@ tauri-build = { version = "2.6", features = [] }
 clap = { version = "4.5", features = ["derive"] }
 files-capture.workspace = true
 files-core.workspace = true
+files-index.workspace = true
 files-ipc.workspace = true
 files-jobs.workspace = true
 files-settings.workspace = true

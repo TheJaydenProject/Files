@@ -33,6 +33,8 @@ test("menu_items_follow_registry_order: the main menu in Part II's order and gro
     "|",
     "What is holding this?",
     "|",
+    "Find duplicates…",
+    "|",
     "Copy Files",
     "Move",
     "Copy to folder…",

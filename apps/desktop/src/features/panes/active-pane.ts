@@ -22,6 +22,10 @@ export interface ActivePane
   filterKey(key: string): boolean;
   /** Opens a folder here, as typing it into the address box would. */
   openPlace(address: string): void;
+  /** Opens `folder` here with the cursor on `name` once it is listed. */
+  showFile(folder: string, name: string): void;
+  /** The tab this pane shows, as Rust names it. */
+  tab(): number;
   /** Puts the keyboard focus on the list. */
   focusList(): void;
   /** The place shown, as Rust writes it. */
@@ -128,6 +132,7 @@ export const columnsControls: ColumnsControls = {
 export const groupControls: GroupControls = {
   group: () => active?.group() ?? null,
   setGroup: (by) => active?.setGroup(by),
+  columns: () => active?.columns() ?? null,
 };
 
 /** The same, for the view commands. */

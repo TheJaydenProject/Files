@@ -38,6 +38,8 @@ beforeEach(() => {
     places: inert,
     windowTabs,
     ops: inert,
+    notes: inert,
+    checksums: inert,
   } as AllControls);
 });
 

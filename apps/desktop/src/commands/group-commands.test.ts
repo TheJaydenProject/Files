@@ -6,6 +6,7 @@ import { getCommand, listCommands, resetRegistryForTests } from "./registry";
 
 const CTX = { area: "main" as const };
 let group: GroupBy | null = "none";
+let columns: readonly string[] = ["name", "size"];
 const calls: string[] = [];
 const controls: GroupControls = {
   group: () => group,
@@ -13,13 +14,27 @@ const controls: GroupControls = {
     group = by;
     calls.push(by);
   },
+  columns: () => columns,
 };
 
 beforeEach(() => {
   resetRegistryForTests();
   group = "none";
+  columns = ["name", "size"];
   calls.length = 0;
   registerGroupCommands(controls);
+});
+
+test("a checksum column's Group by item shows only while the column does", async () => {
+  const titles = () =>
+    menuEntries(listCommands(), "group", CTX, () => []).flatMap((e) =>
+      e.kind === "item" ? [e.title] : [],
+    );
+  expect(titles().some((t) => t.includes("SHA"))).toBe(false);
+  columns = ["name", "sha256", "crc32"];
+  expect(titles().slice(-2)).toEqual(["Group by SHA-256", "Group by CRC32"]);
+  await getCommand("group.by-sha256")?.run(CTX);
+  expect(calls).toEqual(["sha256"]);
 });
 
 test("the Group menu: No groups, then a Group by item per groupable column", () => {

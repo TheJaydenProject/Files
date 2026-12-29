@@ -91,9 +91,35 @@ pub struct AppState {
     /// Rows' thumbnails (the `files-thumb` protocol): set up by the first one asked for,
     /// so the cache isn't opened until a view shows pictures.
     pub thumbs: std::sync::OnceLock<files_shell::Thumbnails>,
+    /// hashes.db (DESIGN 8.5), opened when a checksum is first shown or read; None
+    /// inside when it couldn't be opened.
+    pub hashes: std::sync::OnceLock<Option<Arc<files_index::HashStore>>>,
+    /// Find duplicates' answers, until the window that asked takes them.
+    pub duplicates: commands::index::FoundDuplicates,
 }
 
 impl AppState {
+    /// The checksums kept, from `hashes.db` in the data folder (not the cache: they are
+    /// kept to check files against later); None when it can't be opened.
+    pub fn hash_store(&self) -> Option<Arc<files_index::HashStore>> {
+        self.hashes
+            .get_or_init(|| {
+                let file = self.settings.dir().root().join("hashes.db");
+                match files_index::HashStore::open(&file) {
+                    Ok(store) => {
+                        let store = Arc::new(store);
+                        self.panes.use_hashes(Arc::clone(&store));
+                        Some(store)
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, "checksums can't be kept");
+                        None
+                    }
+                }
+            })
+            .clone()
+    }
+
     /// Thumbnails, from `cache\thumbs.db` up to `[thumbs] max_cache_gib`, else the shell.
     pub fn thumbnails(&self) -> &files_shell::Thumbnails {
         self.thumbs.get_or_init(|| {
@@ -355,6 +381,8 @@ pub fn run(cli: cli::Cli) {
             crash_unseen: Mutex::new(crash_unseen),
             last_crash_seen: Mutex::new(saved.flags.last_crash_seen.clone()),
             thumbs: std::sync::OnceLock::new(),
+            hashes: std::sync::OnceLock::new(),
+            duplicates: commands::index::FoundDuplicates::default(),
         })
         .on_window_event(|window, event| match event {
             // Closed by the user; Exit closes windows without asking, and keeps them all.

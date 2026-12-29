@@ -1,3 +1,4 @@
+import { type Command, titleOf } from "../../commands/registry";
 import { fuzzyMatch } from "../../lib/fuzzy";
 
 /** One row of the command palette. `lit` is a toggle's state or live status text. */
@@ -6,6 +7,23 @@ export interface PaletteItem {
   title: string;
   keys: string;
   lit?: boolean | string;
+}
+
+const CTX = { area: "main" } as const;
+
+/** The palette's rows: every command it offers whose `when` holds now. */
+export function paletteItems(
+  commands: readonly Command[],
+  keysFor: (id: string) => readonly string[],
+): PaletteItem[] {
+  return commands
+    .filter((c) => c.palette !== false && (c.when?.(CTX) ?? true))
+    .map((c) => ({
+      id: c.id,
+      title: titleOf(c, CTX),
+      keys: keysFor(c.id).join(", "),
+      lit: c.lit?.(CTX),
+    }));
 }
 
 const byTitle = (a: PaletteItem, b: PaletteItem) =>

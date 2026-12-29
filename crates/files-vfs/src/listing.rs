@@ -189,6 +189,8 @@ pub struct Listing {
     group_index: HashMap<GroupLabel, u32>,
     /// Types' names as the Type groups show them, by extension.
     type_titles: HashMap<String, Arc<str>>,
+    /// A checksum grouping's labels, by lower-cased entry name, as the app gave them.
+    group_given: HashMap<String, GroupLabel>,
     /// The header rows: where each group starts in `view` and how many rows it holds.
     spans: Vec<Span>,
 }
@@ -245,6 +247,7 @@ impl Listing {
             group_labels: Vec::new(),
             group_index: HashMap::new(),
             type_titles: HashMap::new(),
+            group_given: HashMap::new(),
             spans: Vec::new(),
         }
     }
@@ -298,6 +301,25 @@ impl Listing {
         (self.group_now, self.group_tz) = (now_ms, tz);
         self.note_groups();
         self.rebuild_view();
+    }
+
+    /// The groups of a checksum grouping, by entry name; an entry without one is "Not
+    /// read yet".
+    pub fn set_group_labels(&mut self, labels: HashMap<String, GroupLabel>) {
+        self.group_given = labels
+            .into_iter()
+            .map(|(name, label)| (name.to_lowercase(), label))
+            .collect();
+        self.record_groups.clear();
+        self.group_labels.clear();
+        self.group_index.clear();
+        self.rebuild_view();
+    }
+
+    /// Something the rows show changed outside the listing (a checksum was read): a new
+    /// version, so windows ask for the rows again.
+    pub fn touch(&mut self) {
+        self.version += 1;
     }
 
     /// What the rows are grouped by, and whether groups have header rows.
@@ -1009,11 +1031,20 @@ impl Listing {
             accessed_ms: r.accessed_ms,
             type_name: &type_name,
         };
-        let label =
+        let label = if self.group_by.is_checksum() {
+            self.group_given
+                .get(&name.to_lowercase())
+                .cloned()
+                .unwrap_or_else(|| GroupLabel {
+                    rank: 3,
+                    title: "Not read yet".to_owned(),
+                })
+        } else {
             group_of(self.group_by, &facts, self.group_now, &self.group_tz).unwrap_or(GroupLabel {
                 rank: 0,
                 title: String::new(),
-            });
+            })
+        };
         if let Some(&group) = self.group_index.get(&label) {
             return group;
         }
@@ -1158,7 +1189,7 @@ mod tests {
     use files_win::{FILE_ATTRIBUTE_DIRECTORY, RawEntry};
 
     use super::*;
-    use crate::groups::{GroupBy, Tz};
+    use crate::groups::{GroupBy, GroupLabel, Tz};
 
     fn raw(name: &str, dir: bool, size: u64, modified_ms: i64) -> RawEntry {
         RawEntry {
@@ -1283,6 +1314,33 @@ mod tests {
                 "big",
                 "[Medium 1]",
                 "small"
+            ]
+        );
+    }
+
+    #[test]
+    fn checksum_groups_come_from_the_labels_given() {
+        let mut l = sized_folder();
+        l.set_group(GroupBy::Sha256, true, 0, Tz::default());
+        let label = |rank, title: &str| GroupLabel {
+            rank,
+            title: title.to_owned(),
+        };
+        l.set_group_labels(HashMap::from([
+            ("big".to_owned(), label(1, "aaa")),
+            ("small".to_owned(), label(1, "aaa")),
+            ("dir".to_owned(), label(0, "Folders")),
+        ]));
+        assert_eq!(
+            shown(&l),
+            [
+                "[Folders 1]",
+                "dir",
+                "[aaa 2]",
+                "big",
+                "small",
+                "[Not read yet 1]",
+                "empty"
             ]
         );
     }

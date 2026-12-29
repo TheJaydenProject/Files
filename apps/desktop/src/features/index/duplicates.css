@@ -1,0 +1,53 @@
+/* Find duplicates… (B-16): the sets found, each a heading and its files' paths. */
+.duplicates {
+  width: min(640px, calc(100vw - 32px));
+}
+
+.duplicates-folder {
+  color: var(--muted);
+}
+
+.duplicates-sets {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-height: min(420px, calc(100vh - 280px));
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.duplicates-set-title {
+  margin: 0 0 4px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.duplicates-paths {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.duplicates-path {
+  width: 100%;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--fg);
+  font: inherit;
+  text-align: start;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.duplicates-path:hover {
+  background: var(--surface-hover);
+}
+
+.duplicates-path:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}

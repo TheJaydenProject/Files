@@ -1159,6 +1159,7 @@ dependencies = [
  "clap",
  "files-capture",
  "files-core",
+ "files-index",
  "files-ipc",
  "files-jobs",
  "files-settings",
@@ -1182,6 +1183,23 @@ dependencies = [
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "files-index"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "crc32fast",
+ "files-vfs",
+ "md-5",
+ "rusqlite",
+ "serde",
+ "sha1",
+ "sha2 0.11.3",
+ "specta",
+ "tempfile",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -2377,6 +2395,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d1525a2a28c7f4fa0fc98bb91ae755d1e2d1505079e05539e35bc876b5d65ae9"
 dependencies = [
  "regex-automata",
+]
+
+[[package]]
+name = "md-5"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "69b6441f590336821bb897fb28fc622898ccceb1d6cea3fde5ea86b090c4de98"
+dependencies = [
+ "cfg-if",
+ "digest 0.11.3",
 ]
 
 [[package]]
@@ -3740,6 +3768,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b4eceb519ec34d8290aaf6e46f435102f2bfa63f22b05a144fb16ab266d3b198"
 dependencies = [
  "stable_deref_trait",
+]
+
+[[package]]
+name = "sha1"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "aacc4cc499359472b4abe1bf11d0b12e688af9a805fa5e3016f9a386dc2d0214"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.3.2",
+ "digest 0.11.3",
 ]
 
 [[package]]

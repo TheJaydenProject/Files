@@ -15,6 +15,29 @@ pub enum GroupBy {
     Modified,
     Created,
     Accessed,
+    /// A checksum column's groups, which the app works out from the checksums it knows
+    /// and hands to the listing (`Listing::set_group_labels`).
+    Sha256,
+    Md5,
+    Sha1,
+    Crc32,
+    Blake3,
+    Sha512,
+}
+
+impl GroupBy {
+    /// Grouped by a checksum column, with labels the app gives.
+    pub fn is_checksum(self) -> bool {
+        matches!(
+            self,
+            GroupBy::Sha256
+                | GroupBy::Md5
+                | GroupBy::Sha1
+                | GroupBy::Crc32
+                | GroupBy::Blake3
+                | GroupBy::Sha512
+        )
+    }
 }
 
 /// The local time zone as an offset from UTC, for the date groups.
@@ -62,6 +85,13 @@ pub fn group_of(by: GroupBy, row: &GroupFacts<'_>, now_ms: i64, tz: &Tz) -> Opti
         GroupBy::Modified => Some(date_group(row.modified_ms, now_ms, tz)),
         GroupBy::Created => Some(date_group(row.created_ms, now_ms, tz)),
         GroupBy::Accessed => Some(date_group(row.accessed_ms, now_ms, tz)),
+        // The listing takes these from the labels the app gives.
+        GroupBy::Sha256
+        | GroupBy::Md5
+        | GroupBy::Sha1
+        | GroupBy::Crc32
+        | GroupBy::Blake3
+        | GroupBy::Sha512 => None,
     }
 }
 

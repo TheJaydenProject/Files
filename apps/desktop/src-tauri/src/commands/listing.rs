@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use files_core::{Address, ErrorCode, IpcError};
+use files_index::HashStore;
 use files_vfs::{
     ColumnValue, DriveColumns, EntryFacts, EntryId, GroupBy, Listing, ListingEvent, PaneSession,
     Row, SortSpec, Tz, read_and_watch,
@@ -39,7 +40,7 @@ pub struct TabKey {
 }
 
 impl TabKey {
-    fn of(window: &tauri::Window, tab: TabId) -> TabKey {
+    pub(crate) fn of(window: &tauri::Window, tab: TabId) -> TabKey {
         TabKey {
             window: window.label().to_owned(),
             tab,
@@ -257,6 +258,8 @@ struct PaneEntry {
     /// The entries of the rows the window asked for last: the ones on screen, whose
     /// thumbnails go first.
     shown: Vec<EntryId>,
+    /// hashes.db, for the checksum groups worked out when a read ends.
+    hashes: Option<Arc<HashStore>>,
 }
 
 /// Where a row's thumbnail comes from.
@@ -277,6 +280,18 @@ pub struct Panes {
     visibility: Mutex<(bool, bool)>,
     /// Pictures' sizes for the Dimensions column, by path, size and modified time.
     dims: Mutex<HashMap<PictureKey, PictureSize>>,
+    /// hashes.db (DESIGN 8.5): the checksum columns' values, once the app has opened it.
+    hashes: Mutex<Option<Arc<HashStore>>>,
+}
+
+/// What a row's cells are worked out from, besides the row.
+#[derive(Clone, Copy)]
+struct Place<'a> {
+    facts: Option<&'a EntryFacts>,
+    /// None in This PC.
+    folder: Option<&'a Address>,
+    drive: Option<&'a DriveInfo>,
+    hashes: Option<&'a HashStore>,
 }
 
 /// A picture's path, size and modified time: the version of it a size was read from.
@@ -330,6 +345,7 @@ impl Panes {
                     select_name: None,
                     drives: HashMap::new(),
                     shown: Vec::new(),
+                    hashes: lock(&self.hashes).clone(),
                 };
                 let next = begin_read(&mut entry)?;
                 let shared = Arc::new(Mutex::new(entry));
@@ -419,11 +435,18 @@ impl Panes {
         }
         // Still outside the lock: Dimensions reads picture headers.
         if !columns.is_empty() {
+            let hashes = lock(&self.hashes).clone();
             for (row, facts) in rows.iter_mut().zip(&facts) {
                 let drive = drives.get(&row.name);
+                let place = Place {
+                    facts: facts.as_ref(),
+                    folder: folder.as_ref(),
+                    drive,
+                    hashes: hashes.as_deref(),
+                };
                 row.values = columns
                     .iter()
-                    .map(|id| self.cell(id, row, facts.as_ref(), folder.as_ref(), drive))
+                    .map(|id| self.cell(id, row, &place))
                     .collect();
             }
         }
@@ -437,15 +460,27 @@ impl Panes {
 
     /// Row `row`'s cell for column `id`; nothing for a column with nothing to show here
     /// (checksums and git until they're read, Books columns outside the shelf).
-    fn cell(
-        &self,
-        id: &str,
-        row: &Row,
-        facts: Option<&EntryFacts>,
-        folder: Option<&Address>,
-        drive: Option<&DriveInfo>,
-    ) -> ColumnValue {
+    fn cell(&self, id: &str, row: &Row, place: &Place<'_>) -> ColumnValue {
         use ColumnValue as V;
+        let Place {
+            facts,
+            folder,
+            drive,
+            hashes,
+        } = *place;
+        if let Some(algo) = files_index::Algo::from_id(id) {
+            return match (hashes, folder, facts) {
+                (Some(hashes), Some(folder), Some(facts)) if !row.is_dir => hashes
+                    .get(
+                        &folder.join(&row.name).display(),
+                        algo,
+                        facts.size,
+                        facts.modified_ms,
+                    )
+                    .map_or(V::None, |text| V::Text { text }),
+                _ => V::None,
+            };
+        }
         if let Some(drive) = drive {
             return match id {
                 "size" => V::Amount { bytes: drive.total },
@@ -515,9 +550,60 @@ impl Panes {
         self.change(key, |listing| listing.set_sort(sort))
     }
 
-    /// Groups the tab's rows (DESIGN Part II), the date groups counted from now.
+    /// Groups the tab's rows (DESIGN Part II), the date groups counted from now and the
+    /// checksum groups from the checksums known.
     pub fn set_group(&self, key: &TabKey, group: GroupSpec) -> Result<u64, IpcError> {
-        self.change(key, |listing| group_listing(listing, group))
+        let shared = self.tab(key)?;
+        let mut entry = lock(&shared);
+        group_listing(&mut entry.session.listing, group);
+        relabel_checksums(&mut entry);
+        (entry.sink)(delta_of(&entry, false));
+        Ok(entry.session.listing.version())
+    }
+
+    /// Uses `store` for the checksum columns and groups, in tabs open now and later.
+    pub fn use_hashes(&self, store: Arc<HashStore>) {
+        *lock(&self.hashes) = Some(Arc::clone(&store));
+        for shared in lock(&self.tabs).values() {
+            lock(shared).hashes = Some(Arc::clone(&store));
+        }
+    }
+
+    /// Checksums were read for files in `folder`: every tab showing it asks for its rows
+    /// again, and a checksum grouping follows them.
+    pub fn touch_folder(&self, folder: &Address) {
+        let showing: Vec<_> = lock(&self.tabs).values().cloned().collect();
+        for shared in showing {
+            let mut entry = lock(&shared);
+            if entry.session.address != *folder {
+                continue;
+            }
+            relabel_checksums(&mut entry);
+            entry.session.listing.touch();
+            (entry.sink)(delta_of(&entry, false));
+        }
+    }
+
+    /// The files whose checksums "Read the checksums" reads: the chosen ones, else every
+    /// file shown. Folders are left out.
+    pub fn files_to_hash(&self, key: &TabKey) -> Result<Vec<PathBuf>, IpcError> {
+        let shared = self.tab(key)?;
+        let entry = lock(&shared);
+        let Address::Local(_) = &entry.session.address else {
+            return Err(IpcError::new(
+                ErrorCode::Unsupported,
+                "Checksums are read for a folder's files, not for drives.",
+            ));
+        };
+        let listing = &entry.session.listing;
+        let is_chosen = !listing.selection().is_following();
+        let files = listing
+            .window(0, usize::MAX)
+            .into_iter()
+            .filter(|row| row.group.is_none() && !row.is_dir && (!is_chosen || row.selected))
+            .map(|row| PathBuf::from(entry.session.address.join(&row.name).display()))
+            .collect();
+        Ok(files)
     }
 
     pub fn set_filter(&self, key: &TabKey, text: &str) -> Result<u64, IpcError> {
@@ -842,7 +928,11 @@ fn read_into(shared: &Mutex<PaneEntry>, dir: &Path, cancel: &AtomicBool) {
                     return;
                 }
             }
-            ListingEvent::Done => entry.is_done = true,
+            ListingEvent::Done => {
+                entry.is_done = true;
+                // Every entry is here now: a checksum grouping can say who has a twin.
+                relabel_checksums(&mut entry);
+            }
             ListingEvent::Failed(error) => {
                 entry.is_done = true;
                 entry.error = Some(error);
@@ -857,11 +947,14 @@ fn read_into(shared: &Mutex<PaneEntry>, dir: &Path, cancel: &AtomicBool) {
                 if !changed {
                     return;
                 }
+                // A changed file's kept checksum no longer applies; a new one has none.
+                relabel_checksums(&mut entry);
             }
             ListingEvent::Replace(entries) => {
                 if !entry.session.listing.replace_all(entries) {
                     return;
                 }
+                relabel_checksums(&mut entry);
             }
             // SIMPLIFICATION: logged until the notification bell exists (DESIGN 13).
             ListingEvent::Note(note) => {
@@ -974,6 +1067,14 @@ pub fn listing_window(
     request: ListingWindowRequest,
 ) -> Result<WindowDto, IpcError> {
     let key = TabKey::of(&window, request.tab);
+    // A checksum column shows the values kept in hashes.db.
+    if request
+        .columns
+        .iter()
+        .any(|id| files_index::Algo::from_id(id).is_some())
+    {
+        state.hash_store();
+    }
     state.panes.window_with(
         &key,
         request.first_row,
@@ -990,6 +1091,9 @@ pub fn listing_set_group(
     request: ListingGroupRequest,
 ) -> Result<VersionDto, IpcError> {
     let key = TabKey::of(&window, request.tab);
+    if request.group.by.is_checksum() {
+        state.hash_store();
+    }
     let version = state.panes.set_group(&key, request.group)?;
     Ok(VersionDto { version })
 }
@@ -1059,6 +1163,27 @@ pub fn entry_place(
     state
         .panes
         .entry_place(&key, request.entry, request.generation)
+}
+
+/// A checksum grouping's labels again, from the checksums known now (Part II's rule:
+/// twins need the same size and modified time). Other groupings are left as they are.
+fn relabel_checksums(entry: &mut PaneEntry) {
+    let Some(algo) = crate::commands::index::algo_of(entry.session.listing.group().0) else {
+        return;
+    };
+    let Some(store) = entry.hashes.clone() else {
+        return;
+    };
+    if !matches!(entry.session.address, Address::Local(_)) {
+        return;
+    }
+    let labels = crate::commands::index::checksum_labels(
+        &entry.session.listing,
+        &entry.session.address,
+        algo,
+        &store,
+    );
+    entry.session.listing.set_group_labels(labels);
 }
 
 /// Groups `listing` as asked, its date groups counted from now in the local time zone.

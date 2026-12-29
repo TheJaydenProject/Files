@@ -1,5 +1,9 @@
 import { type AppOpeners, registerAppCommands } from "./app-commands";
 import {
+  type ChecksumControls,
+  registerChecksumCommands,
+} from "./checksum-commands";
+import {
   type ColumnsControls,
   registerColumnsCommands,
 } from "./columns-commands";
@@ -37,6 +41,7 @@ export interface AllControls {
   windowTabs: WindowTabControls;
   ops: OpsControls;
   notes: NotesControls;
+  checksums: ChecksumControls;
 }
 
 /** The main window's whole registry, as the app and the parity suite build it. */
@@ -54,4 +59,5 @@ export function registerAllCommands(controls: AllControls): void {
   registerPlacesCommands(controls.places);
   registerOpsCommands(controls.ops);
   registerNotesCommands(controls.notes);
+  registerChecksumCommands(controls.checksums);
 }

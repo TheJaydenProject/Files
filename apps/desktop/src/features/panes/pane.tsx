@@ -350,6 +350,17 @@ export function Pane({
         if (message !== null) setNotice(message);
       });
     },
+    showFile: (folder, name) => {
+      setNotice(null);
+      void open(folder).then(async (message) => {
+        if (message !== null) {
+          setNotice(message);
+          return;
+        }
+        await go(() => commands.listingRefresh({ tab, selectName: name }));
+      });
+    },
+    tab: () => tab,
     focusList: () =>
       sectionRef.current
         ?.querySelector<HTMLElement>(".pane-grid")

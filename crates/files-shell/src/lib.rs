@@ -20,7 +20,7 @@ mod url;
 
 pub use clipboard::{
     ClipPicture, Clipboard, Pasting, SystemClipboard, copy_files, copy_paths, copy_picture,
-    pasted_name, what_to_paste,
+    copy_text, pasted_name, what_to_paste,
 };
 pub use contextmenu::{Pinned, SlowEntries};
 pub use dragdrop::{create_shortcuts, default_effect};

@@ -176,6 +176,26 @@ export const commands = {
 	 * folder's check reads every handle open in the system.
 	 */
 	heldWhat: (request: ItemsRequest_Deserialize, options?: InvokeOptions) => typedError<Held, IpcError_Serialize>(__TAURI_INVOKE("held_what", { request }, options)),
+	/**
+	 * Reads the checksums of the tab's chosen files, or of every file shown while none
+	 * is chosen (`checksums.first`, and re-verifying); progress on `channel`.
+	 */
+	checksumsRead: (request: ChecksumsReadRequest, channel: Channel<JobProgress_Serialize>, options?: InvokeOptions) => typedError<JobId, IpcError_Serialize>(__TAURI_INVOKE("checksums_read", { request, channel }, options)),
+	/**
+	 * Puts the chosen files' checksums on the clipboard: at once when every one is kept,
+	 * else once a job has read the rest; that job's id then, its progress on `channel`.
+	 */
+	checksumsCopy: (request: ChecksumsCopyRequest_Deserialize, channel: Channel<JobProgress_Serialize>, options?: InvokeOptions) => typedError<JobId | null, IpcError_Serialize>(__TAURI_INVOKE("checksums_copy", { request, channel }, options)),
+	/**
+	 * Find duplicates… (B-16) under `folder`: size, then both ends, then BLAKE3 of the
+	 * whole; modified times don't count. Its sets come from `duplicates_found`.
+	 */
+	duplicatesFind: (request: DuplicatesRequest, channel: Channel<JobProgress_Serialize>, options?: InvokeOptions) => typedError<JobId, IpcError_Serialize>(__TAURI_INVOKE("duplicates_find", { request, channel }, options)),
+	/**
+	 * The sets a finished Find duplicates job found, biggest first, once: None when that
+	 * job didn't finish or they were taken.
+	 */
+	duplicatesFound: (request: JobRequest, options?: InvokeOptions) => __TAURI_INVOKE<DuplicateSet[] | null>("duplicates_found", { request }, options),
 	adminStatus: (options?: InvokeOptions) => __TAURI_INVOKE<AdminStatus_Serialize>("admin_status", undefined, options),
 	/**
 	 * Ctrl+Shift+A: admin mode on (one UAC prompt) or off. Off the window's thread: the
@@ -338,6 +358,9 @@ export type AdminStatus_Serialize = {
 	untilMs: number | null,
 };
 
+/**  The six algorithms, as Part II's checksum columns name them. */
+export type Algo = "sha256" | "md5" | "sha1" | "crc32" | "blake3" | "sha512";
+
 export type Answer = "replace" | "skip" | "keepBoth" | "merge" | "retry" | "retryAsAdmin" | "wait";
 
 export type AnswerDto = {
@@ -366,6 +389,25 @@ export type CapturesConfig_Serialize = {
  *  Files may not look into (elevated ones); Windows can't say who holds a network item.
  */
 export type Checked = "files" | "folders" | "remote";
+
+export type ChecksumsCopyRequest = ChecksumsCopyRequest_Serialize | ChecksumsCopyRequest_Deserialize;
+
+export type ChecksumsCopyRequest_Deserialize = {
+	items: Items_Deserialize,
+	/**  The checksum "Copy <ALGO>" copies; none copies all six ("Copy the checksums"). */
+	algo?: Algo | null,
+};
+
+export type ChecksumsCopyRequest_Serialize = {
+	items: Items_Serialize,
+	/**  The checksum "Copy <ALGO>" copies; none copies all six ("Copy the checksums"). */
+	algo: Algo | null,
+};
+
+export type ChecksumsReadRequest = {
+	tab: TabId,
+	which: ReadWhich,
+};
 
 export type ClipboardCopyRequest = ClipboardCopyRequest_Serialize | ClipboardCopyRequest_Deserialize;
 
@@ -590,6 +632,17 @@ export type DroppedAs = "copy" | "move" |
 /**  "Create shortcuts here". */
 "link";
 
+/**  A set of files with the same content, for the Find duplicates dialog. */
+export type DuplicateSet = {
+	/**  Each file's size. */
+	size: number,
+	paths: string[],
+};
+
+export type DuplicatesRequest = {
+	folder: string,
+};
+
 /**  An entry's place in its listing; stable while the listing lives. */
 export type EntryId = number;
 
@@ -743,7 +796,12 @@ export type FrameState_Serialize = {
 };
 
 /**  What a tab groups its rows by; `none` shows no groups. */
-export type GroupBy = "none" | "name" | "type" | "size" | "modified" | "created" | "accessed";
+export type GroupBy = "none" | "name" | "type" | "size" | "modified" | "created" | "accessed" | 
+/**
+ *  A checksum column's groups, which the app works out from the checksums it knows
+ *  and hands to the listing (`Listing::set_group_labels`).
+ */
+"sha256" | "md5" | "sha1" | "crc32" | "blake3" | "sha512";
 
 /**  A group's header row: Part II's bucket name, and how many rows the group holds. */
 export type GroupHeader = {
@@ -1487,6 +1545,19 @@ export type Question_Serialize =
 export type QuitAsked = {
 	jobs: number,
 };
+
+/**  Which files a checksum job reads. */
+export type ReadWhich = 
+/**
+ *  The ones with no checksums kept for their size and modified time
+ *  (`checksums.first`).
+ */
+"notRead" | 
+/**
+ *  The ones with checksums kept, read again to see that they still match (FR-9's
+ *  re-verify).
+ */
+"kept";
 
 /**  One recent folder; the window ranks them. */
 export type RecentFolderDto = {

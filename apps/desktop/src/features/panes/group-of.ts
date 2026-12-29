@@ -9,6 +9,12 @@ const GROUPINGS: readonly GroupBy[] = [
   "modified",
   "created",
   "accessed",
+  "sha256",
+  "md5",
+  "sha1",
+  "crc32",
+  "blake3",
+  "sha512",
 ];
 
 /** A tab's `group` from state.toml; anything else (a hand edit) shows no groups. */

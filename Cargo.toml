@@ -11,6 +11,7 @@ rust-version = "1.100"
 [workspace.dependencies]
 files-capture = { path = "crates/files-capture" }
 files-core = { path = "crates/files-core" }
+files-index = { path = "crates/files-index" }
 files-ipc = { path = "crates/files-ipc" }
 files-jobs = { path = "crates/files-jobs" }
 files-settings = { path = "crates/files-settings" }

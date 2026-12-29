@@ -81,6 +81,35 @@ export async function startJob(
   return result.data;
 }
 
+/**
+ * Starts a job through `start`, which hands the job's progress to the channel it gets
+ * (checksums, Find duplicates). The job's id; null when it was refused, whose words go
+ * to `onRefused`, or when `start` finished without one.
+ */
+export async function startJobWith(
+  word: string,
+  start: (
+    channel: Channel<JobProgress>,
+  ) => Promise<
+    | { status: "ok"; data: JobId | null }
+    | { status: "error"; error: { message: string } }
+  >,
+  onRefused: (message: string) => void = notify,
+): Promise<JobId | null> {
+  const channel = new Channel<JobProgress>();
+  channel.onmessage = receive;
+  const result = await start(channel);
+  if (result.status === "error") {
+    onRefused(result.error.message);
+    return null;
+  }
+  if (result.data === null) return null;
+  words.set(result.data, word);
+  jobs = new Map(jobs);
+  for (const listener of listeners) listener();
+  return result.data;
+}
+
 /** What `spec` does, in a word. */
 function wordFor(spec: OpSpec): string {
   if (spec.kind === "delete") return "Delete";

@@ -6,6 +6,7 @@ import { registerAllCommands } from "./commands/register-all";
 import { frameControls } from "./features/frame/active-frame";
 import { windowTabControls } from "./features/frame/active-window-tabs";
 import { openNewWindow } from "./features/frame/new-window";
+import { checksumControls } from "./features/index/checksum-actions";
 import { notesControls, notify } from "./features/notifications/notes";
 import { opsControls } from "./features/ops/ops-actions";
 import {
@@ -90,6 +91,7 @@ registerAllCommands({
   windowTabs: windowTabControls,
   ops: opsControls,
   notes: notesControls,
+  checksums: checksumControls,
 });
 
 // Vite replaces the flag at build time, so normal builds drop this branch and the file.

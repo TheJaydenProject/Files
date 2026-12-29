@@ -4,6 +4,7 @@ pub mod clipboard;
 pub mod dragdrop;
 pub mod explorer;
 pub mod held;
+pub mod index;
 pub mod instance;
 pub mod keys;
 pub mod layout;
