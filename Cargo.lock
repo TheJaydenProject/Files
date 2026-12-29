@@ -1344,6 +1344,7 @@ name = "files-archive"
 version = "0.1.0"
 dependencies = [
  "bzip2",
+ "files-core",
  "flate2",
  "lzma-rust2 0.27.0",
  "ruzstd",
@@ -1450,8 +1451,10 @@ dependencies = [
 name = "files-jobs"
 version = "0.1.0"
 dependencies = [
+ "files-archive",
  "files-core",
  "files-ipc",
+ "files-vfs",
  "files-win",
  "proptest",
  "regex",

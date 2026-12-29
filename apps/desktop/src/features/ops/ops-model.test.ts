@@ -7,6 +7,7 @@ import type {
 } from "../../bindings";
 import {
   answersFor,
+  bigUnpackWords,
   clashKey,
   defaultAnswer,
   deleteQuestion,
@@ -400,6 +401,34 @@ test("Finished jobs rows name what was done and how it went", () => {
   expect(
     finishedRow({ ...job, kind: "sync", summary: "“Work” and “Backup”" }).what,
   ).toBe("Synced “Work” and “Backup”");
+  // An extraction names its archives; a compression, the archive it made.
+  expect(
+    finishedRow({ ...job, kind: "extract", summary: "“pack.zip”" }).what,
+  ).toBe("Extracted “pack.zip”");
+  expect(
+    finishedRow({ ...job, kind: "compress", summary: "“photos.7z”" }).what,
+  ).toBe("Compressed into “photos.7z”");
+});
+
+test("a big unpack asks first: Skip by default, Extract anyway on E, in plain numbers", () => {
+  const big: Question = {
+    kind: "bigUnpack",
+    archive: "bomb.zip",
+    total: 5_905_580_032,
+    ratio: 130_000,
+  };
+  expect(answersFor(big)).toEqual(["skip", "extractAnyway"]);
+  expect(defaultAnswer(big)).toBe("skip");
+  expect(clashKey("e")).toBe("extractAnyway");
+  expect(bigUnpackWords(big.archive, big.total, big.ratio)).toEqual({
+    title: "“bomb.zip” unpacks to 5.5 GB",
+    message:
+      "That's 130,000 times its size, as an archive made to fill a disk would be.",
+  });
+  // Asked for its size alone: nothing said of a bomb.
+  expect(bigUnpackWords("films.7z", 26_843_545_600, 1).message).toBe(
+    "Make sure there's room for it first.",
+  );
 });
 
 test("a question takes one deliberate answer: no held key, no click from before it showed", () => {

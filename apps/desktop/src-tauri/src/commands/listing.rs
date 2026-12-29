@@ -295,6 +295,17 @@ struct PaneEntry {
 /// Files quits, never written anywhere.
 type ArchivePasswords = Mutex<HashMap<String, String>>;
 
+/// Entries chosen in a tab inside an archive, for Extract.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchiveChosen {
+    /// The archive's path.
+    pub file: String,
+    /// The folder inside it the tab shows ("" at its top).
+    pub base: String,
+    /// Each chosen entry's path inside ("docs\guide.md").
+    pub inner: Vec<String>,
+}
+
 /// Git state in the tabs (DESIGN Part II "Git overlays"): the repository map and `[git]`.
 struct GitUse {
     map: Option<Arc<RepoMap>>,
@@ -962,6 +973,51 @@ impl Panes {
                 ))
             })
             .collect())
+    }
+
+    /// What Extract acts on in a tab inside an archive: the chosen rows (the cursor's while
+    /// none is), as paths inside; None when the tab isn't inside an archive.
+    pub fn archive_chosen(
+        &self,
+        key: &TabKey,
+        generation: u64,
+        cursor: Option<EntryId>,
+    ) -> Result<Option<ArchiveChosen>, IpcError> {
+        let shared = self.tab(key)?;
+        let entry = lock(&shared);
+        let Address::Archive { file, inner } = &entry.session.address else {
+            return Ok(None);
+        };
+        let listing = &entry.session.listing;
+        if listing.first_version() != generation {
+            return Err(IpcError::new(
+                ErrorCode::Busy,
+                "The list changed before that could start. Try again.",
+            )
+            .retryable());
+        }
+        let paths = listing
+            .chosen_ids(cursor)
+            .into_iter()
+            .filter_map(|id| listing.facts(id))
+            .map(|facts| {
+                if inner.is_empty() {
+                    facts.name
+                } else {
+                    format!(r"{inner}\{}", facts.name)
+                }
+            })
+            .collect();
+        Ok(Some(ArchiveChosen {
+            file: file.clone(),
+            base: inner.clone(),
+            inner: paths,
+        }))
+    }
+
+    /// The password given for the archive at `file` this session, if any.
+    pub fn archive_password(&self, file: &str) -> Option<String> {
+        lock(&self.passwords).get(&file.to_lowercase()).cloned()
     }
 
     /// How many items an operation on the tab acts on, and the one's name when there is
@@ -2192,6 +2248,62 @@ mod tests {
             panes
                 .chosen(&tab(1), generation, Some(row_id(&panes, "pic.png")))
                 .is_err()
+        );
+        panes.close(&tab(1));
+    }
+
+    #[test]
+    fn entries_chosen_inside_an_archive_name_their_paths_inside() {
+        let d = tempfile::tempdir().unwrap();
+        let zip = zip_in(d.path(), None);
+        let panes = Panes::default();
+        // A folder pane isn't inside an archive.
+        let rx = open(&panes, &tab(1), &d.path().display().to_string());
+        let generation = last(&rx).generation;
+        assert_eq!(
+            panes.archive_chosen(&tab(1), generation, None).unwrap(),
+            None
+        );
+        // At the archive's top: the cursor's row while nothing is chosen.
+        let rx = open(&panes, &tab(1), &format!("zip://{}|", zip.display()));
+        let generation = last(&rx).generation;
+        let docs = row_id(&panes, "docs");
+        assert_eq!(
+            panes
+                .archive_chosen(&tab(1), generation, Some(docs))
+                .unwrap(),
+            Some(ArchiveChosen {
+                file: zip.display().to_string(),
+                base: String::new(),
+                inner: vec!["docs".to_owned()],
+            })
+        );
+        // In a folder inside, named from the top.
+        let rx = open(&panes, &tab(1), &format!("zip://{}|docs", zip.display()));
+        let generation = last(&rx).generation;
+        let pic = row_id(&panes, "pic.png");
+        let chosen = panes
+            .archive_chosen(&tab(1), generation, Some(pic))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (chosen.base.as_str(), chosen.inner),
+            ("docs", vec![r"docs\pic.png".to_owned()])
+        );
+        // A listing replaced since is refused, as for any operation.
+        assert!(
+            panes
+                .archive_chosen(&tab(1), generation + 99, Some(pic))
+                .is_err()
+        );
+        // The password given for it is kept for the extraction too.
+        assert_eq!(panes.archive_password(&zip.display().to_string()), None);
+        panes.set_archive_password(&zip.display().to_string().to_uppercase(), "pw".into());
+        assert_eq!(
+            panes
+                .archive_password(&zip.display().to_string())
+                .as_deref(),
+            Some("pw")
         );
         panes.close(&tab(1));
     }

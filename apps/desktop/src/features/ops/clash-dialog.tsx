@@ -11,6 +11,7 @@ import { NameMapDialog } from "./name-map-dialog";
 import {
   ANSWERS,
   answersFor,
+  bigUnpackWords,
   clashKey,
   defaultAnswer,
   describeSide,
@@ -60,10 +61,10 @@ interface QuestionDialogProps {
 }
 
 /**
- * A clash or a failure during a copy or move (DESIGN Part II `ops.ask:<job>`): the two
- * sides or the failure's words, a button per answer that fits with its single-key
- * accelerator, and "for all remaining". Enter takes the default answer; Esc cancels the
- * job, as Cancel does in a Windows dialog.
+ * A clash or a failure during a copy or move (DESIGN Part II `ops.ask:<job>`), or an
+ * archive too big to extract unasked: the two sides or the words, a button per answer
+ * that fits with its single-key accelerator, and "for all remaining". Enter takes the
+ * default answer; Esc cancels the job, as Cancel does in a Windows dialog.
  */
 function QuestionDialog({ job, seq, question }: QuestionDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -104,6 +105,10 @@ function QuestionDialog({ job, seq, question }: QuestionDialogProps) {
   };
 
   const titleId = `job-question-${job}`;
+  const big =
+    question.kind === "bigUnpack"
+      ? bigUnpackWords(question.archive, question.total, question.ratio)
+      : null;
   return (
     <dialog
       ref={dialogRef}
@@ -118,7 +123,9 @@ function QuestionDialog({ job, seq, question }: QuestionDialogProps) {
       <h2 id={titleId} className="job-question-title">
         {question.kind === "clash"
           ? `“${question.source.name}” is already there`
-          : `There's a problem with “${question.item}”`}
+          : question.kind === "failed"
+            ? `There's a problem with “${question.item}”`
+            : big?.title}
       </h2>
       {question.kind === "clash" ? (
         <dl className="job-question-sides">
@@ -128,7 +135,9 @@ function QuestionDialog({ job, seq, question }: QuestionDialogProps) {
           <dd>{describeSide(question.target, now)}</dd>
         </dl>
       ) : (
-        <p className="job-question-message">{question.error.message}</p>
+        <p className="job-question-message">
+          {question.kind === "failed" ? question.error.message : big?.message}
+        </p>
       )}
       <label className="job-question-all">
         <input
@@ -138,7 +147,9 @@ function QuestionDialog({ job, seq, question }: QuestionDialogProps) {
         />
         {question.kind === "clash"
           ? "For all remaining clashes"
-          : "For all remaining problems"}
+          : question.kind === "failed"
+            ? "For all remaining problems"
+            : "For all remaining archives"}
       </label>
       <div className="job-question-buttons">
         {ANSWERS.filter((a) => answers.includes(a.answer)).map(

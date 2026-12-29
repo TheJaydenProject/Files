@@ -7,6 +7,8 @@ publish.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+# Names Windows refuses, mapped for extraction (B-20); the only files-* crate allowed here.
+files-core.workspace = true
 thiserror.workspace = true
 # Every decoder here is Rust: no C library to build or ship.
 # zip: WinZip AES entries, Deflate and Deflate64, bzip2, LZMA and XZ.

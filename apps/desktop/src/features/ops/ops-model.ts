@@ -26,6 +26,7 @@ export const ANSWERS: readonly {
   { answer: "retry", label: "Retry", key: "T" },
   { answer: "retryAsAdmin", label: "Retry as admin", key: "D" },
   { answer: "wait", label: "Wait", key: "W" },
+  { answer: "extractAnyway", label: "Extract anyway", key: "E" },
 ];
 
 /** The answer a key stands for, whatever its case; null for any other key. */
@@ -57,7 +58,8 @@ export function describeSide(
 /**
  * The answers that fit: Replace only between two files and Merge only between two
  * folders; Retry for any failure, Wait for one that may pass by itself, and Retry as
- * admin where admin rights would help. A question about names has a dialog of its own.
+ * admin where admin rights would help; Extract anyway for a big unpack. A question about
+ * names has a dialog of its own.
  */
 export function answersFor(question: Question): Answer[] {
   const fits = new Set<Answer>(["skip"]);
@@ -70,8 +72,31 @@ export function answersFor(question: Question): Answer[] {
     fits.add("retry");
     if (question.error.adminWouldHelp) fits.add("retryAsAdmin");
     if (question.error.retryable) fits.add("wait");
+  } else if (question.kind === "bigUnpack") {
+    fits.add("extractAnyway");
   }
   return ANSWERS.map((a) => a.answer).filter((a) => fits.has(a));
+}
+
+/** How many times its size an archive unpacks to before Rust asks (files-jobs `Limits`). */
+const BOMB_RATIO = 100;
+
+/**
+ * A big unpack's question (Rust asks past 20 GB, or past 100 times the archive's size):
+ * what it unpacks to and, when its ratio tripped it, that zip bombs look like this.
+ */
+export function bigUnpackWords(
+  archive: string,
+  total: number,
+  ratio: number,
+): { title: string; message: string } {
+  return {
+    title: `“${archive}” unpacks to ${withoutTrailingZeros(formatSize(total, 1024))}`,
+    message:
+      ratio > BOMB_RATIO
+        ? `That's ${grouped.format(ratio)} times its size, as an archive made to fill a disk would be.`
+        : "Make sure there's room for it first.",
+  };
 }
 
 /** The question about names Windows can't take (B-20). */
@@ -302,6 +327,8 @@ const DONE_VERBS: Record<string, string> = {
   delete: "Deleted",
   "delete permanently": "Deleted permanently",
   sync: "Synced",
+  extract: "Extracted",
+  compress: "Compressed into",
 };
 
 /**
