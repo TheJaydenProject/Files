@@ -37,6 +37,9 @@ interface DialogRow {
 }
 interface Parity {
   CURRENT_SLICE: number;
+  /** Slices at or below CURRENT_SLICE that haven't landed yet (the roadmap lets 8, 9 and
+   * 10 come in any order): their rows wait. */
+  PENDING_SLICES?: number[];
   key: KeyRow[];
   menu: MenuRow[];
   dialog: DialogRow[];
@@ -47,8 +50,16 @@ const parity = Bun.TOML.parse(
     new URL("../../../../tests/parity.toml", import.meta.url),
   ).text(),
 ) as Parity;
+/** The rows due by `current`, less those of a slice still pending. */
+function dueRows<T extends { slice: number }>(
+  rows: readonly T[],
+  current: number,
+  pending: readonly number[],
+): T[] {
+  return rows.filter((r) => r.slice <= current && !pending.includes(r.slice));
+}
 const due = <T extends { slice: number }>(rows: readonly T[]) =>
-  rows.filter((r) => r.slice <= parity.CURRENT_SLICE);
+  dueRows(rows, parity.CURRENT_SLICE, parity.PENDING_SLICES ?? []);
 
 /**
  * Controls that do nothing: building the registry only needs them to exist. Any member,
@@ -76,6 +87,14 @@ const loose = (s: string) =>
     .replace(/\.\.\.|…/g, "")
     .replace(/\s+/g, " ")
     .trim();
+
+test("rows of a pending slice wait, so slices 8, 9 and 10 can land in any order", () => {
+  const rows = [{ slice: 6 }, { slice: 7 }, { slice: 8 }, { slice: 9 }];
+  expect(dueRows(rows, 8, [7])).toEqual([{ slice: 6 }, { slice: 8 }]);
+  expect(dueRows(rows, 6, [])).toEqual([{ slice: 6 }]);
+  // Only slices not yet landed wait: never the current one.
+  expect(parity.PENDING_SLICES ?? []).not.toContain(parity.CURRENT_SLICE);
+});
 
 test("the parity file has rows from each part of Part II", () => {
   expect(parity.CURRENT_SLICE).toBeGreaterThanOrEqual(2);
