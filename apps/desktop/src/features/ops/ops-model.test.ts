@@ -364,6 +364,22 @@ test("a finished job's note says how it went", () => {
   expect(jobEndText(progress({ state: "running" }), "Copy")).toBeNull();
 });
 
+test("a finished job also names what it passed over, when it says", () => {
+  const noted = progress({
+    state: "done",
+    summary: { itemsDone: 2, itemsSkipped: 1, bytesDone: 0 },
+    error: {
+      code: "in_use",
+      message: "“a.txt” kept its name. “a.txt” is open in Excel (PID 4120).",
+      retryable: false,
+      adminWouldHelp: false,
+    },
+  });
+  expect(jobEndText(noted, "Rename")).toBe(
+    "Rename finished: 2 items done, 1 skipped. “a.txt” kept its name. “a.txt” is open in Excel (PID 4120).",
+  );
+});
+
 test("Finished jobs rows name what was done and how it went", () => {
   const job = {
     id: 1,
@@ -440,20 +456,28 @@ test("a question takes one deliberate answer: no held key, no click from before 
 });
 
 test("a running job can be paused, a paused one goes on, and any can be cancelled", () => {
-  expect(jobCardButtons(progress({ state: "running" }))).toEqual([
+  expect(jobCardButtons(progress({ state: "running" }), "Copy")).toEqual([
     "pause",
     "cancel",
   ]);
-  expect(jobCardButtons(progress({ state: "counting" }))).toEqual([
+  expect(jobCardButtons(progress({ state: "counting" }), "Copy")).toEqual([
     "pause",
     "cancel",
   ]);
-  expect(jobCardButtons(progress({ state: "paused" }))).toEqual([
+  expect(jobCardButtons(progress({ state: "paused" }), "Copy")).toEqual([
     "goOn",
     "cancel",
   ]);
-  expect(jobCardButtons(progress({ state: "starting" }))).toEqual(["cancel"]);
-  expect(jobCardButtons(progress({ state: "waitingForAnswer" }))).toEqual([
+  expect(jobCardButtons(progress({ state: "starting" }), "Copy")).toEqual([
+    "cancel",
+  ]);
+  expect(
+    jobCardButtons(progress({ state: "waitingForAnswer" }), "Copy"),
+  ).toEqual(["cancel"]);
+});
+
+test("a batch rename offers no Pause: its items would wait under temporary names", () => {
+  expect(jobCardButtons(progress({ state: "running" }), "Rename")).toEqual([
     "cancel",
   ]);
 });

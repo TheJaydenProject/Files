@@ -1,10 +1,13 @@
 use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 
 use files_core::{ErrorCode, IpcError};
+use files_jobs::JobId;
 use tauri::Manager;
 use tauri_specta::Event;
 
 use crate::AppState;
+use crate::commands::ops::RunningJob;
 
 /// The folder a new pane starts in: your profile folder, as in Explorer.
 #[tauri::command]
@@ -55,10 +58,38 @@ pub fn app_exit(window: tauri::Window, state: tauri::State<'_, AppState>) -> Res
     Ok(())
 }
 
-/// Quit anyway: the running jobs stop where they are.
-#[tauri::command]
+/// How long Quit anyway waits for stopped batch renames to put their items back.
+const PUT_BACK_WAIT: Duration = Duration::from_secs(10);
+
+/// The running jobs Quit anyway stops and waits for before Files ends: batch renames,
+/// whose items wait under temporary names until a stop puts them back (final review B).
+pub fn put_back_before_quitting(running: &[RunningJob]) -> Vec<JobId> {
+    running
+        .iter()
+        .filter(|r| r.word == "Rename")
+        .map(|r| r.progress.job)
+        .collect()
+}
+
+/// Quit anyway: a batch rename stops first and puts its items back under their names
+/// (for at most PUT_BACK_WAIT); the other jobs stop where they are.
+#[tauri::command(async)]
 pub fn app_quit_anyway(app: tauri::AppHandle, state: tauri::State<'_, AppState>) {
     state.quit_anyway.store(true, Ordering::SeqCst);
+    let renames = put_back_before_quitting(&state.running_jobs.list());
+    for job in &renames {
+        state.jobs.cancel(*job);
+    }
+    let until = Instant::now() + PUT_BACK_WAIT;
+    while Instant::now() < until
+        && state
+            .running_jobs
+            .list()
+            .iter()
+            .any(|r| renames.contains(&r.progress.job))
+    {
+        std::thread::sleep(Duration::from_millis(50));
+    }
     tracing::info!("exit requested with jobs running");
     app.exit(0);
 }
@@ -66,6 +97,29 @@ pub fn app_quit_anyway(app: tauri::AppHandle, state: tauri::State<'_, AppState>)
 #[cfg(test)]
 mod quit_tests {
     use super::*;
+
+    #[test]
+    fn quit_anyway_waits_only_for_batch_renames() {
+        let running = |word: &str, job: u64| {
+            let progress: files_jobs::JobProgress = serde_json::from_value(serde_json::json!({
+                "job": job, "seq": 1, "state": "running", "itemsDone": 0, "itemsTotal": 0,
+                "bytesDone": 0, "bytesTotal": 0, "current": null, "question": null,
+                "error": null, "summary": null, "listed": [], "listedMore": 0
+            }))
+            .unwrap();
+            crate::commands::ops::RunningJob {
+                word: word.to_owned(),
+                progress,
+            }
+        };
+        // A copy stops where it is; a batch rename first puts its items back.
+        let jobs = [running("Copy", 1), running("Rename", 2), running("Rename", 3)];
+        assert_eq!(
+            put_back_before_quitting(&jobs),
+            [files_jobs::JobId(2), files_jobs::JobId(3)]
+        );
+        assert_eq!(put_back_before_quitting(&jobs[..1]), []);
+    }
 
     #[test]
     fn quitting_with_jobs_running_asks_first() {

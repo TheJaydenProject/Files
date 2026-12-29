@@ -146,7 +146,10 @@ export const commands = {
 	 * originals); anything else listed is left. How many went.
 	 */
 	partialsDelete: (request: PartialsRequest, options?: InvokeOptions) => typedError<number, IpcError_Serialize>(__TAURI_INVOKE("partials_delete", { request }, options)),
-	/** Quit anyway: the running jobs stop where they are. */
+	/**
+	 * Quit anyway: a batch rename stops first and puts its items back under their names
+	 * (for at most PUT_BACK_WAIT); the other jobs stop where they are.
+	 */
 	appQuitAnyway: (options?: InvokeOptions) => __TAURI_INVOKE<void>("app_quit_anyway", undefined, options),
 	/** Ctrl+C and Ctrl+X: the items as files on the clipboard, copied or moved where pasted. */
 	clipboardCopy: (request: ClipboardCopyRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("clipboard_copy", { request }, options)),
