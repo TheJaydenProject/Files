@@ -2,7 +2,7 @@ use tauri_specta::{ErrorHandlingMode, collect_commands, collect_events};
 
 use crate::commands::{
     admin, app, clipboard, dragdrop, explorer, held, index, instance, keys, layout, links, listing,
-    ops, places, preview, properties, settings, shell_menu, tray, tree, window,
+    ops, places, preview, properties, settings, shell_menu, tray, tree, viewer, window,
 };
 
 /// Every command and event the UI may use; `bindings.ts` is generated from this list.
@@ -83,6 +83,17 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             index::duplicates_find,
             index::duplicates_found,
             preview::preview_open,
+            viewer::viewer_open,
+            viewer::viewer_first,
+            viewer::viewer_folder,
+            viewer::viewer_picture,
+            viewer::viewer_showing,
+            viewer::marks_toggle,
+            viewer::marks_list,
+            viewer::viewer_default_app,
+            viewer::viewer_set_default_app,
+            window::window_toggle_full_screen,
+            listing::listing_row_of_name,
             admin::admin_status,
             admin::admin_toggle,
             admin::admin_run_as,
@@ -111,6 +122,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             instance::StaleCopy,
             tray::HelperRestarted,
             links::LinkWaiting,
+            viewer::ViewerShowing,
             crate::updates::UpdateNotice
         ])
         // Part II's column table, so the UI's headers and menus and Rust's cells share it.

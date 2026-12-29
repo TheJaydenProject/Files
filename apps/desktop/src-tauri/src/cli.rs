@@ -38,6 +38,9 @@ pub struct Cli {
     /// Check config.toml; problems are printed as file:line:column.
     #[arg(long)]
     pub check_config: bool,
+    /// Open a picture in Files' viewer.
+    #[arg(long, value_name = "FILE")]
+    pub viewer: Option<String>,
     /// A files-app:// link, as Windows passes one (B-11). Nothing may come with it: a
     /// launcher that doesn't escape the link could otherwise append flags.
     #[arg(long, hide = true, exclusive = true)]
@@ -131,6 +134,8 @@ pub enum LaunchAction {
     WinE,
     /// A `files-app://` link (`--uri`), read strictly by the running Files.
     OpenLink(String),
+    /// `--viewer <file>` or a `files.viewer:` link: the picture in Files' viewer.
+    OpenViewer(String),
     /// `--update`: the running Files checks now, and installs a newer one once no job runs.
     Update,
     /// Quits, asking first while jobs run.
@@ -206,7 +211,10 @@ fn turn_switches_off(dir: DataDir) -> Result<(), files_settings::EditError> {
 /// What `--uninstall` removes besides the takeover: the files-app link (only while it's
 /// Files' own) and the helper's sign-in start.
 fn remove_registrations(root: &files_shell::RegRoot) -> Result<(), String> {
-    files_shell::unregister_scheme(root, crate::commands::links::SCHEME)
+    for scheme in [crate::commands::links::SCHEME, VIEWER_SCHEME] {
+        files_shell::unregister_scheme(root, scheme).map_err(|e| e.to_string())?;
+    }
+    files_shell::unregister_picture_app(root, &files_media::picture_extensions())
         .map_err(|e| e.to_string())?;
     // Which exe it named doesn't matter when it goes.
     files_shell::set_helper_at_login(root, Path::new(""), false).map_err(|e| e.to_string())
@@ -308,7 +316,13 @@ pub fn launch_action(cli: &Cli) -> LaunchAction {
         return LaunchAction::WinE;
     }
     if let Some(uri) = &cli.uri {
-        return LaunchAction::OpenLink(uri.clone());
+        return match viewer_link_path(uri) {
+            Some(path) => LaunchAction::OpenViewer(path),
+            None => LaunchAction::OpenLink(uri.clone()),
+        };
+    }
+    if let Some(file) = &cli.viewer {
+        return LaunchAction::OpenViewer(file.clone());
     }
     match cli.tray {
         Some(TrayAction::NewWindow) => return LaunchAction::NewWindow(None),
@@ -320,6 +334,42 @@ pub fn launch_action(cli: &Cli) -> LaunchAction {
         return LaunchAction::NewWindow(cli.folder.as_deref().map(shell_folder));
     }
     LaunchAction::Front
+}
+
+/// The scheme of viewer links (DESIGN §7.5), registered with Files' links on opt-in.
+pub const VIEWER_SCHEME: &str = "files.viewer";
+
+/// The picture a `files.viewer:<path>` link names, percent-escapes undone; None unless
+/// it names a full path.
+fn viewer_link_path(uri: &str) -> Option<String> {
+    let scheme = format!("{VIEWER_SCHEME}:");
+    let head = uri.get(..scheme.len())?;
+    if !head.eq_ignore_ascii_case(&scheme) {
+        return None;
+    }
+    let rest = uri[scheme.len()..].trim_start_matches('/');
+    let path = percent_decoded(rest)?;
+    Path::new(&path).is_absolute().then_some(path)
+}
+
+/// `text` with `%XX` escapes undone; None when they don't make UTF-8.
+fn percent_decoded(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == b'%'
+            && let Some(hex) = text.get(at + 1..at + 3)
+            && let Ok(byte) = u8::from_str_radix(hex, 16)
+        {
+            out.push(byte);
+            at += 3;
+        } else {
+            out.push(bytes[at]);
+            at += 1;
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 /// A folder from the command line, made absolute from `cwd`, the launch's working folder.
@@ -535,6 +585,33 @@ mod tests {
             assert!(Cli::try_parse_from(args).is_err(), "{smuggled}");
         }
         assert!(Cli::try_parse_from(["files", "--uri", "files-app://settings"]).is_ok());
+    }
+
+    #[test]
+    fn a_picture_opens_in_the_viewer_from_the_flag_or_a_viewer_link() {
+        assert_eq!(
+            launch_action(&parse(&["--viewer", r"D:\photos\a.jpg"])),
+            LaunchAction::OpenViewer(r"D:\photos\a.jpg".to_owned())
+        );
+        // As Windows hands a files.viewer: link over, spaces escaped or not.
+        assert_eq!(
+            launch_action(&parse(&["--uri", "files.viewer:D:%5Cmy%20photos%5Ca.jpg"])),
+            LaunchAction::OpenViewer(r"D:\my photos\a.jpg".to_owned())
+        );
+        assert_eq!(
+            launch_action(&parse(&["--uri", r"FILES.VIEWER:C:\a b.png"])),
+            LaunchAction::OpenViewer(r"C:\a b.png".to_owned())
+        );
+        // Only a full path opens: anything else is an unknown link, as before.
+        assert_eq!(
+            launch_action(&parse(&["--uri", "files.viewer:a.png"])),
+            LaunchAction::OpenLink("files.viewer:a.png".to_owned())
+        );
+        // A first launch for a picture opens last time's windows too (a ruling).
+        assert!(!opens_just_its_window(
+            &LaunchAction::OpenViewer(r"C:\a.png".into()),
+            false
+        ));
     }
 
     #[test]

@@ -84,7 +84,22 @@ export const ROW_WORDS = {
     "Windows",
     "hotkey",
   ],
-  links: ["Register Files links", "files-app", "Windows", "URL", "deep link"],
+  links: [
+    "Register Files links",
+    "files-app",
+    "files.viewer",
+    "Windows",
+    "URL",
+    "deep link",
+  ],
+  pictureApp: [
+    "Open pictures in Files' viewer",
+    "Windows",
+    "Default apps",
+    "pictures",
+    "photos",
+    "viewer",
+  ],
   restartExplorer: ["Restart File Explorer", "Windows"],
 } satisfies Record<string, readonly string[]>;
 
@@ -98,6 +113,7 @@ export const SECTION_ROWS = {
     ROW_WORDS.winE,
     ROW_WORDS.trayWinE,
     ROW_WORDS.links,
+    ROW_WORDS.pictureApp,
     ROW_WORDS.restartExplorer,
   ],
 } satisfies Record<string, readonly (readonly string[])[]>;

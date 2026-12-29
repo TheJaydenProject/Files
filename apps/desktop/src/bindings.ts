@@ -198,6 +198,31 @@ export const commands = {
 	duplicatesFound: (request: JobRequest, options?: InvokeOptions) => __TAURI_INVOKE<DuplicateSet[] | null>("duplicates_found", { request }, options),
 	/** Opens `path` for this window's preview: a URL good only in this window. */
 	previewOpen: (request: PreviewOpenRequest, options?: InvokeOptions) => typedError<PreviewFile, IpcError_Serialize>(__TAURI_INVOKE("preview_open", { request }, options)),
+	/** Opens Files' viewer at a picture, beside this window. */
+	viewerOpen: (request: PathRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("viewer_open", { request }, options)),
+	/** What this viewer window shows first: its picture's folder. */
+	viewerFirst: (options?: InvokeOptions) => typedError<ViewerFolder, IpcError_Serialize>(__TAURI_INVOKE("viewer_first", undefined, options)),
+	/** A picture's folder, with it in front (Open…, and after a rename or a delete). */
+	viewerFolder: (request: PathRequest, options?: InvokeOptions) => typedError<ViewerFolder, IpcError_Serialize>(__TAURI_INVOKE("viewer_folder", { request }, options)),
+	viewerPicture: (request: PictureRequest_Deserialize, options?: InvokeOptions) => typedError<ViewerPicture, IpcError_Serialize>(__TAURI_INVOKE("viewer_picture", { request }, options)),
+	/** A linked viewer moved to another picture, or let the link go. */
+	viewerShowing: (request: ShowingRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<void>("viewer_showing", { request }, options),
+	/** Space in the viewer: marks the picture, or unmarks it; true when marked now. */
+	marksToggle: (request: MarkRequest, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("marks_toggle", { request }, options),
+	/** The pictures marked in a folder this session. */
+	marksList: (request: FolderMarksRequest, options?: InvokeOptions) => __TAURI_INVOKE<string[]>("marks_list", { request }, options),
+	/** Whether Windows is offered Files for pictures ("Open pictures in Files' viewer"). */
+	viewerDefaultApp: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("viewer_default_app", undefined, options),
+	/**
+	 * "Open pictures in Files' viewer": offers Files to Windows for every kind the viewer
+	 * opens, then opens Default apps at Files, since only you may choose the default; off
+	 * takes the offer back.
+	 */
+	viewerSetDefaultApp: (on: boolean, options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("viewer_set_default_app", { on }, options)),
+	/** The viewer's Full screen, on or off; whether it's full screen now. */
+	windowToggleFullScreen: (options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("window_toggle_full_screen", undefined, options)),
+	/** Where `name` is in the tab's rows: a linked viewer's picture, for the cursor. */
+	listingRowOfName: (request: RowOfNameRequest, options?: InvokeOptions) => typedError<number | null, IpcError_Serialize>(__TAURI_INVOKE("listing_row_of_name", { request }, options)),
 	adminStatus: (options?: InvokeOptions) => __TAURI_INVOKE<AdminStatus_Serialize>("admin_status", undefined, options),
 	/**
 	 * Ctrl+Shift+A: admin mode on (one UAC prompt) or off. Off the window's thread: the
@@ -238,8 +263,8 @@ export const commands = {
 	/** Whether `files-app://` links open this Files now. */
 	linksRegistered: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("links_registered", undefined, options),
 	/**
-	 * "Register Files links": registers `files-app://` for this Files, or removes it while
-	 * it's Files' own. Another app's scheme changes nothing.
+	 * "Register Files links": registers `files-app://` and `files.viewer:` for this Files,
+	 * or removes them while they're Files' own. Another app's scheme changes nothing.
 	 */
 	linksRegister: (on: boolean, options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("links_register", { on }, options)),
 	/**
@@ -273,6 +298,7 @@ export const events = {
 	settingsChanged: makeEvent<SettingsChanged_Serialize, SettingsChanged_Deserialize>("settings-changed"),
 	staleCopy: makeEvent<StaleCopy, StaleCopy>("stale-copy"),
 	updateNotice: makeEvent<UpdateNotice, UpdateNotice>("update-notice"),
+	viewerShowing: makeEvent<ViewerShowing_Serialize, ViewerShowing_Deserialize>("viewer-showing"),
 	windowButtonState: makeEvent<WindowButtonState, WindowButtonState>("window-button-state"),
 	windowStateChanged: makeEvent<WindowStateChanged, WindowStateChanged>("window-state-changed"),
 };
@@ -468,6 +494,8 @@ export type Config_Deserialize = {
 	explorer?: ExplorerConfig_Deserialize,
 	updates?: UpdatesConfig_Deserialize,
 	thumbs?: ThumbsConfig_Deserialize,
+	pictures?: PicturesConfig_Deserialize,
+	viewer?: ViewerConfig_Deserialize,
 	/**  `[[favourite]]` entries, in the order shown. */
 	favourite?: Favourite[],
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
@@ -494,6 +522,8 @@ export type Config_Serialize = {
 	explorer: ExplorerConfig_Serialize,
 	updates: UpdatesConfig_Serialize,
 	thumbs: ThumbsConfig_Serialize,
+	pictures: PicturesConfig_Serialize,
+	viewer: ViewerConfig_Serialize,
 	/**  `[[favourite]]` entries, in the order shown. */
 	favourite: Favourite[],
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
@@ -732,6 +762,10 @@ export type FinishedJob_Serialize = {
 	failed: string | null,
 	/**  The first item, quoted, and how many more. */
 	summary: string,
+};
+
+export type FolderMarksRequest = {
+	folder: string,
 };
 
 export type FolderRequest = {
@@ -1269,6 +1303,11 @@ export type LookConfig_Serialize = {
 	material: Material,
 };
 
+export type MarkRequest = {
+	folder: string,
+	name: string,
+};
+
 export type Material = "mica" | "mica-alt" | "acrylic" | "blur" | "none";
 
 /**  How the page should draw its maximize button while Windows owns the mouse there. */
@@ -1344,9 +1383,13 @@ export type OpSpec_Serialize =
 
 export type OpenOutcome = OpenOutcome_Serialize | OpenOutcome_Deserialize;
 
-export type OpenOutcome_Deserialize = { kind: "navigated"; view: PaneView_Deserialize } | { kind: "launched" };
+export type OpenOutcome_Deserialize = { kind: "navigated"; view: PaneView_Deserialize } | { kind: "launched" } | 
+/**  A picture, for Files' viewer (`[pictures] open_in_viewer`). */
+{ kind: "picture"; path: string };
 
-export type OpenOutcome_Serialize = { kind: "navigated"; view: PaneView_Serialize } | { kind: "launched" };
+export type OpenOutcome_Serialize = { kind: "navigated"; view: PaneView_Serialize } | { kind: "launched" } | 
+/**  A picture, for Files' viewer (`[pictures] open_in_viewer`). */
+{ kind: "picture"; path: string };
 
 /**  `OpenTimes` in milliseconds. */
 export type OpenSummary = {
@@ -1458,8 +1501,41 @@ export type PastedPicturesConfig_Serialize = {
 	name: string,
 };
 
+export type PathRequest = {
+	path: string,
+};
+
+export type PictureRequest = PictureRequest_Serialize | PictureRequest_Deserialize;
+
+export type PictureRequest_Deserialize = {
+	path: string,
+	/**  A strip's thumbnail: always WIC's PNG, this many pixels on its longer side. */
+	thumbPx?: number | null,
+};
+
+export type PictureRequest_Serialize = {
+	path: string,
+	/**  A strip's thumbnail: always WIC's PNG, this many pixels on its longer side. */
+	thumbPx: number | null,
+};
+
 /**  What a pasted picture is written as. */
 export type PictureType = "png" | "jpg";
+
+/**  `[pictures]` (DESIGN 8.2). */
+export type PicturesConfig = PicturesConfig_Serialize | PicturesConfig_Deserialize;
+
+/**  `[pictures]` (DESIGN 8.2). */
+export type PicturesConfig_Deserialize = {
+	/**  Opening a picture in a pane shows it in Files' viewer, not Windows' app. */
+	open_in_viewer?: boolean,
+};
+
+/**  `[pictures]` (DESIGN 8.2). */
+export type PicturesConfig_Serialize = {
+	/**  Opening a picture in a pane shows it in Files' viewer, not Windows' app. */
+	open_in_viewer: boolean,
+};
 
 /**  `[[context_menu.pinned]]`: a Windows menu entry by its verb, and the title it shows. */
 export type PinnedEntry = {
@@ -1596,6 +1672,11 @@ export type RenameRequest = {
  */
 export type Row = Row_Serialize | Row_Deserialize;
 
+export type RowOfNameRequest = {
+	tab: TabId,
+	name: string,
+};
+
 /**
  *  One row as the UI shows it. The 64-bit fields carry `#[specta(type = u32)]` only so
  *  TypeScript sees a plain `number` (specta writes f64 as `number | null`); the values
@@ -1708,7 +1789,9 @@ export type SelectChange_Deserialize =
 /**  Ctrl+Shift+I: the rows shown swap chosen and not chosen. */
 { kind: "invert"; cursor?: number | null } | 
 /**  Shift+movement, Shift+click: exactly the rows from one to the other. */
-{ kind: "range"; from: number; to: number };
+{ kind: "range"; from: number; to: number } | 
+/**  "Select the marked files": exactly the entries with these names. */
+{ kind: "names"; names: string[] };
 
 /**  A change to a tab's selection; rows are view rows of the listing shown now. */
 export type SelectChange_Serialize = 
@@ -1728,7 +1811,9 @@ export type SelectChange_Serialize =
 /**  Ctrl+Shift+I: the rows shown swap chosen and not chosen. */
 { kind: "invert"; cursor: number | null } | 
 /**  Shift+movement, Shift+click: exactly the rows from one to the other. */
-{ kind: "range"; from: number; to: number };
+{ kind: "range"; from: number; to: number } | 
+/**  "Select the marked files": exactly the entries with these names. */
+{ kind: "names"; names: string[] };
 
 /**  Folders, files and the bytes of the files chosen. */
 export type SelectedCounts = {
@@ -1842,6 +1927,16 @@ export type ShellNewItemDto = {
 export type ShortcutsRequest = {
 	paths: string[],
 	folder: string,
+};
+
+export type ShowingRequest = ShowingRequest_Serialize | ShowingRequest_Deserialize;
+
+export type ShowingRequest_Deserialize = {
+	path?: string | null,
+};
+
+export type ShowingRequest_Serialize = {
+	path: string | null,
 };
 
 /**
@@ -2057,6 +2152,81 @@ export type UpdatesConfig_Serialize = {
 /**  The listing's version after a sort or filter change. */
 export type VersionDto = {
 	version: number,
+};
+
+/**
+ *  `[viewer]`: the image viewer (DESIGN 8.2, FR-11). The PDF and book keys come with
+ *  their slices.
+ */
+export type ViewerConfig = ViewerConfig_Serialize | ViewerConfig_Deserialize;
+
+/**
+ *  `[viewer]`: the image viewer (DESIGN 8.2, FR-11). The PDF and book keys come with
+ *  their slices.
+ */
+export type ViewerConfig_Deserialize = {
+	/**  The thumbnail strip's pictures, in pixels. */
+	strip_size?: number,
+	strip_rows?: number,
+	/**  A new picture keeps the zoom and position (`K`), until toggled. */
+	keep_zoom?: boolean,
+};
+
+/**
+ *  `[viewer]`: the image viewer (DESIGN 8.2, FR-11). The PDF and book keys come with
+ *  their slices.
+ */
+export type ViewerConfig_Serialize = {
+	/**  The thumbnail strip's pictures, in pixels. */
+	strip_size: number,
+	strip_rows: number,
+	/**  A new picture keeps the zoom and position (`K`), until toggled. */
+	keep_zoom: boolean,
+};
+
+/**  One picture of a viewer's folder. */
+export type ViewerFile = {
+	name: string,
+	size: number,
+	modifiedMs: number,
+};
+
+/**  What a viewer shows: its folder's pictures, and which one is in front. */
+export type ViewerFolder = {
+	folder: string,
+	files: ViewerFile[],
+	index: number,
+};
+
+/**
+ *  Where the window reads a picture: the file itself when it draws the kind, else WIC's
+ *  PNG of it.
+ */
+export type ViewerPicture = {
+	url: string,
+	transcoded: boolean,
+};
+
+/**
+ *  Sent to the window that opened a linked viewer ("Link to pane", `L`): the picture it
+ *  shows now, for the pane to follow; None when the link is let go.
+ */
+export type ViewerShowing = ViewerShowing_Serialize | ViewerShowing_Deserialize;
+
+/**
+ *  Sent to the window that opened a linked viewer ("Link to pane", `L`): the picture it
+ *  shows now, for the pane to follow; None when the link is let go.
+ */
+export type ViewerShowing_Deserialize = {
+	path?: string | null,
+};
+
+/**
+ *  Sent to the window that opened a linked viewer ("Link to pane", `L`): the picture it
+ *  shows now, for the pane to follow; None when the link is let go.
+ */
+export type ViewerShowing_Serialize = {
+	path: string | null,
 };
 
 /**  What Win+E opens. */

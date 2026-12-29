@@ -118,17 +118,22 @@ function goToPlace(place: string): void {
   pane?.focusList();
 }
 
+/** A file's folder and name; a drive's root keeps its backslash: "D:\". */
+function splitPath(path: string): { folder: string; name: string } {
+  const cut = path.lastIndexOf("\\");
+  const folder = path.slice(0, cut);
+  return {
+    folder: folder.endsWith(":") ? `${folder}\\` : folder,
+    name: path.slice(cut + 1),
+  };
+}
+
 /** Opens the folder of the file at `path` in the source pane, with the cursor on it. */
 function goToFile(path: string): void {
   setOverlay(null);
-  const cut = path.lastIndexOf("\\");
-  const folder = path.slice(0, cut);
+  const { folder, name } = splitPath(path);
   const pane = activePane();
-  // A drive's root keeps its backslash: "D:\".
-  pane?.showFile(
-    folder.endsWith(":") ? `${folder}\\` : folder,
-    path.slice(cut + 1),
-  );
+  pane?.showFile(folder, name);
   pane?.focusList();
 }
 
@@ -232,6 +237,26 @@ export function App() {
 
   // Files' drop target (Rust) asks where the panes are and hands drops to them.
   useEffect(() => listenForDrags(), []);
+
+  // A viewer linked to this window ("Link to pane", L): the pane follows its picture,
+  // marked lent while the link lasts.
+  useEffect(() => {
+    const unlisten = events.viewerShowing.listen((event) => {
+      const pane = activePane();
+      if (pane === null) return;
+      const path = event.payload.path;
+      if (path === null) {
+        pane.setLent(false);
+        return;
+      }
+      const { folder, name } = splitPath(path);
+      pane.setLent(true);
+      pane.showFile(folder, name);
+    });
+    return () => {
+      void unlisten.then((stop) => stop());
+    };
+  }, []);
 
   // The clipboard changes while another program has the focus: asked again on coming
   // back, so the Paste item reads right.

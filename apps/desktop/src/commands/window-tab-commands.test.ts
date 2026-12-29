@@ -41,6 +41,8 @@ beforeEach(() => {
     notes: inert,
     checksums: inert,
     preview: inert,
+    viewer: inert,
+    marks: inert,
   } as AllControls);
 });
 

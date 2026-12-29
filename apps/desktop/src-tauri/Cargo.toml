@@ -23,6 +23,7 @@ files-core.workspace = true
 files-index.workspace = true
 files-ipc.workspace = true
 files-jobs.workspace = true
+files-media.workspace = true
 files-settings.workspace = true
 files-shell.workspace = true
 files-vfs.workspace = true

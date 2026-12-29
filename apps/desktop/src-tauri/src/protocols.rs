@@ -160,8 +160,9 @@ fn thumb_response(answer: Result<Thumb, ThumbError>) -> Response<Vec<u8>> {
     }
 }
 
-/// How many documents a window keeps open at once; the oldest token goes first.
-const TOKENS_PER_WINDOW: usize = 16;
+/// How many documents a window keeps open at once; the oldest token goes first. A
+/// viewer's strip holds a few dozen thumbnails besides its picture.
+const TOKENS_PER_WINDOW: usize = 64;
 
 /// Documents opened for a window's pages (`files-file`, DESIGN 7.2): each token is
 /// random, 128 bits, and good for one file in the window it was made for, so a page
@@ -173,11 +174,32 @@ struct FileToken {
     token: String,
     window: String,
     path: PathBuf,
+    /// Served as WIC's PNG of the picture, this many pixels on its longer side at most.
+    png: Option<u32>,
 }
 
 impl FileTokens {
     /// A new token for `path` in `window`.
     pub fn mint(&self, window: &str, path: PathBuf) -> String {
+        self.mint_as(window, path, None)
+    }
+
+    /// A new token serving the picture at `path` as PNG, at most `max_px` on a side: a
+    /// kind the window can't draw, or a strip's thumbnail.
+    pub fn mint_png(&self, window: &str, path: PathBuf, max_px: u32) -> String {
+        self.mint_as(window, path, Some(max_px))
+    }
+
+    /// The file `token` names, and how it's served, when it was made for `window`.
+    pub fn source(&self, window: &str, token: &str) -> Option<(PathBuf, Option<u32>)> {
+        let tokens = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        tokens
+            .iter()
+            .find(|t| t.token == token && t.window == window)
+            .map(|t| (t.path.clone(), t.png))
+    }
+
+    fn mint_as(&self, window: &str, path: PathBuf, png: Option<u32>) -> String {
         let mut bytes = [0u8; 16];
         // The system's random source; if it ever failed, a token of zeros would be
         // guessable, so the time and a counter stand in, as unguessable as can be had.
@@ -199,6 +221,7 @@ impl FileTokens {
             token: token.clone(),
             window: window.to_owned(),
             path,
+            png,
         });
         token
     }
@@ -275,14 +298,7 @@ fn file_response(path: &Path, range: Option<&str>) -> Response<Vec<u8>> {
         return status(404);
     };
     let (code, start, end) = match parse_range(range, len) {
-        Span::Unsatisfiable => {
-            return Response::builder()
-                .status(416)
-                .header(header::CONTENT_RANGE, format!("bytes */{len}"))
-                .header(header::CACHE_CONTROL, "no-store")
-                .body(Vec::new())
-                .unwrap_or_default();
-        }
+        Span::Unsatisfiable => return unsatisfiable(len),
         Span::Whole if len > WHOLE_MAX => return status(413),
         Span::Whole => (200, 0, len.saturating_sub(1)),
         Span::Part(start, end) => (206, start, end.min(start + PART_MAX - 1)),
@@ -295,19 +311,11 @@ fn file_response(path: &Path, range: Option<&str>) -> Response<Vec<u8>> {
     if read.is_err() {
         return status(500);
     }
-    let mut response = Response::builder()
-        .status(code)
-        .header(header::CONTENT_TYPE, mime_of(path))
-        .header(header::ACCEPT_RANGES, "bytes")
-        .header(header::CACHE_CONTROL, "no-store")
-        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
-        // An SVG opened on its own still runs no script.
-        .header(header::CONTENT_SECURITY_POLICY, "script-src 'none'");
-    if code == 206 {
+    let content_range = (code == 206).then(|| {
         let last = start + body.len() as u64 - 1;
-        response = response.header(header::CONTENT_RANGE, format!("bytes {start}-{last}/{len}"));
-    }
-    response.body(body).unwrap_or_default()
+        format!("bytes {start}-{last}/{len}")
+    });
+    document(code, mime_of(path), content_range, body)
 }
 
 /// The app's own pages: the built-in origin, and the dev server's while developing.
@@ -324,6 +332,51 @@ fn with_origin(mut response: Response<Vec<u8>>, origin: Option<&str>) -> Respons
         headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, value);
     }
     response
+}
+
+/// Bytes made in memory (WIC's PNG of a picture): whole, a part (206) or 416.
+fn bytes_response(bytes: Vec<u8>, mime: &str, range: Option<&str>) -> Response<Vec<u8>> {
+    let len = bytes.len() as u64;
+    match parse_range(range, len) {
+        Span::Unsatisfiable => unsatisfiable(len),
+        Span::Whole => document(200, mime, None, bytes),
+        Span::Part(start, end) => {
+            // Within the bytes: parse_range keeps both ends below `len`.
+            let part = bytes[start as usize..=end as usize].to_vec();
+            document(206, mime, Some(format!("bytes {start}-{end}/{len}")), part)
+        }
+    }
+}
+
+/// 416, saying how long the document is.
+fn unsatisfiable(len: u64) -> Response<Vec<u8>> {
+    Response::builder()
+        .status(416)
+        .header(header::CONTENT_RANGE, format!("bytes */{len}"))
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Vec::new())
+        .unwrap_or_default()
+}
+
+/// A document's answer with the headers every one carries.
+fn document(
+    code: u16,
+    mime: &str,
+    content_range: Option<String>,
+    body: Vec<u8>,
+) -> Response<Vec<u8>> {
+    let mut response = Response::builder()
+        .status(code)
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CACHE_CONTROL, "no-store")
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        // An SVG opened on its own still runs no script.
+        .header(header::CONTENT_SECURITY_POLICY, "script-src 'none'");
+    if let Some(content_range) = content_range {
+        response = response.header(header::CONTENT_RANGE, content_range);
+    }
+    response.body(body).unwrap_or_default()
 }
 
 /// The type a document is served as: pictures by kind, the rest as bytes the page reads.
@@ -365,9 +418,19 @@ pub fn serve_file(
     let app = ctx.app_handle().clone();
     // Off the window's thread: the file may be big, or on a slow disk.
     tauri::async_runtime::spawn_blocking(move || {
-        let path = app.state::<AppState>().file_tokens.path(&window, &token);
-        let answer = match path {
-            Some(path) => file_response(&path, range.as_deref()),
+        let source = app.state::<AppState>().file_tokens.source(&window, &token);
+        let answer = match source {
+            Some((path, None)) => file_response(&path, range.as_deref()),
+            // A picture the window can't draw, or a thumbnail: WIC's PNG of it.
+            Some((path, Some(px))) => match files_media::transcode_to_png(&path, px) {
+                Ok(png) => bytes_response(png, "image/png", range.as_deref()),
+                Err(e) => Response::builder()
+                    .status(415)
+                    .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+                    .header(header::CACHE_CONTROL, "no-store")
+                    .body(e.to_string().into_bytes())
+                    .unwrap_or_default(),
+            },
             None => status(404),
         };
         responder.respond(with_origin(answer, origin.as_deref()));
@@ -508,6 +571,25 @@ mod tests {
             file_response(&dir.path().join("gone.txt"), None).status(),
             404
         );
+    }
+
+    #[test]
+    fn a_png_token_serves_wics_png_of_the_picture() {
+        let tokens = FileTokens::default();
+        let token = tokens.mint_png("viewer-1", PathBuf::from(r"C:\scan.tif"), 96);
+        assert_eq!(
+            tokens.source("viewer-1", &token),
+            Some((PathBuf::from(r"C:\scan.tif"), Some(96)))
+        );
+        let plain = tokens.mint("viewer-1", PathBuf::from(r"C:\a.png"));
+        assert_eq!(
+            tokens.source("viewer-1", &plain),
+            Some((PathBuf::from(r"C:\a.png"), None))
+        );
+        let png = bytes_response(b"\x89PNG....".to_vec(), "image/png", Some("bytes=0-3"));
+        assert_eq!(png.status(), 206);
+        assert_eq!(png.body(), b"\x89PNG");
+        assert_eq!(png.headers()["content-type"], "image/png");
     }
 
     #[test]

@@ -15,6 +15,7 @@ use files_vfs::{
 };
 use files_win::DriveInfo;
 use serde::{Deserialize, Serialize};
+use tauri::Manager;
 use tauri::ipc::Channel;
 
 use crate::AppState;
@@ -90,7 +91,7 @@ pub struct SelectedCounts {
 }
 
 /// A change to a tab's selection; rows are view rows of the listing shown now.
-#[derive(Debug, Clone, Copy, Deserialize, specta::Type)]
+#[derive(Debug, Clone, Deserialize, specta::Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum SelectChange {
     /// Plain movement: the row under the cursor is the selection again.
@@ -108,6 +109,8 @@ pub enum SelectChange {
     Invert { cursor: Option<u32> },
     /// Shift+movement, Shift+click: exactly the rows from one to the other.
     Range { from: u32, to: u32 },
+    /// "Select the marked files": exactly the entries with these names.
+    Names { names: Vec<String> },
 }
 
 #[derive(Debug, Serialize, specta::Type)]
@@ -141,8 +144,14 @@ pub struct PaneView {
 #[derive(Debug, Serialize, specta::Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum OpenOutcome {
-    Navigated { view: PaneView },
+    Navigated {
+        view: PaneView,
+    },
     Launched,
+    /// A picture, for Files' viewer (`[pictures] open_in_viewer`).
+    Picture {
+        path: String,
+    },
 }
 
 /// The listing's version after a sort or filter change.
@@ -622,7 +631,19 @@ impl Panes {
             }
             SelectChange::Invert { cursor } => listing.invert_selection(cursor.map(row)),
             SelectChange::Range { from, to } => listing.select_rows(row(from), row(to)),
+            SelectChange::Names { names } => listing.select_names(&names),
         })
+    }
+
+    /// The row showing `name` now, ignoring case; None when it isn't shown.
+    pub fn row_of_name(&self, key: &TabKey, name: &str) -> Result<Option<u32>, IpcError> {
+        let shared = self.tab(key)?;
+        let entry = lock(&shared);
+        Ok(entry
+            .session
+            .listing
+            .find_row_by_name(name)
+            .and_then(|row| u32::try_from(row).ok()))
     }
 
     /// What an operation on the tab acts on, as full paths: the chosen rows shown, or the
@@ -713,6 +734,7 @@ impl Panes {
         key: &TabKey,
         id: EntryId,
         generation: u64,
+        pictures_in_viewer: bool,
     ) -> Result<OpenOutcome, IpcError> {
         let shared = self.tab(key)?;
         let file = {
@@ -729,7 +751,14 @@ impl Panes {
                 });
             }
         };
-        files_win::shell_open(Path::new(&file.display()))?;
+        let path = file.display();
+        let is_picture = Path::new(&path)
+            .extension()
+            .is_some_and(|ext| files_media::is_picture(&ext.to_string_lossy()));
+        if pictures_in_viewer && is_picture {
+            return Ok(OpenOutcome::Picture { path });
+        }
+        files_win::shell_open(Path::new(&path))?;
         Ok(OpenOutcome::Launched)
     }
 
@@ -1084,6 +1113,24 @@ pub fn listing_window(
     )
 }
 
+#[derive(Debug, Deserialize, specta::Type)]
+pub struct RowOfNameRequest {
+    pub tab: TabId,
+    pub name: String,
+}
+
+/// Where `name` is in the tab's rows: a linked viewer's picture, for the cursor.
+#[tauri::command(async)]
+pub fn listing_row_of_name(
+    window: tauri::Window,
+    state: tauri::State<'_, AppState>,
+    request: RowOfNameRequest,
+) -> Result<Option<u32>, IpcError> {
+    state
+        .panes
+        .row_of_name(&TabKey::of(&window, request.tab), &request.name)
+}
+
 #[tauri::command(async)]
 pub fn listing_set_group(
     window: tauri::Window,
@@ -1148,9 +1195,21 @@ pub fn entry_open(
     request: EntryOpenRequest,
 ) -> Result<OpenOutcome, IpcError> {
     let key = TabKey::of(&window, request.tab);
-    state
+    let in_viewer = state.settings.config().pictures.open_in_viewer;
+    match state
         .panes
-        .entry_open(&key, request.entry, request.generation)
+        .entry_open(&key, request.entry, request.generation, in_viewer)?
+    {
+        OpenOutcome::Picture { path } => {
+            crate::commands::viewer::open_viewer(
+                window.app_handle(),
+                Path::new(&path),
+                Some(window.label()),
+            );
+            Ok(OpenOutcome::Launched)
+        }
+        outcome => Ok(outcome),
+    }
 }
 
 #[tauri::command(async)]
@@ -1524,9 +1583,14 @@ mod tests {
         assert!(columns.total > columns.free && columns.free > 0);
         assert!(columns.percent_full <= 100);
         assert!(!c.type_name.is_empty());
-        let view = match panes.entry_open(&tab(1), c.id, done.generation).unwrap() {
+        let view = match panes
+            .entry_open(&tab(1), c.id, done.generation, false)
+            .unwrap()
+        {
             OpenOutcome::Navigated { view } => view,
-            OpenOutcome::Launched => panic!("a drive must open in the pane"),
+            OpenOutcome::Launched | OpenOutcome::Picture { .. } => {
+                panic!("a drive must open in the pane")
+            }
         };
         assert_eq!(view.address, r"C:\");
         assert!(view.can_up, "C: goes up to This PC");
@@ -1651,6 +1715,48 @@ mod tests {
         panes.close(&tab(1));
     }
     #[test]
+    fn a_picture_opened_in_a_pane_goes_to_the_viewer_when_set() {
+        let d = folder_with(&["photo.JPG", "notes.txt"]);
+        let panes = Panes::default();
+        let rx = open(&panes, &tab(1), &d.path().display().to_string());
+        let done = last(&rx);
+        let rows = panes.window(&tab(1), 0, 2).unwrap().rows;
+        let photo = rows.iter().find(|r| r.name == "photo.JPG").unwrap().id;
+        match panes
+            .entry_open(&tab(1), photo, done.generation, true)
+            .unwrap()
+        {
+            OpenOutcome::Picture { path } => {
+                assert_eq!(path, d.path().join("photo.JPG").display().to_string());
+            }
+            other => panic!("expected the viewer, got {other:?}"),
+        }
+        panes.close(&tab(1));
+    }
+
+    #[test]
+    fn marked_names_are_chosen_and_a_name_says_its_row() {
+        let d = folder_with(&["a.txt", "b.txt", "c.txt"]);
+        let panes = Panes::default();
+        let rx = open(&panes, &tab(1), &d.path().display().to_string());
+        let _ = last(&rx);
+        panes
+            .select(
+                &tab(1),
+                SelectChange::Names {
+                    names: vec!["c.txt".into(), "A.TXT".into()],
+                },
+            )
+            .unwrap();
+        let rows = panes.window(&tab(1), 0, 3).unwrap().rows;
+        let selected: Vec<bool> = rows.iter().map(|r| r.selected).collect();
+        assert_eq!(selected, [true, false, true]);
+        assert_eq!(panes.row_of_name(&tab(1), "C.txt").unwrap(), Some(2));
+        assert_eq!(panes.row_of_name(&tab(1), "gone.txt").unwrap(), None);
+        panes.close(&tab(1));
+    }
+
+    #[test]
     fn chosen_rows_send_their_counts_and_name_what_an_operation_acts_on() {
         let d = folder_with(&["a.txt", "b.txt", "c.txt"]);
         let panes = Panes::default();
@@ -1730,9 +1836,9 @@ mod tests {
         let rx = open(&panes, &tab(1), &d.path().display().to_string());
         let parent = last(&rx).generation;
         let inner = panes.window(&tab(1), 0, 10).unwrap().rows[0].id;
-        let view = match panes.entry_open(&tab(1), inner, parent).unwrap() {
+        let view = match panes.entry_open(&tab(1), inner, parent, false).unwrap() {
             OpenOutcome::Navigated { view } => view,
-            OpenOutcome::Launched => panic!("a folder must navigate"),
+            OpenOutcome::Launched | OpenOutcome::Picture { .. } => panic!("a folder must navigate"),
         };
         assert!(view.address.ends_with("inner"));
         let done = last(&rx);
@@ -1785,7 +1891,7 @@ mod tests {
         let old = last(&rx).generation;
         let id = panes.window(&tab(1), 0, 1).unwrap().rows[0].id;
         last(&open(&panes, &tab(1), &b.path().display().to_string()));
-        let e = panes.entry_open(&tab(1), id, old).unwrap_err();
+        let e = panes.entry_open(&tab(1), id, old, false).unwrap_err();
         assert_eq!(e.code, ErrorCode::Busy);
         assert!(e.retryable);
     }

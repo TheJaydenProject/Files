@@ -84,18 +84,20 @@ pub fn links_registered() -> bool {
     files_shell::scheme_is_ours(&RegRoot::user(), SCHEME)
 }
 
-/// "Register Files links": registers `files-app://` for this Files, or removes it while
-/// it's Files' own. Another app's scheme changes nothing.
+/// "Register Files links": registers `files-app://` and `files.viewer:` for this Files,
+/// or removes them while they're Files' own. Another app's scheme changes nothing.
 #[tauri::command(async)]
 pub fn links_register(on: bool) -> Result<bool, IpcError> {
     let root = RegRoot::user();
-    if on {
-        let files_exe = std::env::current_exe()?;
-        files_shell::register_scheme(&root, SCHEME, &files_exe)
-            .map_err(crate::commands::explorer::takeover_error)?;
-    } else {
-        files_shell::unregister_scheme(&root, SCHEME)
-            .map_err(crate::commands::explorer::takeover_error)?;
+    for scheme in [SCHEME, crate::cli::VIEWER_SCHEME] {
+        if on {
+            let files_exe = std::env::current_exe()?;
+            files_shell::register_scheme(&root, scheme, &files_exe)
+                .map_err(crate::commands::explorer::takeover_error)?;
+        } else {
+            files_shell::unregister_scheme(&root, scheme)
+                .map_err(crate::commands::explorer::takeover_error)?;
+        }
     }
     Ok(links_registered())
 }

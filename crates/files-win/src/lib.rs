@@ -54,7 +54,9 @@ pub use fs::{file_id, replace_file};
 pub use held::{Holder, folder_holders, holders};
 pub use instance::{NamedMutex, allow_set_foreground, create_named_mutex};
 pub use link::copy_link;
-pub use picture::{PictureBytes, PictureFormat, encode_picture, picture_for_clipboard};
+pub use picture::{
+    PictureBytes, PictureFormat, encode_picture, picture_as_png, picture_for_clipboard,
+};
 pub use pipe::{
     PipeListener, pipe_client, pipe_client_pid, pipe_server, pipe_server_pid, pipe_waiting_bytes,
     pipe_wake,

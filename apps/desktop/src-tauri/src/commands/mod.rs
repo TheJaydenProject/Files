@@ -18,4 +18,5 @@ pub mod settings;
 pub mod shell_menu;
 pub mod tray;
 pub mod tree;
+pub mod viewer;
 pub mod window;

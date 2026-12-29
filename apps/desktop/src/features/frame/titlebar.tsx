@@ -23,9 +23,19 @@ const GLYPHS = {
  * The window's own titlebar, since Windows' is turned off (DESIGN Part II, "Panes,
  * tabs, views"): press and drag to move the window, double-click to maximize or
  * restore, and the three window buttons. Keyboard users have Windows' own keys
- * (Win+Up, Win+Down, Alt+F4). `children` sit after the title: the window tabs.
+ * (Win+Up, Win+Down, Alt+F4). `children` sit after the title: the window tabs, or
+ * the viewer's toolbar. The viewer has no main menu or notifications bell.
  */
-export function Titlebar({ children }: { children?: ReactNode }) {
+export function Titlebar(props: {
+  children?: ReactNode;
+  /** "Files" unless given. */
+  title?: string;
+  /** The main menu and the bell; on unless turned off. */
+  showsMenu?: boolean;
+}) {
+  const { children } = props;
+  const title = props.title ?? "Files";
+  const showsMenu = props.showsMenu ?? true;
   const [isMaximized, setIsMaximized] = useState(false);
   /** The maximize button's look; Windows owns the mouse there (Snap Layouts). */
   const [maxLook, setMaxLook] = useState<MaxButtonLook>("normal");
@@ -105,29 +115,31 @@ export function Titlebar({ children }: { children?: ReactNode }) {
       onMouseDown={onBarMouseDown}
       onContextMenu={onBarContextMenu}
     >
-      <span className="titlebar-title">Files</span>
+      <span className="titlebar-title">{title}</span>
       {children}
       <div className="titlebar-buttons">
-        <NotesBell />
+        {showsMenu && <NotesBell />}
         {/* The main menu (DESIGN Part II, "main (three-bars button)"). */}
-        <button
-          type="button"
-          className="titlebar-button"
-          aria-label="Main menu"
-          aria-haspopup="menu"
-          title="Main menu"
-          onClick={(e) => {
-            const r = e.currentTarget.getBoundingClientRect();
-            openMenu({
-              area: "main",
-              x: r.left,
-              y: r.bottom,
-              returnFocus: e.currentTarget,
-            });
-          }}
-        >
-          <span aria-hidden="true">{GLYPHS.menu}</span>
-        </button>
+        {showsMenu && (
+          <button
+            type="button"
+            className="titlebar-button"
+            aria-label="Main menu"
+            aria-haspopup="menu"
+            title="Main menu"
+            onClick={(e) => {
+              const r = e.currentTarget.getBoundingClientRect();
+              openMenu({
+                area: "main",
+                x: r.left,
+                y: r.bottom,
+                returnFocus: e.currentTarget,
+              });
+            }}
+          >
+            <span aria-hidden="true">{GLYPHS.menu}</span>
+          </button>
+        )}
         <button
           type="button"
           className="titlebar-button"

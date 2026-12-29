@@ -4,12 +4,12 @@
 use std::io;
 use std::path::Path;
 
-use windows::Win32::Foundation::GENERIC_READ;
+use windows::Win32::Foundation::{GENERIC_READ, WINCODEC_ERR_COMPONENTNOTFOUND};
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_ContainerFormatJpeg, GUID_ContainerFormatPng,
     GUID_WICPixelFormat24bppBGR, GUID_WICPixelFormat32bppBGRA, IWICBitmapSource,
     IWICImagingFactory, WICBitmapDitherTypeNone, WICBitmapEncoderNoCache,
-    WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand,
+    WICBitmapInterpolationModeFant, WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand,
 };
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, CoCreateInstance, IStream, STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET,
@@ -97,6 +97,53 @@ pub fn picture_for_clipboard(path: &Path) -> io::Result<(Vec<u8>, Vec<u8>)> {
         let png = encode(&wic, &converter.cast()?, PictureFormat::Png)?;
         Ok((dib, png))
     }
+}
+
+/// The picture file at `path` as PNG bytes, scaled down so neither side passes `max_px`:
+/// how a picture the window can't show (HEIC, TIFF, a CMYK JPEG) reaches it. Unsupported
+/// when no decoder on this PC reads it, InvalidData when one does but fails. Call it
+/// inside a COM apartment.
+pub fn picture_as_png(path: &Path, max_px: u32) -> io::Result<Vec<u8>> {
+    let name = HSTRING::from(path.as_os_str());
+    // SAFETY (whole block): standard WIC calls on interfaces made here; every out
+    // pointer is a local of the right type.
+    unsafe {
+        let wic: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let decoder = wic
+            .CreateDecoderFromFilename(&name, None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)
+            .map_err(unreadable)?;
+        let frame = decoder.GetFrame(0).map_err(unreadable)?;
+        let (mut width, mut height) = (0u32, 0u32);
+        frame
+            .GetSize(&raw mut width, &raw mut height)
+            .map_err(unreadable)?;
+        let longest = width.max(height);
+        let limit = max_px.max(1);
+        if longest <= limit {
+            return encode(&wic, &frame.cast()?, PictureFormat::Png);
+        }
+        let scale = f64::from(limit) / f64::from(longest);
+        // Rounded, and never below one pixel; the result fits in u32 as the sides did.
+        let side = |n: u32| ((f64::from(n) * scale).round() as u32).max(1);
+        let scaler = wic.CreateBitmapScaler()?;
+        scaler.Initialize(
+            &frame,
+            side(width),
+            side(height),
+            WICBitmapInterpolationModeFant,
+        )?;
+        encode(&wic, &scaler.cast()?, PictureFormat::Png)
+    }
+}
+
+/// Unsupported when no decoder on this PC claims the file (a HEIC without the HEIF
+/// extensions), else InvalidData with Windows' reason.
+fn unreadable(e: windows::core::Error) -> io::Error {
+    if e.code() == WINCODEC_ERR_COMPONENTNOTFOUND {
+        return io::Error::new(io::ErrorKind::Unsupported, e.message());
+    }
+    not_a_picture(e)
 }
 
 /// The most a picture may take on the clipboard: 512 MiB of pixels, about 134 million at
@@ -341,6 +388,59 @@ mod tests {
                 "header {header}, {used} colours"
             );
         }
+    }
+
+    /// A 2 x 2 uncompressed RGB TIFF, little-endian: the IFD's ten entries, then the
+    /// bits per sample, then the pixels.
+    pub(crate) fn tiff_2x2() -> Vec<u8> {
+        let mut tiff = b"II*\0".to_vec();
+        tiff.extend_from_slice(&8u32.to_le_bytes());
+        let entries: [(u16, u16, u32, u32); 10] = [
+            (256, 3, 1, 2),   // width
+            (257, 3, 1, 2),   // height
+            (258, 3, 3, 134), // bits per sample, at 134
+            (259, 3, 1, 1),   // no compression
+            (262, 3, 1, 2),   // RGB
+            (273, 4, 1, 140), // the pixels, at 140
+            (277, 3, 1, 3),   // samples per pixel
+            (278, 3, 1, 2),   // rows per strip
+            (279, 4, 1, 12),  // the strip's bytes
+            (284, 3, 1, 1),   // chunky
+        ];
+        tiff.extend_from_slice(&10u16.to_le_bytes());
+        for (tag, kind, count, value) in entries {
+            tiff.extend_from_slice(&tag.to_le_bytes());
+            tiff.extend_from_slice(&kind.to_le_bytes());
+            tiff.extend_from_slice(&count.to_le_bytes());
+            tiff.extend_from_slice(&value.to_le_bytes());
+        }
+        tiff.extend_from_slice(&0u32.to_le_bytes());
+        for _ in 0..3 {
+            tiff.extend_from_slice(&8u16.to_le_bytes());
+        }
+        tiff.extend_from_slice(&[255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255]);
+        tiff
+    }
+
+    #[test]
+    fn a_picture_file_becomes_a_png_no_bigger_than_asked() {
+        let _com = ComApartment::enter();
+        let dir = tempfile::tempdir().unwrap();
+        let tiff = dir.path().join("two.tif");
+        std::fs::write(&tiff, tiff_2x2()).unwrap();
+        let png = picture_as_png(&tiff, 4096).unwrap();
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+        // IHDR's width and height, big-endian, right after its type.
+        assert_eq!(&png[16..24], &[0, 0, 0, 2, 0, 0, 0, 2]);
+        let smaller = picture_as_png(&tiff, 1).unwrap();
+        assert_eq!(&smaller[16..24], &[0, 0, 0, 1, 0, 0, 0, 1]);
+        // No decoder claims these bytes: Unsupported, which callers read as "no codec".
+        let junk = dir.path().join("photo.heic");
+        std::fs::write(&junk, b"not a picture at all").unwrap();
+        assert_eq!(
+            picture_as_png(&junk, 4096).unwrap_err().kind(),
+            io::ErrorKind::Unsupported
+        );
     }
 
     #[test]

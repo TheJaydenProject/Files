@@ -9,6 +9,7 @@ mod dragdrop;
 mod explorer;
 mod icons;
 mod login;
+mod picture_app;
 mod properties;
 mod registry;
 mod shellnew;
@@ -30,6 +31,9 @@ pub use explorer::{
 };
 pub use icons::{IconSpec, icon_png};
 pub use login::{helper_at_login, set_helper_at_login};
+pub use picture_app::{
+    APP_NAME, PICTURE_PROGID, picture_app_registered, register_picture_app, unregister_picture_app,
+};
 pub use properties::{CAPS, Caps, Contents, count};
 pub use registry::RegRoot;
 pub use shellnew::{ShellNewItem, shellnew_items, template_path};

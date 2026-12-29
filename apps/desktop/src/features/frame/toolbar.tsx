@@ -21,6 +21,8 @@ export function toolbarItems(
       (c) =>
         c.bar !== undefined &&
         c.bar < RIGHT_CLUSTER &&
+        // The viewer's buttons have slots of their own, in its own toolbar.
+        c.areas.includes("main") &&
         (showsFileButtons || c.barKept === true),
     )
     .sort(bySlot);

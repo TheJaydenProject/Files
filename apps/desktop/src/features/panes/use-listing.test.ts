@@ -220,6 +220,23 @@ test("selecting keys queue their asks for Rust in order", () => {
   expect(flushed.asks).toEqual([{ kind: "range", from: 0, to: 2 }]);
 });
 
+test("the marked files are chosen by name, in Rust as here", () => {
+  const listed = paneReducer(initial, {
+    type: "delta",
+    delta: delta({ rowsInView: 10 }),
+  });
+  const chosen = paneReducer(listed, {
+    type: "selectNames",
+    names: ["a.jpg", "c.jpg"],
+  });
+  expect(chosen.selecting.isChosen).toBe(true);
+  expect(chosen.asks).toEqual([{ kind: "names", names: ["a.jpg", "c.jpg"] }]);
+  // No marks: nothing is chosen, and the cursor's row is the selection again.
+  const none = paneReducer(chosen, { type: "selectNames", names: [] });
+  expect(none.selecting.isChosen).toBe(false);
+  expect(none.asks.at(-1)).toEqual({ kind: "followCursor" });
+});
+
 test("a new listing forgets the selection and the asks not yet sent", () => {
   const listed = paneReducer(initial, {
     type: "delta",

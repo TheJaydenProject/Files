@@ -21,6 +21,8 @@ pub struct Config {
     pub explorer: ExplorerConfig,
     pub updates: UpdatesConfig,
     pub thumbs: ThumbsConfig,
+    pub pictures: PicturesConfig,
+    pub viewer: ViewerConfig,
     /// `[[favourite]]` entries, in the order shown.
     #[serde(rename = "favourite")]
     pub favourites: Vec<Favourite>,
@@ -46,6 +48,8 @@ impl Default for Config {
             explorer: ExplorerConfig::default(),
             updates: UpdatesConfig::default(),
             thumbs: ThumbsConfig::default(),
+            pictures: PicturesConfig::default(),
+            viewer: ViewerConfig::default(),
             favourites: Vec::new(),
             keys: IndexMap::new(),
         }
@@ -128,6 +132,44 @@ pub struct ThumbsConfig {
 impl Default for ThumbsConfig {
     fn default() -> Self {
         Self { max_cache_gib: 1 }
+    }
+}
+
+/// `[pictures]` (DESIGN 8.2).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct PicturesConfig {
+    /// Opening a picture in a pane shows it in Files' viewer, not Windows' app.
+    pub open_in_viewer: bool,
+}
+
+impl Default for PicturesConfig {
+    fn default() -> Self {
+        Self {
+            open_in_viewer: true,
+        }
+    }
+}
+
+/// `[viewer]`: the image viewer (DESIGN 8.2, FR-11). The PDF and book keys come with
+/// their slices.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct ViewerConfig {
+    /// The thumbnail strip's pictures, in pixels.
+    pub strip_size: u32,
+    pub strip_rows: u32,
+    /// A new picture keeps the zoom and position (`K`), until toggled.
+    pub keep_zoom: bool,
+}
+
+impl Default for ViewerConfig {
+    fn default() -> Self {
+        Self {
+            strip_size: 96,
+            strip_rows: 1,
+            keep_zoom: false,
+        }
     }
 }
 
@@ -396,6 +438,20 @@ pub enum KeyBinding {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pictures_open_in_the_viewer_and_its_strip_and_zoom_read_unless_told() {
+        let config = Config::default();
+        assert!(config.pictures.open_in_viewer);
+        let viewer = &config.viewer;
+        assert_eq!((viewer.strip_size, viewer.strip_rows), (96, 1));
+        assert!(!viewer.keep_zoom);
+        let text = "[pictures]\nopen_in_viewer = false\n[viewer]\nkeep_zoom = true\n";
+        let config: Config = toml::from_str(text).unwrap();
+        assert!(!config.pictures.open_in_viewer);
+        assert!(config.viewer.keep_zoom);
+        assert_eq!(config.viewer.strip_size, 96);
+    }
 
     #[test]
     fn new_menu_hides_the_extensions_it_names() {

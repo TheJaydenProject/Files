@@ -513,6 +513,21 @@ impl Listing {
         self.version += 1;
     }
 
+    /// "Select the marked files": exactly the shown entries with these names, ignoring
+    /// case as Windows names do.
+    pub fn select_names(&mut self, names: &[String]) {
+        let wanted: std::collections::HashSet<String> =
+            names.iter().map(|n| n.to_lowercase()).collect();
+        let chosen = self
+            .view
+            .iter()
+            .copied()
+            .filter(|&i| wanted.contains(&self.name_of(i).to_lowercase()))
+            .collect();
+        self.selection = self.chosen_as(chosen);
+        self.version += 1;
+    }
+
     /// Ctrl+D: nothing.
     pub fn select_none(&mut self) {
         self.selection = Selection::none();
@@ -1316,6 +1331,20 @@ mod tests {
                 "small"
             ]
         );
+    }
+
+    #[test]
+    fn the_rows_named_are_chosen_and_names_not_shown_are_left_out() {
+        let mut l = sized_folder();
+        l.select_names(&["BIG".to_owned(), "small".to_owned(), "gone".to_owned()]);
+        let chosen: Vec<String> = l
+            .window(0, usize::MAX)
+            .into_iter()
+            .filter(|r| r.selected)
+            .map(|r| r.name)
+            .collect();
+        assert_eq!(chosen, ["big", "small"]);
+        assert!(!l.selection().is_following());
     }
 
     #[test]

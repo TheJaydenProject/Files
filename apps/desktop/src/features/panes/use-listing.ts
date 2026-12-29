@@ -55,6 +55,8 @@ export type PaneAction =
   | { type: "move"; by: number; how?: "plain" | "extend" | "keep" }
   /** Space (the cursor's row in or out), Ctrl+A, Ctrl+D, Ctrl+Shift+I. */
   | { type: "select"; what: "toggle" | "all" | "clear" | "invert" }
+  /** "Select the marked files": exactly the rows with these names. */
+  | { type: "selectNames"; names: string[] }
   /** The first `count` asks went to Rust. */
   | { type: "flushed"; count: number }
   | { type: "filter"; text: string }
@@ -177,6 +179,18 @@ export function paneReducer(s: PaneState, a: PaneAction): PaneState {
         default:
           return selecting(s, s.cursor, { type: a.what });
       }
+    // No names: the selection follows the cursor again, as after a plain move.
+    case "selectNames":
+      return {
+        ...s,
+        selecting: { ...s.selecting, isChosen: a.names.length > 0 },
+        asks: [
+          ...s.asks,
+          a.names.length > 0
+            ? { kind: "names", names: a.names }
+            : { kind: "followCursor" },
+        ],
+      };
     case "flushed":
       return { ...s, asks: s.asks.slice(a.count) };
     // The rows renumber: a later Shift range starts from the top.

@@ -1,3 +1,4 @@
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./app";
@@ -8,7 +9,7 @@ import { windowTabControls } from "./features/frame/active-window-tabs";
 import { openNewWindow } from "./features/frame/new-window";
 import { checksumControls } from "./features/index/checksum-actions";
 import { notesControls, notify } from "./features/notifications/notes";
-import { opsControls } from "./features/ops/ops-actions";
+import { isLocalFolder, opsControls } from "./features/ops/ops-actions";
 import {
   activePane,
   columnsControls,
@@ -21,6 +22,8 @@ import {
 } from "./features/panes/active-pane";
 import { scaleStep } from "./features/panes/zoom";
 import { placesControls } from "./features/places/favourites";
+import { viewerControls } from "./features/viewer/active-viewer";
+import { ViewerWindow } from "./features/viewer/viewer-window";
 import { windowScale } from "./look";
 import { setOverlay } from "./overlay";
 import "./styles/tokens.css";
@@ -94,6 +97,17 @@ registerAllCommands({
   notes: notesControls,
   checksums: checksumControls,
   preview: previewControls,
+  viewer: viewerControls,
+  marks: {
+    showsLocalFolder: () => isLocalFolder(activePane()?.address() ?? ""),
+    selectMarked: () => {
+      const pane = activePane();
+      if (pane === null) return;
+      void commands
+        .marksList({ folder: pane.address() })
+        .then((names) => pane.selectNames(names));
+    },
+  },
 });
 
 // Vite replaces the flag at build time, so normal builds drop this branch and the file.
@@ -104,8 +118,8 @@ if (import.meta.env.VITE_E2E === "1") {
 const root = document.getElementById("root");
 if (!root) throw new Error("index.html has no #root element");
 
+// A viewer window loads the same page and shows the picture instead of panes.
+const isViewer = getCurrentWindow().label.startsWith("viewer-");
 createRoot(root).render(
-  <StrictMode>
-    <App />
-  </StrictMode>,
+  <StrictMode>{isViewer ? <ViewerWindow /> : <App />}</StrictMode>,
 );

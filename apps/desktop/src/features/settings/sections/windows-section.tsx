@@ -15,12 +15,14 @@ const WIN_E_CHOICES = [
 export function WindowsSection({ isShown }: Pick<SectionProps, "isShown">) {
   const [state, setState] = useState<TakeoverState_Serialize | null>(null);
   const [isLinksOn, setIsLinksOn] = useState(false);
+  const [isPictureApp, setIsPictureApp] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [isBusy, setIsBusy] = useState(false);
 
   useEffect(() => {
     void commands.takeoverStatus().then(setState);
     void commands.linksRegistered().then(setIsLinksOn);
+    void commands.viewerDefaultApp().then(setIsPictureApp);
   }, []);
 
   if (state === null) return null;
@@ -39,6 +41,15 @@ export function WindowsSection({ isShown }: Pick<SectionProps, "isShown">) {
     setError(null);
     const result = await commands.linksRegister(on);
     if (result.status === "ok") setIsLinksOn(result.data);
+    else setError(result.error.message);
+    setIsBusy(false);
+  };
+
+  const changePictureApp = async (on: boolean) => {
+    setIsBusy(true);
+    setError(null);
+    const result = await commands.viewerSetDefaultApp(on);
+    if (result.status === "ok") setIsPictureApp(result.data);
     else setError(result.error.message);
     setIsBusy(false);
   };
@@ -148,8 +159,30 @@ export function WindowsSection({ isShown }: Pick<SectionProps, "isShown">) {
             className="settings-help settings-help-tight"
           >
             Lets web pages and other apps open Files with files-app:// links,
-            such as files-app://settings. Links that would change something ask
-            you first.
+            such as files-app://settings, and pictures with files.viewer: links.
+            Links that would change something ask you first.
+          </p>
+        </div>
+      )}
+      {isShown(ROW_WORDS.pictureApp) && (
+        <div className="settings-row">
+          <label className="settings-choice">
+            <input
+              type="checkbox"
+              checked={isPictureApp}
+              disabled={isBusy}
+              aria-describedby="settings-help-picture-app"
+              onChange={(e) => void changePictureApp(e.target.checked)}
+            />
+            Open pictures in Files' viewer
+          </label>
+          <p
+            id="settings-help-picture-app"
+            className="settings-help settings-help-tight"
+          >
+            Offers Files to Windows for pictures and opens Default apps, where
+            you choose Files for the kinds you want. Only you can make Files the
+            default; turning this off takes the offer back.
           </p>
         </div>
       )}

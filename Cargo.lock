@@ -1162,6 +1162,7 @@ dependencies = [
  "files-index",
  "files-ipc",
  "files-jobs",
+ "files-media",
  "files-settings",
  "files-shell",
  "files-vfs",
@@ -1227,6 +1228,15 @@ dependencies = [
  "specta",
  "tempfile",
  "tracing",
+]
+
+[[package]]
+name = "files-media"
+version = "0.1.0"
+dependencies = [
+ "files-win",
+ "tempfile",
+ "thiserror 2.0.24",
 ]
 
 [[package]]

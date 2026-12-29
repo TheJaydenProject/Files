@@ -1,3 +1,7 @@
+import {
+  registerViewerCommands,
+  type ViewerControls,
+} from "../features/viewer/viewer-commands";
 import { type AppOpeners, registerAppCommands } from "./app-commands";
 import {
   type ChecksumControls,
@@ -9,6 +13,7 @@ import {
 } from "./columns-commands";
 import { type FrameControls, registerFrameCommands } from "./frame-commands";
 import { type GroupControls, registerGroupCommands } from "./group-commands";
+import { type MarksControls, registerMarksCommands } from "./marks-commands";
 import { type PaneControls, registerNavCommands } from "./nav-commands";
 import { type NotesControls, registerNotesCommands } from "./notes-commands";
 import { type OpsControls, registerOpsCommands } from "./ops-commands";
@@ -47,6 +52,8 @@ export interface AllControls {
   notes: NotesControls;
   checksums: ChecksumControls;
   preview: PreviewControls;
+  viewer: ViewerControls;
+  marks: MarksControls;
 }
 
 /** The main window's whole registry, as the app and the parity suite build it. */
@@ -66,4 +73,6 @@ export function registerAllCommands(controls: AllControls): void {
   registerNotesCommands(controls.notes);
   registerChecksumCommands(controls.checksums);
   registerPreviewCommands(controls.preview);
+  registerViewerCommands(controls.viewer);
+  registerMarksCommands(controls.marks);
 }

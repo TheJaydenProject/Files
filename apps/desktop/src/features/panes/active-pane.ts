@@ -27,6 +27,10 @@ export interface ActivePane
   showFile(folder: string, name: string): void;
   /** The tab this pane shows, as Rust names it. */
   tab(): number;
+  /** "Select the marked files": exactly the rows with these names. */
+  selectNames(names: readonly string[]): void;
+  /** A linked viewer pins this pane's folder (`data-lent`), or lets it go. */
+  setLent(isLent: boolean): void;
   /** The preview panel beside the list (F12). */
   previewShown(): boolean;
   togglePreview(): void;

@@ -143,6 +143,8 @@ export function Pane({
   // Why nothing here can go to the recycle bin, for the chip and for Del.
   const [noBin, setNoBin] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<Renaming | null>(null);
+  // A linked viewer pins this pane's folder ("Link to pane").
+  const [isLent, setIsLent] = useState(false);
   // The preview beside the list (F12), for this pane while Files runs.
   // `fitted`: the fraction of its own size a fitted picture shows at, where Zoom in
   // and out start from.
@@ -382,6 +384,15 @@ export function Pane({
     },
     showFile: (folder, name) => {
       setNotice(null);
+      // In this folder already: the cursor goes to the row, with no new read.
+      if (folder.toLowerCase() === state.address.toLowerCase()) {
+        void commands.listingRowOfName({ tab, name }).then((result) => {
+          if (result.status === "ok" && result.data !== null) {
+            dispatch({ type: "cursor", to: result.data });
+          }
+        });
+        return;
+      }
       void open(folder).then(async (message) => {
         if (message !== null) {
           setNotice(message);
@@ -391,6 +402,9 @@ export function Pane({
       });
     },
     tab: () => tab,
+    selectNames: (names) =>
+      dispatch({ type: "selectNames", names: [...names] }),
+    setLent: setIsLent,
     previewShown: () => preview.isShown,
     togglePreview: () =>
       setPreview((p) => ({ ...p, isShown: !p.isShown, zoom: null })),
@@ -591,6 +605,7 @@ export function Pane({
       aria-label={state.address}
       data-tab={tab}
       data-active={isActive}
+      data-lent={isLent || undefined}
       onPointerDownCapture={onActivate}
       onFocusCapture={onActivate}
     >
