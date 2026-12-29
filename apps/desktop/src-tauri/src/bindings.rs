@@ -1,8 +1,9 @@
 use tauri_specta::{ErrorHandlingMode, collect_commands, collect_events};
 
 use crate::commands::{
-    admin, app, clipboard, dragdrop, explorer, held, instance, keys, layout, links, listing, ops,
-    places, properties, settings, shell_menu, tray, tree, window,
+    admin, app, clipboard, dragdrop, explorer, git, held, index, instance, keys, layout, links,
+    listing, ops, places, preview, properties, settings, shell_menu, sizes, tray, tree, viewer,
+    window,
 };
 
 /// Every command and event the UI may use; `bindings.ts` is generated from this list.
@@ -19,6 +20,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             listing::listing_close,
             listing::listing_window,
             listing::listing_set_sort,
+            listing::listing_set_group,
             listing::listing_set_filter,
             listing::listing_select,
             listing::listing_refresh,
@@ -37,6 +39,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             window::window_new_with_tab,
             tree::drives_list,
             tree::tree_children,
+            git::git_badges,
             tree::drive_get,
             settings::folders_toggle_hidden,
             settings::favourites_add,
@@ -77,6 +80,31 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             shell_menu::shell_menu_show,
             shell_menu::shell_pinned_run,
             held::held_what,
+            index::checksums_read,
+            index::checksums_copy,
+            index::duplicates_find,
+            index::duplicates_found,
+            preview::preview_open,
+            viewer::viewer_open,
+            viewer::viewer_first,
+            viewer::viewer_folder,
+            viewer::viewer_picture,
+            viewer::viewer_showing,
+            viewer::marks_toggle,
+            viewer::marks_list,
+            viewer::viewer_default_app,
+            viewer::viewer_set_default_app,
+            window::window_toggle_full_screen,
+            listing::listing_row_of_name,
+            sizes::sizes_calculate,
+            sizes::sizes_stop,
+            sizes::sizes_quiet,
+            sizes::sizes_note,
+            sizes::usage_open,
+            sizes::usage_view,
+            sizes::usage_at,
+            sizes::usage_locate,
+            sizes::usage_close,
             admin::admin_status,
             admin::admin_toggle,
             admin::admin_run_as,
@@ -105,8 +133,12 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             instance::StaleCopy,
             tray::HelperRestarted,
             links::LinkWaiting,
+            viewer::ViewerShowing,
+            git::GitChanged,
             crate::updates::UpdateNotice
         ])
+        // Part II's column table, so the UI's headers and menus and Rust's cells share it.
+        .constant("COLUMNS", files_vfs::COLUMNS)
         // Commands resolve to { status: "ok", data } or { status: "error", error: IpcError },
         // so the UI sees typed errors (DESIGN 7.2) instead of a thrown unknown.
         .error_handling(ErrorHandlingMode::Result)

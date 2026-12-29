@@ -13,6 +13,9 @@ function row(name: string): Row_Serialize {
     typeName: "",
     drive: null,
     selected: false,
+    values: [],
+    group: null,
+    git: null,
   };
 }
 
@@ -85,4 +88,17 @@ test("another folder's listing never shows the old folder's rows", () => {
   c.reset(2, true);
   c.reset(3, false);
   expect([c.row(0), c.isFresh(0)]).toEqual([undefined, false]);
+});
+
+test("stale rows stay on screen but are asked for again", () => {
+  const c = new ListingCache();
+  c.accept({ version: 3, firstRow: 0, followRow: null, rows: [row("a")] });
+  const before = c.view();
+  c.stale();
+  expect(c.row(0)?.name).toBe("a");
+  expect(c.isFresh(0)).toBe(false);
+  expect(c.view()).not.toBe(before);
+  // The same version's window, asked for again, makes it fresh.
+  c.accept({ version: 3, firstRow: 0, followRow: null, rows: [row("a")] });
+  expect(c.isFresh(0)).toBe(true);
 });

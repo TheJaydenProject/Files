@@ -70,7 +70,9 @@ export function newTab(place: string): TabLayout {
     folders_first: true,
     group: "none",
     zoom: 100,
-    columns: ["name", "size", "type", "modified", "attr"],
+    keep_zoom: false,
+    // Attr is off by default (the owner's choice); the Columns menu adds it.
+    columns: ["name", "size", "type", "modified"],
   };
 }
 

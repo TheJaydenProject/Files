@@ -7,7 +7,8 @@
 The direction is apps -> feature crates -> files-win / files-core, never back:
 - no crate in crates/ depends on tauri (feature crates must test without a window);
 - files-core depends on no other files-* crate, and files-win only on files-core;
-- no crate in crates/ depends on a crate in apps/.
+- no crate in crates/ depends on a crate in apps/;
+- every library but files-win forbids unsafe code at its root.
 
 Run from anywhere in the repo: uv run scripts/check-deps.py
 """
@@ -59,6 +60,16 @@ def find_problems(metadata: dict) -> list[str]:
                 problems.append(
                     f"{name} -> {dep_name}: files-win may depend only on files-core"
                 )
+        # Only files-win may hold unsafe code: every other library says so at its root.
+        if name != "files-win":
+            for target in package["targets"]:
+                if "lib" not in target["kind"]:
+                    continue
+                source = Path(target["src_path"]).read_text(encoding="utf-8")
+                if "#![forbid(unsafe_code)]" not in source:
+                    problems.append(
+                        f"{name}: its lib.rs must start with #![forbid(unsafe_code)]"
+                    )
     return problems
 
 

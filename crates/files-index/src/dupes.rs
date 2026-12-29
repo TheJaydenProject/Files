@@ -1,0 +1,230 @@
+//! Find duplicates (DESIGN B-16): files with the same content anywhere under a folder,
+//! whatever their dates: same size, then the same first and last 64 KB, then the same
+//! BLAKE3 of the whole file.
+
+use std::collections::HashMap;
+use std::io::{Read, Seek, SeekFrom};
+use std::os::windows::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Files with the same content.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DupeSet {
+    pub size: u64,
+    pub paths: Vec<PathBuf>,
+}
+
+/// How far a search has got.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DupeProgress {
+    pub files_seen: u64,
+    pub files_read: u64,
+    pub bytes_read: u64,
+}
+
+/// How much of each end of a file the second pass reads.
+const ENDS: u64 = 64 * 1024;
+/// The whole-file pass reads in pieces this big, looking for a stop between them.
+const CHUNK: usize = 1024 * 1024;
+/// FILE_ATTRIBUTE_REPARSE_POINT: a junction or symbolic link, which could lead back up.
+const REPARSE_POINT: u32 = 0x400;
+
+/// Every set of two or more files with the same content under `root`, biggest first.
+/// Empty files, and links into other folders (junctions, symbolic links), are left out.
+/// A stop returns the sets found so far.
+pub fn find_duplicates(
+    root: &Path,
+    cancel: &AtomicBool,
+    mut on_progress: impl FnMut(DupeProgress),
+) -> Vec<DupeSet> {
+    let mut progress = DupeProgress::default();
+    let by_size = files_by_size(root, cancel, &mut progress, &mut on_progress);
+    on_progress(progress);
+    let mut sets = Vec::new();
+    'sizes: for (size, paths) in by_size.into_iter().filter(|(_, p)| p.len() > 1) {
+        let mut by_ends: HashMap<[u8; 32], Vec<PathBuf>> = HashMap::new();
+        for path in paths {
+            if cancel.load(Ordering::Relaxed) {
+                break 'sizes;
+            }
+            if let Some(key) = ends_hash(&path, size) {
+                progress.files_read += 1;
+                progress.bytes_read += size.min(2 * ENDS);
+                on_progress(progress);
+                by_ends.entry(key).or_default().push(path);
+            }
+        }
+        for same_ends in by_ends.into_values().filter(|p| p.len() > 1) {
+            // Both ends cover every byte of a small file: nothing left to compare.
+            if size <= 2 * ENDS {
+                sets.push(DupeSet {
+                    size,
+                    paths: same_ends,
+                });
+                continue;
+            }
+            let mut by_whole: HashMap<[u8; 32], Vec<PathBuf>> = HashMap::new();
+            for path in same_ends {
+                if cancel.load(Ordering::Relaxed) {
+                    break 'sizes;
+                }
+                if let Some(key) = whole_hash(&path, cancel) {
+                    progress.files_read += 1;
+                    progress.bytes_read += size;
+                    on_progress(progress);
+                    by_whole.entry(key).or_default().push(path);
+                }
+            }
+            sets.extend(
+                by_whole
+                    .into_values()
+                    .filter(|p| p.len() > 1)
+                    .map(|paths| DupeSet { size, paths }),
+            );
+        }
+    }
+    for set in &mut sets {
+        set.paths.sort();
+    }
+    sets.sort_by(|a, b| b.size.cmp(&a.size).then_with(|| a.paths.cmp(&b.paths)));
+    sets
+}
+
+/// Every non-empty file under `root` by its size, links into other folders left out.
+fn files_by_size(
+    root: &Path,
+    cancel: &AtomicBool,
+    progress: &mut DupeProgress,
+    on_progress: &mut impl FnMut(DupeProgress),
+) -> HashMap<u64, Vec<PathBuf>> {
+    let mut by_size: HashMap<u64, Vec<PathBuf>> = HashMap::new();
+    let mut folders = vec![root.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        // A folder that can't be read is passed over, as Explorer's search does.
+        let Ok(entries) = std::fs::read_dir(&folder) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            // On Windows this doesn't follow a link: a junction reads as itself.
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if meta.file_attributes() & REPARSE_POINT != 0 {
+                continue;
+            }
+            if meta.is_dir() {
+                folders.push(entry.path());
+                continue;
+            }
+            progress.files_seen += 1;
+            if meta.len() > 0 {
+                by_size.entry(meta.len()).or_default().push(entry.path());
+            }
+            if progress.files_seen.is_multiple_of(1000) {
+                on_progress(*progress);
+            }
+        }
+    }
+    by_size
+}
+
+/// BLAKE3 of a file's first and last 64 KB (all of it when that's less).
+fn ends_hash(path: &Path, size: u64) -> Option<[u8; 32]> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut hasher = blake3::Hasher::new();
+    let first = usize::try_from(size.min(ENDS)).ok()?;
+    let mut buf = vec![0u8; first];
+    file.read_exact(&mut buf).ok()?;
+    hasher.update(&buf);
+    if size > ENDS {
+        let last = usize::try_from(ENDS).ok()?;
+        buf.resize(last, 0);
+        file.seek(SeekFrom::Start(size - ENDS)).ok()?;
+        file.read_exact(&mut buf).ok()?;
+        hasher.update(&buf);
+    }
+    Some(*hasher.finalize().as_bytes())
+}
+
+/// BLAKE3 of a whole file; None when it can't be read or the search was stopped.
+fn whole_hash(path: &Path, cancel: &AtomicBool) -> Option<[u8; 32]> {
+    let mut file = std::fs::File::open(path).ok()?;
+    let mut hasher = blake3::Hasher::new();
+    let mut buf = vec![0u8; CHUNK];
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        match file.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                hasher.update(&buf[..n]);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => return None,
+        }
+    }
+    Some(*hasher.finalize().as_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::File;
+    use std::time::{Duration, SystemTime};
+
+    use super::*;
+
+    fn write(path: &Path, bytes: &[u8]) {
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    #[test]
+    fn duplicates_with_different_mtimes_are_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir(root.join("sub")).unwrap();
+        // Big enough that the middle decides it: same size, same first and last 64 KB.
+        let mut content = vec![7u8; 300 * 1024];
+        write(&root.join("a.bin"), &content);
+        write(&root.join("sub").join("b.bin"), &content);
+        content[150 * 1024] = 8;
+        write(&root.join("c.bin"), &content);
+        write(&root.join("d.bin"), b"different size");
+        write(&root.join("empty1"), b"");
+        write(&root.join("empty2"), b"");
+        let older = SystemTime::now() - Duration::from_secs(86_400 * 30);
+        File::options()
+            .write(true)
+            .open(root.join("sub").join("b.bin"))
+            .unwrap()
+            .set_modified(older)
+            .unwrap();
+        let mut last = DupeProgress::default();
+        let sets = find_duplicates(root, &AtomicBool::new(false), |p| last = p);
+        assert_eq!(sets.len(), 1, "{sets:?}");
+        let mut names: Vec<String> = sets[0]
+            .paths
+            .iter()
+            .map(|p| p.strip_prefix(root).unwrap().display().to_string())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["a.bin", r"sub\b.bin"]);
+        assert_eq!(sets[0].size, 300 * 1024);
+        assert_eq!(last.files_seen, 6);
+    }
+
+    #[test]
+    fn small_twins_need_no_second_read() {
+        let dir = tempfile::tempdir().unwrap();
+        write(&dir.path().join("x.txt"), b"same words");
+        write(&dir.path().join("y.txt"), b"same words");
+        write(&dir.path().join("z.txt"), b"sane words");
+        let sets = find_duplicates(dir.path(), &AtomicBool::new(false), |_| {});
+        assert_eq!(sets.len(), 1);
+        assert_eq!(sets[0].paths.len(), 2);
+    }
+}

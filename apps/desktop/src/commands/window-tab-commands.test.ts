@@ -31,10 +31,20 @@ beforeEach(() => {
     select: inert,
     frame: inert,
     paneView: inert,
+    viewPane: inert,
+    columns: inert,
+    group: inert,
     view: inert,
     places: inert,
     windowTabs,
     ops: inert,
+    notes: inert,
+    checksums: inert,
+    preview: inert,
+    viewer: inert,
+    marks: inert,
+    sizes: inert,
+    git: inert,
   } as AllControls);
 });
 

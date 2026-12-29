@@ -9,6 +9,7 @@ import { listCommands } from "../../commands/registry";
 import { useModalDialog } from "../../components/use-modal-dialog";
 import { describeProblem } from "./problems";
 import { FoldersSection } from "./sections/folders-section";
+import { GitSection } from "./sections/git-section";
 import { LookSection } from "./sections/look-section";
 import { SettingsFileSection } from "./sections/settings-file-section";
 import { WindowSection } from "./sections/window-section";
@@ -80,6 +81,7 @@ export function SettingsWindow({
     keys: keyRows.length > 0,
     file: isShown(ROW_WORDS.file),
     windows: SECTION_ROWS.windows.some(isShown),
+    git: SECTION_ROWS.git.some(isShown),
   };
   const sectionProps: SectionProps | null =
     config === null
@@ -167,6 +169,7 @@ export function SettingsWindow({
         <SettingsFileSection file={settings.file} onOpenFolder={onOpenFolder} />
       )}
       {shows.windows && <WindowsSection isShown={isShown} />}
+      {sectionProps !== null && shows.git && <GitSection {...sectionProps} />}
       {!Object.values(shows).some(Boolean) && (
         <p className="settings-empty" role="status">
           No setting matches "{filter.trim()}".

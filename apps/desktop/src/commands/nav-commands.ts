@@ -1,7 +1,19 @@
 import { type Command, registerCommand } from "./registry";
 
-/** How far a navigating key moves the cursor. */
-export type CursorStep = number | "home" | "end" | "pageUp" | "pageDown";
+/**
+ * How far a navigating key moves the cursor. The arrows are named: in a grid of cells
+ * Up and Down move a row, Left and Right a cell (List the other way round).
+ */
+export type CursorStep =
+  | number
+  | "up"
+  | "down"
+  | "left"
+  | "right"
+  | "home"
+  | "end"
+  | "pageUp"
+  | "pageDown";
 
 /** What the navigating keys ask of the active pane. */
 export interface PaneControls {
@@ -39,12 +51,26 @@ export function registerNavCommands(pane: PaneControls): void {
       menus,
       palette: isCursorKey ? false : undefined,
     });
-  nav("nav.cursor-up", "Cursor up", ["Up"], () => pane.moveCursor(-1), true);
+  nav("nav.cursor-up", "Cursor up", ["Up"], () => pane.moveCursor("up"), true);
   nav(
     "nav.cursor-down",
     "Cursor down",
     ["Down"],
-    () => pane.moveCursor(1),
+    () => pane.moveCursor("down"),
+    true,
+  );
+  nav(
+    "nav.cursor-left",
+    "Cursor left",
+    ["Left"],
+    () => pane.moveCursor("left"),
+    true,
+  );
+  nav(
+    "nav.cursor-right",
+    "Cursor right",
+    ["Right"],
+    () => pane.moveCursor("right"),
     true,
   );
   nav(

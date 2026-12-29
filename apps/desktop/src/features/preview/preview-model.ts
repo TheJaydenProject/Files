@@ -1,0 +1,101 @@
+// What the preview panel shows (DESIGN Part II: text or picture; other kinds say why
+// not), how much of a text file it reads, and how its zoom steps.
+import { formatSize } from "../../lib/format-size";
+
+/** The most of a text file the panel reads (DESIGN: text up to 1 MB shown). */
+export const TEXT_LIMIT = 1024 * 1024;
+/** The biggest picture shown: the protocol serves no bigger whole file. */
+const PICTURE_LIMIT = 256 * 1024 * 1024;
+
+const TEXT = new Set(
+  (
+    "txt text log md markdown rst adoc json jsonl ndjson json5 xml xaml csproj props " +
+    "targets yaml yml toml ini cfg conf config properties env csv tsv js mjs cjs jsx " +
+    "ts mts cts tsx css scss sass less html htm xhtml vue svelte astro rs py pyw pyi c " +
+    "h cc cpp cxx hpp hh cs fs fsx vb java kt kts scala groovy gradle go rb php pl pm r " +
+    "lua swift m mm dart ex exs erl hs ml clj sh bash zsh fish ps1 psm1 psd1 bat cmd " +
+    "sql graphql gql proto cmake mk make dockerfile gitignore gitattributes editorconfig " +
+    "lock diff patch srt vtt nfo tex bib reg inf url"
+  ).split(" "),
+);
+const PICTURES = new Set(
+  "png jpg jpeg jfif gif webp bmp ico svg avif".split(" "),
+);
+
+export type PreviewKind = "text" | "picture" | { unsupported: string };
+
+/** The extension, lower case, without the dot; "" for none (a leading dot isn't one). */
+function extensionOf(name: string): string {
+  const dot = name.lastIndexOf(".");
+  return dot > 0 ? name.slice(dot + 1).toLowerCase() : "";
+}
+
+/**
+ * How a file previews. A name with no extension (Makefile, LICENSE, .gitignore) is
+ * read as text, and says so if its bytes aren't.
+ */
+export function previewKind(name: string, sizeBytes: number): PreviewKind {
+  const extension = extensionOf(name);
+  if (extension === "" || TEXT.has(extension)) return "text";
+  if (PICTURES.has(extension)) {
+    return sizeBytes > PICTURE_LIMIT
+      ? { unsupported: "Pictures over 256 MB aren't previewed." }
+      : "picture";
+  }
+  return { unsupported: `No preview for .${extension} files yet.` };
+}
+
+/** Said under a text file bigger than what the panel reads. */
+export function textNote(sizeBytes: number): string | null {
+  return sizeBytes > TEXT_LIMIT
+    ? `Showing the first 1 MB of ${formatSize(sizeBytes, 1024)}.`
+    : null;
+}
+
+/** How far into a file a NUL byte means it isn't text. */
+const SNIFF = 8000;
+
+/**
+ * A file's first bytes as text: by its byte-order mark (UTF-8, UTF-16 either way),
+ * else UTF-8; null when they hold a NUL byte, as programs and pictures do.
+ */
+export function decodeText(bytes: Uint8Array): string | null {
+  const [a, b, c] = bytes;
+  if (a === 0xef && b === 0xbb && c === 0xbf) {
+    return new TextDecoder("utf-8").decode(bytes.subarray(3));
+  }
+  if (a === 0xff && b === 0xfe) {
+    return new TextDecoder("utf-16le").decode(bytes.subarray(2));
+  }
+  if (a === 0xfe && b === 0xff) {
+    // Swapped to little-endian, which every decoder reads.
+    const swapped = new Uint8Array(bytes.length - 2 - (bytes.length % 2));
+    for (let i = 0; i < swapped.length; i += 2) {
+      swapped[i] = bytes[i + 3] ?? 0;
+      swapped[i + 1] = bytes[i + 2] ?? 0;
+    }
+    return new TextDecoder("utf-16le").decode(swapped);
+  }
+  if (bytes.subarray(0, SNIFF).includes(0)) return null;
+  return new TextDecoder("utf-8").decode(bytes);
+}
+
+/** The zoom steps, as fractions of the picture's own size. */
+const ZOOMS = [0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4, 6, 8];
+
+/**
+ * The zoom after Zoom in or out: the next step past the zoom now, which is `fitted`
+ * (the fraction Fit shows the picture at) while it fits; it stays at either end.
+ */
+export function nextZoom(
+  zoom: number | null,
+  way: "in" | "out",
+  fitted: number,
+): number {
+  const now = zoom ?? fitted;
+  const next =
+    way === "in"
+      ? ZOOMS.find((step) => step > now)
+      : [...ZOOMS].reverse().find((step) => step < now);
+  return next ?? now;
+}

@@ -88,9 +88,70 @@ pub struct AppState {
     pub crash_unseen: Mutex<Option<String>>,
     /// `[flags] last_crash_seen`.
     pub last_crash_seen: Mutex<String>,
+    /// Rows' thumbnails (the `files-thumb` protocol): set up by the first one asked for,
+    /// so the cache isn't opened until a view shows pictures.
+    pub thumbs: std::sync::OnceLock<files_shell::Thumbnails>,
+    /// hashes.db (DESIGN 8.5), opened when a checksum is first shown or read; None
+    /// inside when it couldn't be opened.
+    pub hashes: std::sync::OnceLock<Option<Arc<files_index::HashStore>>>,
+    /// Find duplicates' answers, until the window that asked takes them.
+    pub duplicates: commands::index::FoundDuplicates,
+    /// Documents opened for a window's pages (the `files-file` protocol), by token.
+    pub file_tokens: protocols::FileTokens,
+    /// The image viewer windows open, and what each opened at.
+    pub viewers: commands::viewer::Viewers,
+    /// Pictures marked in a viewer (Space), per folder, for the session.
+    pub marks: commands::viewer::Marks,
+    /// Folder-size walks running, and what their caps left out.
+    pub size_walks: commands::sizes::SizeWalks,
+    /// Each tab's disk-usage view.
+    pub usages: commands::sizes::Usages,
 }
 
 impl AppState {
+    /// The checksums kept, from `hashes.db` in the data folder (not the cache: they are
+    /// kept to check files against later); None when it can't be opened.
+    pub fn hash_store(&self) -> Option<Arc<files_index::HashStore>> {
+        self.hashes
+            .get_or_init(|| {
+                let file = self.settings.dir().root().join("hashes.db");
+                match files_index::HashStore::open(&file) {
+                    Ok(store) => {
+                        let store = Arc::new(store);
+                        self.panes.use_hashes(Arc::clone(&store));
+                        Some(store)
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, "checksums can't be kept");
+                        None
+                    }
+                }
+            })
+            .clone()
+    }
+
+    /// Thumbnails, from `cache\thumbs.db` up to `[thumbs] max_cache_gib`, else the shell.
+    pub fn thumbnails(&self) -> &files_shell::Thumbnails {
+        self.thumbs.get_or_init(|| {
+            let gib = u64::from(self.settings.config().thumbs.max_cache_gib);
+            let file = self.settings.dir().cache().join("thumbs.db");
+            let cache = match files_shell::ThumbCache::open(&file, gib << 30) {
+                Ok(cache) => Some(cache),
+                Err(e) => {
+                    tracing::warn!(error = %e, "thumbnails go uncached");
+                    None
+                }
+            };
+            // Four COM threads, as DESIGN 12's thumbnail budget assumes.
+            files_shell::Thumbnails::new(
+                Arc::new(files_shell::ShellThumbs),
+                cache,
+                4,
+                files_shell::THUMB_TIMEOUT,
+            )
+        })
+    }
+
     /// What every way out of Files does first: an exit, and an update's installer, which
     /// ends Files at once.
     pub fn save_before_exit(&self) {
@@ -243,6 +304,8 @@ pub fn run(cli: cli::Cli) {
     let panes = commands::listing::Panes::default();
     let folders = settings.config().folders.clone();
     panes.set_visibility(folders.hidden, folders.system);
+    let git = &settings.config().git;
+    panes.set_git(git.show, git.clean);
     let specta = bindings::specta_builder();
     let windows_dir = settings.clone();
     // Started for a folder (a double-click, Win+E): just that window, as Explorer opens
@@ -293,6 +356,8 @@ pub fn run(cli: cli::Cli) {
         // Its JavaScript commands stay unreachable: no capability grants them.
         .plugin(tauri_plugin_updater::Builder::new().build())
         .register_asynchronous_uri_scheme_protocol("files-icon", protocols::serve_icon)
+        .register_asynchronous_uri_scheme_protocol("files-thumb", protocols::serve_thumb)
+        .register_asynchronous_uri_scheme_protocol("files-file", protocols::serve_file)
         .manage(AppState {
             settings: settings.clone(),
             panes,
@@ -328,14 +393,24 @@ pub fn run(cli: cli::Cli) {
             open_times: Mutex::new(diagnostics::OpenTimes::default()),
             crash_unseen: Mutex::new(crash_unseen),
             last_crash_seen: Mutex::new(saved.flags.last_crash_seen.clone()),
+            thumbs: std::sync::OnceLock::new(),
+            hashes: std::sync::OnceLock::new(),
+            duplicates: commands::index::FoundDuplicates::default(),
+            file_tokens: protocols::FileTokens::default(),
+            viewers: commands::viewer::Viewers::default(),
+            marks: commands::viewer::Marks::default(),
+            size_walks: commands::sizes::SizeWalks::default(),
+            usages: commands::sizes::Usages::default(),
         })
         .on_window_event(|window, event| match event {
             // Closed by the user; Exit closes windows without asking, and keeps them all.
             tauri::WindowEvent::CloseRequested { api, .. } => {
                 let state = window.state::<AppState>();
                 let is_last = window.app_handle().webview_windows().len() <= 1;
+                // A viewer just closes: it never hides to the tray, nor keeps a layout.
+                let is_viewer = window.label().starts_with("viewer-");
                 // close_to_tray: the last window hides, and Files runs on in the tray.
-                if commands::tray::hides_to_tray(&state, is_last) {
+                if !is_viewer && commands::tray::hides_to_tray(&state, is_last) {
                     api.prevent_close();
                     commands::tray::hide_to_tray(window, &state);
                     return;
@@ -346,14 +421,17 @@ pub fn run(cli: cli::Cli) {
                 if commands::app::asks_before_quitting(is_last, running, confirmed) {
                     api.prevent_close();
                     commands::app::ask_before_quitting(window, running);
-                } else {
+                } else if !is_viewer {
                     state.windows.close(window.label());
                 }
             }
             // A closed window's tabs stop reading and free their listings.
             tauri::WindowEvent::Destroyed => {
                 let state = window.state::<AppState>();
+                state.size_walks.stop_quiet_window(window.label());
                 state.panes.close_window(window.label());
+                state.file_tokens.forget_window(window.label());
+                commands::viewer::forget(window.app_handle(), window.label());
                 state.max_buttons.forget(window.label());
                 let mut zones = state.drop_zones.lock().unwrap_or_else(PoisonError::into_inner);
                 zones.remove(window.label());
@@ -375,6 +453,11 @@ pub fn run(cli: cli::Cli) {
         })
         .setup(move |app| {
             specta.mount_events(app)?;
+            // Git state reads in the background and reaches the panes and windows.
+            let repos = commands::git::start_repos(app.handle());
+            app.state::<AppState>().panes.use_repos(repos);
+            // Sorting by Type follows the names the Type column shows (the shell's).
+            files_vfs::use_type_names(files_shell::type_name_of);
             commands::admin::tell_windows(app.handle());
             let look = settings.config().look.clone();
             // The main window opens last, so it ends up in front with the keys.
@@ -396,6 +479,17 @@ pub fn run(cli: cli::Cli) {
                 }
                 cli::LaunchAction::WinE => commands::instance::open_win_e_window(app.handle()),
                 cli::LaunchAction::OpenLink(uri) => commands::links::open_link(app.handle(), uri),
+                // SIMPLIFICATION: a first launch for a picture opens last time's windows
+                // too, with the viewer over them; a later launch opens just the viewer.
+                cli::LaunchAction::OpenViewer(file) => {
+                    let cwd = std::env::current_dir().unwrap_or_default();
+                    let file = cli::resolve_folder(file, &cwd);
+                    commands::viewer::open_viewer(
+                        app.handle(),
+                        std::path::Path::new(&file),
+                        Some("main"),
+                    );
+                }
                 // --update with no Files running ended before the app was built.
                 cli::LaunchAction::Front | cli::LaunchAction::Quit | cli::LaunchAction::Update => {}
             }
@@ -499,6 +593,10 @@ fn broadcast(handle: &tauri::AppHandle, settings: &Settings, event: &SettingsEve
                 .state::<AppState>()
                 .panes
                 .set_visibility(config.folders.hidden, config.folders.system);
+            handle
+                .state::<AppState>()
+                .panes
+                .set_git(config.git.show, config.git.clean);
             handle
                 .state::<AppState>()
                 .admin

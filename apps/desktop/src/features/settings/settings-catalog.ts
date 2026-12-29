@@ -84,8 +84,31 @@ export const ROW_WORDS = {
     "Windows",
     "hotkey",
   ],
-  links: ["Register Files links", "files-app", "Windows", "URL", "deep link"],
+  links: [
+    "Register Files links",
+    "files-app",
+    "files.viewer",
+    "Windows",
+    "URL",
+    "deep link",
+  ],
+  pictureApp: [
+    "Open pictures in Files' viewer",
+    "Windows",
+    "Default apps",
+    "pictures",
+    "photos",
+    "viewer",
+  ],
   restartExplorer: ["Restart File Explorer", "Windows"],
+  gitShow: ["Show git state", "git.show", "Git", "badges", "branch"],
+  gitClean: [
+    "Also mark clean files and folders",
+    "git.clean",
+    "Git",
+    "tick",
+    "tracked",
+  ],
 } satisfies Record<string, readonly string[]>;
 
 /** The rows of each section, in the order Part II stacks the sections. */
@@ -98,6 +121,8 @@ export const SECTION_ROWS = {
     ROW_WORDS.winE,
     ROW_WORDS.trayWinE,
     ROW_WORDS.links,
+    ROW_WORDS.pictureApp,
     ROW_WORDS.restartExplorer,
   ],
+  git: [ROW_WORDS.gitShow, ROW_WORDS.gitClean],
 } satisfies Record<string, readonly (readonly string[])[]>;

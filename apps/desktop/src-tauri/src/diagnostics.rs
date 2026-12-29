@@ -201,6 +201,34 @@ pub struct DiagnosticsInfo {
     /// The newest crash report's or minidump's name.
     pub newest_crash: Option<String>,
     pub window_opens: Option<OpenSummary>,
+    /// None until a view first shows a thumbnail.
+    pub thumbnails: Option<ThumbSummary>,
+}
+
+/// Thumbnails since Files started (DESIGN 13): waiting, made, timings, cache trouble.
+#[derive(Debug, Clone, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ThumbSummary {
+    pub queued: u32,
+    pub made: u32,
+    pub timed_out: u32,
+    pub median_ms: u32,
+    pub p95_ms: u32,
+    /// The thumbnail cache's latest error.
+    pub problem: Option<String>,
+}
+
+impl From<files_shell::ThumbStats> for ThumbSummary {
+    fn from(stats: files_shell::ThumbStats) -> Self {
+        ThumbSummary {
+            queued: stats.queued,
+            made: stats.made,
+            timed_out: stats.timed_out,
+            median_ms: stats.median_ms,
+            p95_ms: stats.p95_ms,
+            problem: stats.problem,
+        }
+    }
 }
 
 /// The Windows version, as `ver` prints it inside its brackets: language-proof.
@@ -239,6 +267,7 @@ pub fn diagnostics_info(state: tauri::State<'_, AppState>) -> DiagnosticsInfo {
         logs: state.settings.dir().logs().display().to_string(),
         newest_crash: newest_crash_name(&state),
         window_opens: lock(&state.open_times).summary(),
+        thumbnails: state.thumbs.get().map(|thumbs| thumbs.stats().into()),
     }
 }
 

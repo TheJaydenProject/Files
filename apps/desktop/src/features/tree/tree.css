@@ -111,6 +111,16 @@
   color: inherit;
 }
 
+/* A folder's git state after its name (DESIGN Part II \"Git overlays\"). */
+.tree-row .git-mark {
+  flex: none;
+}
+
+/* On the green cursor row the mark takes the row's colour, for contrast. */
+.tree-list:focus .tree-row[data-cursor="true"] .git-mark-cell {
+  --git-colour: currentcolor;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .tree-twisty {
     transition: none;

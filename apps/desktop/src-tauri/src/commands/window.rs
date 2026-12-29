@@ -63,6 +63,14 @@ pub fn window_close(window: tauri::Window) -> Result<(), IpcError> {
     window.close().map_err(failed)
 }
 
+/// The viewer's Full screen, on or off; whether it's full screen now.
+#[tauri::command]
+pub fn window_toggle_full_screen(window: tauri::Window) -> Result<bool, IpcError> {
+    let is_full = window.is_fullscreen().map_err(failed)?;
+    window.set_fullscreen(!is_full).map_err(failed)?;
+    Ok(!is_full)
+}
+
 /// Starts moving the window with the mouse, as a press on a native titlebar does.
 /// Dragging it to a screen edge snaps it there.
 #[tauri::command]

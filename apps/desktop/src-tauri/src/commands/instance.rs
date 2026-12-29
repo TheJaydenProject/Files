@@ -123,6 +123,10 @@ pub fn perform(app: &tauri::AppHandle, request: &LaunchRequest) {
         }
         LaunchAction::WinE => open_win_e_window(app),
         LaunchAction::OpenLink(uri) => crate::commands::links::open_link(app, &uri),
+        LaunchAction::OpenViewer(file) => {
+            let file = resolve_folder(&file, Path::new(&request.cwd));
+            crate::commands::viewer::open_viewer(app, Path::new(&file), None);
+        }
         LaunchAction::Update => crate::updates::update_now(app),
         LaunchAction::Quit => quit(app),
     }

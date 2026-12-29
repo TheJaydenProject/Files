@@ -1,0 +1,119 @@
+/* Git badges (DESIGN Part II "Git overlays"): green for clean, blue for untracked. */
+.git-mark {
+  display: inline-grid;
+  place-items: center;
+  box-sizing: border-box;
+  border-radius: 50%;
+  background: var(--git-colour);
+  color: var(--git-on);
+  font-weight: 700;
+  line-height: 1;
+  pointer-events: none;
+}
+
+.git-mark[data-git="clean"] {
+  --git-colour: var(--git-clean);
+}
+
+.git-mark[data-git="untracked"] {
+  --git-colour: var(--git-untracked);
+}
+
+.git-mark[data-git="modified"] {
+  --git-colour: var(--git-modified);
+}
+
+.git-mark[data-git="staged"] {
+  --git-colour: var(--git-staged);
+}
+
+.git-mark[data-git="conflict"] {
+  --git-colour: var(--git-conflict);
+}
+
+/* Over a list's 16 px icon: its bottom right corner. */
+.git-mark-small {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  width: 11px;
+  height: 11px;
+  font-size: 8px;
+  box-shadow: 0 0 0 1px var(--surface);
+}
+
+/* Over tiles and large icons: a big circle on the picture's corner. */
+.git-mark-big {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: clamp(16px, 36%, 40px);
+  aspect-ratio: 1;
+  font-size: clamp(10px, calc(var(--pane-icon, 48px) * 0.22), 24px);
+  box-shadow: 0 0 0 2px var(--surface);
+}
+
+/* The Git column: the letter in its colour; clean as an outline. */
+.git-mark-cell {
+  background: none;
+  color: var(--git-colour);
+  font-size: 12px;
+}
+
+.git-mark-cell[data-git="clean"] {
+  width: 10px;
+  height: 10px;
+  border: 1.5px solid var(--git-colour);
+}
+
+/* Untracked names render blue, except on the cursor's and chosen rows, which keep their
+   own colours for contrast. */
+.pane-row:not([data-cursor="true"]):not([aria-selected="true"])
+  .pane-name-text[data-git="untracked"],
+.pane-tile:not([data-cursor="true"]):not([aria-selected="true"])
+  .pane-tile-name[data-git="untracked"] {
+  color: var(--git-untracked);
+}
+
+/* The icon with its badge. */
+.git-holder {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+
+/* The Git column's cell: the mark centred. */
+.pane-git-cell {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* The status line's git words, after the counts: `main [tick] clean  Up to date with origin/main`. */
+.pane-git {
+  /* The space the counts leave: a narrow pane cuts these words, never the counts (the
+     whole line is the title). */
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pane-git-tick {
+  margin: 0 3px 0 5px;
+  color: var(--git-clean);
+  font-family: "Segoe Fluent Icons", "Segoe MDL2 Assets", sans-serif;
+  font-size: 11px;
+}
+
+.pane-git-rest {
+  margin-left: 8px;
+  color: var(--muted);
+}
+
+/* The Git column's mark on the cursor's and chosen rows takes the row's colour. */
+.pane-row[data-cursor="true"] .git-mark-cell,
+.pane-row[aria-selected="true"] .git-mark-cell {
+  --git-colour: currentcolor;
+}

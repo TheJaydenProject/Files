@@ -20,6 +20,11 @@ pub struct Config {
     pub captures: CapturesConfig,
     pub explorer: ExplorerConfig,
     pub updates: UpdatesConfig,
+    pub thumbs: ThumbsConfig,
+    pub pictures: PicturesConfig,
+    pub viewer: ViewerConfig,
+    pub sizes: SizesConfig,
+    pub git: GitConfig,
     /// `[[favourite]]` entries, in the order shown.
     #[serde(rename = "favourite")]
     pub favourites: Vec<Favourite>,
@@ -44,6 +49,11 @@ impl Default for Config {
             captures: CapturesConfig::default(),
             explorer: ExplorerConfig::default(),
             updates: UpdatesConfig::default(),
+            thumbs: ThumbsConfig::default(),
+            pictures: PicturesConfig::default(),
+            viewer: ViewerConfig::default(),
+            sizes: SizesConfig::default(),
+            git: GitConfig::default(),
             favourites: Vec::new(),
             keys: IndexMap::new(),
         }
@@ -111,6 +121,100 @@ impl Default for UpdatesConfig {
         Self {
             check: UpdateCheck::Daily,
             feed: String::new(),
+        }
+    }
+}
+
+/// `[thumbs]`: Files' own thumbnail cache, `cache\thumbs.db` (DESIGN 8.5, NFR-16).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct ThumbsConfig {
+    /// The cache's cap in GiB; past it the least recently used thumbnails go. 0 keeps none.
+    pub max_cache_gib: u32,
+}
+
+impl Default for ThumbsConfig {
+    fn default() -> Self {
+        Self { max_cache_gib: 1 }
+    }
+}
+
+/// `[pictures]` (DESIGN 8.2).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct PicturesConfig {
+    /// Opening a picture in a pane shows it in Files' viewer, not Windows' app.
+    pub open_in_viewer: bool,
+}
+
+impl Default for PicturesConfig {
+    fn default() -> Self {
+        Self {
+            open_in_viewer: true,
+        }
+    }
+}
+
+/// `[viewer]`: the image viewer (DESIGN 8.2, FR-11). The PDF and book keys come with
+/// their slices.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct ViewerConfig {
+    /// The thumbnail strip's pictures, in pixels.
+    pub strip_size: u32,
+    pub strip_rows: u32,
+    /// A new picture keeps the zoom and position (`K`), until toggled.
+    pub keep_zoom: bool,
+}
+
+impl Default for ViewerConfig {
+    fn default() -> Self {
+        Self {
+            strip_size: 96,
+            strip_rows: 1,
+            keep_zoom: false,
+        }
+    }
+}
+
+/// `[sizes]`: folder sizes (DESIGN 8.2, FR-8, B-34).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct SizesConfig {
+    /// `sizes.always-on`: folders on this PC's own disks show their sizes as they list.
+    pub always_on: bool,
+    /// A walk reads folders this many levels deep at most.
+    pub max_depth: u32,
+    /// A walk stops after this many entries.
+    #[specta(type = u32)]
+    pub max_entries: u64,
+}
+
+impl Default for SizesConfig {
+    fn default() -> Self {
+        Self {
+            always_on: false,
+            max_depth: 16,
+            max_entries: 100_000,
+        }
+    }
+}
+
+/// `[git]`: git state in the listings and the status line (DESIGN Part II, FR-22).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct GitConfig {
+    /// `git.show`: badges, the Git column's state and the branch in the status line.
+    pub show: bool,
+    /// `git.clean`: also mark files and folders git tracks with nothing changed.
+    pub clean: bool,
+}
+
+impl Default for GitConfig {
+    fn default() -> Self {
+        Self {
+            show: true,
+            clean: false,
         }
     }
 }
@@ -380,6 +484,40 @@ pub enum KeyBinding {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn git_state_shows_but_clean_trees_go_unmarked_unless_told() {
+        let git = Config::default().git;
+        assert!(git.show);
+        assert!(!git.clean);
+        let config: Config = toml::from_str("[git]\nclean = true\n").unwrap();
+        assert!(config.git.show);
+        assert!(config.git.clean);
+    }
+
+    #[test]
+    fn folder_sizes_count_on_demand_within_part_twos_caps_unless_told() {
+        let sizes = Config::default().sizes;
+        assert!(!sizes.always_on);
+        assert_eq!((sizes.max_depth, sizes.max_entries), (16, 100_000));
+        let config: Config = toml::from_str("[sizes]\nalways_on = true\n").unwrap();
+        assert!(config.sizes.always_on);
+        assert_eq!(config.sizes.max_depth, 16);
+    }
+
+    #[test]
+    fn pictures_open_in_the_viewer_and_its_strip_and_zoom_read_unless_told() {
+        let config = Config::default();
+        assert!(config.pictures.open_in_viewer);
+        let viewer = &config.viewer;
+        assert_eq!((viewer.strip_size, viewer.strip_rows), (96, 1));
+        assert!(!viewer.keep_zoom);
+        let text = "[pictures]\nopen_in_viewer = false\n[viewer]\nkeep_zoom = true\n";
+        let config: Config = toml::from_str(text).unwrap();
+        assert!(!config.pictures.open_in_viewer);
+        assert!(config.viewer.keep_zoom);
+        assert_eq!(config.viewer.strip_size, 96);
+    }
 
     #[test]
     fn new_menu_hides_the_extensions_it_names() {

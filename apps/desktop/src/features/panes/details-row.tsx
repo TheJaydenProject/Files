@@ -1,8 +1,10 @@
 import { type ReactNode, useEffect, useRef } from "react";
-import type { DriveColumns, Row_Serialize } from "../../bindings";
-import { formatDate } from "../../lib/format-date";
-import { formatSize } from "../../lib/format-size";
+import type { ColumnValue, Row_Serialize } from "../../bindings";
+import { type ColumnDef, valueText } from "./columns";
+import { GitMark } from "./git-badge";
+import { GroupHeaderRow } from "./group-header";
 import { iconUrl } from "./icon-url";
+import { Picture, type ThumbSource } from "./views/picture";
 
 /** A row whose name is being edited where it is (F2). */
 export interface Renaming {
@@ -29,6 +31,11 @@ interface DetailsRowProps {
   iconSize: number;
   /** The row's height with the pane's zoom. */
   rowHeight: number;
+  /** Details + Thumbnails: where thumbnails come from, and their size in CSS pixels. */
+  thumbs: ThumbSource | null;
+  pictureSize: number;
+  /** The columns after the name; the row's `values` follow them. */
+  columns: readonly ColumnDef[];
   /** The main button went down on the row, at (x, y) on the page. */
   onPress(
     index: number,
@@ -51,11 +58,25 @@ export function DetailsRow({
   folder,
   iconSize,
   rowHeight,
+  thumbs,
+  pictureSize,
+  columns,
   onPress,
   onOpen,
   renaming,
   onRenameDone,
 }: DetailsRowProps) {
+  if (row?.group) {
+    return (
+      <GroupHeaderRow
+        index={index}
+        group={row.group}
+        isCursor={isCursor}
+        rowHeight={rowHeight}
+        onPress={(at, x, y) => onPress(at, "plain", x, y)}
+      />
+    );
+  }
   // ARIA grid pattern: rows are absolutely positioned for virtualisation, which <tr>
   // can't be, and keyboard focus stays on the grid, which points at the cursor row
   // with aria-activedescendant; rows and cells take only the mouse.
@@ -89,72 +110,102 @@ export function DetailsRow({
       ) : (
         <>
           <Cell className="pane-cell pane-name">
-            {/* The Type column names it, so the picture is decoration. */}
-            <img
-              className="pane-icon"
-              src={iconUrl(row, folder, iconSize)}
-              alt=""
-              width={16}
-              height={16}
-              draggable={false}
-            />
+            <span className="git-holder">
+              {/* The Type column names it, so the picture is decoration. */}
+              {thumbs === null ? (
+                <img
+                  className="pane-icon"
+                  src={iconUrl(row, folder, iconSize)}
+                  alt=""
+                  width={16}
+                  height={16}
+                  draggable={false}
+                />
+              ) : (
+                <Picture
+                  key={`${thumbs.generation}-${row.id}`}
+                  row={row}
+                  folder={folder}
+                  size={pictureSize}
+                  thumbs={thumbs}
+                />
+              )}
+              {row.git !== null && <GitMark state={row.git} look="small" />}
+            </span>
             {renaming === null ? (
-              <span className="pane-name-text">{row.name}</span>
+              <span className="pane-name-text" data-git={row.git ?? undefined}>
+                {row.name}
+              </span>
             ) : (
               <RenameBox renaming={renaming} onDone={onRenameDone} />
             )}
           </Cell>
-          {row.drive ? (
-            <DriveCells drive={row.drive} typeName={row.typeName} />
-          ) : (
-            <>
-              <Cell className="pane-cell pane-size">
-                {row.size === null ? "" : formatSize(row.size, 1024)}
-              </Cell>
-              <Cell className="pane-cell pane-type">{row.typeName}</Cell>
-              <Cell className="pane-cell pane-date">
-                {formatDate(row.modifiedMs, nowMs, "relative")}
-              </Cell>
-            </>
-          )}
+          {columns.map((column, k) => (
+            <ValueCell
+              key={column.id}
+              column={column}
+              // Rows kept on screen while the columns change wait for their cells.
+              value={
+                row.values.length === columns.length ? row.values[k] : undefined
+              }
+              nowMs={nowMs}
+            />
+          ))}
         </>
       )}
     </div>
   );
 }
 
-/** This PC's columns: Size (the total), Type, Free Space, Percent Full, Filesystem. */
-function DriveCells({
-  drive,
-  typeName,
+/** Each kind of cell's look: sizes right-aligned, types and dates quieter. */
+const CELL_CLASS: Readonly<Record<string, string>> = {
+  amount: "pane-cell pane-size",
+  date: "pane-cell pane-date",
+  text: "pane-cell pane-type",
+  dims: "pane-cell pane-type",
+  letters: "pane-cell pane-letters",
+  hash: "pane-cell pane-hash",
+};
+
+/** One column's cell; a percent (This PC's Percent Full) is a bar with its words. */
+function ValueCell({
+  column,
+  value,
+  nowMs,
 }: {
-  drive: DriveColumns;
-  typeName: string;
+  column: ColumnDef;
+  value: ColumnValue | undefined;
+  nowMs: number;
 }) {
-  return (
-    <>
-      <Cell className="pane-cell pane-size">
-        {formatSize(drive.total, 1024)}
+  if (value?.kind === "badge") {
+    return (
+      <Cell className="pane-cell pane-git-cell">
+        <GitMark state={value.badge} look="cell" />
       </Cell>
-      <Cell className="pane-cell pane-type">{typeName}</Cell>
-      <Cell className="pane-cell pane-size">
-        {formatSize(drive.free, 1024)}
-      </Cell>
+    );
+  }
+  if (value?.kind === "percent") {
+    const words = valueText(value, nowMs);
+    return (
       <Cell className="pane-cell pane-full">
         <span
           className="pane-full-bar"
           role="img"
-          aria-label={`${drive.percentFull}% full`}
-          title={`${drive.percentFull}% full`}
+          aria-label={words}
+          title={words}
         >
           <span
             className="pane-full-fill"
-            style={{ width: `${drive.percentFull}%` }}
+            style={{ width: `${value.percent}%` }}
           />
         </span>
       </Cell>
-      <Cell className="pane-cell pane-type">{drive.filesystem}</Cell>
-    </>
+    );
+  }
+  return (
+    <Cell className={CELL_CLASS[column.kind] ?? "pane-cell"}>
+      {valueText(value, nowMs)}
+    </Cell>
   );
 }
 
@@ -179,7 +230,7 @@ function Cell({
  * selects it (a folder's whole name). Enter or leaving the box keeps the name typed; Esc
  * gives it up.
  */
-function RenameBox({
+export function RenameBox({
   renaming,
   onDone,
 }: {

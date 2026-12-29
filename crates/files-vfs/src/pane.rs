@@ -71,9 +71,8 @@ impl PaneSession {
 
     fn go(&mut self, to: Address) -> Address {
         self.address = to.clone();
-        let (show_hidden, show_system) = self.listing.visibility();
-        self.listing = Listing::starting_at(self.listing.sort(), self.listing.version() + 1);
-        self.listing.set_visibility(show_hidden, show_system);
+        // Same sort, visibility and grouping; no filter.
+        self.listing = self.listing.fresh();
         self.select_name = None;
         to
     }

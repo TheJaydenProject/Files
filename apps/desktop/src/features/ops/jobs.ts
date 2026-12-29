@@ -46,11 +46,29 @@ function snapshot(): ReadonlyMap<JobId, JobProgress> {
   return jobs;
 }
 
+/** Who waits for a job to end, by job. */
+const enders = new Map<JobId, ((last: JobProgress) => void)[]>();
+
+/** Resolves with a job's last progress once it's done, failed or cancelled. */
+export function whenJobEnds(job: JobId): Promise<JobProgress> {
+  const shown = jobs.get(job);
+  if (shown !== undefined && jobEndText(shown, "") !== null) {
+    return Promise.resolve(shown);
+  }
+  return new Promise((resolve) => {
+    enders.set(job, [...(enders.get(job) ?? []), resolve]);
+  });
+}
+
 /** Keeps a progress unless the window already shows a newer one of that job. */
 function receive(progress: JobProgress): void {
   const shown = jobs.get(progress.job);
   if (shown !== undefined && shown.seq >= progress.seq) return;
   const ended = jobEndText(progress, wordOf(progress.job));
+  if (ended !== null) {
+    for (const end of enders.get(progress.job) ?? []) end(progress);
+    enders.delete(progress.job);
+  }
   if (
     ended !== null &&
     (shown === undefined || jobEndText(shown, "") === null)
@@ -76,6 +94,35 @@ export async function startJob(
   words.set(result.data, wordFor(spec));
   // Its first progress, and its card, may have come before the start answered: a new
   // snapshot draws the card again, with its word.
+  jobs = new Map(jobs);
+  for (const listener of listeners) listener();
+  return result.data;
+}
+
+/**
+ * Starts a job through `start`, which hands the job's progress to the channel it gets
+ * (checksums, Find duplicates). The job's id; null when it was refused, whose words go
+ * to `onRefused`, or when `start` finished without one.
+ */
+export async function startJobWith(
+  word: string,
+  start: (
+    channel: Channel<JobProgress>,
+  ) => Promise<
+    | { status: "ok"; data: JobId | null }
+    | { status: "error"; error: { message: string } }
+  >,
+  onRefused: (message: string) => void = notify,
+): Promise<JobId | null> {
+  const channel = new Channel<JobProgress>();
+  channel.onmessage = receive;
+  const result = await start(channel);
+  if (result.status === "error") {
+    onRefused(result.error.message);
+    return null;
+  }
+  if (result.data === null) return null;
+  words.set(result.data, word);
   jobs = new Map(jobs);
   for (const listener of listeners) listener();
   return result.data;

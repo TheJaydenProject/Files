@@ -1,5 +1,35 @@
 import { expect, test } from "bun:test";
-import { type PaletteItem, rankCommands } from "./palette-model";
+import type { Command } from "../../commands/registry";
+import { type PaletteItem, paletteItems, rankCommands } from "./palette-model";
+
+test("the palette's commands are the ones whose `when` holds as it opens", () => {
+  let isHere = false;
+  const commands: Command[] = [
+    { id: "a", on: "tab", areas: ["main"], title: "Always", run: () => {} },
+    {
+      id: "b",
+      on: "tab",
+      areas: ["main"],
+      title: "Only here",
+      when: () => isHere,
+      run: () => {},
+    },
+    {
+      id: "c",
+      on: "tab",
+      areas: ["main"],
+      title: "Menus only",
+      palette: false,
+      run: () => {},
+    },
+  ];
+  const keysFor = (id: string) => (id === "a" ? ["Ctrl+A"] : []);
+  const ids = () => paletteItems(commands, keysFor).map((i) => i.id);
+  expect(ids()).toEqual(["a"]);
+  isHere = true;
+  expect(ids()).toEqual(["a", "b"]);
+  expect(paletteItems(commands, keysFor)[0]?.keys).toBe("Ctrl+A");
+});
 
 const items: PaletteItem[] = [
   { id: "settings.open", title: "Settings", keys: "Ctrl+," },

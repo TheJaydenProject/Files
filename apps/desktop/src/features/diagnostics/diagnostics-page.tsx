@@ -33,6 +33,7 @@ export function DiagnosticsPage({
   };
 
   const opens = info?.windowOpens ?? null;
+  const thumbs = info?.thumbnails ?? null;
   return (
     // biome-ignore lint/a11y/useKeyWithClickEvents: the click is on the backdrop; keyboard users close with Esc or the Close button.
     <dialog
@@ -75,6 +76,22 @@ export function DiagnosticsPage({
           From a launch (Win+E, a folder, the tray) reaching Files to the new
           window's first paint.
         </p>
+      </section>
+      <section
+        className="settings-section"
+        aria-labelledby="diagnostics-thumbs"
+      >
+        <h3 id="diagnostics-thumbs">Thumbnails</h3>
+        <p className="settings-text">
+          {thumbs === null
+            ? "No view has shown a thumbnail yet."
+            : `${thumbs.made} made, median ${thumbs.medianMs} ms, 95% within ${thumbs.p95Ms} ms; ${thumbs.queued} waiting; ${thumbs.timedOut} took too long.`}
+        </p>
+        {thumbs?.problem ? (
+          <p className="settings-text">
+            The thumbnail cache had a problem: {thumbs.problem}
+          </p>
+        ) : null}
       </section>
       <section
         className="settings-section"

@@ -254,6 +254,8 @@ pub struct TabState {
     pub folders_first: bool,
     pub group: String,
     pub zoom: u32,
+    /// "Keep the pane's zoom": a new view takes the zoom along instead of starting at 100%.
+    pub keep_zoom: bool,
     pub columns: Vec<String>,
 }
 
@@ -267,7 +269,8 @@ impl Default for TabState {
             folders_first: true,
             group: "none".into(),
             zoom: 100,
-            columns: ["name", "size", "type", "modified", "attr"]
+            keep_zoom: false,
+            columns: ["name", "size", "type", "modified"]
                 .map(String::from)
                 .into(),
         }
@@ -358,6 +361,15 @@ fn save_keys(dir: &DataDir, value: &impl Serialize, keys: &[&str]) -> Result<(),
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_tab_shows_name_size_type_and_modified() {
+        // Attr is off by default (the owner's choice); the Columns menu still has it.
+        assert_eq!(
+            TabState::default().columns,
+            ["name", "size", "type", "modified"]
+        );
+    }
 
     #[test]
     fn state_layout_uses_design_key_names() {

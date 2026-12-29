@@ -8,6 +8,9 @@ rust-version.workspace = true
 
 [dependencies]
 files-win.workspace = true
+blake3.workspace = true
+rusqlite.workspace = true
+thiserror.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

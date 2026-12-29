@@ -23,6 +23,7 @@ mod shell;
 mod shell_icon;
 mod shell_menu;
 mod shell_new;
+mod shell_thumb;
 mod sort;
 mod space;
 mod theme;
@@ -49,11 +50,13 @@ pub use dragdrop::{
     register_drop_target, shortcut_target,
 };
 pub use file_op::{BinItem, Recycled, recycle};
-pub use fs::{file_id, replace_file};
+pub use fs::{file_id, file_identity, replace_file};
 pub use held::{Holder, folder_holders, holders};
 pub use instance::{NamedMutex, allow_set_foreground, create_named_mutex};
 pub use link::copy_link;
-pub use picture::{PictureBytes, PictureFormat, encode_picture, picture_for_clipboard};
+pub use picture::{
+    PictureBytes, PictureFormat, encode_picture, picture_as_png, picture_for_clipboard,
+};
 pub use pipe::{
     PipeListener, pipe_client, pipe_client_pid, pipe_server, pipe_server_pid, pipe_waiting_bytes,
     pipe_wake,
@@ -72,13 +75,14 @@ pub use shell::{open_with, shell_open, show_properties};
 pub use shell_icon::{ComApartment, ShellIcon, pump_messages, shell_icon_png, shell_type_name};
 pub use shell_menu::{ShellChosen, shell_invoke, shell_menu, shell_verbs};
 pub use shell_new::{ShellNewEntry, ShellNewKind, shell_new_entries};
+pub use shell_thumb::{ShellThumbnail, shell_thumbnail};
 pub use sort::sort_key;
 pub use space::{free_space, same_volume, volume_root};
 pub use theme::apps_use_light_theme;
-pub use time::{LocalTime, local_now};
+pub use time::{LocalTime, local_now, utc_offset_minutes};
 pub use toast::{register_app_id, show_toast};
 pub use tray::{Tray, TrayPick, TrayQuitter};
 pub use volume::{DriveInfo, DriveKind, can_be_ejected, drive_info, drive_kind, drives};
-pub use watch::{WatchEvent, WatchHandle, watch_dir};
+pub use watch::{WatchEvent, WatchHandle, watch_dir, watch_tree};
 pub use window::{Rect, visible_rect};
 pub use window_menu::show_window_menu;

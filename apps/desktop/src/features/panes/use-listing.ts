@@ -9,6 +9,7 @@ import {
 } from "react";
 import {
   commands,
+  type GroupSpec,
   type ListingDelta_Serialize,
   type PaneView_Serialize,
   type SelectChange_Deserialize,
@@ -54,6 +55,8 @@ export type PaneAction =
   | { type: "move"; by: number; how?: "plain" | "extend" | "keep" }
   /** Space (the cursor's row in or out), Ctrl+A, Ctrl+D, Ctrl+Shift+I. */
   | { type: "select"; what: "toggle" | "all" | "clear" | "invert" }
+  /** "Select the marked files": exactly the rows with these names. */
+  | { type: "selectNames"; names: string[] }
   /** The first `count` asks went to Rust. */
   | { type: "flushed"; count: number }
   | { type: "filter"; text: string }
@@ -176,6 +179,18 @@ export function paneReducer(s: PaneState, a: PaneAction): PaneState {
         default:
           return selecting(s, s.cursor, { type: a.what });
       }
+    // No names: the selection follows the cursor again, as after a plain move.
+    case "selectNames":
+      return {
+        ...s,
+        selecting: { ...s.selecting, isChosen: a.names.length > 0 },
+        asks: [
+          ...s.asks,
+          a.names.length > 0
+            ? { kind: "names", names: a.names }
+            : { kind: "followCursor" },
+        ],
+      };
     case "flushed":
       return { ...s, asks: s.asks.slice(a.count) };
     // The rows renumber: a later Shift range starts from the top.
@@ -194,12 +209,15 @@ export function paneReducer(s: PaneState, a: PaneAction): PaneState {
 /**
  * One pane tab: its state, the rows fetched so far, and the calls that change it. Rust
  * owns the listing; this keeps only counts and the windows of rows asked for. `sortRef`
- * holds the tab's sort, which every open sends so the first rows come sorted.
+ * holds the tab's sort, which every open sends so the first rows come sorted;
+ * `columnsRef` the columns whose cells each window asks for.
  */
 export function usePane(
   tab: number,
   startAddress: string | null,
   sortRef: RefObject<SortSpec>,
+  columnsRef: RefObject<readonly string[]>,
+  groupRef: RefObject<GroupSpec>,
 ) {
   const [state, dispatch] = useReducer(
     paneReducer,
@@ -288,20 +306,25 @@ export function usePane(
       performance.clearMarks();
       performance.mark("listing:open");
       const result = await commands.listingOpen(
-        { tab, address, sort: sortRef.current },
+        { tab, address, sort: sortRef.current, group: groupRef.current },
         channel,
       );
       if (result.status === "error") return result.error.message;
       show(result.data);
       return null;
     },
-    [tab, cache, show, sortRef],
+    [tab, cache, show, sortRef, groupRef],
   );
 
-  /** Asks Rust for rows of the current version; a stale answer is dropped. */
+  /**
+   * Asks Rust for rows of the current version, with the cells of the columns shown; a
+   * stale answer, or one for columns no longer shown, is dropped.
+   */
   const fetchRows = useCallback(
     async (firstRow: number, count: number) => {
-      const key = `${cache.version}:${firstRow}:${count}`;
+      const columns = [...(columnsRef.current ?? [])];
+      const columnsKey = columns.join(",");
+      const key = `${cache.version}:${firstRow}:${count}:${columnsKey}`;
       if (inFlight.current.has(key)) return;
       inFlight.current.add(key);
       const follow = followRef.current;
@@ -310,9 +333,11 @@ export function usePane(
         firstRow,
         count,
         follow: follow?.id ?? null,
+        columns,
       });
       inFlight.current.delete(key);
-      if (result.status === "ok" && cache.accept(result.data)) {
+      const isCurrent = (columnsRef.current ?? []).join(",") === columnsKey;
+      if (result.status === "ok" && isCurrent && cache.accept(result.data)) {
         setRows(cache.view());
       }
       // Gone or filtered out, the entry leaves the cursor on the row that took its place.
@@ -326,8 +351,25 @@ export function usePane(
         if (row !== null) dispatch({ type: "follow", from: follow.from, row });
       }
     },
-    [tab, cache],
+    [tab, cache, columnsRef],
   );
+
+  /** The columns changed: the rows on screen stay until they come again with their cells. */
+  const restale = useCallback(() => {
+    cache.stale();
+    setRows(cache.view());
+  }, [cache]);
+
+  /**
+   * Before a change that renumbers the rows (a grouping, a view with or without group
+   * headers): the cursor stays on its entry, wherever the next window says it is now.
+   */
+  const followCursorEntry = useCallback(() => {
+    const row = cache.row(cursorRef.current);
+    if (row !== undefined && !row.group) {
+      followRef.current = { id: row.id, from: cursorRef.current };
+    }
+  }, [cache]);
 
   return {
     state,
@@ -336,6 +378,8 @@ export function usePane(
     isFresh: rows.isFresh,
     open,
     fetchRows,
+    restale,
+    followCursorEntry,
     show,
     whenSelected,
   };

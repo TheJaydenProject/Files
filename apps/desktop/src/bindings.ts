@@ -22,10 +22,11 @@ export const commands = {
 	/** Keeps the window's tabs; state.toml gets every window's at most twice a second. */
 	layoutSave: (request: LayoutSaveRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("layout_save", { request }, options)),
 	listingOpen: (request: ListingOpenRequest_Deserialize, channel: Channel<ListingDelta_Serialize>, options?: InvokeOptions) => typedError<PaneView_Serialize, IpcError_Serialize>(__TAURI_INVOKE("listing_open", { request, channel }, options)),
-	/** The tab closed: its read stops and its listing is dropped. */
+	/** The tab closed: its read and its quiet size count stop, and its listing is dropped. */
 	listingClose: (request: TabRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("listing_close", { request }, options)),
 	listingWindow: (request: ListingWindowRequest_Deserialize, options?: InvokeOptions) => typedError<WindowDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("listing_window", { request }, options)),
 	listingSetSort: (request: ListingSortRequest, options?: InvokeOptions) => typedError<VersionDto, IpcError_Serialize>(__TAURI_INVOKE("listing_set_sort", { request }, options)),
+	listingSetGroup: (request: ListingGroupRequest, options?: InvokeOptions) => typedError<VersionDto, IpcError_Serialize>(__TAURI_INVOKE("listing_set_group", { request }, options)),
 	listingSetFilter: (request: ListingFilterRequest, options?: InvokeOptions) => typedError<VersionDto, IpcError_Serialize>(__TAURI_INVOKE("listing_set_filter", { request }, options)),
 	listingSelect: (request: ListingSelectRequest_Deserialize, options?: InvokeOptions) => typedError<VersionDto, IpcError_Serialize>(__TAURI_INVOKE("listing_select", { request }, options)),
 	listingRefresh: (request: ListingRefreshRequest_Deserialize, options?: InvokeOptions) => typedError<PaneView_Serialize, IpcError_Serialize>(__TAURI_INVOKE("listing_refresh", { request }, options)),
@@ -63,6 +64,12 @@ export const commands = {
 	drivesList: (options?: InvokeOptions) => typedError<DriveDto[], IpcError_Serialize>(__TAURI_INVOKE("drives_list", undefined, options)),
 	/** The folder's subfolders, hidden and system ones as `[folders]` says, like the panes. */
 	treeChildren: (request: TreeChildrenRequest, options?: InvokeOptions) => typedError<string[], IpcError_Serialize>(__TAURI_INVOKE("tree_children", { request }, options)),
+	/**
+	 * The tree's badges for a folder's subfolders, in the order of `names`: None outside the
+	 * repositories the tabs show, while git state is hidden, and for clean ones unless
+	 * `git.clean` marks them.
+	 */
+	gitBadges: (request: GitBadgesRequest, options?: InvokeOptions) => typedError<(GitBadge | null)[], IpcError_Serialize>(__TAURI_INVOKE("git_badges", { request }, options)),
 	/** One drive's space, for the drive bar at the end of a pane's status line. */
 	driveGet: (request: DriveGetRequest, options?: InvokeOptions) => typedError<DriveDto, IpcError_Serialize>(__TAURI_INVOKE("drive_get", { request }, options)),
 	/**
@@ -175,6 +182,84 @@ export const commands = {
 	 * folder's check reads every handle open in the system.
 	 */
 	heldWhat: (request: ItemsRequest_Deserialize, options?: InvokeOptions) => typedError<Held, IpcError_Serialize>(__TAURI_INVOKE("held_what", { request }, options)),
+	/**
+	 * Reads the checksums of the tab's chosen files, or of every file shown while none
+	 * is chosen (`checksums.first`, and re-verifying); progress on `channel`.
+	 */
+	checksumsRead: (request: ChecksumsReadRequest, channel: Channel<JobProgress_Serialize>, options?: InvokeOptions) => typedError<JobId, IpcError_Serialize>(__TAURI_INVOKE("checksums_read", { request, channel }, options)),
+	/**
+	 * Puts the chosen files' checksums on the clipboard: at once when every one is kept,
+	 * else once a job has read the rest; that job's id then, its progress on `channel`.
+	 */
+	checksumsCopy: (request: ChecksumsCopyRequest_Deserialize, channel: Channel<JobProgress_Serialize>, options?: InvokeOptions) => typedError<JobId | null, IpcError_Serialize>(__TAURI_INVOKE("checksums_copy", { request, channel }, options)),
+	/**
+	 * Find duplicates… (B-16) under `folder`: size, then both ends, then BLAKE3 of the
+	 * whole; modified times don't count. Its sets come from `duplicates_found`.
+	 */
+	duplicatesFind: (request: DuplicatesRequest, channel: Channel<JobProgress_Serialize>, options?: InvokeOptions) => typedError<JobId, IpcError_Serialize>(__TAURI_INVOKE("duplicates_find", { request, channel }, options)),
+	/**
+	 * The sets a finished Find duplicates job found, biggest first, once: None when that
+	 * job didn't finish or they were taken.
+	 */
+	duplicatesFound: (request: JobRequest, options?: InvokeOptions) => __TAURI_INVOKE<DuplicateSet[] | null>("duplicates_found", { request }, options),
+	/** Opens `path` for this window's preview: a URL good only in this window. */
+	previewOpen: (request: PreviewOpenRequest, options?: InvokeOptions) => typedError<PreviewFile, IpcError_Serialize>(__TAURI_INVOKE("preview_open", { request }, options)),
+	/** Opens Files' viewer at a picture, beside this window. */
+	viewerOpen: (request: PathRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("viewer_open", { request }, options)),
+	/** What this viewer window shows first: its picture's folder. */
+	viewerFirst: (options?: InvokeOptions) => typedError<ViewerFolder, IpcError_Serialize>(__TAURI_INVOKE("viewer_first", undefined, options)),
+	/** A picture's folder, with it in front (Open…, and after a rename or a delete). */
+	viewerFolder: (request: PathRequest, options?: InvokeOptions) => typedError<ViewerFolder, IpcError_Serialize>(__TAURI_INVOKE("viewer_folder", { request }, options)),
+	viewerPicture: (request: PictureRequest_Deserialize, options?: InvokeOptions) => typedError<ViewerPicture, IpcError_Serialize>(__TAURI_INVOKE("viewer_picture", { request }, options)),
+	/** A linked viewer moved to another picture, or let the link go. */
+	viewerShowing: (request: ShowingRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<void>("viewer_showing", { request }, options),
+	/** Space in the viewer: marks the picture, or unmarks it; true when marked now. */
+	marksToggle: (request: MarkRequest, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("marks_toggle", { request }, options),
+	/** The pictures marked in a folder this session. */
+	marksList: (request: FolderMarksRequest, options?: InvokeOptions) => __TAURI_INVOKE<string[]>("marks_list", { request }, options),
+	/** Whether Windows is offered Files for pictures ("Open pictures in Files' viewer"). */
+	viewerDefaultApp: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("viewer_default_app", undefined, options),
+	/**
+	 * "Open pictures in Files' viewer": offers Files to Windows for every kind the viewer
+	 * opens, then opens Default apps at Files, since only you may choose the default; off
+	 * takes the offer back.
+	 */
+	viewerSetDefaultApp: (on: boolean, options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("viewer_set_default_app", { on }, options)),
+	/** The viewer's Full screen, on or off; whether it's full screen now. */
+	windowToggleFullScreen: (options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("window_toggle_full_screen", undefined, options)),
+	/** Where `name` is in the tab's rows: a linked viewer's picture, for the cursor. */
+	listingRowOfName: (request: RowOfNameRequest, options?: InvokeOptions) => typedError<number | null, IpcError_Serialize>(__TAURI_INVOKE("listing_row_of_name", { request }, options)),
+	/**
+	 * Calculate folder sizes (`Shift+Alt+Enter`) or of all folders (`Ctrl+Shift+Alt+Enter`),
+	 * as a job; each folder's size shows in its row as its walk ends.
+	 */
+	sizesCalculate: (request: SizesRequest_Deserialize, channel: Channel<JobProgress_Serialize>, options?: InvokeOptions) => typedError<JobId, IpcError_Serialize>(__TAURI_INVOKE("sizes_calculate", { request, channel }, options)),
+	/** "Stop calculating folder sizes" and Esc: every walk running stops. */
+	sizesStop: (options?: InvokeOptions) => __TAURI_INVOKE<void>("sizes_stop", undefined, options),
+	/**
+	 * "Always show folder sizes on local disks": counts every folder the tab shows, quietly,
+	 * on a thread of its own; the tab's next count, or its closing, stops it.
+	 */
+	sizesQuiet: (request: SizesQuietRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("sizes_quiet", { request }, options)),
+	/** What the last count in `folder` says of its caps, once: shown under the pane. */
+	sizesNote: (request: SizesNoteRequest, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("sizes_note", { request }, options),
+	/**
+	 * Disk usage (`Ctrl+Shift+U`): walks `folder` as a job; the view comes from
+	 * `usage_view` once it's done.
+	 */
+	usageOpen: (request: UsageOpenRequest, channel: Channel<JobProgress_Serialize>, options?: InvokeOptions) => typedError<JobId, IpcError_Serialize>(__TAURI_INVOKE("usage_open", { request, channel }, options)),
+	/**
+	 * The view after a change of size, zoom (`usage_zoom`), grouping (`usage_by`) or
+	 * colours (`usage_colours`); None before the walk is done. Off the window's thread, as
+	 * laying out a big folder takes a moment (DESIGN 6.1).
+	 */
+	usageView: (request: UsageChange_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<UsageView_Serialize | null>("usage_view", { request }, options),
+	/** The tile under the pointer (`usage_at`), for the status line. */
+	usageAt: (request: UsageAtRequest, options?: InvokeOptions) => __TAURI_INVOKE<UsageTile | null>("usage_at", { request }, options),
+	/** Where the tile named `name` is (`usage_locate`): the pane's cursor entry, shown. */
+	usageLocate: (request: UsageLocateRequest, options?: InvokeOptions) => __TAURI_INVOKE<Rect | null>("usage_locate", { request }, options),
+	/** Leaves the disk-usage view (`Esc`), letting its tree go. */
+	usageClose: (request: UsageCloseRequest, options?: InvokeOptions) => __TAURI_INVOKE<void>("usage_close", { request }, options),
 	adminStatus: (options?: InvokeOptions) => __TAURI_INVOKE<AdminStatus_Serialize>("admin_status", undefined, options),
 	/**
 	 * Ctrl+Shift+A: admin mode on (one UAC prompt) or off. Off the window's thread: the
@@ -215,8 +300,8 @@ export const commands = {
 	/** Whether `files-app://` links open this Files now. */
 	linksRegistered: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("links_registered", undefined, options),
 	/**
-	 * "Register Files links": registers `files-app://` for this Files, or removes it while
-	 * it's Files' own. Another app's scheme changes nothing.
+	 * "Register Files links": registers `files-app://` and `files.viewer:` for this Files,
+	 * or removes them while they're Files' own. Another app's scheme changes nothing.
 	 */
 	linksRegister: (on: boolean, options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("links_register", { on }, options)),
 	/**
@@ -243,6 +328,7 @@ export const commands = {
 export const events = {
 	adminChanged: makeEvent<AdminChanged_Serialize, AdminChanged_Deserialize>("admin-changed"),
 	dragOverWindow: makeEvent<DragOverWindow, DragOverWindow>("drag-over-window"),
+	gitChanged: makeEvent<GitChanged, GitChanged>("git-changed"),
 	helperRestarted: makeEvent<HelperRestarted, HelperRestarted>("helper-restarted"),
 	jobChanged: makeEvent<JobChanged_Serialize, JobChanged_Deserialize>("job-changed"),
 	linkWaiting: makeEvent<LinkWaiting, LinkWaiting>("link-waiting"),
@@ -250,6 +336,7 @@ export const events = {
 	settingsChanged: makeEvent<SettingsChanged_Serialize, SettingsChanged_Deserialize>("settings-changed"),
 	staleCopy: makeEvent<StaleCopy, StaleCopy>("stale-copy"),
 	updateNotice: makeEvent<UpdateNotice, UpdateNotice>("update-notice"),
+	viewerShowing: makeEvent<ViewerShowing_Serialize, ViewerShowing_Deserialize>("viewer-showing"),
 	windowButtonState: makeEvent<WindowButtonState, WindowButtonState>("window-button-state"),
 	windowStateChanged: makeEvent<WindowStateChanged, WindowStateChanged>("window-state-changed"),
 };
@@ -289,6 +376,9 @@ export const tauriEvents = {
 	/** The drag operation left a window or was cancelled. */
 	dragLeave: makeEvent<null>("tauri://drag-leave"),
 };
+
+/* Constants */
+export const COLUMNS = [{"default":true,"id":"progress","kind":"bar","place":1,"places":"books","subject":"general","title":"Progress","width":72},{"default":false,"id":"git","kind":"badge","place":5,"places":"folders","subject":"general","title":"Git","width":40},{"default":true,"id":"size","kind":"amount","place":10,"places":"foldersAndPc","subject":"general","title":"Size","width":72},{"default":true,"id":"type","kind":"text","place":20,"places":"foldersAndPc","subject":"general","title":"Type","width":150},{"default":true,"id":"server","kind":"text","place":35,"places":"books","subject":"general","title":"Server","width":150},{"default":true,"id":"modified","kind":"date","place":30,"places":"folders","subject":"dateAndTime","title":"Modified","width":156},{"default":false,"id":"created","kind":"date","place":40,"places":"folders","subject":"dateAndTime","title":"Created","width":156},{"default":false,"id":"accessed","kind":"date","place":45,"places":"folders","subject":"dateAndTime","title":"Accessed","width":156},{"default":false,"id":"attr","kind":"letters","place":50,"places":"folders","subject":"general","title":"Attr","width":64},{"default":true,"id":"fs","kind":"text","place":50,"places":"pc","subject":"general","title":"Filesystem","width":72},{"default":true,"id":"full","kind":"bar","place":40,"places":"pc","subject":"general","title":"Percent Full","width":100},{"default":true,"id":"free","kind":"amount","place":30,"places":"pc","subject":"general","title":"Free Space","width":80},{"default":false,"id":"ext","kind":"text","place":60,"places":"folders","subject":"nameAndPath","title":"Extension","width":70},{"default":false,"id":"path","kind":"text","place":70,"places":"folders","subject":"nameAndPath","title":"Path","width":240},{"default":false,"id":"dims","kind":"dims","place":80,"places":"folders","subject":"picture","title":"Dimensions","width":90},{"default":false,"id":"title","kind":"text","place":85,"places":"books","subject":"book","title":"Title","width":240},{"default":false,"id":"author","kind":"text","place":86,"places":"books","subject":"book","title":"Author","width":160},{"default":false,"id":"sha256","kind":"hash","place":90,"places":"folders","subject":"checksums","title":"SHA-256","width":240},{"default":false,"id":"md5","kind":"hash","place":91,"places":"folders","subject":"checksums","title":"MD5","width":230},{"default":false,"id":"sha1","kind":"hash","place":92,"places":"folders","subject":"checksums","title":"SHA-1","width":240},{"default":false,"id":"crc32","kind":"hash","place":93,"places":"folders","subject":"checksums","title":"CRC32","width":72},{"default":false,"id":"blake3","kind":"hash","place":94,"places":"folders","subject":"checksums","title":"BLAKE3","width":240},{"default":false,"id":"sha512","kind":"hash","place":95,"places":"folders","subject":"checksums","title":"SHA-512","width":240}] as const;
 
 /* Types */
 /**  Sent to every window when admin mode turns on or off. */
@@ -334,6 +424,9 @@ export type AdminStatus_Serialize = {
 	untilMs: number | null,
 };
 
+/**  The six algorithms, as Part II's checksum columns name them. */
+export type Algo = "sha256" | "md5" | "sha1" | "crc32" | "blake3" | "sha512";
+
 export type Answer = "replace" | "skip" | "keepBoth" | "merge" | "retry" | "retryAsAdmin" | "wait";
 
 export type AnswerDto = {
@@ -363,6 +456,27 @@ export type CapturesConfig_Serialize = {
  */
 export type Checked = "files" | "folders" | "remote";
 
+export type ChecksumsCopyRequest = ChecksumsCopyRequest_Serialize | ChecksumsCopyRequest_Deserialize;
+
+export type ChecksumsCopyRequest_Deserialize = {
+	items: Items_Deserialize,
+	/**  The checksum "Copy <ALGO>" copies; none copies all six ("Copy the checksums"). */
+	algo?: Algo | null,
+};
+
+export type ChecksumsCopyRequest_Serialize = {
+	items: Items_Serialize,
+	/**  The checksum "Copy <ALGO>" copies; none copies all six ("Copy the checksums"). */
+	algo: Algo | null,
+};
+
+export type ChecksumsReadRequest = {
+	tab: TabId,
+	which: ReadWhich,
+	/**  The checksums to read: the checksum columns the tab shows; none reads all six. */
+	algos: Algo[],
+};
+
 export type ClipboardCopyRequest = ClipboardCopyRequest_Serialize | ClipboardCopyRequest_Deserialize;
 
 export type ClipboardCopyRequest_Deserialize = {
@@ -382,6 +496,19 @@ export type ClipboardCopyRequest_Serialize = {
  *  greyed with nothing to paste (Part II).
  */
 export type ClipboardHolds = "files" | "picture" | "nothing";
+
+/**  One cell's value, for the column in the same place of the request's list. */
+export type ColumnValue = 
+/**  Nothing to show: a folder's dimensions, a checksum not read yet. */
+{ kind: "none" } | { kind: "text"; text: string } | 
+/**  A size in bytes, typed as a number for TypeScript as Row's sizes are. */
+{ kind: "amount"; bytes: number } | 
+/**  Milliseconds since 1970. */
+{ kind: "date"; ms: number } | { kind: "dims"; width: number; height: number } | 
+/**  A percent for a bar. */
+{ kind: "percent"; percent: number } | 
+/**  Git's state of the row (the Git column). */
+{ kind: "badge"; badge: GitBadge };
 
 /**
  *  `config.toml`: your preferences (DESIGN 8.2). Every field has a default, so a
@@ -408,6 +535,11 @@ export type Config_Deserialize = {
 	captures?: CapturesConfig_Deserialize,
 	explorer?: ExplorerConfig_Deserialize,
 	updates?: UpdatesConfig_Deserialize,
+	thumbs?: ThumbsConfig_Deserialize,
+	pictures?: PicturesConfig_Deserialize,
+	viewer?: ViewerConfig_Deserialize,
+	sizes?: SizesConfig_Deserialize,
+	git?: GitConfig_Deserialize,
 	/**  `[[favourite]]` entries, in the order shown. */
 	favourite?: Favourite[],
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
@@ -433,6 +565,11 @@ export type Config_Serialize = {
 	captures: CapturesConfig_Serialize,
 	explorer: ExplorerConfig_Serialize,
 	updates: UpdatesConfig_Serialize,
+	thumbs: ThumbsConfig_Serialize,
+	pictures: PicturesConfig_Serialize,
+	viewer: ViewerConfig_Serialize,
+	sizes: SizesConfig_Serialize,
+	git: GitConfig_Serialize,
 	/**  `[[favourite]]` entries, in the order shown. */
 	favourite: Favourite[],
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
@@ -490,6 +627,8 @@ export type DiagnosticsInfo_Deserialize = {
 	/**  The newest crash report's or minidump's name. */
 	newestCrash?: string | null,
 	windowOpens?: OpenSummary | null,
+	/**  None until a view first shows a thumbnail. */
+	thumbnails?: ThumbSummary_Deserialize | null,
 };
 
 /**  What the Diagnostics page shows. */
@@ -502,6 +641,8 @@ export type DiagnosticsInfo_Serialize = {
 	/**  The newest crash report's or minidump's name. */
 	newestCrash: string | null,
 	windowOpens: OpenSummary | null,
+	/**  None until a view first shows a thumbnail. */
+	thumbnails: ThumbSummary_Serialize | null,
 };
 
 /**  A drag of files over the window, told to its page. */
@@ -568,6 +709,17 @@ export type DropZonesRequest = {
 export type DroppedAs = "copy" | "move" | 
 /**  "Create shortcuts here". */
 "link";
+
+/**  A set of files with the same content, for the Find duplicates dialog. */
+export type DuplicateSet = {
+	/**  Each file's size. */
+	size: number,
+	paths: string[],
+};
+
+export type DuplicatesRequest = {
+	folder: string,
+};
 
 /**  An entry's place in its listing; stable while the listing lives. */
 export type EntryId = number;
@@ -658,6 +810,10 @@ export type FinishedJob_Serialize = {
 	summary: string,
 };
 
+export type FolderMarksRequest = {
+	folder: string,
+};
+
 export type FolderRequest = {
 	folder: string,
 };
@@ -719,6 +875,113 @@ export type FrameState_Serialize = {
 	split: number | null,
 	/**  Whether the folder tree is shown (F9). */
 	tree: boolean,
+};
+
+/**
+ *  A file's or folder's git state (DESIGN Part II "Git overlays"), from least to most
+ *  pressing: a folder takes the most pressing state of what it holds.
+ */
+export type GitBadge = 
+/**  Tracked, with nothing changed. */
+"clean" | "untracked" | 
+/**  Changed since the last commit, not staged. */
+"modified" | "staged" | "conflict";
+
+export type GitBadgesRequest = {
+	/**  A folder the tree shows, as an address the panes accept. */
+	folder: string,
+	/**  Its subfolders' names, as the tree has them. */
+	names: string[],
+};
+
+/**
+ *  Sent to every window when a repository's state has been read again: the tree asks for
+ *  its badges again.
+ */
+export type GitChanged = {
+	workTree: string,
+};
+
+/**  `[git]`: git state in the listings and the status line (DESIGN Part II, FR-22). */
+export type GitConfig = GitConfig_Serialize | GitConfig_Deserialize;
+
+/**  `[git]`: git state in the listings and the status line (DESIGN Part II, FR-22). */
+export type GitConfig_Deserialize = {
+	/**  `git.show`: badges, the Git column's state and the branch in the status line. */
+	show?: boolean,
+	/**  `git.clean`: also mark files and folders git tracks with nothing changed. */
+	clean?: boolean,
+};
+
+/**  `[git]`: git state in the listings and the status line (DESIGN Part II, FR-22). */
+export type GitConfig_Serialize = {
+	/**  `git.show`: badges, the Git column's state and the branch in the status line. */
+	show: boolean,
+	/**  `git.clean`: also mark files and folders git tracks with nothing changed. */
+	clean: boolean,
+};
+
+/**
+ *  A repository's words for a pane's status line (Part II): the branch, a green tick and
+ *  "clean", how the branch stands against its upstream, and conflicts.
+ */
+export type GitLine = GitLine_Serialize | GitLine_Deserialize;
+
+/**
+ *  A repository's words for a pane's status line (Part II): the branch, a green tick and
+ *  "clean", how the branch stands against its upstream, and conflicts.
+ */
+export type GitLine_Deserialize = {
+	/**  The branch, or the commit's short id when HEAD is detached; empty with a note. */
+	branch: string,
+	clean: boolean,
+	/**  "2 ahead, 1 behind origin/main" or "Up to date with origin/main". */
+	tracking?: string | null,
+	/**  "1 in conflict". */
+	conflicts?: string | null,
+	/**  Set instead of the rest when the state couldn't be read. */
+	note?: string | null,
+};
+
+/**
+ *  A repository's words for a pane's status line (Part II): the branch, a green tick and
+ *  "clean", how the branch stands against its upstream, and conflicts.
+ */
+export type GitLine_Serialize = {
+	/**  The branch, or the commit's short id when HEAD is detached; empty with a note. */
+	branch: string,
+	clean: boolean,
+	/**  "2 ahead, 1 behind origin/main" or "Up to date with origin/main". */
+	tracking: string | null,
+	/**  "1 in conflict". */
+	conflicts: string | null,
+	/**  Set instead of the rest when the state couldn't be read. */
+	note: string | null,
+};
+
+/**  What a tab groups its rows by; `none` shows no groups. */
+export type GroupBy = "none" | "name" | "type" | "size" | "modified" | "created" | "accessed" | 
+/**
+ *  A checksum column's groups, which the app works out from the checksums it knows
+ *  and hands to the listing (`Listing::set_group_labels`).
+ */
+"sha256" | "md5" | "sha1" | "crc32" | "blake3" | "sha512" | 
+/**  The Git column's states, which the app reads and hands to the listing. */
+"git";
+
+/**  A group's header row: Part II's bucket name, and how many rows the group holds. */
+export type GroupHeader = {
+	title: string,
+	count: number,
+};
+
+/**
+ *  What a tab groups by, and whether its view shows a header row per group (the
+ *  details views do; the icon views keep the grouped order without them).
+ */
+export type GroupSpec = {
+	by: GroupBy,
+	headers: boolean,
 };
 
 /**  What "What is holding this?" found. */
@@ -1022,6 +1285,11 @@ export type ListingDelta_Deserialize = {
 	 *  whose row the window counts (DESIGN Part II's status line).
 	 */
 	selected?: SelectedCounts | null,
+	/**
+	 *  The status line's git words, once the state of the repository holding the folder
+	 *  has been read; None outside git and while git state is hidden.
+	 */
+	git?: GitLine_Deserialize | null,
 };
 
 /**
@@ -1057,11 +1325,21 @@ export type ListingDelta_Serialize = {
 	 *  whose row the window counts (DESIGN Part II's status line).
 	 */
 	selected: SelectedCounts | null,
+	/**
+	 *  The status line's git words, once the state of the repository holding the folder
+	 *  has been read; None outside git and while git state is hidden.
+	 */
+	git: GitLine_Serialize | null,
 };
 
 export type ListingFilterRequest = {
 	tab: TabId,
 	text: string,
+};
+
+export type ListingGroupRequest = {
+	tab: TabId,
+	group: GroupSpec,
 };
 
 export type ListingOpenRequest = ListingOpenRequest_Serialize | ListingOpenRequest_Deserialize;
@@ -1075,6 +1353,8 @@ export type ListingOpenRequest_Deserialize = {
 	 *  sort the tab's listing has.
 	 */
 	sort?: SortSpec | null,
+	/**  The tab's grouping, likewise; none keeps the listing's. */
+	group?: GroupSpec | null,
 };
 
 export type ListingOpenRequest_Serialize = {
@@ -1086,6 +1366,8 @@ export type ListingOpenRequest_Serialize = {
 	 *  sort the tab's listing has.
 	 */
 	sort: SortSpec | null,
+	/**  The tab's grouping, likewise; none keeps the listing's. */
+	group: GroupSpec | null,
 };
 
 export type ListingRefreshRequest = ListingRefreshRequest_Serialize | ListingRefreshRequest_Deserialize;
@@ -1127,6 +1409,11 @@ export type ListingWindowRequest_Deserialize = {
 	count: number,
 	/**  An entry whose row to report too: the cursor's, after a change on disk. */
 	follow?: EntryId | null,
+	/**
+	 *  The tab's columns in the order shown (Part II's ids); each row's `values` follow
+	 *  them. None asked for, none sent.
+	 */
+	columns?: string[],
 };
 
 export type ListingWindowRequest_Serialize = {
@@ -1135,6 +1422,11 @@ export type ListingWindowRequest_Serialize = {
 	count: number,
 	/**  An entry whose row to report too: the cursor's, after a change on disk. */
 	follow: EntryId | null,
+	/**
+	 *  The tab's columns in the order shown (Part II's ids); each row's `values` follow
+	 *  them. None asked for, none sent.
+	 */
+	columns: string[],
 };
 
 export type LookConfig = LookConfig_Serialize | LookConfig_Deserialize;
@@ -1149,6 +1441,11 @@ export type LookConfig_Serialize = {
 	theme: Theme,
 	scale: number | null,
 	material: Material,
+};
+
+export type MarkRequest = {
+	folder: string,
+	name: string,
 };
 
 export type Material = "mica" | "mica-alt" | "acrylic" | "blur" | "none";
@@ -1226,9 +1523,13 @@ export type OpSpec_Serialize =
 
 export type OpenOutcome = OpenOutcome_Serialize | OpenOutcome_Deserialize;
 
-export type OpenOutcome_Deserialize = { kind: "navigated"; view: PaneView_Deserialize } | { kind: "launched" };
+export type OpenOutcome_Deserialize = { kind: "navigated"; view: PaneView_Deserialize } | { kind: "launched" } | 
+/**  A picture, for Files' viewer (`[pictures] open_in_viewer`). */
+{ kind: "picture"; path: string };
 
-export type OpenOutcome_Serialize = { kind: "navigated"; view: PaneView_Serialize } | { kind: "launched" };
+export type OpenOutcome_Serialize = { kind: "navigated"; view: PaneView_Serialize } | { kind: "launched" } | 
+/**  A picture, for Files' viewer (`[pictures] open_in_viewer`). */
+{ kind: "picture"; path: string };
 
 /**  `OpenTimes` in milliseconds. */
 export type OpenSummary = {
@@ -1340,8 +1641,41 @@ export type PastedPicturesConfig_Serialize = {
 	name: string,
 };
 
+export type PathRequest = {
+	path: string,
+};
+
+export type PictureRequest = PictureRequest_Serialize | PictureRequest_Deserialize;
+
+export type PictureRequest_Deserialize = {
+	path: string,
+	/**  A strip's thumbnail: always WIC's PNG, this many pixels on its longer side. */
+	thumbPx?: number | null,
+};
+
+export type PictureRequest_Serialize = {
+	path: string,
+	/**  A strip's thumbnail: always WIC's PNG, this many pixels on its longer side. */
+	thumbPx: number | null,
+};
+
 /**  What a pasted picture is written as. */
 export type PictureType = "png" | "jpg";
+
+/**  `[pictures]` (DESIGN 8.2). */
+export type PicturesConfig = PicturesConfig_Serialize | PicturesConfig_Deserialize;
+
+/**  `[pictures]` (DESIGN 8.2). */
+export type PicturesConfig_Deserialize = {
+	/**  Opening a picture in a pane shows it in Files' viewer, not Windows' app. */
+	open_in_viewer?: boolean,
+};
+
+/**  `[pictures]` (DESIGN 8.2). */
+export type PicturesConfig_Serialize = {
+	/**  Opening a picture in a pane shows it in Files' viewer, not Windows' app. */
+	open_in_viewer: boolean,
+};
 
 /**  `[[context_menu.pinned]]`: a Windows menu entry by its verb, and the title it shows. */
 export type PinnedEntry = {
@@ -1361,6 +1695,16 @@ export type PinnedRunRequest_Serialize = {
 	items: Items_Serialize,
 	/**  One of `[[context_menu.pinned]]`'s verbs. */
 	verb: string,
+};
+
+/**  Where the page reads an opened file, and its size now. */
+export type PreviewFile = {
+	url: string,
+	size: number,
+};
+
+export type PreviewOpenRequest = {
+	path: string,
 };
 
 /**  What Properties shows. The 64-bit counts are typed as numbers, as Row's are. */
@@ -1430,6 +1774,19 @@ export type QuitAsked = {
 	jobs: number,
 };
 
+/**  Which files a checksum job reads. */
+export type ReadWhich = 
+/**
+ *  The ones with no checksums kept for their size and modified time
+ *  (`checksums.first`).
+ */
+"notRead" | 
+/**
+ *  The ones with checksums kept, read again to see that they still match (FR-9's
+ *  re-verify).
+ */
+"kept";
+
 /**  One recent folder; the window ranks them. */
 export type RecentFolderDto = {
 	folder: string,
@@ -1443,6 +1800,14 @@ export type RecentVisitRequest = {
 	folder: string,
 };
 
+/**  A rectangle in the view's pixels. */
+export type Rect = {
+	x: number | null,
+	y: number | null,
+	w: number | null,
+	h: number | null,
+};
+
 export type RenameRequest = {
 	path: string,
 	name: string,
@@ -1454,6 +1819,11 @@ export type RenameRequest = {
  *  stay below 2^53, which a JavaScript number holds exactly.
  */
 export type Row = Row_Serialize | Row_Deserialize;
+
+export type RowOfNameRequest = {
+	tab: TabId,
+	name: string,
+};
 
 /**
  *  One row as the UI shows it. The 64-bit fields carry `#[specta(type = u32)]` only so
@@ -1481,6 +1851,21 @@ export type Row_Deserialize = {
 	 *  follows the cursor, which only the window knows.
 	 */
 	selected: boolean,
+	/**
+	 *  The cells of the columns the window asked for, in the same order; the app fills
+	 *  them in (empty when it asked for none).
+	 */
+	values: ColumnValue[],
+	/**
+	 *  Set on a group's header row (DESIGN 8.6), which stands for no entry: its id names
+	 *  nothing, and the other fields are empty.
+	 */
+	group?: GroupHeader | null,
+	/**
+	 *  Git's state for the badges and the name's colour; the app fills it in (None outside
+	 *  git, for entries git ignores, and for clean ones unless `git.clean` marks them).
+	 */
+	git?: GitBadge | null,
 };
 
 /**
@@ -1509,6 +1894,21 @@ export type Row_Serialize = {
 	 *  follows the cursor, which only the window knows.
 	 */
 	selected: boolean,
+	/**
+	 *  The cells of the columns the window asked for, in the same order; the app fills
+	 *  them in (empty when it asked for none).
+	 */
+	values: ColumnValue[],
+	/**
+	 *  Set on a group's header row (DESIGN 8.6), which stands for no entry: its id names
+	 *  nothing, and the other fields are empty.
+	 */
+	group: GroupHeader | null,
+	/**
+	 *  Git's state for the badges and the name's colour; the app fills it in (None outside
+	 *  git, for entries git ignores, and for clean ones unless `git.clean` marks them).
+	 */
+	git: GitBadge | null,
 };
 
 /**  What a job does, in a word, and its latest progress: its card, in any window. */
@@ -1547,7 +1947,9 @@ export type SelectChange_Deserialize =
 /**  Ctrl+Shift+I: the rows shown swap chosen and not chosen. */
 { kind: "invert"; cursor?: number | null } | 
 /**  Shift+movement, Shift+click: exactly the rows from one to the other. */
-{ kind: "range"; from: number; to: number };
+{ kind: "range"; from: number; to: number } | 
+/**  "Select the marked files": exactly the entries with these names. */
+{ kind: "names"; names: string[] };
 
 /**  A change to a tab's selection; rows are view rows of the listing shown now. */
 export type SelectChange_Serialize = 
@@ -1567,7 +1969,9 @@ export type SelectChange_Serialize =
 /**  Ctrl+Shift+I: the rows shown swap chosen and not chosen. */
 { kind: "invert"; cursor: number | null } | 
 /**  Shift+movement, Shift+click: exactly the rows from one to the other. */
-{ kind: "range"; from: number; to: number };
+{ kind: "range"; from: number; to: number } | 
+/**  "Select the marked files": exactly the entries with these names. */
+{ kind: "names"; names: string[] };
 
 /**  Folders, files and the bytes of the files chosen. */
 export type SelectedCounts = {
@@ -1683,11 +2087,70 @@ export type ShortcutsRequest = {
 	folder: string,
 };
 
+export type ShowingRequest = ShowingRequest_Serialize | ShowingRequest_Deserialize;
+
+export type ShowingRequest_Deserialize = {
+	path?: string | null,
+};
+
+export type ShowingRequest_Serialize = {
+	path: string | null,
+};
+
+/**  `[sizes]`: folder sizes (DESIGN 8.2, FR-8, B-34). */
+export type SizesConfig = SizesConfig_Serialize | SizesConfig_Deserialize;
+
+/**  `[sizes]`: folder sizes (DESIGN 8.2, FR-8, B-34). */
+export type SizesConfig_Deserialize = {
+	/**  `sizes.always-on`: folders on this PC's own disks show their sizes as they list. */
+	always_on?: boolean,
+	/**  A walk reads folders this many levels deep at most. */
+	max_depth?: number,
+	/**  A walk stops after this many entries. */
+	max_entries?: number,
+};
+
+/**  `[sizes]`: folder sizes (DESIGN 8.2, FR-8, B-34). */
+export type SizesConfig_Serialize = {
+	/**  `sizes.always-on`: folders on this PC's own disks show their sizes as they list. */
+	always_on: boolean,
+	/**  A walk reads folders this many levels deep at most. */
+	max_depth: number,
+	/**  A walk stops after this many entries. */
+	max_entries: number,
+};
+
+export type SizesNoteRequest = {
+	folder: string,
+};
+
+export type SizesQuietRequest = {
+	tab: TabId,
+};
+
+export type SizesRequest = SizesRequest_Serialize | SizesRequest_Deserialize;
+
+export type SizesRequest_Deserialize = {
+	tab: TabId,
+	/**  The folders to count; none counts every folder the tab shows. */
+	items?: Items_Deserialize | null,
+};
+
+export type SizesRequest_Serialize = {
+	tab: TabId,
+	/**  The folders to count; none counts every folder the tab shows. */
+	items: Items_Serialize | null,
+};
+
 /**
  *  What a listing sorts by. Here rather than in `files-vfs` because `state.toml` keeps it
  *  for every tab (DESIGN 8.3).
  */
-export type SortField = "name" | "size" | "modified";
+export type SortField = "name" | "size" | "modified" | "created" | "accessed" | 
+/**  The part after the last dot, ignoring case; no extension first. */
+"extension" | 
+/**  The type's name, as the Type column shows it. */
+"type";
 
 export type SortSpec = {
 	field: SortField,
@@ -1717,6 +2180,8 @@ export type TabState_Deserialize = {
 	folders_first?: boolean,
 	group?: string,
 	zoom?: number,
+	/**  "Keep the pane's zoom": a new view takes the zoom along instead of starting at 100%. */
+	keep_zoom?: boolean,
 	columns?: string[],
 };
 
@@ -1729,6 +2194,8 @@ export type TabState_Serialize = {
 	folders_first: boolean,
 	group: string,
 	zoom: number,
+	/**  "Keep the pane's zoom": a new view takes the zoom along instead of starting at 100%. */
+	keep_zoom: boolean,
 	columns: string[],
 };
 
@@ -1754,6 +2221,46 @@ export type TakeoverState_Serialize = {
 };
 
 export type Theme = "dark" | "light" | "system";
+
+/**  Thumbnails since Files started (DESIGN 13): waiting, made, timings, cache trouble. */
+export type ThumbSummary = ThumbSummary_Serialize | ThumbSummary_Deserialize;
+
+/**  Thumbnails since Files started (DESIGN 13): waiting, made, timings, cache trouble. */
+export type ThumbSummary_Deserialize = {
+	queued: number,
+	made: number,
+	timedOut: number,
+	medianMs: number,
+	p95Ms: number,
+	/**  The thumbnail cache's latest error. */
+	problem?: string | null,
+};
+
+/**  Thumbnails since Files started (DESIGN 13): waiting, made, timings, cache trouble. */
+export type ThumbSummary_Serialize = {
+	queued: number,
+	made: number,
+	timedOut: number,
+	medianMs: number,
+	p95Ms: number,
+	/**  The thumbnail cache's latest error. */
+	problem: string | null,
+};
+
+/**  `[thumbs]`: Files' own thumbnail cache, `cache\thumbs.db` (DESIGN 8.5, NFR-16). */
+export type ThumbsConfig = ThumbsConfig_Serialize | ThumbsConfig_Deserialize;
+
+/**  `[thumbs]`: Files' own thumbnail cache, `cache\thumbs.db` (DESIGN 8.5, NFR-16). */
+export type ThumbsConfig_Deserialize = {
+	/**  The cache's cap in GiB; past it the least recently used thumbnails go. 0 keeps none. */
+	max_cache_gib?: number,
+};
+
+/**  `[thumbs]`: Files' own thumbnail cache, `cache\thumbs.db` (DESIGN 8.5, NFR-16). */
+export type ThumbsConfig_Serialize = {
+	/**  The cache's cap in GiB; past it the least recently used thumbnails go. 0 keeps none. */
+	max_cache_gib: number,
+};
 
 export type TreeChildrenRequest = {
 	/**  A folder, as an address the panes accept. */
@@ -1845,9 +2352,189 @@ export type UpdatesConfig_Serialize = {
 	feed: string,
 };
 
+export type UsageAtRequest = {
+	tab: TabId,
+	x: number | null,
+	y: number | null,
+};
+
+/**  What the view's tiles are. */
+export type UsageBy = 
+/**  The folder's own files and folders. */
+"folders" | 
+/**  Every file under the folder, by extension. */
+"types";
+
+export type UsageChange = UsageChange_Serialize | UsageChange_Deserialize;
+
+export type UsageChange_Deserialize = {
+	tab: TabId,
+	/**  The view's size in pixels, when it changed. */
+	width?: number | null,
+	height?: number | null,
+	/**  A folder tile to zoom into (`usage_zoom`); `zoom_out` goes up a level. */
+	zoomInto?: number | null,
+	zoomOut?: boolean,
+	by?: UsageBy | null,
+	colours?: UsageColours | null,
+};
+
+export type UsageChange_Serialize = {
+	tab: TabId,
+	/**  The view's size in pixels, when it changed. */
+	width: number | null,
+	height: number | null,
+	/**  A folder tile to zoom into (`usage_zoom`); `zoom_out` goes up a level. */
+	zoomInto: number | null,
+	zoomOut: boolean,
+	by: UsageBy | null,
+	colours: UsageColours | null,
+};
+
+export type UsageCloseRequest = {
+	tab: TabId,
+};
+
+/**  What files' kinds are coloured by in the disk-usage view. */
+export type UsageColours = 
+/**  Pictures, video, audio, documents, archives, code, programs, other. */
+"kind" | 
+/**  How long ago they changed. */
+"age";
+
+export type UsageLocateRequest = {
+	tab: TabId,
+	name: string,
+};
+
+export type UsageOpenRequest = {
+	tab: TabId,
+	folder: string,
+};
+
+/**  One tile of the view. */
+export type UsageTile = {
+	/**  The node's id (by folders) or the type's place (by types). */
+	id: number,
+	name: string,
+	bytes: number,
+	isDir: boolean,
+	/**  Its part of the folder's bytes, 0 to 1. */
+	share: number | null,
+	/**  What it's coloured by: a kind ("pictures", "folder") or an age ("age-2"). */
+	colour: string,
+	rect: Rect,
+};
+
+/**  What the disk-usage view shows now. */
+export type UsageView = UsageView_Serialize | UsageView_Deserialize;
+
+/**  What the disk-usage view shows now. */
+export type UsageView_Deserialize = {
+	/**  The folder shown, and the names from the walk's folder down to it. */
+	folder: string,
+	crumbs: string[],
+	bytes: number,
+	tiles: UsageTile[],
+	/**  What the walk's caps left out, in Part II's words. */
+	note?: string | null,
+	by: UsageBy,
+	colours: UsageColours,
+	canZoomOut: boolean,
+};
+
+/**  What the disk-usage view shows now. */
+export type UsageView_Serialize = {
+	/**  The folder shown, and the names from the walk's folder down to it. */
+	folder: string,
+	crumbs: string[],
+	bytes: number,
+	tiles: UsageTile[],
+	/**  What the walk's caps left out, in Part II's words. */
+	note: string | null,
+	by: UsageBy,
+	colours: UsageColours,
+	canZoomOut: boolean,
+};
+
 /**  The listing's version after a sort or filter change. */
 export type VersionDto = {
 	version: number,
+};
+
+/**
+ *  `[viewer]`: the image viewer (DESIGN 8.2, FR-11). The PDF and book keys come with
+ *  their slices.
+ */
+export type ViewerConfig = ViewerConfig_Serialize | ViewerConfig_Deserialize;
+
+/**
+ *  `[viewer]`: the image viewer (DESIGN 8.2, FR-11). The PDF and book keys come with
+ *  their slices.
+ */
+export type ViewerConfig_Deserialize = {
+	/**  The thumbnail strip's pictures, in pixels. */
+	strip_size?: number,
+	strip_rows?: number,
+	/**  A new picture keeps the zoom and position (`K`), until toggled. */
+	keep_zoom?: boolean,
+};
+
+/**
+ *  `[viewer]`: the image viewer (DESIGN 8.2, FR-11). The PDF and book keys come with
+ *  their slices.
+ */
+export type ViewerConfig_Serialize = {
+	/**  The thumbnail strip's pictures, in pixels. */
+	strip_size: number,
+	strip_rows: number,
+	/**  A new picture keeps the zoom and position (`K`), until toggled. */
+	keep_zoom: boolean,
+};
+
+/**  One picture of a viewer's folder. */
+export type ViewerFile = {
+	name: string,
+	size: number,
+	modifiedMs: number,
+};
+
+/**  What a viewer shows: its folder's pictures, and which one is in front. */
+export type ViewerFolder = {
+	folder: string,
+	files: ViewerFile[],
+	index: number,
+};
+
+/**
+ *  Where the window reads a picture: the file itself when it draws the kind, else WIC's
+ *  PNG of it.
+ */
+export type ViewerPicture = {
+	url: string,
+	transcoded: boolean,
+};
+
+/**
+ *  Sent to the window that opened a linked viewer ("Link to pane", `L`): the picture it
+ *  shows now, for the pane to follow; None when the link is let go.
+ */
+export type ViewerShowing = ViewerShowing_Serialize | ViewerShowing_Deserialize;
+
+/**
+ *  Sent to the window that opened a linked viewer ("Link to pane", `L`): the picture it
+ *  shows now, for the pane to follow; None when the link is let go.
+ */
+export type ViewerShowing_Deserialize = {
+	path?: string | null,
+};
+
+/**
+ *  Sent to the window that opened a linked viewer ("Link to pane", `L`): the picture it
+ *  shows now, for the pane to follow; None when the link is let go.
+ */
+export type ViewerShowing_Serialize = {
+	path: string | null,
 };
 
 /**  What Win+E opens. */

@@ -149,6 +149,23 @@ pub fn watch_dir(
     dir: &Path,
     on_event: impl Fn(WatchEvent) + Send + 'static,
 ) -> io::Result<WatchHandle> {
+    watch(dir, false, on_event)
+}
+
+/// As `watch_dir`, for `dir` and every folder under it; names are relative to `dir`
+/// (`a\b\c.txt`). For git's state, which a change anywhere in a work tree can move.
+pub fn watch_tree(
+    dir: &Path,
+    on_event: impl Fn(WatchEvent) + Send + 'static,
+) -> io::Result<WatchHandle> {
+    watch(dir, true, on_event)
+}
+
+fn watch(
+    dir: &Path,
+    subtree: bool,
+    on_event: impl Fn(WatchEvent) + Send + 'static,
+) -> io::Result<WatchHandle> {
     let dir_w = wide(dir)?;
     // SAFETY: `dir_w` is NUL-terminated UTF-16 that lives until the call returns; no
     // security attributes or template handle are passed.
@@ -171,6 +188,7 @@ pub fn watch_dir(
         overlapped: Box::default(),
         buffer: vec![0u32; BUFFER_BYTES / 4],
         renamed_from: None,
+        subtree,
     };
     // The first read starts here, so a folder that can't be watched fails now.
     watch.start()?;
@@ -201,6 +219,8 @@ struct Watch {
     buffer: Vec<u32>,
     /// An old name whose new name hasn't arrived yet.
     renamed_from: Option<Vec<u16>>,
+    /// Folders under the watched one count too.
+    subtree: bool,
 }
 
 // SAFETY: only the thread that owns a Watch touches its OVERLAPPED and buffer (besides
@@ -223,7 +243,7 @@ impl Watch {
                 self.dir.0,
                 self.buffer.as_mut_ptr().cast(),
                 BUFFER_BYTES as u32,
-                false,
+                self.subtree,
                 changes_watched(),
                 None,
                 Some(&raw mut *self.overlapped),
@@ -379,6 +399,23 @@ mod tests {
             got.push(e);
         }
         got
+    }
+
+    #[test]
+    fn a_tree_watch_reports_changes_in_subfolders() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("a").join("b")).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let _handle = watch_tree(&verbatim(d.path()), move |e| {
+            let _ = tx.send(e);
+        })
+        .unwrap();
+        std::fs::write(d.path().join("a").join("b").join("deep.txt"), "x").unwrap();
+        let got = events(&rx, Duration::from_millis(500));
+        assert!(
+            got.contains(&WatchEvent::Created(w(r"a\b\deep.txt"))),
+            "{got:?}"
+        );
     }
 
     #[test]

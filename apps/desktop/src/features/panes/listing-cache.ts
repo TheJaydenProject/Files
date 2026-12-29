@@ -52,6 +52,16 @@ export class ListingCache {
   }
 
   /**
+   * The rows on screen stay there, but every one is asked for again: the window wants
+   * other cells (the columns changed).
+   */
+  stale(): void {
+    this.#shown = new Map([...this.#shown, ...this.#rows]);
+    this.#rows = new Map();
+    this.#view = this.#makeView();
+  }
+
+  /**
    * A newer version clears the cached rows; an older or equal one changes nothing.
    * True when it cleared them. With `keepShown` (the same folder changed, sorted or
    * filtered) the rows on screen stay there until the new ones arrive, so a change

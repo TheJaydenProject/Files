@@ -54,6 +54,13 @@
   text-align: center;
 }
 
+/* A submenu's arrow (View, Sort By), after any keys. */
+.context-menu-more {
+  flex: none;
+  margin-inline-start: 8px;
+  color: var(--muted);
+}
+
 .context-menu-separator {
   height: 1px;
   margin: 4px 6px;

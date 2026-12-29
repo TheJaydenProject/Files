@@ -1,0 +1,48 @@
+import { expect, test } from "bun:test";
+import {
+  decodeText,
+  nextZoom,
+  previewKind,
+  TEXT_LIMIT,
+  textNote,
+} from "./preview-model";
+
+const MB = 1024 * 1024;
+
+test("text and pictures preview; other kinds say why not", () => {
+  expect(previewKind("notes.txt", 2_000)).toBe("text");
+  expect(previewKind("shot.PNG", 300_000)).toBe("picture");
+  expect(previewKind("report.docx", 40_000)).toEqual({
+    unsupported: "No preview for .docx files yet.",
+  });
+  // Text files often have no extension: Makefile, LICENSE. They're read to see.
+  expect(previewKind("LICENSE", 1_000)).toBe("text");
+});
+
+test("a big text file shows its first 1 MB, and says so", () => {
+  expect(previewKind("server.log", 5 * MB)).toBe("text");
+  expect(TEXT_LIMIT).toBe(MB);
+  expect(textNote(5 * MB)).toBe("Showing the first 1 MB of 5.00 MB.");
+  expect(textNote(MB)).toBeNull();
+});
+
+test("text is read as UTF-8 or by its byte-order mark; bytes that aren't text say so", () => {
+  const utf8 = new TextEncoder().encode("héllo");
+  expect(decodeText(utf8)).toBe("héllo");
+  expect(decodeText(new Uint8Array([0xef, 0xbb, 0xbf, 0x68, 0x69]))).toBe("hi");
+  expect(decodeText(new Uint8Array([0xff, 0xfe, 0x68, 0x00, 0x69, 0x00]))).toBe(
+    "hi",
+  );
+  expect(decodeText(new Uint8Array([0xfe, 0xff, 0x00, 0x68, 0x00, 0x69]))).toBe(
+    "hi",
+  );
+  expect(decodeText(new Uint8Array([0x4d, 0x5a, 0x00, 0x00, 0x03]))).toBeNull();
+});
+
+test("zoom steps in and out from fit, and stops at the ends", () => {
+  expect(nextZoom(null, "in", 0.5)).toBe(0.75);
+  expect(nextZoom(null, "out", 0.5)).toBe(0.25);
+  expect(nextZoom(1, "in", 1)).toBe(1.5);
+  expect(nextZoom(8, "in", 1)).toBe(8);
+  expect(nextZoom(0.1, "out", 1)).toBe(0.1);
+});

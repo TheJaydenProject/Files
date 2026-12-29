@@ -11,8 +11,10 @@ rust-version = "1.100"
 [workspace.dependencies]
 files-capture = { path = "crates/files-capture" }
 files-core = { path = "crates/files-core" }
+files-index = { path = "crates/files-index" }
 files-ipc = { path = "crates/files-ipc" }
 files-jobs = { path = "crates/files-jobs" }
+files-media = { path = "crates/files-media" }
 files-settings = { path = "crates/files-settings" }
 files-shell = { path = "crates/files-shell" }
 files-vfs = { path = "crates/files-vfs" }
@@ -27,6 +29,9 @@ serde_ignored = "0.1.14"
 serde_json = "1.0"
 # journal.db (DESIGN 8.5): SQLite built in, so no system library is needed.
 rusqlite = { version = "0.44", features = ["bundled"] }
+blake3 = "1.8"
+# Picture sizes for the Dimensions column, from the header alone.
+imagesize = "0.14"
 # specta and tauri-specta are release candidates; exact pins keep them in step.
 specta = { version = "=2.0.0-rc.29", features = ["derive"] }
 thiserror = "2.0.24"

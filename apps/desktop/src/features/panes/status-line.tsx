@@ -1,5 +1,6 @@
 import type {
   DriveDto,
+  GitLine_Serialize,
   ListingDelta_Serialize,
   SelectedCounts,
 } from "../../bindings";
@@ -38,6 +39,42 @@ export function driveBarText(drive: Pick<DriveDto, "letter" | "free">): string {
   return `${drive.letter}: ${formatSize(drive.free, 1024)}`;
 }
 
+/**
+ * The git words (DESIGN Part II "Git overlays"): the branch, a green tick and "clean"
+ * when nothing changed, then how the branch stands against its upstream and the
+ * conflicts; a repository that couldn't be read says so, with why on hover.
+ */
+export function gitWords(line: GitLine_Serialize): {
+  branch: string;
+  isClean: boolean;
+  rest: string;
+  title: string;
+} {
+  if (line.note !== null) {
+    return {
+      branch: "Couldn't read the git state",
+      isClean: false,
+      rest: "",
+      title: line.note,
+    };
+  }
+  const after = [line.tracking, line.conflicts].filter(
+    (words): words is string => words !== null,
+  );
+  const lead = line.clean ? `${line.branch}: clean` : line.branch;
+  return {
+    branch: line.branch,
+    isClean: line.clean,
+    rest: after.join("  "),
+    title: [lead, ...after].join(". "),
+  };
+}
+
+/** The zoom widget's value: the picture size in icon views ("128", Part II), else the percent. */
+export function zoomLabel(zoom: number, iconSize: number | null): string {
+  return iconSize === null ? `${zoom}%` : String(iconSize);
+}
+
 export function StatusLine({
   delta,
   selected,
@@ -46,6 +83,7 @@ export function StatusLine({
   drive,
   noBin,
   zoom,
+  iconSize,
   onZoom,
 }: {
   delta: ListingDelta_Serialize | null;
@@ -59,6 +97,8 @@ export function StatusLine({
   noBin: string | null;
   /** The pane's zoom in percent, for its widget (DESIGN Part II). */
   zoom: number;
+  /** In icon views, the pictures' size in pixels, which the widget shows instead. */
+  iconSize: number | null;
   onZoom(zoom: number): void;
 }) {
   const full =
@@ -82,17 +122,20 @@ export function StatusLine({
           <span className="pane-status-busy">{"  "}Reading…</span>
         )}
       </span>
+      {delta?.git != null && <GitPart line={delta.git} />}
       {/* The same steps as Ctrl+= and Ctrl+-. */}
       <span className="pane-zoom">
         <span className="pane-zoom-icon" aria-hidden="true">
           {"\uE71E"}
         </span>
-        <span className="pane-zoom-value">{zoom}%</span>
+        <span className="pane-zoom-value">{zoomLabel(zoom, iconSize)}</span>
         <input
           type="range"
           className="pane-zoom-slider"
           aria-label="Pane zoom"
-          aria-valuetext={`${zoom}%`}
+          aria-valuetext={
+            iconSize === null ? `${zoom}%` : `${iconSize} pixel pictures`
+          }
           min={ZOOM_MIN}
           max={ZOOM_MAX}
           step={ZOOM_STEP}
@@ -114,5 +157,24 @@ export function StatusLine({
         </span>
       )}
     </footer>
+  );
+}
+
+/** The repository's branch and state, after the counts. */
+function GitPart({ line }: { line: GitLine_Serialize }) {
+  const words = gitWords(line);
+  return (
+    <span className="pane-git" title={words.title}>
+      <span className="pane-git-branch">{words.branch}</span>
+      {words.isClean && (
+        <>
+          <span className="pane-git-tick" aria-hidden="true">
+            {"\uE73E"}
+          </span>
+          clean
+        </>
+      )}
+      {words.rest !== "" && <span className="pane-git-rest">{words.rest}</span>}
+    </span>
   );
 }

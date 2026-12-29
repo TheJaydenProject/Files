@@ -28,6 +28,8 @@ export type Overlay =
   | "partials"
   /** Versions, window-open times and crash reports (DESIGN 13). */
   | "diagnostics"
+  /** Find duplicates… (B-16): the search under the pane's folder, and what it found. */
+  | "duplicates"
   | null;
 
 /** Whether the overlay is the Settings window, whose keys are the "settings" area's. */

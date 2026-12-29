@@ -1,0 +1,79 @@
+/* The preview beside a pane (F12): a drag edge on its left, then the file's name and
+   the file shown as text or a picture. */
+.preview {
+  display: flex;
+  flex: none;
+  min-height: 0;
+  max-width: 70%;
+}
+
+.preview-edge {
+  flex: none;
+  width: 6px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.preview-edge:hover,
+.preview-edge:focus-visible {
+  background: var(--accent);
+  outline: none;
+}
+
+.preview-main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.preview-name {
+  margin: 0;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.preview-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.preview-message,
+.preview-note {
+  margin: 0;
+  padding: 10px;
+  color: var(--muted);
+}
+
+.preview-note {
+  padding-bottom: 0;
+}
+
+.preview-text {
+  margin: 0;
+  padding: 10px;
+  font-family: "Cascadia Mono", Consolas, monospace;
+  line-height: 1.45;
+  white-space: pre;
+  tab-size: 4;
+}
+
+.preview-picture {
+  display: block;
+  margin: auto;
+}
+
+.preview-picture[data-fit="true"] {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}

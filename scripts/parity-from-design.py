@@ -113,6 +113,7 @@ ITEM_SPLITS: dict[str, list[str]] = {
         "Zoom the whole window in",
         "Zoom the whole window out",
     ],
+    "Larger/Smaller tiles": ["Larger tiles", "Smaller tiles"],
 }
 
 # Items in another slice than their menu's: (menu, item pattern, slice).
@@ -135,7 +136,7 @@ MENU_SLICES: list[tuple[str, str, int]] = [
     ("pane", r"Extract here.*|Compress to zip or 7z…|search items", 6),
     ("pane", r"Sync books.*", 10),
     ("pane", r"all 13 capture commands", 9),
-    ("pane", r"Keep the pane's zoom|Larger/Smaller tiles|size items.*|View", 5),
+    ("pane", r"Keep the pane's zoom|Larger tiles|Smaller tiles|size items.*|View", 5),
     ("pane", r"Edit / .*", 7),
     ("pane", r"Open terminal here.*", 8),
     (
@@ -154,7 +155,15 @@ MENU_SLICES: list[tuple[str, str, int]] = [
 ]
 
 # Where Files words an item differently: (menu, Part II's item) -> Files' title.
-MENU_WORDING: dict[tuple[str, str], str] = {}
+MENU_WORDING: dict[tuple[str, str], str] = {
+    # Part II folds the toggle and its Stop into one line; Files has an item for each.
+    (
+        "main",
+        "Always show folder sizes on local disks + Stop…",
+    ): "Always show folder sizes on local disks",
+    # Part II's line names the pane's size items by their Stop.
+    ("pane", "size items including Stop calculating folder sizes"): "Stop calculating folder sizes",
+}
 
 # Dialog groups and the slice each comes in, then the dialogs that differ.
 DIALOG_DEFAULTS: dict[str, int] = {
@@ -188,6 +197,7 @@ DIALOG_COMMANDS: dict[str, str] = {
     "ops.ask:<job>": "ops.details",
     "ops.details": "ops.details",
     "ops.finished": "ops.finished",
+    "sizes.ask": "sizes.calculate-all",
 }
 
 MODIFIERS = {"Ctrl", "Alt", "Shift", "Win"}

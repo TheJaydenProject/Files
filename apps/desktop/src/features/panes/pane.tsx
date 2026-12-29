@@ -1,27 +1,49 @@
-import { useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   commands,
   type DriveDto,
+  type GroupBy,
+  type GroupSpec,
   type IpcError_Serialize,
   type PaneView_Serialize,
+  type Row_Serialize,
   type SortSpec,
 } from "../../bindings";
 import type { CursorStep } from "../../commands/nav-commands";
-import { getCommand } from "../../commands/registry";
+import { getCommand, type MenuArea } from "../../commands/registry";
 import { openMenu } from "../../menu";
 import { frameControls } from "../frame/active-frame";
 import { canMakeIn, dragOut, joinPath } from "../ops/ops-actions";
+import { nextZoom } from "../preview/preview-model";
+import {
+  PREVIEW_WIDTH,
+  PreviewPanel,
+  type PreviewTarget,
+} from "../preview/preview-panel";
+import { alwaysOnNow, isCounting, stopCounting } from "../usage/sizes-actions";
+import { TreemapView } from "../usage/treemap-view";
 import { type ActivePane, registerPane, setActivePane } from "./active-pane";
 import { AddressBar } from "./address-bar";
 import { BAR_GLYPHS, BarButton } from "./breadcrumbs";
+import { fitWidth, shownColumns, valueText } from "./columns";
 import { PC_ADDRESS } from "./crumbs";
 import type { Renaming } from "./details-row";
 import { applyFilterKey } from "./quick-filter";
 import { selectedCounts } from "./selection-model";
 import { StatusLine } from "./status-line";
 import { usePane } from "./use-listing";
+import { type CellShape, CellView } from "./views/cell-view";
+import { gridStep } from "./views/grid-window";
+import { type ViewId, viewLayout } from "./views/views";
 import { VirtualList } from "./virtual-list";
 import "./pane.css";
+import "./git-badge.css";
 
 type ViewResult =
   | { status: "ok"; data: PaneView_Serialize }
@@ -43,12 +65,27 @@ interface PaneProps {
   /** The tab's zoom in percent, as the layout keeps it. */
   zoom: number;
   onZoomChange(zoom: number): void;
+  /** The tab's view (DESIGN Part II), as the layout keeps it. */
+  view: ViewId;
+  onViewChange(view: ViewId): void;
+  /** "Keep the pane's zoom" for this tab. */
+  keepZoom: boolean;
+  onKeepZoomChange(on: boolean): void;
+  /** The tab's columns (Part II's ids, "name" first), as the layout keeps them. */
+  columns: readonly string[];
+  onColumnsChange(columns: string[]): void;
+  /** What the tab groups its rows by, as the layout keeps it. */
+  group: GroupBy;
+  onGroupChange(group: GroupBy): void;
 }
 
 /** Task 2.11 registers it; until then the bar has no clock button. */
 const RECENT_COMMAND = "places.recent";
 
-/** One folder pane: address, details view and status line (DESIGN Part II). */
+/** How many rows either side of the cursor "Size column to fit" measures. */
+const FIT_ROWS = 200;
+
+/** One folder pane: address, the tab's view and status line (DESIGN Part II). */
 export function Pane({
   tab,
   startAddress,
@@ -59,19 +96,70 @@ export function Pane({
   onSortChange,
   zoom,
   onZoomChange,
+  view,
+  onViewChange,
+  keepZoom,
+  onKeepZoomChange,
+  columns,
+  onColumnsChange,
+  group,
+  onGroupChange,
 }: PaneProps) {
   const sortRef = useRef(sort);
   useEffect(() => {
     sortRef.current = sort;
   });
-  const pane = usePane(tab, startAddress, sortRef);
+  const layout = viewLayout(view, zoom);
+  // Header rows only where there are rows: the icon views keep the grouped order.
+  const groupSpec: GroupSpec = { by: group, headers: layout.kind === "rows" };
+  const groupRef = useRef(groupSpec);
+  // The columns each window asks Rust for: set before the list's effects fetch rows.
+  const columnsRef = useRef<readonly string[]>([]);
+  const pane = usePane(tab, startAddress, sortRef, columnsRef, groupRef);
   const { state, dispatch } = pane;
   const rows = state.delta?.rowsInView ?? 0;
+  const isPc = state.address === PC_ADDRESS;
+  // A changed grouping (or a view with or without headers) goes to Rust; the first one
+  // went with the open.
+  const { followCursorEntry } = pane;
+  useEffect(() => {
+    const before = groupRef.current;
+    if (before.by === group && before.headers === groupSpec.headers) return;
+    groupRef.current = { by: group, headers: groupSpec.headers };
+    // The rows renumber; the cursor stays on its file.
+    followCursorEntry();
+    void commands.listingSetGroup({ tab, group: groupRef.current });
+  }, [group, groupSpec.headers, tab, followCursorEntry]);
+  const shown = shownColumns(columns, isPc);
+  // Cells only in the views with columns; the icon views need none.
+  const columnsKey =
+    layout.kind === "rows" ? shown.map((c) => c.id).join(",") : "";
+  const { restale } = pane;
+  useLayoutEffect(() => {
+    columnsRef.current = columnsKey === "" ? [] : columnsKey.split(",");
+    restale();
+  }, [columnsKey, restale]);
+  // Columns sized to fit, by id, for this pane while Files runs.
+  const [widths, setWidths] = useState<Record<string, number>>({});
   const [notice, setNotice] = useState<string | null>(null);
   const [drive, setDrive] = useState<DriveDto | null>(null);
   // Why nothing here can go to the recycle bin, for the chip and for Del.
   const [noBin, setNoBin] = useState<string | null>(null);
   const [renaming, setRenaming] = useState<Renaming | null>(null);
+  // A linked viewer pins this pane's folder ("Link to pane").
+  const [isLent, setIsLent] = useState(false);
+  // Disk usage of this folder, shown in place of the list (Ctrl+Shift+U).
+  const [usageFolder, setUsageFolder] = useState<string | null>(null);
+  // The preview beside the list (F12), for this pane while Files runs.
+  // `fitted`: the fraction of its own size a fitted picture shows at, where Zoom in
+  // and out start from.
+  const [preview, setPreview] = useState({
+    isShown: false,
+    width: PREVIEW_WIDTH,
+    zoom: null as number | null,
+    fitted: 1,
+    reload: 0,
+  });
   // A new item to rename once the cursor is on it, and a rename being saved.
   const pendingRename = useRef<string | null>(null);
   const isSavingName = useRef(false);
@@ -117,9 +205,24 @@ export function Pane({
     };
   }, [state.address]);
 
+  // The file the preview shows: the row under the cursor, not a group's header or a
+  // drive in This PC.
+  const cursorRow = rows > 0 ? pane.rowAt(state.cursor) : undefined;
+  const previewTarget: PreviewTarget | null =
+    isPc || cursorRow === undefined || cursorRow.group
+      ? null
+      : {
+          path: joinPath(state.address, cursorRow.name),
+          name: cursorRow.name,
+          size: cursorRow.size ?? 0,
+          isDir: cursorRow.isDir,
+          modifiedMs: cursorRow.modifiedMs,
+        };
+
   const sectionRef = useRef<HTMLElement>(null);
   const startRef = useRef(startAddress);
-  const pageRows = useRef(20);
+  // How the arrows and PageUp/PageDown move: one cell a row in the details views.
+  const shape = useRef<CellShape>({ across: 1, flow: "rows", perPage: 20 });
   const pendingFilter = useRef<string | null>(null);
   const { open } = pane;
 
@@ -135,7 +238,8 @@ export function Pane({
 
   const openRow = async (index: number) => {
     const row = pane.rowAt(index);
-    if (row === undefined || state.generation === null) return;
+    // A group's header opens nothing.
+    if (row === undefined || row.group || state.generation === null) return;
     setNotice(null);
     // The row's listing goes along: Rust refuses an id from a listing it has replaced.
     const result = await commands.entryOpen({
@@ -154,7 +258,7 @@ export function Pane({
     where: "otherPane" | "newTab",
   ) => {
     const row = pane.rowAt(index);
-    if (row === undefined || state.generation === null) return;
+    if (row === undefined || row.group || state.generation === null) return;
     if (!row.isDir) return openRow(index);
     setNotice(null);
     const result = await commands.entryPlace({
@@ -208,12 +312,52 @@ export function Pane({
       case "end":
         return dispatch({ type: "cursor", to: rows - 1, how });
       case "pageUp":
-        return dispatch({ type: "move", by: -pageRows.current, how });
+        return dispatch({ type: "move", by: -shape.current.perPage, how });
       case "pageDown":
-        return dispatch({ type: "move", by: pageRows.current, how });
+        return dispatch({ type: "move", by: shape.current.perPage, how });
+      case "up":
+      case "down":
+      case "left":
+      case "right": {
+        // Left and Right in the details views, or past an edge, go nowhere.
+        const to = gridStep(state.cursor, by, shape.current, rows);
+        if (to === state.cursor) return;
+        return dispatch({ type: "move", by: to - state.cursor, how });
+      }
       default:
         return dispatch({ type: "move", by, how });
     }
+  };
+
+  /**
+   * Fitted widths with column `id` sized to fit (null: every column shown): the widest
+   * of its title and its cells in the rows fetched near the cursor, as the list draws them.
+   */
+  const fitColumns = (id: string | null): Record<string, number> => {
+    const list = grid();
+    const context = document.createElement("canvas").getContext("2d");
+    if (list === null || context === null) return widths;
+    context.font = getComputedStyle(
+      list.querySelector(".pane-row .pane-cell") ?? list,
+    ).font;
+    const measure = (text: string) => context.measureText(text).width;
+    const nowMs = Date.now();
+    const near: Row_Serialize[] = [];
+    const end = Math.min(rows, state.cursor + FIT_ROWS);
+    for (let i = Math.max(0, state.cursor - FIT_ROWS); i < end; i++) {
+      const row = pane.rowAt(i);
+      if (row !== undefined && row.values.length === shown.length)
+        near.push(row);
+    }
+    const next = { ...widths };
+    shown.forEach((column, k) => {
+      if (id !== null && column.id !== id) return;
+      next[column.id] = fitWidth(
+        [column.title, ...near.map((row) => valueText(row.values[k], nowMs))],
+        measure,
+      );
+    });
+    return next;
   };
 
   const controls: ActivePane = {
@@ -243,15 +387,61 @@ export function Pane({
         if (message !== null) setNotice(message);
       });
     },
+    showFile: (folder, name) => {
+      setNotice(null);
+      // In this folder already: the cursor goes to the row, with no new read.
+      if (folder.toLowerCase() === state.address.toLowerCase()) {
+        void commands.listingRowOfName({ tab, name }).then((result) => {
+          if (result.status === "ok" && result.data !== null) {
+            dispatch({ type: "cursor", to: result.data });
+          }
+        });
+        return;
+      }
+      void open(folder).then(async (message) => {
+        if (message !== null) {
+          setNotice(message);
+          return;
+        }
+        await go(() => commands.listingRefresh({ tab, selectName: name }));
+      });
+    },
+    tab: () => tab,
+    selectNames: (names) =>
+      dispatch({ type: "selectNames", names: [...names] }),
+    setLent: setIsLent,
+    folderCount: () => state.delta?.folders ?? 0,
+    cursorIsFolder: () => {
+      const row = pane.rowAt(state.cursor);
+      return row !== undefined && !row.group && row.isDir;
+    },
+    showUsage: setUsageFolder,
+    previewShown: () => preview.isShown,
+    togglePreview: () =>
+      setPreview((p) => ({ ...p, isShown: !p.isShown, zoom: null })),
+    zoomPreview: (way) =>
+      setPreview((p) => ({
+        ...p,
+        zoom:
+          way === "fit"
+            ? null
+            : way === "actual"
+              ? 1
+              : nextZoom(p.zoom, way, p.fitted),
+      })),
+    reloadPreview: () => setPreview((p) => ({ ...p, reload: p.reload + 1 })),
     focusList: () =>
       sectionRef.current
         ?.querySelector<HTMLElement>(".pane-grid")
         ?.focus({ preventScroll: true }),
     address: () => state.address,
-    cursorName: () => pane.rowAt(state.cursor)?.name ?? null,
+    cursorName: () => {
+      const row = pane.rowAt(state.cursor);
+      return row === undefined || row.group ? null : row.name;
+    },
     rename: () => {
       const row = pane.rowAt(state.cursor);
-      if (row === undefined) return;
+      if (row === undefined || row.group) return;
       setRenaming({
         index: state.cursor,
         name: row.name,
@@ -267,9 +457,10 @@ export function Pane({
     chosenItems: () => {
       if (state.generation === null || rows === 0) return null;
       // While nothing is chosen, the cursor's entry, by its id: rows may move meanwhile.
-      const cursor = state.selecting.isChosen
-        ? null
-        : (pane.rowAt(state.cursor)?.id ?? null);
+      // A group's header under the cursor is nothing to act on.
+      const under = pane.rowAt(state.cursor);
+      if (!state.selecting.isChosen && under?.group) return null;
+      const cursor = state.selecting.isChosen ? null : (under?.id ?? null);
       return { kind: "chosen", tab, generation: state.generation, cursor };
     },
     whenSelected: pane.whenSelected,
@@ -282,12 +473,33 @@ export function Pane({
     cursorPoint,
     zoom: () => zoom,
     setZoom: onZoomChange,
+    view: () => view,
+    setView: onViewChange,
+    keepZoom: () => keepZoom,
+    setKeepZoom: onKeepZoomChange,
+    openMenu: (area: MenuArea) => {
+      const at = cursorPoint();
+      openMenu({ area, x: at.x, y: at.y, returnFocus: grid() });
+    },
+    columns: () => columns,
+    setColumns: onColumnsChange,
+    group: () => group,
+    setGroup: onGroupChange,
+    isPc: () => isPc,
+    fit: (id) => setWidths(fitColumns(id)),
+    focusHeader: () =>
+      grid()?.querySelector<HTMLButtonElement>(".pane-column-button")?.focus(),
     sort: () => sort,
     setSort: (next) => {
       void commands.listingSetSort({ tab, sort: next });
       onSortChange(next);
     },
     filterKey: (key) => {
+      // Esc stops a running size count first (Part II), then clears the filter.
+      if (key === "Escape" && isCounting()) {
+        stopCounting();
+        return true;
+      }
       const next = applyFilterKey(state.filter, key);
       if (next.action === "up") {
         void go(() => commands.paneUp({ tab }));
@@ -309,6 +521,17 @@ export function Pane({
   });
 
   useEffect(() => registerPane(tab, controls));
+
+  // "Always show folder sizes on local disks": each listing read on this PC's own disks
+  // counts its folders once, quietly (no job card or note); the next one stops it.
+  const countedRef = useRef<number | null>(null);
+  const isOwnDisk = drive?.kind === "fixed";
+  useEffect(() => {
+    if (!isListed || !isOwnDisk || state.generation === null) return;
+    if (countedRef.current === state.generation || !alwaysOnNow()) return;
+    countedRef.current = state.generation;
+    void commands.sizesQuiet({ tab });
+  });
 
   // A new item's name opens for editing once the cursor reaches its row.
   useEffect(() => {
@@ -369,6 +592,15 @@ export function Pane({
       ?.focus({ preventScroll: true });
   }, [isActive]);
 
+  const thumbs =
+    layout.showsThumbs && state.generation !== null
+      ? { tab, generation: state.generation }
+      : null;
+  // Stable, so the cell view reports a new shape only when it really changes.
+  const onShape = useCallback((next: CellShape) => {
+    shape.current = next;
+  }, []);
+
   const recent = getCommand(RECENT_COMMAND);
   const openPaneMenu = (x: number, y: number) =>
     openMenu({
@@ -379,6 +611,20 @@ export function Pane({
         sectionRef.current?.querySelector<HTMLElement>(".pane-grid") ?? null,
     });
 
+  /** A row's right-click: its menu, a group header's the pane's. */
+  const rowMenu = (index: number, x: number, y: number) => {
+    if (pane.rowAt(index)?.group) {
+      openPaneMenu(x, y);
+      return;
+    }
+    // A row outside the selection is selected alone first, as in Explorer.
+    const isChosenRow = state.selecting.isChosen
+      ? pane.rowAt(index)?.selected === true
+      : index === state.cursor;
+    if (!isChosenRow) dispatch({ type: "cursor", to: index, how: "plain" });
+    openRowMenu(x, y);
+  };
+
   return (
     <section
       ref={sectionRef}
@@ -386,6 +632,7 @@ export function Pane({
       aria-label={state.address}
       data-tab={tab}
       data-active={isActive}
+      data-lent={isLent || undefined}
       onPointerDownCapture={onActivate}
       onFocusCapture={onActivate}
     >
@@ -463,70 +710,115 @@ export function Pane({
           {notice}
         </p>
       )}
-      {state.error !== null ? (
-        // A folder that's gone keeps its pane menu, with "Remove this folder from the
-        // favourites" when it was one (Review Focus 3); keys reach it from the palette.
-        <p
-          className="pane-error"
-          role="alert"
-          onContextMenu={(e) => {
-            e.preventDefault();
-            openPaneMenu(e.clientX, e.clientY);
-          }}
-        >
-          {state.error}
-        </p>
-      ) : (
-        <VirtualList
-          rows={rows}
-          cursor={state.cursor}
-          generation={state.generation}
-          rowAt={pane.rowAt}
-          isFresh={pane.isFresh}
-          fetchRows={(first, count) => void pane.fetchRows(first, count)}
-          isFollowing={!state.selecting.isChosen}
-          onPick={(index, how) => dispatch({ type: "cursor", to: index, how })}
-          onDragOut={() => void dragOut()}
-          onOpen={(index) => void openRow(index)}
-          onPageRows={(n) => {
-            pageRows.current = n;
-          }}
-          sort={sort}
-          folder={state.address}
-          isPc={state.address === PC_ADDRESS}
-          onSort={(field) =>
-            controls.setSort(
-              // The sorted column again turns it round, as in Explorer.
-              field === sort.field
-                ? { ...sort, descending: !sort.descending }
-                : { ...sort, field, descending: false },
-            )
-          }
-          onSortMenu={(x, y) =>
-            openMenu({
-              area: "sort",
-              x,
-              y,
-              returnFocus:
-                sectionRef.current?.querySelector<HTMLElement>(".pane-grid") ??
-                null,
-            })
-          }
-          onPaneMenu={openPaneMenu}
-          onRowMenu={(index, x, y) => {
-            // A row outside the selection is selected alone first, as in Explorer.
-            const isChosenRow = state.selecting.isChosen
-              ? pane.rowAt(index)?.selected === true
-              : index === state.cursor;
-            if (!isChosenRow)
-              dispatch({ type: "cursor", to: index, how: "plain" });
-            openRowMenu(x, y);
-          }}
-          zoom={zoom}
-          renaming={renaming}
-          onRenameDone={(text) => void finishRename(text)}
-        />
-      )}
+      <div className="pane-body">
+        {usageFolder !== null ? (
+          <TreemapView
+            tab={tab}
+            folder={usageFolder}
+            cursorName={
+              cursorRow === undefined || cursorRow.group ? null : cursorRow.name
+            }
+            onClose={() => {
+              setUsageFolder(null);
+              requestAnimationFrame(() => controls.focusList());
+            }}
+          />
+        ) : state.error !== null ? (
+          // A folder that's gone keeps its pane menu, with "Remove this folder from the
+          // favourites" when it was one (Review Focus 3); keys reach it from the palette.
+          <p
+            className="pane-error"
+            role="alert"
+            onContextMenu={(e) => {
+              e.preventDefault();
+              openPaneMenu(e.clientX, e.clientY);
+            }}
+          >
+            {state.error}
+          </p>
+        ) : layout.kind === "cells" ? (
+          <CellView
+            view={view}
+            layout={layout}
+            rows={rows}
+            cursor={state.cursor}
+            generation={state.generation}
+            rowAt={pane.rowAt}
+            isFresh={pane.isFresh}
+            fetchRows={(first, count) => void pane.fetchRows(first, count)}
+            isFollowing={!state.selecting.isChosen}
+            onPick={(index, how) =>
+              dispatch({ type: "cursor", to: index, how })
+            }
+            onDragOut={() => void dragOut()}
+            onOpen={(index) => void openRow(index)}
+            onShape={onShape}
+            folder={state.address}
+            thumbs={thumbs}
+            onPaneMenu={openPaneMenu}
+            onRowMenu={rowMenu}
+            renaming={renaming}
+            onRenameDone={(text) => void finishRename(text)}
+          />
+        ) : (
+          <VirtualList
+            rows={rows}
+            cursor={state.cursor}
+            generation={state.generation}
+            rowAt={pane.rowAt}
+            isFresh={pane.isFresh}
+            fetchRows={(first, count) => void pane.fetchRows(first, count)}
+            isFollowing={!state.selecting.isChosen}
+            onPick={(index, how) =>
+              dispatch({ type: "cursor", to: index, how })
+            }
+            onDragOut={() => void dragOut()}
+            onOpen={(index) => void openRow(index)}
+            onPageRows={(n) => {
+              shape.current = { across: 1, flow: "rows", perPage: n };
+            }}
+            sort={sort}
+            folder={state.address}
+            columns={shown}
+            widths={widths}
+            onSort={(field) =>
+              controls.setSort(
+                // The sorted column again turns it round, as in Explorer.
+                field === sort.field
+                  ? { ...sort, descending: !sort.descending }
+                  : { ...sort, field, descending: false },
+              )
+            }
+            onHeaderMenu={(column, x, y) =>
+              openMenu({
+                area: "header",
+                x,
+                y,
+                args: { column },
+                returnFocus: grid(),
+              })
+            }
+            onPaneMenu={openPaneMenu}
+            onRowMenu={rowMenu}
+            zoom={zoom}
+            rowHeight={layout.cell.h}
+            iconCss={layout.icon}
+            thumbs={thumbs}
+            renaming={renaming}
+            onRenameDone={(text) => void finishRename(text)}
+          />
+        )}
+        {preview.isShown && (
+          <PreviewPanel
+            target={previewTarget}
+            width={preview.width}
+            zoom={preview.zoom}
+            reload={preview.reload}
+            onFitted={(fitted) => setPreview((p) => ({ ...p, fitted }))}
+            onWidth={(width) => setPreview((p) => ({ ...p, width }))}
+          />
+        )}
+      </div>
       <StatusLine
         delta={state.delta}
         selected={selectedCounts(
@@ -535,10 +827,11 @@ export function Pane({
           state.delta?.selected ?? null,
         )}
         filter={state.filter}
-        isPc={state.address === PC_ADDRESS}
+        isPc={isPc}
         drive={drive}
         noBin={noBin}
         zoom={zoom}
+        iconSize={layout.kind === "cells" ? layout.icon : null}
         onZoom={onZoomChange}
       />
     </section>

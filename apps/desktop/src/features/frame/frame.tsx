@@ -14,7 +14,9 @@ import {
 } from "../../commands/frame-commands";
 import { openMenu } from "../../menu";
 import { paneOfTab } from "../panes/active-pane";
+import { groupOf } from "../panes/group-of";
 import { Pane } from "../panes/pane";
+import { viewOf } from "../panes/views/views";
 import { Tree } from "../tree/tree";
 import { setFrameControls } from "./active-frame";
 import {
@@ -149,8 +151,8 @@ function tabChange(
  * its pane's column, so swapping the panes or moving a tab across keeps its listing and
  * history. A window tab that isn't shown stays mounted but hidden, so its panes keep
  * their folders, cursors and live listings. `treeFollows` is `[tree] follow`;
- * `treeFilter` names what `[folders]` shows, so the tree reads its folders again when
- * that changes.
+ * `treeFilter` names what `[folders]` and `[git]` show, so the tree reads its folders
+ * and their git badges again when that changes.
  */
 export function Frame({
   layout,
@@ -544,6 +546,22 @@ export function Frame({
               zoom={tab.zoom}
               onZoomChange={(zoom) =>
                 dispatch({ type: "tabZoom", key: tab.key, zoom })
+              }
+              view={viewOf(tab.view)}
+              onViewChange={(view) =>
+                dispatch({ type: "tabView", key: tab.key, view })
+              }
+              keepZoom={tab.keep_zoom}
+              onKeepZoomChange={(on) =>
+                dispatch({ type: "tabKeepZoom", key: tab.key, on })
+              }
+              columns={tab.columns}
+              onColumnsChange={(columns) =>
+                dispatch({ type: "tabColumns", key: tab.key, columns })
+              }
+              group={groupOf(tab.group)}
+              onGroupChange={(group) =>
+                dispatch({ type: "tabGroup", key: tab.key, group })
               }
             />
           </div>

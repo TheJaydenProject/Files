@@ -89,6 +89,7 @@ pub fn settings_set(
     state
         .panes
         .set_visibility(config.folders.hidden, config.folders.system);
+    state.panes.set_git(config.git.show, config.git.clean);
     // Every window hears of it, as of an edit on disk: another window's copy of the
     // settings would otherwise stay as it was.
     Ok(announce(&app, &state))
@@ -201,6 +202,7 @@ pub fn folders_toggle_hidden(
     state
         .panes
         .set_visibility(config.folders.hidden, config.folders.system);
+    state.panes.set_git(config.git.show, config.git.clean);
     Ok(announce(&app, &state))
 }
 
@@ -255,7 +257,7 @@ mod tests {
         };
         let (tx, rx) = std::sync::mpsc::channel();
         panes
-            .open(&key, &place, None, move |delta| {
+            .open(&key, &place, None, None, move |delta| {
                 let _ = tx.send(delta);
             })
             .unwrap();

@@ -56,6 +56,12 @@ pub fn replace_file(tmp: &Path, target: &Path, backup: &Path) -> io::Result<()> 
 /// same through renames and moves within the volume, unlike every other file's there.
 /// Works for folders too.
 pub fn file_id(path: &Path) -> io::Result<u128> {
+    file_identity(path).map(|(_, id)| id)
+}
+
+/// The file's volume serial and its id there: what names it on this PC, through a
+/// junction or a symbolic link as well (a walk's loop check). Works for folders too.
+pub fn file_identity(path: &Path) -> io::Result<(u64, u128)> {
     let file = OpenOptions::new()
         .access_mode(FILE_READ_ATTRIBUTES.0)
         .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_WRITE.0 | FILE_SHARE_DELETE.0)
@@ -73,7 +79,10 @@ pub fn file_id(path: &Path) -> io::Result<u128> {
         )
     }
     .map_err(io::Error::from)?;
-    Ok(u128::from_le_bytes(info.FileId.Identifier))
+    Ok((
+        info.VolumeSerialNumber,
+        u128::from_le_bytes(info.FileId.Identifier),
+    ))
 }
 
 /// NUL-terminated UTF-16 in `\\?\` form, which lifts the 260-character MAX_PATH limit

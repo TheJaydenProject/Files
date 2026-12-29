@@ -19,6 +19,7 @@ test("menu_items_follow_registry_order: the main menu in Part II's order and gro
     () => [],
   ).map((e) => (e.kind === "item" ? e.title : "|"));
   expect(items).toEqual([
+    "View",
     "Settings",
     "Keyboard shortcuts",
     "Open the settings folder",
@@ -31,6 +32,13 @@ test("menu_items_follow_registry_order: the main menu in Part II's order and gro
     "Recent folders…",
     "|",
     "What is holding this?",
+    "|",
+    "Calculate folder sizes",
+    "Calculate sizes of all folders",
+    "Always show folder sizes on local disks",
+    "Stop calculating folder sizes",
+    "Disk usage",
+    "Find duplicates…",
     "|",
     "Copy Files",
     "Move",

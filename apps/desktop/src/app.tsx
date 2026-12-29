@@ -29,6 +29,8 @@ import { Toolbar } from "./features/frame/toolbar";
 import { useWindowTabs } from "./features/frame/use-window-tabs";
 import { WindowTabsBar } from "./features/frame/window-tab-strip";
 import { changeLayout } from "./features/frame/window-tabs-model";
+import { duplicatesFolderNow } from "./features/index/checksum-actions";
+import { DuplicatesDialog } from "./features/index/duplicates-dialog";
 import { notify, setNoticeSeconds } from "./features/notifications/notes";
 import { NotesList, PoppedNote } from "./features/notifications/notes-view";
 import { JobQuestion } from "./features/ops/clash-dialog";
@@ -49,9 +51,13 @@ import { PartialsDialog } from "./features/ops/partials-dialog";
 import { PropertiesDialog } from "./features/ops/properties-dialog";
 import { TargetDialog } from "./features/ops/target-dialog";
 import { Palette } from "./features/palette/palette";
-import type { PaletteItem } from "./features/palette/palette-model";
+import {
+  type PaletteItem,
+  paletteItems,
+} from "./features/palette/palette-model";
 import { activePane } from "./features/panes/active-pane";
 import { listenForDrags } from "./features/panes/drag";
+import { setGitConfig } from "./features/panes/git-state";
 import { setFavourites } from "./features/places/favourites";
 import { FavouritesBar } from "./features/places/favourites-bar";
 import { GoToDialog } from "./features/places/goto-dialog";
@@ -63,8 +69,9 @@ import {
 } from "./features/settings/problems";
 import { SettingsWindow } from "./features/settings/settings-window";
 import { keySheetRows } from "./features/settings/shortcuts-model";
+import { setSizesConfig } from "./features/usage/sizes-actions";
 import { setWindowScale } from "./look";
-import { closeMenu, getMenu, subscribeMenu } from "./menu";
+import { closeMenu, getMenu, openMenu, subscribeMenu } from "./menu";
 import {
   getOverlay,
   isSettingsOverlay,
@@ -75,6 +82,7 @@ import {
 const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
 const NO_FAVOURITES: readonly Favourite[] = [];
 const NO_PINNED: readonly PinnedEntry[] = [];
+const NO_ITEMS: readonly PaletteItem[] = [];
 const CTX: Ctx = { area: "main" };
 /** The palette's last commands kept, as state.toml's `[palette] commands` keeps them. */
 const RECENT_LIMIT = 50;
@@ -112,6 +120,25 @@ function goToPlace(place: string): void {
   pane?.focusList();
 }
 
+/** A file's folder and name; a drive's root keeps its backslash: "D:\". */
+function splitPath(path: string): { folder: string; name: string } {
+  const cut = path.lastIndexOf("\\");
+  const folder = path.slice(0, cut);
+  return {
+    folder: folder.endsWith(":") ? `${folder}\\` : folder,
+    name: path.slice(cut + 1),
+  };
+}
+
+/** Opens the folder of the file at `path` in the source pane, with the cursor on it. */
+function goToFile(path: string): void {
+  setOverlay(null);
+  const { folder, name } = splitPath(path);
+  const pane = activePane();
+  pane?.showFile(folder, name);
+  pane?.focusList();
+}
+
 function commandTitle(id: string): string {
   const command = getCommand(id);
   return command === undefined ? id : titleOf(command, CTX);
@@ -125,7 +152,11 @@ const MENU_LABELS: Partial<Record<MenuArea, string>> = {
   crumb: "Breadcrumb menu",
   tree: "Folder tree menu",
   pane: "Pane menu",
+  view: "View menu",
   sort: "Sort menu",
+  group: "Group menu",
+  header: "Column menu",
+  columns: "Columns menu",
 };
 
 /** `args` come from a menu, such as the tab it was opened on. */
@@ -205,9 +236,37 @@ export function App() {
   useEffect(() => registerPinnedCommands(opsControls, pinned), [pinned]);
   const confirmsDeletes = settings?.config.deleting.confirm ?? true;
   useEffect(() => setConfirmsDeletes(confirmsDeletes), [confirmsDeletes]);
+  const sizes = settings?.config.sizes;
+  useEffect(() => {
+    if (sizes !== undefined) setSizesConfig(sizes);
+  }, [sizes]);
+  const git = settings?.config.git;
+  useEffect(() => {
+    if (git !== undefined) setGitConfig(git);
+  }, [git]);
 
   // Files' drop target (Rust) asks where the panes are and hands drops to them.
   useEffect(() => listenForDrags(), []);
+
+  // A viewer linked to this window ("Link to pane", L): the pane follows its picture,
+  // marked lent while the link lasts.
+  useEffect(() => {
+    const unlisten = events.viewerShowing.listen((event) => {
+      const pane = activePane();
+      if (pane === null) return;
+      const path = event.payload.path;
+      if (path === null) {
+        pane.setLent(false);
+        return;
+      }
+      const { folder, name } = splitPath(path);
+      pane.setLent(true);
+      pane.showFile(folder, name);
+    });
+    return () => {
+      void unlisten.then((stop) => stop());
+    };
+  }, []);
 
   // The clipboard changes while another program has the focus: asked again on coming
   // back, so the Paste item reads right.
@@ -247,14 +306,13 @@ export function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [keymap]);
 
-  const items: PaletteItem[] = listCommands()
-    .filter((c) => c.palette !== false && (c.when?.(CTX) ?? true))
-    .map((c) => ({
-      id: c.id,
-      title: titleOf(c, CTX),
-      keys: keymap.keysFor(c.id).join(", "),
-      lit: c.lit?.(CTX),
-    }));
+  // Worked out as the palette opens. The React Compiler keeps a value until what it
+  // reads from props or state changes, and a command's `when` reads the pane instead:
+  // kept from the first render, the list showed the commands as they were at startup.
+  const items: readonly PaletteItem[] =
+    overlay === "palette"
+      ? paletteItems(listCommands(), (id) => keymap.keysFor(id))
+      : NO_ITEMS;
   // A command in several areas records the same conflict once per area.
   const conflicts = [
     ...new Set(keymap.conflicts.map((c) => describeConflict(c, commandTitle))),
@@ -391,7 +449,7 @@ export function App() {
               home={home}
               favourites={favourites}
               treeFollows={settings?.config.tree.follow ?? true}
-              treeFilter={`${settings?.config.folders.hidden ?? false}:${settings?.config.folders.system ?? false}`}
+              treeFilter={`${settings?.config.folders.hidden ?? false}:${settings?.config.folders.system ?? false}:${settings?.config.git.show ?? true}:${settings?.config.git.clean ?? false}`}
             />
           ))}
       </main>
@@ -430,6 +488,13 @@ export function App() {
         />
       )}
       {overlay === "held" && <HeldDialog onClose={() => setOverlay(null)} />}
+      {overlay === "duplicates" && (
+        <DuplicatesDialog
+          folder={duplicatesFolderNow()}
+          onShow={goToFile}
+          onClose={() => setOverlay(null)}
+        />
+      )}
       {overlay === "notes" && <NotesList onClose={() => setOverlay(null)} />}
       {overlay === "diagnostics" && (
         <DiagnosticsPage
@@ -464,6 +529,12 @@ export function App() {
           label={MENU_LABELS[menu.area] ?? "Menu"}
           onRun={(id) => {
             closeMenu();
+            // A submenu (View, Sort By) opens in the menu's place, keeping its args.
+            const submenu = getCommand(id)?.submenu;
+            if (submenu !== undefined) {
+              openMenu({ ...menu, area: submenu });
+              return;
+            }
             runCommand(id, menu.args);
             // A command that removed the item the menu came from (closing its tab)
             // leaves the focus nowhere; give it back to the list.

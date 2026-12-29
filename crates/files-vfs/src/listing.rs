@@ -3,12 +3,15 @@
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use files_core::SortField;
 use files_win::{RawEntry, sort_key};
 use serde::{Deserialize, Serialize};
 
 use crate::Selection;
+use crate::columns::{ColumnValue, GitBadge};
+use crate::groups::{GroupBy, GroupFacts, GroupLabel, Tz, group_of, unread_group};
 
 /// FILETIME of the Unix epoch, in 100 ns ticks since 1601.
 const UNIX_EPOCH_FILETIME: i64 = 116_444_736_000_000_000;
@@ -59,6 +62,22 @@ pub struct Row {
     /// Chosen (Space, Ctrl+A, Shift+movement); false for every row while the selection
     /// follows the cursor, which only the window knows.
     pub selected: bool,
+    /// The cells of the columns the window asked for, in the same order; the app fills
+    /// them in (empty when it asked for none).
+    pub values: Vec<ColumnValue>,
+    /// Set on a group's header row (DESIGN 8.6), which stands for no entry: its id names
+    /// nothing, and the other fields are empty.
+    pub group: Option<GroupHeader>,
+    /// Git's state for the badges and the name's colour; the app fills it in (None outside
+    /// git, for entries git ignores, and for clean ones unless `git.clean` marks them).
+    pub git: Option<GitBadge>,
+}
+
+/// A group's header row: Part II's bucket name, and how many rows the group holds.
+#[derive(Debug, Clone, PartialEq, Serialize, specta::Type)]
+pub struct GroupHeader {
+    pub title: String,
+    pub count: u32,
 }
 
 /// A drive's columns in This PC (DESIGN Part II): Free Space, Percent Full, Filesystem;
@@ -74,6 +93,20 @@ pub struct DriveColumns {
     pub free: u64,
     pub percent_full: u32,
     pub filesystem: String,
+}
+
+/// An entry as a thumbnail's cache key needs it (DESIGN 8.5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntryFacts {
+    pub name: String,
+    pub is_dir: bool,
+    pub size: u64,
+    pub modified_ms: i64,
+    pub created_ms: i64,
+    pub accessed_ms: i64,
+    pub attributes: u32,
+    /// 0 when the drive doesn't give one.
+    pub file_id: u128,
 }
 
 /// A change to an open folder, as watching reports it.
@@ -95,10 +128,14 @@ struct Record {
     attributes: u32,
     size: u64,
     modified_ms: i64,
+    created_ms: i64,
+    accessed_ms: i64,
     /// 0 when the drive doesn't give one, or the entry came from a single lookup.
     file_id: u128,
     /// Removed from the folder; the record stays so other entries keep their ids.
     is_gone: bool,
+    /// A folder whose size was counted (FR-8): `size` holds it.
+    is_sized: bool,
 }
 
 impl Record {
@@ -107,7 +144,7 @@ impl Record {
     }
 
     fn size(&self) -> Option<u64> {
-        (!self.is_dir()).then_some(self.size)
+        (!self.is_dir() || self.is_sized).then_some(self.size)
     }
 }
 
@@ -141,6 +178,44 @@ pub struct Listing {
     /// says otherwise (This PC sorts drives by letter).
     name_key: fn(&[u16]) -> Vec<u8>,
     selection: Selection,
+    /// Each record's type name while the listing sorts by Type (one shared copy per
+    /// extension); empty otherwise, so other sorts never ask for type names.
+    types: Vec<Arc<str>>,
+    type_by_ext: HashMap<String, Arc<str>>,
+    /// What the rows are grouped by, whether groups have header rows, and the moment
+    /// and time zone the date groups are counted from.
+    group_by: GroupBy,
+    group_headers: bool,
+    group_now: i64,
+    group_tz: Tz,
+    /// Each record's group while grouping, as an index into `group_labels`.
+    record_groups: Vec<u32>,
+    group_labels: Vec<GroupLabel>,
+    group_index: HashMap<GroupLabel, u32>,
+    /// Types' names as the Type groups show them, by extension.
+    type_titles: HashMap<String, Arc<str>>,
+    /// A checksum grouping's labels, by lower-cased entry name, as the app gave them.
+    group_given: HashMap<String, GroupLabel>,
+    /// When each counted folder's walk began, by record: a change after it undoes the
+    /// count. Kept beside the records, as few folders are counted.
+    sized_at: HashMap<u32, i64>,
+    /// The header rows: where each group starts in `view` and how many rows it holds.
+    spans: Vec<Span>,
+}
+
+/// One group's run of rows in the view.
+struct Span {
+    at: usize,
+    group: u32,
+    count: u32,
+}
+
+/// What a row of the view shows.
+enum Place {
+    /// The entry at this position of `view`.
+    Entry(usize),
+    /// This group's header.
+    Header(usize),
 }
 
 impl Listing {
@@ -170,6 +245,19 @@ impl Listing {
             by_name: None,
             name_key: sort_key,
             selection: Selection::FollowsCursor,
+            types: Vec::new(),
+            type_by_ext: HashMap::new(),
+            group_by: GroupBy::None,
+            group_headers: false,
+            group_now: 0,
+            group_tz: Tz::default(),
+            record_groups: Vec::new(),
+            group_labels: Vec::new(),
+            group_index: HashMap::new(),
+            type_titles: HashMap::new(),
+            group_given: HashMap::new(),
+            sized_at: HashMap::new(),
+            spans: Vec::new(),
         }
     }
 
@@ -206,11 +294,67 @@ impl Listing {
         merged.extend_from_slice(&old[i..]);
         merged.extend_from_slice(&fresh[j..]);
         self.view = merged;
+        self.respan();
         self.version += 1;
+    }
+
+    /// Groups the rows (DESIGN Part II), with a header row per group when `headers` is
+    /// on (the details views); `now_ms` and `tz` place the date groups.
+    pub fn set_group(&mut self, by: GroupBy, headers: bool, now_ms: i64, tz: Tz) {
+        if (by, now_ms, tz) != (self.group_by, self.group_now, self.group_tz) {
+            self.record_groups.clear();
+            self.group_labels.clear();
+            self.group_index.clear();
+        }
+        (self.group_by, self.group_headers) = (by, headers);
+        (self.group_now, self.group_tz) = (now_ms, tz);
+        self.note_groups();
+        self.rebuild_view();
+    }
+
+    /// The groups of a checksum or git grouping, by entry name; an entry without one is
+    /// "Not read yet".
+    pub fn set_group_labels(&mut self, labels: HashMap<String, GroupLabel>) {
+        self.group_given = labels
+            .into_iter()
+            .map(|(name, label)| (name.to_lowercase(), label))
+            .collect();
+        self.record_groups.clear();
+        self.group_labels.clear();
+        self.group_index.clear();
+        self.rebuild_view();
+    }
+
+    /// Something the rows show changed outside the listing (a checksum was read): a new
+    /// version, so windows ask for the rows again.
+    pub fn touch(&mut self) {
+        self.version += 1;
+    }
+
+    /// What the rows are grouped by, and whether groups have header rows.
+    pub fn group(&self) -> (GroupBy, bool) {
+        (self.group_by, self.group_headers)
+    }
+
+    /// An empty listing for the next read of a folder, keeping this one's sort,
+    /// visibility and grouping; its date groups count from now.
+    pub fn fresh(&self) -> Listing {
+        let mut next = Listing::starting_at(self.sort, self.version + 1);
+        next.set_visibility(self.show_hidden, self.show_system);
+        next.group_by = self.group_by;
+        next.group_headers = self.group_headers;
+        next.group_tz = self.group_tz;
+        next.group_now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| {
+                i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
+            });
+        next
     }
 
     pub fn set_sort(&mut self, sort: SortSpec) {
         self.sort = sort;
+        self.note_types();
         self.rebuild_view();
     }
 
@@ -252,8 +396,10 @@ impl Listing {
         self.first_version
     }
 
+    /// The rows shown: the entries in view, and a header for each group when grouping
+    /// with headers.
     pub fn rows_in_view(&self) -> usize {
-        self.view.len()
+        self.view.len() + self.spans.len()
     }
 
     pub fn total(&self) -> usize {
@@ -266,11 +412,12 @@ impl Listing {
     }
 
     pub fn window(&self, first_row: usize, count: usize) -> Vec<Row> {
-        self.view
-            .iter()
-            .skip(first_row)
-            .take(count)
-            .map(|&i| self.row(i))
+        let end = first_row.saturating_add(count).min(self.rows_in_view());
+        (first_row..end)
+            .filter_map(|row| match self.place(row)? {
+                Place::Entry(at) => Some(self.row(self.view[at])),
+                Place::Header(group) => Some(self.header_row(group)),
+            })
             .collect()
     }
 
@@ -280,16 +427,86 @@ impl Listing {
         self.view
             .iter()
             .position(|&i| self.name_of(i).to_lowercase() == wanted)
+            .map(|at| self.row_at(at))
     }
 
     /// Where entry `id` is in the view; None when it is gone or filtered out.
     pub fn row_of(&self, id: EntryId) -> Option<usize> {
-        self.view.iter().position(|&i| i == id.0)
+        self.view
+            .iter()
+            .position(|&i| i == id.0)
+            .map(|at| self.row_at(at))
+    }
+
+    /// What row `row` shows; None past the end.
+    fn place(&self, row: usize) -> Option<Place> {
+        if self.spans.is_empty() {
+            return (row < self.view.len()).then_some(Place::Entry(row));
+        }
+        // Group g's header is row `at + g`: the last header at or before `row`.
+        let (mut low, mut high) = (0, self.spans.len());
+        while low < high {
+            let mid = usize::midpoint(low, high);
+            if self.spans[mid].at + mid <= row {
+                low = mid + 1;
+            } else {
+                high = mid;
+            }
+        }
+        let group = low.checked_sub(1)?;
+        if row == self.spans[group].at + group {
+            return Some(Place::Header(group));
+        }
+        let at = row - group - 1;
+        (at < self.view.len()).then_some(Place::Entry(at))
+    }
+
+    /// The row showing the entry at `at` in the view: past every header before it.
+    fn row_at(&self, at: usize) -> usize {
+        at + self.spans.partition_point(|span| span.at <= at)
+    }
+
+    /// Group `group`'s header row: its title and size; the id names no entry.
+    fn header_row(&self, group: usize) -> Row {
+        let span = &self.spans[group];
+        let title = self.group_labels[span.group as usize].title.clone();
+        Row {
+            id: EntryId(u32::MAX),
+            name: title.clone(),
+            is_dir: false,
+            size: None,
+            modified_ms: 0,
+            attributes: 0,
+            type_name: String::new(),
+            drive: None,
+            selected: false,
+            values: Vec::new(),
+            git: None,
+            group: Some(GroupHeader {
+                title,
+                count: span.count,
+            }),
+        }
     }
 
     pub fn entry(&self, id: EntryId) -> Option<Row> {
         let record = self.records.get(usize::try_from(id.0).ok()?)?;
         (!record.is_gone).then(|| self.row(id.0))
+    }
+
+    /// What names an entry's thumbnail in the cache; None when it is gone.
+    pub fn facts(&self, id: EntryId) -> Option<EntryFacts> {
+        let record = self.records.get(usize::try_from(id.0).ok()?)?;
+        (!record.is_gone).then(|| EntryFacts {
+            name: self.name_of(id.0),
+            is_dir: record.is_dir(),
+            size: record.size,
+            modified_ms: record.modified_ms,
+            created_ms: record.created_ms,
+            accessed_ms: record.accessed_ms,
+            attributes: record.attributes,
+            file_id: record.file_id,
+        })
     }
 
     pub fn selection(&self) -> &Selection {
@@ -303,6 +520,49 @@ impl Listing {
         } else {
             self.chosen_as(self.view.clone())
         };
+        self.version += 1;
+    }
+
+    /// A folder's counted size (FR-8), shown in Size and sorted by; false when `name`
+    /// isn't a folder here.
+    pub fn set_folder_size(&mut self, name: &str, bytes: u64, counted_ms: i64) -> bool {
+        // By the name index: "all folders" tells thousands of sizes, one lookup each.
+        self.index_names();
+        let found = self
+            .by_name
+            .as_ref()
+            .and_then(|by_name| by_name.get(&name.to_lowercase()).copied());
+        let Some(at) = found.filter(|&i| {
+            let r = self.record(i);
+            !r.is_gone && r.is_dir()
+        }) else {
+            return false;
+        };
+        let record = &mut self.records[at as usize];
+        record.size = bytes;
+        record.is_sized = true;
+        self.sized_at.insert(at, counted_ms);
+        // The bytes counted change the totals' order only when sorting by size.
+        if self.sort.field == SortField::Size {
+            self.rebuild_view();
+        } else {
+            self.version += 1;
+        }
+        true
+    }
+
+    /// "Select the marked files": exactly the shown entries with these names, ignoring
+    /// case as Windows names do.
+    pub fn select_names(&mut self, names: &[String]) {
+        let wanted: std::collections::HashSet<String> =
+            names.iter().map(|n| n.to_lowercase()).collect();
+        let chosen = self
+            .view
+            .iter()
+            .copied()
+            .filter(|&i| wanted.contains(&self.name_of(i).to_lowercase()))
+            .collect();
+        self.selection = self.chosen_as(chosen);
         self.version += 1;
     }
 
@@ -359,14 +619,22 @@ impl Listing {
         self.version += 1;
     }
 
-    /// Shift+movement: exactly the view rows from `from` to `to`, either way round.
+    /// Shift+movement: exactly the view rows from `from` to `to`, either way round;
+    /// group headers between them choose nothing.
     pub fn select_rows(&mut self, from: usize, to: usize) {
-        let last = self.view.len().saturating_sub(1);
+        let last = self.rows_in_view().saturating_sub(1);
         let (low, high) = (from.min(to).min(last), from.max(to).min(last));
-        self.selection = if self.view.is_empty() {
-            Selection::none()
-        } else {
-            self.chosen_as(self.view[low..=high].to_vec())
+        let entry = |row| match self.place(row) {
+            Some(Place::Entry(at)) => Some(at),
+            _ => None,
+        };
+        let first = (low..=high).find_map(entry);
+        let end = (low..=high).rev().find_map(entry);
+        self.selection = match (first, end) {
+            (Some(first), Some(end)) if !self.view.is_empty() => {
+                self.chosen_as(self.view[first..=end].to_vec())
+            }
+            _ => Selection::none(),
         };
         self.version += 1;
     }
@@ -509,9 +777,14 @@ impl Listing {
             attributes: entry.attributes,
             size: entry.size,
             modified_ms: to_unix_ms(entry.modified),
+            created_ms: to_unix_ms(entry.created),
+            accessed_ms: to_unix_ms(entry.accessed),
             file_id: entry.file_id,
             is_gone: false,
+            is_sized: false,
         });
+        self.note_types();
+        self.note_groups();
         self.tally(i, true);
         if let Some(by_name) = &mut self.by_name {
             by_name.insert(lower(&entry.name), i);
@@ -572,6 +845,8 @@ impl Listing {
             || r.attributes != entry.attributes
             || r.size != entry.size
             || r.modified_ms != to_unix_ms(entry.modified)
+            || r.created_ms != to_unix_ms(entry.created)
+            || r.accessed_ms != to_unix_ms(entry.accessed)
             || (entry.file_id != 0 && r.file_id != entry.file_id)
     }
 
@@ -586,13 +861,74 @@ impl Listing {
             r.name = name;
             r.key = key;
         }
+        // A folder whose own contents changed after its count began loses the count. Being
+        // read (as the count's own walk reads it) moves only its access time, and Windows
+        // may write down a change from before the count a moment late.
+        let modified_ms = to_unix_ms(entry.modified);
+        if r.is_sized && self.sized_at.get(&i).is_none_or(|&at| modified_ms > at) {
+            r.is_sized = false;
+            self.sized_at.remove(&i);
+        }
+        if !r.is_sized {
+            r.size = entry.size;
+        }
         r.attributes = entry.attributes;
-        r.size = entry.size;
-        r.modified_ms = to_unix_ms(entry.modified);
+        r.modified_ms = modified_ms;
+        r.created_ms = to_unix_ms(entry.created);
+        r.accessed_ms = to_unix_ms(entry.accessed);
         // A single lookup reports no file id; the one from the folder read stays.
         if entry.file_id != 0 {
             r.file_id = entry.file_id;
         }
+        // A new name may be a new type.
+        if !is_same_name && (i as usize) < self.types.len() {
+            self.types[i as usize] = self.type_of(i);
+        }
+        // A new size, date or name may be a new group.
+        if (i as usize) < self.record_groups.len() {
+            self.record_groups[i as usize] = self.group_of_record(i);
+        }
+    }
+
+    /// While sorting by Type: the type names of records that have none yet.
+    fn note_types(&mut self) {
+        if self.sort.field != SortField::Type {
+            return;
+        }
+        while self.types.len() < self.records.len() {
+            let name = self.type_of(index(self.types.len()));
+            self.types.push(name);
+        }
+    }
+
+    /// Record `i`'s type name in lower case, as Type sorts by it, shared with every other
+    /// record of its extension.
+    fn type_of(&mut self, i: u32) -> Arc<str> {
+        let name = self.name_of(i);
+        let is_dir = self.record(i).is_dir();
+        let ext = if is_dir {
+            String::new()
+        } else {
+            name.rsplit_once('.')
+                .map(|(_, ext)| format!(".{}", ext.to_lowercase()))
+                .unwrap_or_else(|| ".".to_owned())
+        };
+        self.type_by_ext
+            .entry(ext)
+            .or_insert_with(|| Arc::from(crate::columns::type_name(&name, is_dir).to_lowercase()))
+            .clone()
+    }
+
+    /// The extension's part of a name: after the last dot, empty for a folder.
+    fn ext_of(&self, i: u32) -> &[u16] {
+        let r = self.record(i);
+        if r.is_dir() {
+            return &[];
+        }
+        let name = &self.names[r.name.0 as usize..(r.name.0 + r.name.1) as usize];
+        name.iter()
+            .rposition(|&c| c == u16::from(b'.'))
+            .map_or(&[], |dot| &name[dot + 1..])
     }
 
     /// Adds record `i` to the counts, or takes it out.
@@ -644,8 +980,12 @@ impl Listing {
     }
 
     /// The entry at view row `row`.
+    /// The entry row `row` shows; None for a group's header.
     fn id_at(&self, row: usize) -> Option<EntryId> {
-        self.view.get(row).map(|&i| EntryId(i))
+        match self.place(row)? {
+            Place::Entry(at) => Some(EntryId(self.view[at])),
+            Place::Header(_) => None,
+        }
     }
 
     /// The chosen entries among the rows shown, in view order.
@@ -677,6 +1017,7 @@ impl Listing {
     fn view_remove(&mut self, i: u32) {
         if let Ok(at) = self.view.binary_search_by(|&j| self.compare(j, i)) {
             self.view.remove(at);
+            self.respan();
         }
     }
 
@@ -688,13 +1029,107 @@ impl Listing {
             .view
             .partition_point(|&j| self.compare(j, i) == Ordering::Less);
         self.view.insert(at, i);
+        self.respan();
     }
 
     fn rebuild_view(&mut self) {
+        self.note_types();
+        self.note_groups();
         let mut view: Vec<u32> = self.live().filter(|&i| self.passes(i)).collect();
         view.sort_unstable_by(|&a, &b| self.compare(a, b));
         self.view = view;
+        self.respan();
         self.version += 1;
+    }
+
+    /// The header rows again, after the view changed: a group starts wherever a row's
+    /// group differs from the row before.
+    ///
+    /// SIMPLIFICATION: one pass over the view after each change while grouping with
+    /// headers; at a million rows a burst of changes costs a few milliseconds each.
+    /// Upgrade: shift the spans around the one row that moved.
+    fn respan(&mut self) {
+        let mut spans: Vec<Span> = Vec::new();
+        if self.group_by != GroupBy::None && self.group_headers {
+            for (at, &i) in self.view.iter().enumerate() {
+                let group = self.record_groups.get(i as usize).copied().unwrap_or(0);
+                match spans.last_mut() {
+                    Some(span) if span.group == group => span.count += 1,
+                    _ => spans.push(Span {
+                        at,
+                        group,
+                        count: 1,
+                    }),
+                }
+            }
+        }
+        self.spans = spans;
+    }
+
+    /// While grouping: the group of every record that has none yet.
+    fn note_groups(&mut self) {
+        if self.group_by == GroupBy::None {
+            return;
+        }
+        while self.record_groups.len() < self.records.len() {
+            let group = self.group_of_record(index(self.record_groups.len()));
+            self.record_groups.push(group);
+        }
+    }
+
+    /// Record `i`'s group, as an index into `group_labels`, adding its label if new.
+    fn group_of_record(&mut self, i: u32) -> u32 {
+        let name = self.name_of(i);
+        let type_name = if self.group_by == GroupBy::Type {
+            self.type_title(i)
+        } else {
+            Arc::from("")
+        };
+        let r = self.record(i);
+        let facts = GroupFacts {
+            name: &name,
+            is_dir: r.is_dir(),
+            size: r.size(),
+            modified_ms: r.modified_ms,
+            created_ms: r.created_ms,
+            accessed_ms: r.accessed_ms,
+            type_name: &type_name,
+        };
+        let label = if self.group_by.is_given() {
+            self.group_given
+                .get(&name.to_lowercase())
+                .cloned()
+                .unwrap_or_else(|| unread_group(self.group_by))
+        } else {
+            group_of(self.group_by, &facts, self.group_now, &self.group_tz).unwrap_or(GroupLabel {
+                rank: 0,
+                title: String::new(),
+            })
+        };
+        if let Some(&group) = self.group_index.get(&label) {
+            return group;
+        }
+        let group = index(self.group_labels.len());
+        self.group_labels.push(label.clone());
+        self.group_index.insert(label, group);
+        group
+    }
+
+    /// Record `i`'s type name as the Type column shows it, shared per extension.
+    fn type_title(&mut self, i: u32) -> Arc<str> {
+        let name = self.name_of(i);
+        let is_dir = self.record(i).is_dir();
+        let ext = if is_dir {
+            String::new()
+        } else {
+            name.rsplit_once('.')
+                .map(|(_, ext)| format!(".{}", ext.to_lowercase()))
+                .unwrap_or_else(|| ".".to_owned())
+        };
+        self.type_titles
+            .entry(ext)
+            .or_insert_with(|| Arc::from(crate::columns::type_name(&name, is_dir)))
+            .clone()
     }
 
     fn passes(&self, i: u32) -> bool {
@@ -711,6 +1146,18 @@ impl Listing {
     /// Folders first when asked (in both directions), then the sort field, then the
     /// name's sort key, then arrival order, so the order is total and stable.
     fn compare(&self, a: u32, b: u32) -> Ordering {
+        // Groups come first, in their own order whichever way the rows sort.
+        if self.group_by != GroupBy::None
+            && let (Some(&ga), Some(&gb)) = (
+                self.record_groups.get(a as usize),
+                self.record_groups.get(b as usize),
+            )
+        {
+            let by_group = self.group_labels[ga as usize].cmp(&self.group_labels[gb as usize]);
+            if by_group != Ordering::Equal {
+                return by_group;
+            }
+        }
         let (ra, rb) = (self.record(a), self.record(b));
         if self.sort.folders_first && ra.is_dir() != rb.is_dir() {
             return if ra.is_dir() {
@@ -723,6 +1170,10 @@ impl Listing {
             SortField::Name => Ordering::Equal,
             SortField::Size => ra.size().cmp(&rb.size()),
             SortField::Modified => ra.modified_ms.cmp(&rb.modified_ms),
+            SortField::Created => ra.created_ms.cmp(&rb.created_ms),
+            SortField::Accessed => ra.accessed_ms.cmp(&rb.accessed_ms),
+            SortField::Extension => cmp_ignoring_case(self.ext_of(a), self.ext_of(b)),
+            SortField::Type => self.types.get(a as usize).cmp(&self.types.get(b as usize)),
         };
         let order = by_field
             .then_with(|| self.key_of(ra).cmp(self.key_of(rb)))
@@ -759,6 +1210,9 @@ impl Listing {
             type_name: String::new(),
             drive: None,
             selected: self.selection.contains(EntryId(i)),
+            values: Vec::new(),
+            group: None,
+            git: None,
         }
     }
 }
@@ -766,6 +1220,18 @@ impl Listing {
 /// Listings hold far fewer than 2^32 entries, names and key bytes.
 fn index(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+/// Compares UTF-16 text ignoring ASCII case, as extensions are compared.
+fn cmp_ignoring_case(a: &[u16], b: &[u16]) -> Ordering {
+    let fold = |c: u16| {
+        if (u16::from(b'A')..=u16::from(b'Z')).contains(&c) {
+            c + 32
+        } else {
+            c
+        }
+    };
+    a.iter().map(|&c| fold(c)).cmp(b.iter().map(|&c| fold(c)))
 }
 
 /// A FILETIME as milliseconds since 1970.
@@ -785,6 +1251,8 @@ mod tests {
     use files_win::{FILE_ATTRIBUTE_DIRECTORY, RawEntry};
 
     use super::*;
+    use crate::columns::GitBadge;
+    use crate::groups::{GroupBy, GroupLabel, Tz, git_group};
 
     fn raw(name: &str, dir: bool, size: u64, modified_ms: i64) -> RawEntry {
         RawEntry {
@@ -803,6 +1271,298 @@ mod tests {
             .into_iter()
             .map(|r| r.name)
             .collect()
+    }
+
+    #[test]
+    fn facts_carry_the_file_id_and_times() {
+        let mut l = Listing::new(SortSpec::default());
+        let mut photo = raw("photo.jpg", false, 2048, 1_700_000_000_000);
+        photo.file_id = 0xABCD;
+        photo.created = 1_600_000_000_000 * 10_000 + UNIX_EPOCH_FILETIME;
+        photo.accessed = 1_800_000_000_000 * 10_000 + UNIX_EPOCH_FILETIME;
+        l.push_batch(&[photo]);
+        let id = l.window(0, 1)[0].id;
+        assert_eq!(
+            l.facts(id),
+            Some(EntryFacts {
+                name: "photo.jpg".into(),
+                is_dir: false,
+                size: 2048,
+                modified_ms: 1_700_000_000_000,
+                created_ms: 1_600_000_000_000,
+                accessed_ms: 1_800_000_000_000,
+                attributes: 0x20,
+                file_id: 0xABCD,
+            })
+        );
+        assert_eq!(l.facts(EntryId(99)), None);
+    }
+
+    fn sorted_by(field: SortField) -> SortSpec {
+        SortSpec {
+            field,
+            descending: false,
+            folders_first: true,
+        }
+    }
+
+    /// A file created and last opened at these times (milliseconds since 1970).
+    fn timed(name: &str, created_ms: i64, accessed_ms: i64) -> RawEntry {
+        RawEntry {
+            created: created_ms * 10_000 + UNIX_EPOCH_FILETIME,
+            accessed: accessed_ms * 10_000 + UNIX_EPOCH_FILETIME,
+            ..raw(name, false, 1, 0)
+        }
+    }
+
+    /// Rows as names, and group headers as "[title count]".
+    fn shown(l: &Listing) -> Vec<String> {
+        l.window(0, usize::MAX)
+            .into_iter()
+            .map(|r| match r.group {
+                Some(group) => format!("[{} {}]", group.title, group.count),
+                None => r.name,
+            })
+            .collect()
+    }
+
+    fn sized_folder() -> Listing {
+        let mut l = Listing::new(SortSpec::default());
+        l.push_batch(&[
+            raw("big", false, 20_000, 0),
+            raw("empty", false, 0, 0),
+            raw("dir", true, 0, 0),
+            raw("small", false, 100, 0),
+        ]);
+        l
+    }
+
+    #[test]
+    fn groups_come_as_header_rows_and_rows_count_past_them() {
+        let mut l = sized_folder();
+        l.set_group(GroupBy::Size, true, 0, Tz::default());
+        assert_eq!(
+            shown(&l),
+            [
+                "[Folders 1]",
+                "dir",
+                "[Empty 1]",
+                "empty",
+                "[Tiny 1]",
+                "small",
+                "[Small 1]",
+                "big"
+            ]
+        );
+        assert_eq!(l.rows_in_view(), 8);
+        let small = l.window(5, 1)[0].id;
+        assert_eq!(l.row_of(small), Some(5));
+        assert_eq!(l.find_row_by_name("big"), Some(7));
+        // A header can't be chosen, and a range of rows chooses only entries.
+        l.toggle_row(0, None);
+        assert_eq!(l.selected_counts(), None, "still following the cursor");
+        l.select_rows(0, 7);
+        assert_eq!(l.chosen_count(None), 4);
+        assert_eq!(l.selected_counts(), Some((1, 3, 20_100)));
+        // A file that grows moves to its new group.
+        l.apply(Change::Upsert(raw("small", false, 2 * 1024 * 1024, 0)));
+        assert_eq!(
+            shown(&l),
+            [
+                "[Folders 1]",
+                "dir",
+                "[Empty 1]",
+                "empty",
+                "[Small 1]",
+                "big",
+                "[Medium 1]",
+                "small"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_counted_folder_shows_its_size_and_sorts_by_it() {
+        let mut l = sized_folder();
+        // Counted from 10 ms on.
+        assert!(l.set_folder_size("DIR", 5_000, 10));
+        let dir = l
+            .window(0, usize::MAX)
+            .into_iter()
+            .find(|r| r.name == "dir")
+            .unwrap();
+        assert_eq!(dir.size, Some(5_000));
+        assert!(!l.set_folder_size("big", 1, 10), "a file's size is its own");
+        assert!(!l.set_folder_size("gone", 1, 10));
+        l.set_sort(SortSpec {
+            field: SortField::Size,
+            descending: true,
+            folders_first: false,
+        });
+        assert_eq!(names(&l), ["big", "dir", "small", "empty"]);
+        // Read since (the count's own walk touches its access time), or a change from
+        // before the count that Windows wrote down late: the count stands.
+        let size_of_dir = |l: &Listing| {
+            l.window(0, usize::MAX)
+                .into_iter()
+                .find(|r| r.name == "dir")
+                .unwrap()
+                .size
+        };
+        l.apply(Change::Upsert(raw("dir", true, 0, 0)));
+        assert_eq!(size_of_dir(&l), Some(5_000));
+        l.apply(Change::Upsert(raw("dir", true, 0, 5)));
+        assert_eq!(size_of_dir(&l), Some(5_000));
+        // Changed after the count began: it no longer stands.
+        l.apply(Change::Upsert(raw("dir", true, 0, 20)));
+        let dir = l
+            .window(0, usize::MAX)
+            .into_iter()
+            .find(|r| r.name == "dir")
+            .unwrap();
+        assert_eq!(dir.size, None);
+    }
+
+    #[test]
+    fn the_rows_named_are_chosen_and_names_not_shown_are_left_out() {
+        let mut l = sized_folder();
+        l.select_names(&["BIG".to_owned(), "small".to_owned(), "gone".to_owned()]);
+        let chosen: Vec<String> = l
+            .window(0, usize::MAX)
+            .into_iter()
+            .filter(|r| r.selected)
+            .map(|r| r.name)
+            .collect();
+        assert_eq!(chosen, ["big", "small"]);
+        assert!(!l.selection().is_following());
+    }
+
+    #[test]
+    fn checksum_groups_come_from_the_labels_given() {
+        let mut l = sized_folder();
+        l.set_group(GroupBy::Sha256, true, 0, Tz::default());
+        let label = |rank, title: &str| GroupLabel {
+            rank,
+            title: title.to_owned(),
+        };
+        l.set_group_labels(HashMap::from([
+            ("big".to_owned(), label(1, "aaa")),
+            ("small".to_owned(), label(1, "aaa")),
+            ("dir".to_owned(), label(0, "Folders")),
+        ]));
+        assert_eq!(
+            shown(&l),
+            [
+                "[Folders 1]",
+                "dir",
+                "[aaa 2]",
+                "big",
+                "small",
+                "[Not read yet 1]",
+                "empty"
+            ]
+        );
+    }
+
+    #[test]
+    fn git_groups_come_from_the_states_given() {
+        let mut l = sized_folder();
+        l.set_group(GroupBy::Git, true, 0, Tz::default());
+        assert_eq!(
+            shown(&l),
+            ["[Not read yet 4]", "dir", "big", "empty", "small"]
+        );
+        l.set_group_labels(HashMap::from([
+            ("big".to_owned(), git_group(Some(GitBadge::Modified))),
+            ("dir".to_owned(), git_group(Some(GitBadge::Untracked))),
+            ("empty".to_owned(), git_group(Some(GitBadge::Clean))),
+            ("small".to_owned(), git_group(None)),
+        ]));
+        assert_eq!(
+            shown(&l),
+            [
+                "[Changed 1]",
+                "big",
+                "[Untracked 1]",
+                "dir",
+                "[Clean 1]",
+                "empty",
+                "[Not in git 1]",
+                "small"
+            ]
+        );
+        let label = |by| git_group(Some(by)).title;
+        assert_eq!(label(GitBadge::Conflict), "In conflict");
+        assert_eq!(label(GitBadge::Staged), "Staged");
+        assert!(git_group(Some(GitBadge::Conflict)) < git_group(Some(GitBadge::Staged)));
+        assert!(git_group(Some(GitBadge::Staged)) < git_group(Some(GitBadge::Modified)));
+    }
+
+    #[test]
+    fn without_headers_the_order_is_grouped_and_rows_are_entries() {
+        let mut l = sized_folder();
+        l.set_group(GroupBy::Size, false, 0, Tz::default());
+        assert_eq!(shown(&l), ["dir", "empty", "small", "big"]);
+        assert_eq!(l.rows_in_view(), 4);
+        l.set_group(GroupBy::None, true, 0, Tz::default());
+        assert_eq!(shown(&l), ["dir", "big", "empty", "small"]);
+    }
+
+    #[test]
+    fn a_fresh_listing_keeps_the_sort_visibility_and_grouping() {
+        let mut l = sized_folder();
+        l.set_sort(sorted_by(SortField::Size));
+        l.set_visibility(false, false);
+        l.set_group(GroupBy::Name, true, 0, Tz::default());
+        let fresh = l.fresh();
+        assert_eq!(fresh.sort(), l.sort());
+        assert_eq!(fresh.visibility(), (false, false));
+        assert_eq!(fresh.group(), (GroupBy::Name, true));
+        assert!(fresh.version() > l.version());
+    }
+
+    #[test]
+    fn sorts_by_created_and_by_accessed() {
+        let mut l = Listing::new(sorted_by(SortField::Created));
+        l.push_batch(&[
+            timed("a", 300, 100),
+            timed("b", 100, 300),
+            timed("c", 200, 200),
+        ]);
+        assert_eq!(names(&l), ["b", "c", "a"]);
+        l.set_sort(sorted_by(SortField::Accessed));
+        assert_eq!(names(&l), ["a", "c", "b"]);
+    }
+
+    #[test]
+    fn sorts_by_extension_ignoring_case_then_name() {
+        let mut l = Listing::new(sorted_by(SortField::Extension));
+        l.push_batch(&[
+            raw("b.TXT", false, 1, 0),
+            raw("a.png", false, 1, 0),
+            raw("c.txt", false, 1, 0),
+            raw("noext", false, 1, 0),
+            raw("dir", true, 0, 0),
+        ]);
+        assert_eq!(names(&l), ["dir", "noext", "a.png", "b.TXT", "c.txt"]);
+    }
+
+    #[test]
+    fn sorts_by_type_then_name_and_follows_a_rename() {
+        // Without the app's names, types read "PNG File" and "TXT File".
+        let mut l = Listing::new(sorted_by(SortField::Type));
+        l.push_batch(&[
+            raw("b.txt", false, 1, 0),
+            raw("z.png", false, 1, 0),
+            raw("a.txt", false, 1, 0),
+            raw("dir", true, 0, 0),
+        ]);
+        assert_eq!(names(&l), ["dir", "z.png", "a.txt", "b.txt"]);
+        l.apply(Change::Renamed {
+            from: "z.png".encode_utf16().collect(),
+            to: raw("z.zip", false, 1, 0),
+        });
+        assert_eq!(names(&l), ["dir", "a.txt", "b.txt", "z.zip"]);
     }
 
     #[test]

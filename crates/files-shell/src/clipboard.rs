@@ -73,15 +73,19 @@ pub fn copy_files(clipboard: &dyn Clipboard, paths: &[PathBuf], is_cut: bool) ->
 }
 
 /// Paths as text, one per line (Copy path, Copy folder path).
-pub fn copy_paths(clipboard: &dyn Clipboard, paths: &[PathBuf]) -> io::Result<()> {
-    let lines: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
-    let text: Vec<u8> = lines
-        .join("\r\n")
+/// `text` as the clipboard's text, in place of what it held.
+pub fn copy_text(clipboard: &dyn Clipboard, text: &str) -> io::Result<()> {
+    let wide: Vec<u8> = text
         .encode_utf16()
         .chain([0])
         .flat_map(u16::to_le_bytes)
         .collect();
-    clipboard.set(&[(ClipFormat::Text, text)])
+    clipboard.set(&[(ClipFormat::Text, wide)])
+}
+
+pub fn copy_paths(clipboard: &dyn Clipboard, paths: &[PathBuf]) -> io::Result<()> {
+    let lines: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
+    copy_text(clipboard, &lines.join("\r\n"))
 }
 
 /// The picture in the file at `path` (Copy the picture): a bitmap with transparency and
@@ -215,6 +219,14 @@ mod tests {
 
     fn paths(names: &[&str]) -> Vec<PathBuf> {
         names.iter().map(PathBuf::from).collect()
+    }
+
+    #[test]
+    fn copied_text_is_unicode_text_ending_in_a_nul() {
+        let clipboard = Memory::default();
+        copy_text(&clipboard, "é1").unwrap();
+        let text = clipboard.get(ClipFormat::Text).unwrap().unwrap();
+        assert_eq!(text, [0xE9, 0, b'1', 0, 0, 0]);
     }
 
     #[test]
