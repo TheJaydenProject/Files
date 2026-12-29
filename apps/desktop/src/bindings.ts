@@ -111,7 +111,7 @@ export const commands = {
 	 * "Sync": the copies comparison `comparison` previewed in `direction`, as one job whose
 	 * progress arrives on `channel`, undone as one.
 	 */
-	compareSync: (request: SyncRequest, channel: Channel<JobProgress_Serialize>, options?: InvokeOptions) => typedError<JobId, IpcError_Serialize>(__TAURI_INVOKE("compare_sync", { request, channel }, options)),
+	compareSync: (request: SyncRequest_Deserialize, channel: Channel<JobProgress_Serialize>, options?: InvokeOptions) => typedError<JobId, IpcError_Serialize>(__TAURI_INVOKE("compare_sync", { request, channel }, options)),
 	/** Makes "New folder", or the lowest free "New folder (N)", in `folder`; its name. */
 	opsNewFolder: (request: FolderRequest, options?: InvokeOptions) => typedError<string, IpcError_Serialize>(__TAURI_INVOKE("ops_new_folder", { request }, options)),
 	/** Makes a new file in `folder`; its name. */
@@ -712,18 +712,20 @@ export type Comparison = Comparison_Serialize | Comparison_Deserialize;
 export type Comparison_Deserialize = {
 	id: number,
 	rows: CompareRow_Deserialize[],
-	plans: SyncPlans,
+	plans: SyncPlans_Deserialize,
 	/**  When these two folders were last synced, in ms since 1970. */
 	lastSyncMs?: number | null,
+	noBin: NoBinSides_Deserialize,
 };
 
 /**  A comparison, as the Compare dialog shows it, and the name its sync asks by. */
 export type Comparison_Serialize = {
 	id: number,
 	rows: CompareRow_Serialize[],
-	plans: SyncPlans,
+	plans: SyncPlans_Serialize,
 	/**  When these two folders were last synced, in ms since 1970. */
 	lastSyncMs: number | null,
+	noBin: NoBinSides_Serialize,
 };
 
 /**
@@ -1761,6 +1763,30 @@ export type NewMenuConfig_Serialize = {
 	hidden: string[],
 };
 
+/**
+ *  Why each side has no recycle bin, in words; None where it has one. The older files a
+ *  sync replaces there can't be brought back.
+ */
+export type NoBinSides = NoBinSides_Serialize | NoBinSides_Deserialize;
+
+/**
+ *  Why each side has no recycle bin, in words; None where it has one. The older files a
+ *  sync replaces there can't be brought back.
+ */
+export type NoBinSides_Deserialize = {
+	left?: string | null,
+	right?: string | null,
+};
+
+/**
+ *  Why each side has no recycle bin, in words; None where it has one. The older files a
+ *  sync replaces there can't be brought back.
+ */
+export type NoBinSides_Serialize = {
+	left: string | null,
+	right: string | null,
+};
+
 /**  What a job is to do. */
 export type OpSpec = OpSpec_Serialize | OpSpec_Deserialize;
 
@@ -2360,6 +2386,12 @@ export type SearchStopRequest = {
 	address: string,
 };
 
+/**  A file's size and modified time as the comparison read them from its folder. */
+export type Seen = {
+	size: number,
+	modifiedMs: number,
+};
+
 /**  A change to a tab's selection; rows are view rows of the listing shown now. */
 export type SelectChange = SelectChange_Serialize | SelectChange_Deserialize;
 
@@ -2600,7 +2632,10 @@ export type StaleCopy = {
 };
 
 /**  One copy a sync makes. */
-export type SyncAction = {
+export type SyncAction = SyncAction_Serialize | SyncAction_Deserialize;
+
+/**  One copy a sync makes. */
+export type SyncAction_Deserialize = {
 	path: string,
 	/**  From the left folder to the right one, or the other way. */
 	toRight: boolean,
@@ -2610,6 +2645,33 @@ export type SyncAction = {
 	/**  Files and folders it copies, a folder's contents counted. */
 	items: number,
 	bytes: number,
+	/**
+	 *  The file copied, as the comparison saw it; None for a folder. A file changed since
+	 *  is left, so a sync makes only what its preview listed.
+	 */
+	fromSeen?: Seen | null,
+	/**  The file it replaces, as the comparison saw it; None when nothing was there. */
+	toSeen?: Seen | null,
+};
+
+/**  One copy a sync makes. */
+export type SyncAction_Serialize = {
+	path: string,
+	/**  From the left folder to the right one, or the other way. */
+	toRight: boolean,
+	isDir: boolean,
+	/**  The other side's older file is replaced; it goes to the Recycle Bin first. */
+	replaces: boolean,
+	/**  Files and folders it copies, a folder's contents counted. */
+	items: number,
+	bytes: number,
+	/**
+	 *  The file copied, as the comparison saw it; None for a folder. A file changed since
+	 *  is left, so a sync makes only what its preview listed.
+	 */
+	fromSeen: Seen | null,
+	/**  The file it replaces, as the comparison saw it; None when nothing was there. */
+	toSeen: Seen | null,
 };
 
 /**  Which way a sync copies. */
@@ -2626,16 +2688,44 @@ export type SyncEntry = {
 };
 
 /**  The copies each direction makes. */
-export type SyncPlans = {
-	leftToRight: SyncAction[],
-	rightToLeft: SyncAction[],
-	both: SyncAction[],
+export type SyncPlans = SyncPlans_Serialize | SyncPlans_Deserialize;
+
+/**  The copies each direction makes. */
+export type SyncPlans_Deserialize = {
+	leftToRight: SyncAction_Deserialize[],
+	rightToLeft: SyncAction_Deserialize[],
+	both: SyncAction_Deserialize[],
 };
 
-export type SyncRequest = {
+/**  The copies each direction makes. */
+export type SyncPlans_Serialize = {
+	leftToRight: SyncAction_Serialize[],
+	rightToLeft: SyncAction_Serialize[],
+	both: SyncAction_Serialize[],
+};
+
+export type SyncRequest = SyncRequest_Serialize | SyncRequest_Deserialize;
+
+export type SyncRequest_Deserialize = {
 	/**  The comparison whose preview is applied. */
 	comparison: number,
 	direction: SyncDirection,
+	/**
+	 *  The person agreed that the older files it replaces where there is no recycle bin
+	 *  go for good.
+	 */
+	replaceForGood?: boolean,
+};
+
+export type SyncRequest_Serialize = {
+	/**  The comparison whose preview is applied. */
+	comparison: number,
+	direction: SyncDirection,
+	/**
+	 *  The person agreed that the older files it replaces where there is no recycle bin
+	 *  go for good.
+	 */
+	replaceForGood: boolean,
 };
 
 export type TabId = number;

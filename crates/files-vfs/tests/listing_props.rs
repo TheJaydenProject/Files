@@ -12,6 +12,7 @@ fn raw((name, dir, size): &(String, bool, u64)) -> RawEntry {
         modified: 0,
         accessed: 0,
         file_id: 0,
+        reparse_tag: 0,
     }
 }
 

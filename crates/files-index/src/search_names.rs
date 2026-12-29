@@ -8,9 +8,6 @@ use files_core::Address;
 use files_vfs::Found;
 use files_win::{FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM, RawEntry};
 
-/// FILE_ATTRIBUTE_REPARSE_POINT: a junction or symbolic link, which could lead back up.
-const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-
 /// What a name search looks for.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct NameQuery {
@@ -63,8 +60,8 @@ pub(crate) fn pattern_problem(message: &str) -> String {
 
 /// Visits `root` and every folder under it, one folder after another, giving `visit` each
 /// batch of a folder's entries that `visible` shows, until done or `should_stop` says so. Links
-/// to folders aren't followed (a junction can lead back up), and a folder that can't be
-/// read is passed over.
+/// to folders aren't followed (a junction can lead back up), but a cloud placeholder folder
+/// (OneDrive's) is; a folder that can't be read is passed over.
 //
 // SIMPLIFICATION: one thread walks; a whole drive takes as long as its folders take to
 // read one after another. Upgrade: a pool of walkers sharing the folders left (Everything
@@ -93,7 +90,7 @@ pub(crate) fn walk(
                 })
                 .collect();
             for entry in &shown {
-                if entry.is_dir() && entry.attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0 {
+                if entry.is_dir() && !entry.is_link() {
                     folders.push(folder.join(String::from_utf16_lossy(&entry.name)));
                 }
             }

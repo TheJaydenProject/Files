@@ -63,6 +63,7 @@ pub fn pc_entries(drives: &[DriveInfo]) -> Vec<RawEntry> {
             modified: 0,
             accessed: 0,
             file_id: 0,
+            reparse_tag: 0,
         })
         .collect()
 }

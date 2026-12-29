@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::ops::ControlFlow;
+use std::os::windows::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
@@ -25,8 +26,6 @@ use crate::queue::cancelled_error;
 use crate::undo::{Created, Replaced, UndoStep, record_of};
 use crate::{DiskId, JobCtx, JobState, JobSummary, JobWork};
 
-/// FILE_ATTRIBUTE_REPARSE_POINT: a junction or link, which could lead back up.
-const REPARSE_POINT: u32 = 0x400;
 /// FILETIME ticks (100 ns since 1601) in a millisecond, and from 1601 to 1970.
 const TICKS_PER_MS: i64 = 10_000;
 const FILETIME_TO_UNIX_MS: i64 = 11_644_473_600_000;
@@ -52,8 +51,9 @@ pub fn list_tree(
             for e in batch {
                 let hidden = e.attributes & FILE_ATTRIBUTE_HIDDEN != 0;
                 let system = e.attributes & FILE_ATTRIBUTE_SYSTEM != 0;
-                // A link to a folder isn't followed: it could lead back up, or anywhere.
-                let is_folder_link = e.is_dir() && e.attributes & REPARSE_POINT != 0;
+                // A link to a folder isn't followed: it could lead back up, or anywhere. A
+                // cloud placeholder folder (OneDrive's) is no link and is compared.
+                let is_folder_link = e.is_dir() && e.is_link();
                 if (hidden && !show_hidden) || (system && !show_system) || is_folder_link {
                     continue;
                 }
@@ -156,6 +156,8 @@ pub struct SyncJob {
     actions: Vec<SyncAction>,
     env: SyncEnv,
     journal: Option<Arc<Journal>>,
+    settles: bool,
+    replace_for_good: bool,
 }
 
 impl SyncJob {
@@ -166,6 +168,8 @@ impl SyncJob {
             actions,
             env: SyncEnv::default(),
             journal: None,
+            settles: false,
+            replace_for_good: false,
         }
     }
 
@@ -179,6 +183,31 @@ impl SyncJob {
         self.journal = Some(journal);
         self
     }
+
+    /// Where the receiving side has no recycle bin, the older files it replaces go for
+    /// good, as the person agreed before the sync began; otherwise such a file is left.
+    pub fn replacing_for_good(mut self, for_good: bool) -> Self {
+        self.replace_for_good = for_good;
+        self
+    }
+
+    /// Whether the sync leaves the two folders agreeing (see `settles`): only then, and
+    /// with nothing skipped, does its time become the pair's last sync.
+    pub fn settling(mut self, settles: bool) -> Self {
+        self.settles = settles;
+        self
+    }
+}
+
+/// Whether a sync in `direction` of a comparison's `rows` leaves the two folders agreeing,
+/// so its time can stand for the pair's last sync: both ways, with no conflict and no
+/// difference left as it is. Any other sync leaves changes the next comparison must still
+/// tell apart, so it keeps the time from before.
+pub fn settles(rows: &[CompareRow], direction: SyncDirection) -> bool {
+    direction == SyncDirection::Both
+        && rows
+            .iter()
+            .all(|r| !matches!(r.state, CompareState::Conflict | CompareState::Different))
 }
 
 impl JobWork for SyncJob {
@@ -189,7 +218,11 @@ impl JobWork for SyncJob {
         if let Some(journal) = &self.journal {
             self.record(journal, &made, &result, started_ms);
             // From its start: a file changed while the sync ran counts as changed since.
-            if result.is_ok()
+            // Only a sync that left the folders agreeing moves it; a skipped item, like a
+            // conflict left alone, still has changes to tell apart.
+            if self.settles
+                && made.skipped == 0
+                && result.is_ok()
                 && let Err(e) = journal.set_synced(&self.left, &self.right, started_ms)
             {
                 tracing::warn!(problem = %e.message, "a sync's time couldn't be kept");
@@ -225,6 +258,9 @@ enum Replacing {
     Gone,
     /// The shell's own warning was answered no: both stay as they were.
     Kept,
+    /// No bin there, and the person agreed: the older file went for good, so there is
+    /// nothing to undo for this one.
+    ForGood,
 }
 
 impl SyncJob {
@@ -264,7 +300,7 @@ impl SyncJob {
             let (src, dst) = (from.join(&action.path), to.join(&action.path));
             ctx.progress(made.done + made.skipped, made.bytes, Some(&action.path));
             let worked = if action.replaces {
-                self.replace(&src, &dst, &action.path, &mut for_all, ctx, made)?
+                self.replace(&src, &dst, action, &mut for_all, ctx, made)?
             } else {
                 self.add(&src, &dst, action, &mut for_all, ctx, made)?
             };
@@ -307,16 +343,22 @@ impl SyncJob {
                     ),
                 ));
             }
+            if !as_seen(src, action.from_seen) {
+                return Err(changed_since(&action.path));
+            }
             let mut bytes = 0;
             let copied = if action.is_dir {
-                copy_tree(env.copy, src, dst, ctx, at, &mut bytes)
+                let mut made = Vec::new();
+                let copied = copy_tree(env.copy, src, dst, ctx, at, &mut bytes, &mut made);
+                // A folder copied part way isn't left half there to be taken for a whole
+                // one; what someone else put in it meanwhile stays, and so its folder.
+                if copied.is_err() {
+                    take_back(&made);
+                }
+                copied
             } else {
                 copy_into(env.copy, src, dst, ctx, at, &mut bytes)
             };
-            // A folder copied part way isn't left half there to be taken for a whole one.
-            if copied.is_err() && action.is_dir {
-                let _ = fs::remove_dir_all(dst);
-            }
             copied.map(|()| bytes)
         })?;
         let Some(bytes) = copied else {
@@ -331,24 +373,35 @@ impl SyncJob {
 
     /// Replaces the other side's older file: the newer copy is made beside it first, the
     /// older file then goes to the Recycle Bin, and the copy takes its name. Where the bin
-    /// can't take it, it stays, so a sync never loses a file undo can't bring back.
+    /// can't take it, it stays, so a sync never loses a file undo can't bring back, unless
+    /// the person agreed beforehand to replace such files for good.
     fn replace(
         &self,
         src: &Path,
         dst: &Path,
-        label: &str,
+        action: &SyncAction,
         for_all: &mut ForAll,
         ctx: &mut JobCtx,
         made: &mut Made,
     ) -> Result<bool, IpcError> {
         let env = self.env;
+        let label = action.path.as_str();
         let at = At {
             items: made.done + made.skipped,
             bytes: made.bytes,
         };
+        let for_good = self.replace_for_good;
         let mut bytes = 0;
         let replaced = attempt(for_all, ctx, label, |ctx| {
-            if let Some(reason) = bin_refusal(dst, (env.drive_kind)(dst)) {
+            // A file saved again since the comparison may be the newer one now.
+            if !as_seen(dst, action.to_seen) || !as_seen(src, action.from_seen) {
+                return Err(changed_since(label));
+            }
+            let refusal = bin_refusal(dst, (env.drive_kind)(dst));
+            let no_bin = refusal.is_some();
+            if let Some(reason) = refusal
+                && !for_good
+            {
                 return Err(IpcError::new(
                     ErrorCode::Unsupported,
                     format!(
@@ -361,6 +414,10 @@ impl SyncJob {
             let partial = partial_path(dst);
             bytes = 0;
             copy_into(env.copy, src, &partial, ctx, at, &mut bytes)?;
+            if no_bin {
+                put_in_for_good(&partial, dst)?;
+                return Ok(Replacing::ForGood);
+            }
             let older = match (env.recycle)(dst) {
                 Ok(Recycled::Bin(item)) => Replacing::Binned(item.in_bin),
                 Ok(Recycled::Deleted) => Replacing::Gone,
@@ -388,6 +445,12 @@ impl SyncJob {
         })?;
         match replaced {
             None | Some(Replacing::Kept) => Ok(false),
+            // Nothing for undo: the older file is gone, and sending the newer to the bin
+            // would lose both.
+            Some(Replacing::ForGood) => {
+                made.bytes += bytes;
+                Ok(true)
+            }
             Some(older) => {
                 made.bytes += bytes;
                 if let (Replacing::Binned(in_bin), Ok(copy)) = (older, Created::of(dst)) {
@@ -433,6 +496,70 @@ impl SyncJob {
             );
         }
     }
+}
+
+/// Whether the file at `path` is still as the comparison saw it, read from its folder's
+/// entry as the comparison read it; `None` asks nothing.
+fn as_seen(path: &Path, seen: Option<Seen>) -> bool {
+    let Some(seen) = seen else {
+        return true;
+    };
+    let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+        return false;
+    };
+    let Some(dir) = Address::Local(folder.display().to_string()).verbatim() else {
+        return false;
+    };
+    let name: Vec<u16> = name.encode_wide().collect();
+    files_win::stat_entry(&dir, &name).is_ok_and(|e| {
+        e.size == seen.size && e.modified / TICKS_PER_MS - FILETIME_TO_UNIX_MS == seen.modified_ms
+    })
+}
+
+/// Puts the checked copy at `partial` in `dst`'s place for good, where there is no recycle
+/// bin: the older file waits under another name until the copy has its name, then goes.
+/// Should the copy fail to take the name, the older file goes back.
+fn put_in_for_good(partial: &Path, dst: &Path) -> Result<(), IpcError> {
+    let aside = aside_of(dst);
+    if let Err(e) = files_win::move_path(dst, &aside) {
+        let _ = fs::remove_file(partial);
+        return Err(e.into());
+    }
+    if let Err(e) = files_win::move_path(partial, dst) {
+        let _ = files_win::move_path(&aside, dst);
+        let _ = fs::remove_file(partial);
+        return Err(e.into());
+    }
+    if let Err(e) = fs::remove_file(&aside) {
+        tracing::warn!("a replaced file stayed at {}: {e}", aside.display());
+    }
+    Ok(())
+}
+
+/// A name no file has beside `path`, for its older self while the copy takes its place.
+fn aside_of(path: &Path) -> PathBuf {
+    let name = path
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let mut n = 0u32;
+    loop {
+        let candidate = path.with_file_name(if n == 0 {
+            format!("{name}.files-replaced")
+        } else {
+            format!("{name}.files-replaced-{n}")
+        });
+        if fs::symlink_metadata(&candidate).is_err() {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
+fn changed_since(path: &str) -> IpcError {
+    IpcError::new(
+        ErrorCode::Invalid,
+        format!("“{path}” changed since the comparison, so the sync leaves it. Compare again."),
+    )
 }
 
 /// Where the job is when a copy starts: items done before it, and bytes.
@@ -481,7 +608,8 @@ fn copy_into(
     Ok(())
 }
 
-/// Copies the folder `src` and all it holds to `dst`, links left out.
+/// Copies the folder `src` and all it holds to `dst`, links left out; `made` gains each
+/// folder and file it makes, in order, so a failure can take back only those.
 fn copy_tree(
     copy: CopyFn,
     src: &Path,
@@ -489,8 +617,11 @@ fn copy_tree(
     ctx: &mut JobCtx,
     at: At,
     bytes: &mut u64,
+    made: &mut Vec<PathBuf>,
 ) -> Result<(), IpcError> {
+    // Made here, or someone else's: one already there isn't taken over.
     fs::create_dir(dst)?;
+    made.push(dst.to_path_buf());
     for entry in fs::read_dir(src)? {
         ctx.checkpoint()?;
         let entry = entry?;
@@ -500,12 +631,25 @@ fn copy_tree(
         }
         let to = dst.join(entry.file_name());
         if kind.is_dir() {
-            copy_tree(copy, &entry.path(), &to, ctx, at, bytes)?;
+            copy_tree(copy, &entry.path(), &to, ctx, at, bytes, made)?;
         } else {
             copy_into(copy, &entry.path(), &to, ctx, at, bytes)?;
+            made.push(to);
         }
     }
     Ok(())
+}
+
+/// Takes back what a failed folder copy made, newest first: its files, then each folder
+/// once it is empty. Whatever someone else put there meanwhile stays, with its folder.
+fn take_back(made: &[PathBuf]) {
+    for path in made.iter().rev() {
+        let _ = if path.is_dir() {
+            fs::remove_dir(path)
+        } else {
+            fs::remove_file(path)
+        };
+    }
 }
 
 /// Times this close are the same time: a FAT or exFAT drive keeps them to two seconds.
@@ -591,6 +735,30 @@ pub struct SyncAction {
     pub items: u64,
     #[specta(type = u32)]
     pub bytes: u64,
+    /// The file copied, as the comparison saw it; None for a folder. A file changed since
+    /// is left, so a sync makes only what its preview listed.
+    pub from_seen: Option<Seen>,
+    /// The file it replaces, as the comparison saw it; None when nothing was there.
+    pub to_seen: Option<Seen>,
+}
+
+/// A file's size and modified time as the comparison read them from its folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct Seen {
+    #[specta(type = u32)]
+    pub size: u64,
+    #[specta(type = u32)]
+    pub modified_ms: i64,
+}
+
+impl Seen {
+    fn of(entry: &SyncEntry) -> Option<Seen> {
+        (!entry.is_dir).then_some(Seen {
+            size: entry.size,
+            modified_ms: entry.modified_ms,
+        })
+    }
 }
 
 /// Every name in `left` and `right`, how it stands, in path order. `last_sync_ms` is when
@@ -748,7 +916,11 @@ pub fn sync_plan(rows: &[CompareRow], direction: SyncDirection) -> Vec<SyncActio
                 (S::RightNewer, D::RightToLeft | D::Both) => (false, true),
                 _ => return None,
             };
-            let from = if to_right { &row.left } else { &row.right };
+            let (from, to) = if to_right {
+                (&row.left, &row.right)
+            } else {
+                (&row.right, &row.left)
+            };
             let from = from.as_ref()?;
             Some(SyncAction {
                 path: row.path.clone(),
@@ -761,6 +933,8 @@ pub fn sync_plan(rows: &[CompareRow], direction: SyncDirection) -> Vec<SyncActio
                 } else {
                     from.size
                 },
+                from_seen: Seen::of(from),
+                to_seen: to.as_ref().and_then(Seen::of),
             })
         })
         .collect()
@@ -949,6 +1123,32 @@ mod tests {
             Some(path == "same-bytes.txt")
         });
         assert_eq!(rows[0].state, CompareState::RightNewer);
+    }
+
+    #[test]
+    fn only_a_both_ways_sync_of_folders_left_agreeing_settles_the_pair() {
+        let row = |state| CompareRow {
+            path: "x".to_owned(),
+            state,
+            left: None,
+            right: None,
+            items_inside: 0,
+            bytes_inside: 0,
+        };
+        let clean = [
+            row(CompareState::LeftOnly),
+            row(CompareState::RightNewer),
+            row(CompareState::Same),
+        ];
+        assert!(settles(&clean, SyncDirection::Both));
+        // One way leaves what is only or newer on the other side.
+        assert!(!settles(&clean, SyncDirection::LeftToRight));
+        assert!(!settles(&clean, SyncDirection::RightToLeft));
+        // A conflict or a difference without a newer side is left as it is.
+        for left_alone in [CompareState::Conflict, CompareState::Different] {
+            let rows = [row(CompareState::LeftOnly), row(left_alone)];
+            assert!(!settles(&rows, SyncDirection::Both), "{left_alone:?}");
+        }
     }
 
     #[test]

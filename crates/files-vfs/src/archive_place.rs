@@ -129,6 +129,7 @@ fn raw_of(entry: &ArchiveEntry, offset: i64) -> RawEntry {
         },
         accessed: 0,
         file_id: 0,
+        reparse_tag: 0,
     }
 }
 

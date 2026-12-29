@@ -68,6 +68,7 @@ fn found_of(item: BinEntry) -> Found {
             modified: ticks(item.modified_ms),
             accessed: 0,
             file_id: 0,
+            reparse_tag: 0,
         },
         folder: item.original_location,
         detail: Some(item.id),

@@ -2761,6 +2761,7 @@ mod tests {
             modified: 0,
             accessed: 0,
             file_id: 0,
+            reparse_tag: 0,
         };
         let name = |name: &str| name.encode_utf16().collect::<Vec<u16>>();
         assert!(!touches_git(&[Change::Upsert(entry("src"))]));
