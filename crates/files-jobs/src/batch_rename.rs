@@ -490,7 +490,7 @@ pub(crate) struct BatchOutcome {
 /// taken by then sends its item back to its old one: skipped, never overwritten.
 /// `checkpoint(items done, steps done, item)` comes before each step of each item (two an
 /// item, so a count of steps moves through the first pass too); an error from it (Stop
-/// renaming) puts every item still on a temporary name back.
+/// renaming) puts every item back under its old name, the ones renamed by then included.
 //
 // SIMPLIFICATION: if Files is killed between the two steps, items keep their temporary
 // names ("~files-rename-…"). Upgrade: journal the batch before it starts and finish or
@@ -523,6 +523,15 @@ pub(crate) fn rename_all(
         };
         let done = outcome.done.len() as u64 + outcome.skipped;
         if let Err(e) = checkpoint(done, (renames.len() + at) as u64, &label_of(path)) {
+            // What was renamed goes back first: a parked item's old name may be another's
+            // new one by now (a swap), and it would wait as "name (2)" instead.
+            match undo_renames(&outcome.done) {
+                Ok(()) => outcome.done.clear(),
+                Err(problem) => tracing::warn!(
+                    "a stopped batch kept {} renames: {problem:?}",
+                    outcome.done.len()
+                ),
+            }
             put_back(renames, &mut parked);
             outcome.ended = Err(e);
             return outcome;
@@ -984,7 +993,8 @@ mod tests {
         let (a, b) = (d.path().join("a.txt"), d.path().join("b.txt"));
         fs::write(&a, "A").unwrap();
         fs::write(&b, "B").unwrap();
-        // Checkpoints: a, b to temporary names, then a, b to new names; stop at the last.
+        // Checkpoints: a, b to temporary names, then a, b to new names; stop at the last:
+        // a, renamed by then, goes back too.
         let mut seen = 0;
         let mut stop_at_four = |_: u64, _: u64, _: &str| {
             seen += 1;
@@ -1002,15 +1012,10 @@ mod tests {
             &mut stop_at_four,
         );
         assert_eq!(outcome.ended.unwrap_err().code, ErrorCode::Cancelled);
-        // a was renamed before the stop; b is back under its own name.
-        assert_eq!(
-            outcome.done,
-            [Moved {
-                from: a,
-                to: d.path().join("x.txt")
-            }]
-        );
-        assert_eq!(names_in(d.path()), ["b.txt", "x.txt"]);
+        // A stopped batch changes nothing: both are back under their own names.
+        assert_eq!(outcome.done, []);
+        assert_eq!(names_in(d.path()), ["a.txt", "b.txt"]);
+        assert_eq!(fs::read_to_string(&a).unwrap(), "A");
         assert_eq!(fs::read_to_string(&b).unwrap(), "B");
     }
 

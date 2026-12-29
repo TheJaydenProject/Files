@@ -18,6 +18,8 @@ mod journal;
 mod leftovers;
 mod queue;
 mod rename;
+#[cfg(test)]
+mod rename_props;
 mod sync;
 mod undo;
 

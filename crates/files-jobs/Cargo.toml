@@ -19,4 +19,6 @@ specta.workspace = true
 tracing = "0.1"
 
 [dev-dependencies]
+# Batch rename's property tests (the Slice 6 gate, DESIGN §15).
+proptest = "1"
 tempfile.workspace = true
