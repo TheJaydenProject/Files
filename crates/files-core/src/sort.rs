@@ -15,4 +15,6 @@ pub enum SortField {
     Extension,
     /// The type's name, as the Type column shows it.
     Type,
+    /// A search result's folder, ignoring case (the Folder column).
+    Folder,
 }

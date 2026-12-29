@@ -10,9 +10,12 @@ pub enum Address {
     Local(String),
     /// This PC, the drives overview (DESIGN 7.4: `pc://This PC`).
     Pc,
+    /// A search's results (DESIGN 7.7: `search://<id>`), named by the search Files keeps.
+    Search(String),
 }
 
 const PC_ADDRESS: &str = "pc://This PC";
+const SEARCH_SCHEME: &str = "search://";
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AddressError {
@@ -38,6 +41,12 @@ impl Address {
         }
         if s.eq_ignore_ascii_case(PC_ADDRESS) {
             return Ok(Address::Pc);
+        }
+        if let Some(id) = strip_prefix_ignore_case(s, SEARCH_SCHEME) {
+            return match id.trim() {
+                "" => Err(AddressError::Unsupported),
+                id => Ok(Address::Search(id.to_owned())),
+            };
         }
         let s = if let Some(rest) = strip_prefix_ignore_case(s, "file:///") {
             percent_decode(rest)
@@ -76,6 +85,7 @@ impl Address {
         match self {
             Address::Local(s) => s.clone(),
             Address::Pc => PC_ADDRESS.to_owned(),
+            Address::Search(id) => format!("{SEARCH_SCHEME}{id}"),
         }
     }
 
@@ -206,6 +216,18 @@ mod tests {
         assert_eq!(p("C:"), r"C:\");
         assert_eq!(p(r"C:\a\.\b\..\c"), r"C:\a\c");
         assert_eq!(p(r"C:\..\.."), r"C:\");
+    }
+
+    #[test]
+    fn a_search_is_a_place_of_its_own() {
+        let search = Address::parse("search://7").unwrap();
+        assert_eq!(search, Address::Search("7".to_owned()));
+        assert_eq!(search.display(), "search://7");
+        assert_eq!(Address::parse("SEARCH://7"), Ok(search.clone()));
+        // Not a folder: no Windows path, no parent to go up to.
+        assert_eq!(search.verbatim(), None);
+        assert_eq!(search.parent(), None);
+        assert_eq!(Address::parse("search://"), Err(AddressError::Unsupported));
     }
 
     #[test]

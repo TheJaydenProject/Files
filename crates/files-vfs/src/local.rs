@@ -11,6 +11,8 @@ use crate::listing::Change;
 
 pub enum ListingEvent {
     Batch(Vec<RawEntry>),
+    /// Entries from many folders, each with its own (search results).
+    Found(Vec<Found>),
     Done,
     Failed(IpcError),
     /// After the read: what changed since, gathered over 50 ms.
@@ -19,6 +21,14 @@ pub enum ListingEvent {
     Replace(Vec<RawEntry>),
     /// Something to tell the person (DESIGN 13 alerts), such as a switch to polling.
     Note(String),
+}
+
+/// An entry found somewhere under a search's folder: the folder it is in, in display
+/// form (`C:\Users\u\Documents`), and the entry as its folder lists it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Found {
+    pub folder: std::path::PathBuf,
+    pub entry: RawEntry,
 }
 
 /// Sends each batch as Windows returns it, then `Done`, or `Failed` with the reason.

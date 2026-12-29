@@ -241,6 +241,15 @@ export const commands = {
 	 * on a thread of its own; the tab's next count, or its closing, stops it.
 	 */
 	sizesQuiet: (request: SizesQuietRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("sizes_quiet", { request }, options)),
+	/**
+	 * `Ctrl+F` and "Search everywhere": starts a name search and names the place its
+	 * results are, for the tab to open; the note says why Everything isn't answering.
+	 */
+	searchNamesStart: (request: SearchNamesRequest, options?: InvokeOptions) => typedError<SearchStarted_Serialize, IpcError_Serialize>(__TAURI_INVOKE("search_names_start", { request }, options)),
+	/** "Stop the search": the walk ends at its next folder, and what it found stays. */
+	searchStop: (request: SearchStopRequest, options?: InvokeOptions) => __TAURI_INVOKE<void>("search_stop", { request }, options),
+	/** "Start Everything", under the note that it isn't running: it starts in the background. */
+	searchStartEverything: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("search_start_everything", undefined, options)),
 	/** What the last count in `folder` says of its caps, once: shown under the pane. */
 	sizesNote: (request: SizesNoteRequest, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("sizes_note", { request }, options),
 	/**
@@ -378,7 +387,7 @@ export const tauriEvents = {
 };
 
 /* Constants */
-export const COLUMNS = [{"default":true,"id":"progress","kind":"bar","place":1,"places":"books","subject":"general","title":"Progress","width":72},{"default":false,"id":"git","kind":"badge","place":5,"places":"folders","subject":"general","title":"Git","width":40},{"default":true,"id":"size","kind":"amount","place":10,"places":"foldersAndPc","subject":"general","title":"Size","width":72},{"default":true,"id":"type","kind":"text","place":20,"places":"foldersAndPc","subject":"general","title":"Type","width":150},{"default":true,"id":"server","kind":"text","place":35,"places":"books","subject":"general","title":"Server","width":150},{"default":true,"id":"modified","kind":"date","place":30,"places":"folders","subject":"dateAndTime","title":"Modified","width":156},{"default":false,"id":"created","kind":"date","place":40,"places":"folders","subject":"dateAndTime","title":"Created","width":156},{"default":false,"id":"accessed","kind":"date","place":45,"places":"folders","subject":"dateAndTime","title":"Accessed","width":156},{"default":false,"id":"attr","kind":"letters","place":50,"places":"folders","subject":"general","title":"Attr","width":64},{"default":true,"id":"fs","kind":"text","place":50,"places":"pc","subject":"general","title":"Filesystem","width":72},{"default":true,"id":"full","kind":"bar","place":40,"places":"pc","subject":"general","title":"Percent Full","width":100},{"default":true,"id":"free","kind":"amount","place":30,"places":"pc","subject":"general","title":"Free Space","width":80},{"default":false,"id":"ext","kind":"text","place":60,"places":"folders","subject":"nameAndPath","title":"Extension","width":70},{"default":false,"id":"path","kind":"text","place":70,"places":"folders","subject":"nameAndPath","title":"Path","width":240},{"default":false,"id":"dims","kind":"dims","place":80,"places":"folders","subject":"picture","title":"Dimensions","width":90},{"default":false,"id":"title","kind":"text","place":85,"places":"books","subject":"book","title":"Title","width":240},{"default":false,"id":"author","kind":"text","place":86,"places":"books","subject":"book","title":"Author","width":160},{"default":false,"id":"sha256","kind":"hash","place":90,"places":"folders","subject":"checksums","title":"SHA-256","width":240},{"default":false,"id":"md5","kind":"hash","place":91,"places":"folders","subject":"checksums","title":"MD5","width":230},{"default":false,"id":"sha1","kind":"hash","place":92,"places":"folders","subject":"checksums","title":"SHA-1","width":240},{"default":false,"id":"crc32","kind":"hash","place":93,"places":"folders","subject":"checksums","title":"CRC32","width":72},{"default":false,"id":"blake3","kind":"hash","place":94,"places":"folders","subject":"checksums","title":"BLAKE3","width":240},{"default":false,"id":"sha512","kind":"hash","place":95,"places":"folders","subject":"checksums","title":"SHA-512","width":240}] as const;
+export const COLUMNS = [{"default":true,"id":"progress","kind":"bar","place":1,"places":"books","subject":"general","title":"Progress","width":72},{"default":false,"id":"git","kind":"badge","place":5,"places":"folders","subject":"general","title":"Git","width":40},{"default":true,"id":"folder","kind":"text","place":8,"places":"search","subject":"nameAndPath","title":"Folder","width":240},{"default":true,"id":"size","kind":"amount","place":10,"places":"foldersAndPc","subject":"general","title":"Size","width":72},{"default":true,"id":"type","kind":"text","place":20,"places":"foldersAndPc","subject":"general","title":"Type","width":150},{"default":true,"id":"server","kind":"text","place":35,"places":"books","subject":"general","title":"Server","width":150},{"default":true,"id":"modified","kind":"date","place":30,"places":"folders","subject":"dateAndTime","title":"Modified","width":156},{"default":false,"id":"created","kind":"date","place":40,"places":"folders","subject":"dateAndTime","title":"Created","width":156},{"default":false,"id":"accessed","kind":"date","place":45,"places":"folders","subject":"dateAndTime","title":"Accessed","width":156},{"default":false,"id":"attr","kind":"letters","place":50,"places":"folders","subject":"general","title":"Attr","width":64},{"default":true,"id":"fs","kind":"text","place":50,"places":"pc","subject":"general","title":"Filesystem","width":72},{"default":true,"id":"full","kind":"bar","place":40,"places":"pc","subject":"general","title":"Percent Full","width":100},{"default":true,"id":"free","kind":"amount","place":30,"places":"pc","subject":"general","title":"Free Space","width":80},{"default":false,"id":"ext","kind":"text","place":60,"places":"folders","subject":"nameAndPath","title":"Extension","width":70},{"default":false,"id":"path","kind":"text","place":70,"places":"folders","subject":"nameAndPath","title":"Path","width":240},{"default":false,"id":"dims","kind":"dims","place":80,"places":"folders","subject":"picture","title":"Dimensions","width":90},{"default":false,"id":"title","kind":"text","place":85,"places":"books","subject":"book","title":"Title","width":240},{"default":false,"id":"author","kind":"text","place":86,"places":"books","subject":"book","title":"Author","width":160},{"default":false,"id":"sha256","kind":"hash","place":90,"places":"folders","subject":"checksums","title":"SHA-256","width":240},{"default":false,"id":"md5","kind":"hash","place":91,"places":"folders","subject":"checksums","title":"MD5","width":230},{"default":false,"id":"sha1","kind":"hash","place":92,"places":"folders","subject":"checksums","title":"SHA-1","width":240},{"default":false,"id":"crc32","kind":"hash","place":93,"places":"folders","subject":"checksums","title":"CRC32","width":72},{"default":false,"id":"blake3","kind":"hash","place":94,"places":"folders","subject":"checksums","title":"BLAKE3","width":240},{"default":false,"id":"sha512","kind":"hash","place":95,"places":"folders","subject":"checksums","title":"SHA-512","width":240}] as const;
 
 /* Types */
 /**  Sent to every window when admin mode turns on or off. */
@@ -540,6 +549,7 @@ export type Config_Deserialize = {
 	viewer?: ViewerConfig_Deserialize,
 	sizes?: SizesConfig_Deserialize,
 	git?: GitConfig_Deserialize,
+	search?: SearchConfig_Deserialize,
 	/**  `[[favourite]]` entries, in the order shown. */
 	favourite?: Favourite[],
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
@@ -570,6 +580,7 @@ export type Config_Serialize = {
 	viewer: ViewerConfig_Serialize,
 	sizes: SizesConfig_Serialize,
 	git: GitConfig_Serialize,
+	search: SearchConfig_Serialize,
 	/**  `[[favourite]]` entries, in the order shown. */
 	favourite: Favourite[],
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
@@ -967,7 +978,9 @@ export type GroupBy = "none" | "name" | "type" | "size" | "modified" | "created"
  */
 "sha256" | "md5" | "sha1" | "crc32" | "blake3" | "sha512" | 
 /**  The Git column's states, which the app reads and hands to the listing. */
-"git";
+"git" | 
+/**  The folder each search result was found in ("Group the results by folder"). */
+"folder";
 
 /**  A group's header row: Part II's bucket name, and how many rows the group holds. */
 export type GroupHeader = {
@@ -1273,6 +1286,11 @@ export type ListingDelta_Deserialize = {
 	bytes: number,
 	done: boolean,
 	error?: IpcError_Deserialize | null,
+	/**
+	 *  What the place said about the read, shown under the list: a search that read every
+	 *  folder because Everything didn't answer.
+	 */
+	note?: string | null,
 	/**  On the last delta after going up: the row of the folder you came from. */
 	selectRow?: number | null,
 	/**
@@ -1313,6 +1331,11 @@ export type ListingDelta_Serialize = {
 	bytes: number,
 	done: boolean,
 	error: IpcError_Serialize | null,
+	/**
+	 *  What the place said about the read, shown under the list: a search that read every
+	 *  folder because Everything didn't answer.
+	 */
+	note: string | null,
 	/**  On the last delta after going up: the row of the folder you came from. */
 	selectRow: number | null,
 	/**
@@ -1866,6 +1889,11 @@ export type Row_Deserialize = {
 	 *  git, for entries git ignores, and for clean ones unless `git.clean` marks them).
 	 */
 	git?: GitBadge | null,
+	/**
+	 *  The folder a search result is in, for its path; the app fills it in (None outside
+	 *  search results).
+	 */
+	folder?: string | null,
 };
 
 /**
@@ -1909,6 +1937,11 @@ export type Row_Serialize = {
 	 *  git, for entries git ignores, and for clean ones unless `git.clean` marks them).
 	 */
 	git: GitBadge | null,
+	/**
+	 *  The folder a search result is in, for its path; the app fills it in (None outside
+	 *  search results).
+	 */
+	folder: string | null,
 };
 
 /**  What a job does, in a word, and its latest progress: its card, in any window. */
@@ -1924,6 +1957,65 @@ export type RunningJob_Deserialize = {
 export type RunningJob_Serialize = {
 	word: string,
 	progress: JobProgress_Serialize,
+};
+
+/**  `[search]`: name and content search (DESIGN Part II "Search"). */
+export type SearchConfig = SearchConfig_Serialize | SearchConfig_Deserialize;
+
+/**  `[search]`: name and content search (DESIGN Part II "Search"). */
+export type SearchConfig_Deserialize = {
+	/**  `search.everything`: whole-PC name searches ask Everything when it runs. */
+	everything?: boolean,
+	/**  `search.follow`: the other pane follows the result under the cursor. */
+	follow?: boolean,
+	/**  `search.by_folder`: results are grouped by the folder they're in. */
+	by_folder?: boolean,
+};
+
+/**  `[search]`: name and content search (DESIGN Part II "Search"). */
+export type SearchConfig_Serialize = {
+	/**  `search.everything`: whole-PC name searches ask Everything when it runs. */
+	everything: boolean,
+	/**  `search.follow`: the other pane follows the result under the cursor. */
+	follow: boolean,
+	/**  `search.by_folder`: results are grouped by the folder they're in. */
+	by_folder: boolean,
+};
+
+export type SearchNamesRequest = {
+	/**  The folder searched (the tab's); left out of a whole-PC search. */
+	folder: string,
+	text: string,
+	matchCase: boolean,
+	regex: boolean,
+	/**  "Search everywhere": the whole PC, through Everything when it can. */
+	everywhere: boolean,
+};
+
+/**  A search started: where its results are, and why it reads every folder, if it does. */
+export type SearchStarted = SearchStarted_Serialize | SearchStarted_Deserialize;
+
+/**  A search started: where its results are, and why it reads every folder, if it does. */
+export type SearchStarted_Deserialize = {
+	/**  `search://<id>`, for the tab to open. */
+	address: string,
+	note?: string | null,
+	/**  Everything is installed but stopped: the results' menu offers "Start Everything". */
+	canStartEverything: boolean,
+};
+
+/**  A search started: where its results are, and why it reads every folder, if it does. */
+export type SearchStarted_Serialize = {
+	/**  `search://<id>`, for the tab to open. */
+	address: string,
+	note: string | null,
+	/**  Everything is installed but stopped: the results' menu offers "Start Everything". */
+	canStartEverything: boolean,
+};
+
+export type SearchStopRequest = {
+	/**  The results' place, `search://<id>`. */
+	address: string,
 };
 
 /**  A change to a tab's selection; rows are view rows of the listing shown now. */
@@ -2150,7 +2242,9 @@ export type SortField = "name" | "size" | "modified" | "created" | "accessed" |
 /**  The part after the last dot, ignoring case; no extension first. */
 "extension" | 
 /**  The type's name, as the Type column shows it. */
-"type";
+"type" | 
+/**  A search result's folder, ignoring case (the Folder column). */
+"folder";
 
 export type SortSpec = {
 	field: SortField,

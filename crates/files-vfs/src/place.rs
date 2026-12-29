@@ -28,11 +28,12 @@ pub trait Place: Send + Sync {
     fn caps(&self, at: &Address) -> PlaceCaps;
 }
 
-/// The place that lists `address`; None for This PC, whose drives the app reads itself.
+/// The place that lists `address`; None for This PC, whose drives the app reads itself,
+/// and for searches, which the app keeps.
 pub fn place_for(address: &Address) -> Option<Arc<dyn Place>> {
     match address {
         Address::Local(_) => Some(Arc::new(LocalPlace)),
-        Address::Pc => None,
+        Address::Pc | Address::Search(_) => None,
     }
 }
 

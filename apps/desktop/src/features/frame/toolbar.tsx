@@ -48,6 +48,7 @@ const GLYPHS: Record<string, string> = {
   newFolder: "\uE8F4",
   delete: "\uE74D",
   properties: "\uE946",
+  search: "\uE721",
 };
 
 /**
@@ -67,30 +68,52 @@ export function Toolbar({
   if (items.length === 0 && pills.length === 0) return null;
   return (
     <div className="toolbar" role="toolbar" aria-label="File buttons">
-      {items.map((command) => {
-        const title = titleOf(command, CTX);
-        const keys = keysFor(command.id);
-        return (
-          <button
+      {items.map((command) => (
+        <ToolbarButton
+          key={command.id}
+          command={command}
+          keys={keysFor(command.id)}
+        />
+      ))}
+      {pills.map((command) => {
+        // A right-cluster command without looks of its own is a plain button (Search).
+        const Pill = PILLS[command.id];
+        return Pill === undefined ? (
+          <ToolbarButton
             key={command.id}
-            type="button"
-            className="toolbar-button"
-            title={keys.length > 0 ? `${title} (${keys[0]})` : title}
-            aria-label={title}
-            aria-keyshortcuts={keys.length > 0 ? keys.join(" ") : undefined}
-            tabIndex={-1}
-            // The list keeps the keyboard focus, as with the column titles.
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => void command.run(CTX)}
-          >
-            {GLYPHS[command.icon ?? ""] ?? title}
-          </button>
+            command={command}
+            keys={keysFor(command.id)}
+          />
+        ) : (
+          <Pill key={command.id} />
         );
       })}
-      {pills.map((command) => {
-        const Pill = PILLS[command.id];
-        return Pill === undefined ? null : <Pill key={command.id} />;
-      })}
     </div>
+  );
+}
+
+/** One command's icon button, saying its command and first key. */
+function ToolbarButton({
+  command,
+  keys,
+}: {
+  command: Command;
+  keys: readonly string[];
+}) {
+  const title = titleOf(command, CTX);
+  return (
+    <button
+      type="button"
+      className="toolbar-button"
+      title={keys.length > 0 ? `${title} (${keys[0]})` : title}
+      aria-label={title}
+      aria-keyshortcuts={keys.length > 0 ? keys.join(" ") : undefined}
+      tabIndex={-1}
+      // The list keeps the keyboard focus, as with the column titles.
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={() => void command.run(CTX)}
+    >
+      {GLYPHS[command.icon ?? ""] ?? title}
+    </button>
   );
 }

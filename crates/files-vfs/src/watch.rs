@@ -340,6 +340,8 @@ mod tests {
             .get_or_insert_with(|| Listing::new(SortSpec::default()));
         match event {
             ListingEvent::Batch(batch) => listing.push_batch(&batch),
+            // A folder's watch never finds entries elsewhere.
+            ListingEvent::Found(_) => unreachable!("a folder's watch sends batches"),
             ListingEvent::Changes(changes) => {
                 for change in changes {
                     listing.apply(change);

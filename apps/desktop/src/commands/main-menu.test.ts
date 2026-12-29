@@ -63,6 +63,8 @@ test("menu_items_follow_registry_order: the main menu in Part II's order and gro
     "|",
     "Undo rename",
     "|",
+    "Search names",
+    "|",
     "Zoom the whole window in",
     "Zoom the whole window out",
   ]);

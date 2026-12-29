@@ -1582,6 +1582,7 @@ slice = 7
 [[menu]]
 menu = "pane"
 item = "search items"
+files = "Search everywhere"
 slice = 6
 
 [[menu]]

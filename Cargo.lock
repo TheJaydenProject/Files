@@ -1303,6 +1303,7 @@ dependencies = [
  "files-win",
  "gix",
  "md-5",
+ "regex",
  "rusqlite",
  "serde",
  "sha1",

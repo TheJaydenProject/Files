@@ -62,6 +62,12 @@ import { setFavourites } from "./features/places/favourites";
 import { FavouritesBar } from "./features/places/favourites-bar";
 import { GoToDialog } from "./features/places/goto-dialog";
 import { RecentDialog } from "./features/places/recent-dialog";
+import {
+  runSearch,
+  searchStartNow,
+  setSearchConfig,
+} from "./features/search/search-actions";
+import { SearchDialog } from "./features/search/search-dialog";
 import { KeySheet } from "./features/settings/key-sheet";
 import {
   describeConflict,
@@ -244,6 +250,10 @@ export function App() {
   useEffect(() => {
     if (git !== undefined) setGitConfig(git);
   }, [git]);
+  const search = settings?.config.search;
+  useEffect(() => {
+    if (search !== undefined) setSearchConfig(search);
+  }, [search]);
 
   // Files' drop target (Rust) asks where the panes are and hands drops to them.
   useEffect(() => listenForDrags(), []);
@@ -516,6 +526,19 @@ export function App() {
       )}
       {overlay === "newFile" && (
         <NewFileDialog onClose={() => setOverlay(null)} />
+      )}
+      {overlay === "search" && (
+        <SearchDialog
+          start={searchStartNow()}
+          onSearch={async (ask) => {
+            const pane = activePane();
+            if (pane === null) return null;
+            const refusal = await runSearch(pane, ask);
+            if (refusal === null) pane.focusList();
+            return refusal;
+          }}
+          onClose={() => setOverlay(null)}
+        />
       )}
       {overlay === "recent" && (
         <RecentDialog onGo={goToPlace} onClose={() => setOverlay(null)} />

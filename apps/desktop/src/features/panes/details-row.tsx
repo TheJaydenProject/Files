@@ -12,6 +12,8 @@ export interface Renaming {
   /** The name before the edit. */
   name: string;
   isDir: boolean;
+  /** A search result's own folder; null in a folder, whose rows are all in it. */
+  folder: string | null;
   /** Why the last name typed was refused. */
   error: string | null;
 }
@@ -202,6 +204,16 @@ function ValueCell({
       </Cell>
     );
   }
+  // A search result's folder: the end of the path tells results apart, so a long one is
+  // cut at its start; the whole path shows on hover.
+  if (column.id === "folder") {
+    const path = valueText(value, nowMs);
+    return (
+      <Cell className="pane-cell pane-type pane-path" title={path}>
+        <bdi dir="ltr">{path}</bdi>
+      </Cell>
+    );
+  }
   return (
     <Cell className={CELL_CLASS[column.kind] ?? "pane-cell"}>
       {valueText(value, nowMs)}
@@ -211,15 +223,17 @@ function ValueCell({
 
 function Cell({
   className,
+  title,
   children,
 }: {
   className: string;
+  title?: string;
   children?: ReactNode;
 }) {
   return (
     // biome-ignore lint/a11y/useFocusableInteractive: focus stays on the grid (aria-activedescendant).
     // biome-ignore lint/a11y/useSemanticElements: cells of a virtualised div grid; <td> needs a <tr>.
-    <span role="gridcell" className={className}>
+    <span role="gridcell" className={className} title={title}>
       {children}
     </span>
   );

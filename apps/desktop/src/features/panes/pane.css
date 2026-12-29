@@ -267,6 +267,13 @@
   text-overflow: ellipsis;
 }
 
+/* A path cut at its start ("…\b\deep"): right-to-left flow puts the ellipsis on the
+   left, and the <bdi> inside keeps the path's own left-to-right order. */
+.pane-path {
+  direction: rtl;
+  text-align: left;
+}
+
 .pane-name {
   display: flex;
   align-items: center;

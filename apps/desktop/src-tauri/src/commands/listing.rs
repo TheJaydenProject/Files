@@ -20,6 +20,7 @@ use tauri::ipc::Channel;
 
 use crate::AppState;
 use crate::commands::git::{GitLine, git_line};
+use crate::commands::search::{SearchPlace, Searches, search_is_over};
 
 /// After the first batch, deltas go out at most once per 60 Hz frame.
 const DELTA_EVERY: Duration = Duration::from_millis(16);
@@ -72,6 +73,9 @@ pub struct ListingDelta {
     pub bytes: u64,
     pub done: bool,
     pub error: Option<IpcError>,
+    /// What the place said about the read, shown under the list: a search that read every
+    /// folder because Everything didn't answer.
+    pub note: Option<String>,
     /// On the last delta after going up: the row of the folder you came from.
     pub select_row: Option<u32>,
     /// Made by a change on disk, not by the read or by Files: the UI keeps its cursor on
@@ -264,6 +268,8 @@ struct PaneEntry {
     cancel: Arc<AtomicBool>,
     is_done: bool,
     error: Option<IpcError>,
+    /// What the place said about this read (`ListingDelta::note`).
+    note: Option<String>,
     /// The folder to report as `select_row` once the read is done.
     select_name: Option<String>,
     /// In This PC: each drive by its row's name; empty elsewhere.
@@ -279,6 +285,8 @@ struct PaneEntry {
     viewer: String,
     /// The work tree holding the folder, found when its read ends; None outside git.
     work_tree: Option<PathBuf>,
+    /// The searches this session ran, for `search://` addresses.
+    searches: Arc<Searches>,
 }
 
 /// Git state in the tabs (DESIGN Part II "Git overlays"): the repository map and `[git]`.
@@ -322,14 +330,16 @@ pub struct Panes {
     /// hashes.db (DESIGN 8.5): the checksum columns' values, once the app has opened it.
     hashes: Mutex<Option<Arc<HashStore>>>,
     git: Mutex<GitUse>,
+    /// The searches run this session (DESIGN 7.7 `search://<id>`).
+    searches: Arc<Searches>,
 }
 
 /// What a row's cells are worked out from, besides the row.
 #[derive(Clone, Copy)]
 struct Place<'a> {
     facts: Option<&'a EntryFacts>,
-    /// None in This PC.
-    folder: Option<&'a Address>,
+    /// The row's entry on disk; None in This PC.
+    path: Option<&'a Path>,
     drive: Option<&'a DriveInfo>,
     hashes: Option<&'a HashStore>,
     /// The row's git state, clean included.
@@ -384,6 +394,7 @@ impl Panes {
                     cancel: Arc::new(AtomicBool::new(false)),
                     is_done: false,
                     error: None,
+                    note: None,
                     select_name: None,
                     drives: HashMap::new(),
                     shown: Vec::new(),
@@ -391,6 +402,7 @@ impl Panes {
                     repos: self.repos_shown(),
                     viewer: format!("{}/{}", key.window, key.tab.0),
                     work_tree: None,
+                    searches: Arc::clone(&self.searches),
                 };
                 let next = begin_read(&mut entry)?;
                 let shared = Arc::new(Mutex::new(entry));
@@ -418,6 +430,16 @@ impl Panes {
             }
             keep
         });
+    }
+
+    /// The searches run this session, which `search://` tabs list.
+    pub fn searches(&self) -> &Arc<Searches> {
+        &self.searches
+    }
+
+    /// `[folders] hidden` and `system` as the tabs show them now.
+    pub fn visibility(&self) -> (bool, bool) {
+        *lock(&self.visibility)
     }
 
     /// The repository map the tabs read git state from (DESIGN Part II "Git overlays").
@@ -519,7 +541,7 @@ impl Panes {
         columns: &[String],
     ) -> Result<WindowDto, IpcError> {
         let shared = self.tab(key)?;
-        let (version, mut rows, drives, follow_row, facts, folder, repo) = {
+        let (version, mut rows, drives, follow_row, facts, folder, repo, paths) = {
             let mut entry = lock(&shared);
             let listing = &entry.session.listing;
             let rows = listing.window(first_row as usize, count as usize);
@@ -531,6 +553,10 @@ impl Panes {
             };
             let folder = matches!(entry.session.address, Address::Local(_))
                 .then(|| entry.session.address.clone());
+            let paths: Vec<Option<PathBuf>> = rows
+                .iter()
+                .map(|row| path_of_row(&entry, row.id, &row.name))
+                .collect();
             let answer = (
                 listing.version(),
                 rows,
@@ -539,6 +565,7 @@ impl Panes {
                 facts,
                 folder,
                 entry.repos.clone().zip(entry.work_tree.clone()),
+                paths,
             );
             // A screenful, not a whole folder read in one go.
             if count <= SHOWN_MAX {
@@ -572,11 +599,12 @@ impl Panes {
         // Still outside the lock: Dimensions reads picture headers.
         if !columns.is_empty() {
             let hashes = lock(&self.hashes).clone();
-            for ((row, facts), &git) in rows.iter_mut().zip(&facts).zip(&states) {
+            for (((row, facts), &git), path) in rows.iter_mut().zip(&facts).zip(&states).zip(&paths)
+            {
                 let drive = drives.get(&row.name);
                 let place = Place {
                     facts: facts.as_ref(),
-                    folder: folder.as_ref(),
+                    path: path.as_deref(),
                     drive,
                     hashes: hashes.as_deref(),
                     git,
@@ -601,16 +629,16 @@ impl Panes {
         use ColumnValue as V;
         let Place {
             facts,
-            folder,
+            path,
             drive,
             hashes,
             git,
         } = *place;
         if let Some(algo) = files_index::Algo::from_id(id) {
-            return match (hashes, folder, facts) {
-                (Some(hashes), Some(folder), Some(facts)) if !row.is_dir => hashes
+            return match (hashes, path, facts) {
+                (Some(hashes), Some(path), Some(facts)) if !row.is_dir => hashes
                     .get(
-                        &folder.join(&row.name).display(),
+                        &path.display().to_string(),
                         algo,
                         facts.size,
                         facts.modified_ms,
@@ -655,12 +683,18 @@ impl Panes {
                 .map_or(V::None, |(_, ext)| V::Text {
                     text: ext.to_owned(),
                 }),
-            "path" => folder.map_or(V::None, |folder| V::Text {
-                text: folder.join(&row.name).display(),
+            "path" => path.map_or(V::None, |path| V::Text {
+                text: path.display().to_string(),
             }),
-            "dims" if !row.is_dir && files_vfs::is_picture(&row.name) => match (folder, facts) {
-                (Some(folder), Some(facts)) => self
-                    .picture_size(&folder.join(&row.name).display(), facts)
+            // A search result's own folder (Part II's search columns).
+            "folder" => path
+                .and_then(Path::parent)
+                .map_or(V::None, |folder| V::Text {
+                    text: folder.display().to_string(),
+                }),
+            "dims" if !row.is_dir && files_vfs::is_picture(&row.name) => match (path, facts) {
+                (Some(path), Some(facts)) => self
+                    .picture_size(&path.display().to_string(), facts)
                     .map_or(V::None, |(width, height)| V::Dims { width, height }),
                 _ => V::None,
             },
@@ -728,19 +762,22 @@ impl Panes {
     pub fn files_to_hash(&self, key: &TabKey) -> Result<Vec<PathBuf>, IpcError> {
         let shared = self.tab(key)?;
         let entry = lock(&shared);
-        let Address::Local(_) = &entry.session.address else {
+        if !matches!(
+            &entry.session.address,
+            Address::Local(_) | Address::Search(_)
+        ) {
             return Err(IpcError::new(
                 ErrorCode::Unsupported,
                 "Checksums are read for a folder's files, not for drives.",
             ));
-        };
+        }
         let listing = &entry.session.listing;
         let is_chosen = !listing.selection().is_following();
         let files = listing
             .window(0, usize::MAX)
             .into_iter()
             .filter(|row| row.group.is_none() && !row.is_dir && (!is_chosen || row.selected))
-            .map(|row| PathBuf::from(entry.session.address.join(&row.name).display()))
+            .filter_map(|row| path_of_row(&entry, row.id, &row.name))
             .collect();
         Ok(files)
     }
@@ -769,16 +806,13 @@ impl Panes {
     pub fn folders_shown(&self, key: &TabKey) -> Result<Vec<PathBuf>, IpcError> {
         let shared = self.tab(key)?;
         let entry = lock(&shared);
-        let Address::Local(_) = &entry.session.address else {
-            return Ok(Vec::new());
-        };
         Ok(entry
             .session
             .listing
             .window(0, usize::MAX)
             .into_iter()
             .filter(|row| row.group.is_none() && row.is_dir)
-            .map(|row| PathBuf::from(entry.session.address.join(&row.name).display()))
+            .filter_map(|row| path_of_row(&entry, row.id, &row.name))
             .collect())
     }
 
@@ -828,13 +862,16 @@ impl Panes {
         generation: u64,
         cursor: Option<EntryId>,
     ) -> Result<Vec<PathBuf>, IpcError> {
-        self.with_chosen(key, generation, |listing, folder| {
-            listing
-                .chosen_names(cursor)
-                .iter()
-                .map(|name| PathBuf::from(folder.join(name).display()))
-                .collect()
-        })
+        let shared = self.tab(key)?;
+        let entry = lock(&shared);
+        check_chosen(&entry, generation)?;
+        let listing = &entry.session.listing;
+        // By entry: a search result is in its own folder, not the tab's.
+        Ok(listing
+            .chosen_ids(cursor)
+            .into_iter()
+            .filter_map(|id| path_of_row(&entry, id, &listing.facts(id)?.name))
+            .collect())
     }
 
     /// How many items an operation on the tab acts on, and the one's name when there is
@@ -864,19 +901,7 @@ impl Panes {
     ) -> Result<T, IpcError> {
         let shared = self.tab(key)?;
         let entry = lock(&shared);
-        if entry.session.listing.first_version() != generation {
-            return Err(IpcError::new(
-                ErrorCode::Busy,
-                "The list changed before that could start. Try again.",
-            )
-            .retryable());
-        }
-        if matches!(entry.session.address, Address::Pc) {
-            return Err(IpcError::new(
-                ErrorCode::Unsupported,
-                "Drives aren't copied, moved or deleted from This PC.",
-            ));
-        }
+        check_chosen(&entry, generation)?;
         Ok(read(&entry.session.listing, &entry.session.address))
     }
 
@@ -955,14 +980,12 @@ impl Panes {
         let shared = self.tab(key).ok()?;
         let entry = lock(&shared);
         let listing = &entry.session.listing;
-        if listing.first_version() != generation
-            || !matches!(entry.session.address, Address::Local(_))
-        {
+        if listing.first_version() != generation {
             return None;
         }
         let facts = listing.facts(id).filter(|facts| !facts.is_dir)?;
         Some(ThumbTarget {
-            path: PathBuf::from(entry.session.address.join(&facts.name).display()),
+            path: path_of_row(&entry, id, &facts.name)?,
             visible: entry.shown.contains(&id),
             facts,
         })
@@ -1061,11 +1084,17 @@ fn begin_read(entry: &mut PaneEntry) -> Result<NextRead, IpcError> {
     entry.cancel = cancel.clone();
     entry.is_done = false;
     entry.error = None;
+    entry.note = None;
     let view = view_of(&mut entry.session);
     entry.select_name = view.select_name.clone();
     entry.drives.clear();
     let place = match &entry.session.address {
         Address::Pc => None,
+        Address::Search(id) => {
+            let spec = entry.searches.get(id).ok_or_else(search_is_over)?;
+            let place: Arc<dyn files_vfs::Place> = Arc::new(SearchPlace(spec));
+            Some((place, entry.session.address.clone()))
+        }
         address => {
             let place = place_for(address).ok_or_else(|| {
                 IpcError::new(
@@ -1146,6 +1175,13 @@ fn read_into(
                     return;
                 }
             }
+            // Search results: each entry keeps the folder it was found in.
+            ListingEvent::Found(found) => {
+                entry.session.listing.push_found(found);
+                if last_sent.is_some_and(|at| at.elapsed() < DELTA_EVERY) {
+                    return;
+                }
+            }
             ListingEvent::Done => {
                 entry.is_done = true;
                 notice_repo(&mut entry);
@@ -1182,10 +1218,10 @@ fn read_into(
                 notice_repo(&mut entry);
                 relabel(&mut entry);
             }
-            // SIMPLIFICATION: logged until the notification bell exists (DESIGN 13).
+            // Logged, and shown under the list with the listing it is about.
             ListingEvent::Note(note) => {
                 tracing::warn!(folder = %at.display(), "{note}");
-                return;
+                entry.note = Some(note);
             }
         }
         last_sent = Some(Instant::now());
@@ -1211,6 +1247,7 @@ fn delta_of(entry: &PaneEntry, live: bool) -> ListingDelta {
         bytes,
         done: entry.is_done,
         error: entry.error.clone(),
+        note: entry.note.clone(),
         // Only once every row is in: until then the folder's place can still move.
         select_row: entry
             .select_name
@@ -1489,6 +1526,40 @@ fn relabel_git(entry: &mut PaneEntry) {
     entry.session.listing.set_group_labels(labels);
 }
 
+/// An operation may act on the tab's chosen rows: they're of the listing shown now
+/// (`generation`), and not This PC's drives.
+fn check_chosen(entry: &PaneEntry, generation: u64) -> Result<(), IpcError> {
+    if entry.session.listing.first_version() != generation {
+        return Err(IpcError::new(
+            ErrorCode::Busy,
+            "The list changed before that could start. Try again.",
+        )
+        .retryable());
+    }
+    if matches!(entry.session.address, Address::Pc) {
+        return Err(IpcError::new(
+            ErrorCode::Unsupported,
+            "Drives aren't copied, moved or deleted from This PC.",
+        ));
+    }
+    Ok(())
+}
+
+/// Where entry `id` named `name` is on disk: in the folder it was found in for a search
+/// result, else in the tab's folder; None in This PC.
+fn path_of_row(entry: &PaneEntry, id: EntryId, name: &str) -> Option<PathBuf> {
+    match (
+        entry.session.listing.found_folder(id),
+        &entry.session.address,
+    ) {
+        (Some(folder), _) => Some(folder.join(name)),
+        (None, Address::Local(_)) => {
+            Some(PathBuf::from(entry.session.address.join(name).display()))
+        }
+        _ => None,
+    }
+}
+
 /// The folder a tab shows, when it is one on disk.
 fn local_folder(address: &Address) -> Option<PathBuf> {
     match address {
@@ -1604,10 +1675,15 @@ fn entry_target(
             IpcError::new(ErrorCode::NotFound, "That item is no longer in the list.")
         })?;
     // A drive's row in This PC is named by its label; it opens the drive's root.
-    let target = match entry.drives.get(&row.name) {
-        Some(drive) => Address::parse(&format!(r"{}:\", drive.letter))
+    let target = match (
+        entry.drives.get(&row.name),
+        path_of_row(entry, id, &row.name),
+    ) {
+        (Some(drive), _) => Address::parse(&format!(r"{}:\", drive.letter))
             .map_err(|e| IpcError::new(ErrorCode::Invalid, e.to_string()))?,
-        None => entry.session.address.join(&row.name),
+        // A search result opens where it really is.
+        (None, Some(path)) => Address::Local(path.display().to_string()),
+        (None, None) => entry.session.address.join(&row.name),
     };
     Ok((target, row.is_dir))
 }
@@ -1851,6 +1927,43 @@ mod tests {
     }
 
     #[test]
+    fn a_place_s_note_shows_with_its_listing() {
+        struct Noting;
+        impl files_vfs::Place for Noting {
+            fn list(
+                &self,
+                _at: &Address,
+                _cancel: &AtomicBool,
+                on_event: &mut dyn FnMut(ListingEvent),
+            ) {
+                on_event(ListingEvent::Note("Everything didn't answer.".to_owned()));
+                on_event(ListingEvent::Done);
+            }
+            fn caps(&self, _at: &Address) -> files_vfs::PlaceCaps {
+                files_vfs::PlaceCaps {
+                    writable: false,
+                    recycle_bin: false,
+                    watch: false,
+                }
+            }
+        }
+        let d = folder_with(&["a.txt"]);
+        let panes = Panes::default();
+        let rx = open(&panes, &tab(1), &d.path().display().to_string());
+        assert_eq!(last(&rx).note, None);
+        let shared = panes.tab(&tab(1)).unwrap();
+        read_into(
+            &shared,
+            &Noting,
+            &Address::Search("1".to_owned()),
+            &AtomicBool::new(false),
+        );
+        let noted = rx.try_iter().last().unwrap();
+        assert_eq!(noted.note.as_deref(), Some("Everything didn't answer."));
+        panes.close(&tab(1));
+    }
+
+    #[test]
     fn open_streams_deltas_and_serves_windows() {
         let d = tempfile::tempdir().unwrap();
         for n in ["b.txt", "a.txt"] {
@@ -2041,6 +2154,73 @@ mod tests {
         assert_eq!(panes.window(&tab(1), 0, 10).unwrap().follow_row, None);
         panes.close(&tab(1));
     }
+    #[test]
+    fn a_search_tab_lists_what_it_finds_each_with_its_folder() {
+        let d = tempfile::tempdir().unwrap();
+        for folder in ["a", "b", "c"] {
+            std::fs::create_dir(d.path().join(folder)).unwrap();
+        }
+        for file in [r"a\report.txt", r"b\report.txt", r"c\other.txt"] {
+            std::fs::write(d.path().join(file), "x").unwrap();
+        }
+        let panes = Panes::default();
+        let query = files_index::NameQuery {
+            text: "report".to_owned(),
+            ..files_index::NameQuery::default()
+        };
+        let id = panes
+            .searches()
+            .add(crate::commands::search::SearchSpec::under(
+                d.path(),
+                query,
+                files_index::Visible::default(),
+            ));
+        let rx = open(&panes, &tab(1), &format!("search://{id}"));
+        let done = last(&rx);
+        assert_eq!((done.total, done.error.is_none()), (2, true));
+        let rows = panes
+            .window_with(&tab(1), 0, 10, None, &["folder".to_owned()])
+            .unwrap()
+            .rows;
+        let mut seen: Vec<(String, ColumnValue)> = rows
+            .iter()
+            .map(|row| (row.name.clone(), row.values[0].clone()))
+            .collect();
+        seen.sort_by(|x, y| format!("{x:?}").cmp(&format!("{y:?}")));
+        let folder = |name: &str| ColumnValue::Text {
+            text: d.path().join(name).display().to_string(),
+        };
+        assert_eq!(
+            seen,
+            [
+                ("report.txt".to_owned(), folder("a")),
+                ("report.txt".to_owned(), folder("b")),
+            ]
+        );
+        // An operation acts on a result where it really is.
+        let first = &rows[0];
+        let ColumnValue::Text { text: its_folder } = &first.values[0] else {
+            panic!("a result names its folder");
+        };
+        assert_eq!(
+            panes
+                .chosen(&tab(1), done.generation, Some(first.id))
+                .unwrap(),
+            [Path::new(its_folder).join("report.txt")]
+        );
+        // Each row says its folder even without the Folder column: the preview, an inline
+        // rename and "Go to the result's folder" need it.
+        let bare = panes.window_with(&tab(1), 0, 10, None, &[]).unwrap().rows;
+        assert!(
+            bare.iter().all(|row| row
+                .folder
+                .as_deref()
+                .is_some_and(|f| f.starts_with(&*d.path().display().to_string()))),
+            "{bare:?}"
+        );
+        panes.close(&tab(1));
+    }
+
     #[test]
     fn only_a_change_to_dot_git_looks_for_the_work_tree_again() {
         let entry = |name: &str| files_win::RawEntry {

@@ -297,6 +297,12 @@ export function Frame({
         const shown = l.panes[pane]?.tabs[l.panes[pane]?.active ?? 0];
         if (shown !== undefined) paneOfTab(shown.key)?.focusList();
       },
+      showFileInOtherPane: (folder, name) => {
+        const l = layoutRef.current;
+        const other = l.panes[1 - l.frame.source];
+        const shown = other?.tabs[other.active];
+        if (shown !== undefined) paneOfTab(shown.key)?.showFile(folder, name);
+      },
       openPlace: (place, fromTab, where) => {
         const holds = (p: Layout["panes"][number]) =>
           p.tabs.some((t) => t.key === fromTab);

@@ -30,6 +30,8 @@ export type Overlay =
   | "diagnostics"
   /** Find duplicates… (B-16): the search under the pane's folder, and what it found. */
   | "duplicates"
+  /** Search names (Ctrl+F): what to look for, and where. */
+  | "search"
   | null;
 
 /** Whether the overlay is the Settings window, whose keys are the "settings" area's. */

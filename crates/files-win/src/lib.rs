@@ -9,6 +9,7 @@ mod crash;
 mod delete;
 mod dir;
 mod dragdrop;
+mod everything;
 mod file_op;
 mod fs;
 mod held;
@@ -49,6 +50,7 @@ pub use dragdrop::{
     DragKeys, DropEffect, DropHandler, DropRegistration, Effects, drag_out, make_shortcut,
     register_drop_target, shortcut_target,
 };
+pub use everything::{EverythingHit, everything_is_loaded, everything_query};
 pub use file_op::{BinItem, Recycled, recycle};
 pub use fs::{file_id, file_identity, replace_file};
 pub use held::{Holder, folder_holders, holders};

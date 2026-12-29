@@ -25,6 +25,7 @@ pub struct Config {
     pub viewer: ViewerConfig,
     pub sizes: SizesConfig,
     pub git: GitConfig,
+    pub search: SearchConfig,
     /// `[[favourite]]` entries, in the order shown.
     #[serde(rename = "favourite")]
     pub favourites: Vec<Favourite>,
@@ -54,6 +55,7 @@ impl Default for Config {
             viewer: ViewerConfig::default(),
             sizes: SizesConfig::default(),
             git: GitConfig::default(),
+            search: SearchConfig::default(),
             favourites: Vec::new(),
             keys: IndexMap::new(),
         }
@@ -215,6 +217,28 @@ impl Default for GitConfig {
         Self {
             show: true,
             clean: false,
+        }
+    }
+}
+
+/// `[search]`: name and content search (DESIGN Part II "Search").
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct SearchConfig {
+    /// `search.everything`: whole-PC name searches ask Everything when it runs.
+    pub everything: bool,
+    /// `search.follow`: the other pane follows the result under the cursor.
+    pub follow: bool,
+    /// `search.by_folder`: results are grouped by the folder they're in.
+    pub by_folder: bool,
+}
+
+impl Default for SearchConfig {
+    fn default() -> Self {
+        Self {
+            everything: true,
+            follow: false,
+            by_folder: false,
         }
     }
 }
@@ -484,6 +508,16 @@ pub enum KeyBinding {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_uses_everything_but_neither_follows_nor_groups_unless_told() {
+        let search = Config::default().search;
+        assert!(search.everything);
+        assert!(!search.follow);
+        assert!(!search.by_folder);
+        let config: Config = toml::from_str("[search]\nfollow = true\n").unwrap();
+        assert!(config.search.follow && config.search.everything);
+    }
 
     #[test]
     fn git_state_shows_but_clean_trees_go_unmarked_unless_told() {

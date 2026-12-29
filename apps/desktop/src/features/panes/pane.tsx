@@ -19,19 +19,21 @@ import type { CursorStep } from "../../commands/nav-commands";
 import { getCommand, type MenuArea } from "../../commands/registry";
 import { openMenu } from "../../menu";
 import { frameControls } from "../frame/active-frame";
-import { canMakeIn, dragOut, joinPath } from "../ops/ops-actions";
+import { canMakeIn, dragOut } from "../ops/ops-actions";
 import { nextZoom } from "../preview/preview-model";
 import {
   PREVIEW_WIDTH,
   PreviewPanel,
   type PreviewTarget,
 } from "../preview/preview-panel";
+import { searchFolderOf, useSearchConfig } from "../search/search-actions";
+import { isSearchAddress, rowPath, splitPath } from "../search/search-model";
 import { alwaysOnNow, isCounting, stopCounting } from "../usage/sizes-actions";
 import { TreemapView } from "../usage/treemap-view";
 import { type ActivePane, registerPane, setActivePane } from "./active-pane";
 import { AddressBar } from "./address-bar";
 import { BAR_GLYPHS, BarButton } from "./breadcrumbs";
-import { fitWidth, shownColumns, valueText } from "./columns";
+import { fitWidth, searchColumns, shownColumns, valueText } from "./columns";
 import { PC_ADDRESS } from "./crumbs";
 import type { Renaming } from "./details-row";
 import { applyFilterKey } from "./quick-filter";
@@ -110,27 +112,42 @@ export function Pane({
     sortRef.current = sort;
   });
   const layout = viewLayout(view, zoom);
-  // Header rows only where there are rows: the icon views keep the grouped order.
-  const groupSpec: GroupSpec = { by: group, headers: layout.kind === "rows" };
-  const groupRef = useRef(groupSpec);
   // The columns each window asks Rust for: set before the list's effects fetch rows.
   const columnsRef = useRef<readonly string[]>([]);
+  const groupRef = useRef<GroupSpec>({
+    by: group,
+    headers: layout.kind === "rows",
+  });
   const pane = usePane(tab, startAddress, sortRef, columnsRef, groupRef);
   const { state, dispatch } = pane;
   const rows = state.delta?.rowsInView ?? 0;
   const isPc = state.address === PC_ADDRESS;
+  const isSearch = isSearchAddress(state.address);
+  const searchConfig = useSearchConfig();
+  // "Group the results by folder" ([search] by_folder) holds in every results pane; the
+  // tab keeps its own grouping for its folders.
+  const shownGroup: GroupBy =
+    isSearch && searchConfig.by_folder ? "folder" : group;
+  // Header rows only where there are rows: the icon views keep the grouped order.
+  const groupSpec: GroupSpec = {
+    by: shownGroup,
+    headers: layout.kind === "rows",
+  };
   // A changed grouping (or a view with or without headers) goes to Rust; the first one
   // went with the open.
   const { followCursorEntry } = pane;
   useEffect(() => {
     const before = groupRef.current;
-    if (before.by === group && before.headers === groupSpec.headers) return;
-    groupRef.current = { by: group, headers: groupSpec.headers };
+    if (before.by === shownGroup && before.headers === groupSpec.headers) {
+      return;
+    }
+    groupRef.current = { by: shownGroup, headers: groupSpec.headers };
     // The rows renumber; the cursor stays on its file.
     followCursorEntry();
     void commands.listingSetGroup({ tab, group: groupRef.current });
-  }, [group, groupSpec.headers, tab, followCursorEntry]);
-  const shown = shownColumns(columns, isPc);
+  }, [shownGroup, groupSpec.headers, tab, followCursorEntry]);
+  // Search results show Part II's reduced set, whatever the tab's own columns.
+  const shown = isSearch ? searchColumns() : shownColumns(columns, isPc);
   // Cells only in the views with columns; the icon views need none.
   const columnsKey =
     layout.kind === "rows" ? shown.map((c) => c.id).join(",") : "";
@@ -172,10 +189,11 @@ export function Pane({
   const isListed =
     state.delta?.done === true && state.error === null && state.address !== "";
   useEffect(() => {
-    if (!isListed || visitedRef.current === state.address) return;
+    // A search's results are no folder to come back to.
+    if (!isListed || visitedRef.current === state.address || isSearch) return;
     visitedRef.current = state.address;
     void commands.recentsVisit({ folder: state.address });
-  }, [isListed, state.address]);
+  }, [isListed, state.address, isSearch]);
 
   // The drive bar asks again with each new listing (a navigation or F5), not with every
   // change in the folder.
@@ -212,7 +230,7 @@ export function Pane({
     isPc || cursorRow === undefined || cursorRow.group
       ? null
       : {
-          path: joinPath(state.address, cursorRow.name),
+          path: rowPath(state.address, cursorRow),
           name: cursorRow.name,
           size: cursorRow.size ?? 0,
           isDir: cursorRow.isDir,
@@ -446,6 +464,7 @@ export function Pane({
         index: state.cursor,
         name: row.name,
         isDir: row.isDir,
+        folder: row.folder,
         error: null,
       });
     },
@@ -471,6 +490,15 @@ export function Pane({
       else openPaneMenu(at.x, at.y);
     },
     cursorPoint,
+    isReading: () => state.delta?.done !== true,
+    cursorPath: () => {
+      const row = pane.rowAt(state.cursor);
+      if (row === undefined || row.group) return null;
+      // A search result carries its folder; elsewhere only a folder's rows have a path.
+      return row.folder !== null || canMakeIn(state.address)
+        ? rowPath(state.address, row)
+        : null;
+    },
     zoom: () => zoom,
     setZoom: onZoomChange,
     view: () => view,
@@ -522,6 +550,22 @@ export function Pane({
 
   useEffect(() => registerPane(tab, controls));
 
+  // `search.follow`: the other pane shows the folder of the result under the cursor.
+  const followed =
+    isSearch &&
+    isActive &&
+    searchConfig.follow &&
+    cursorRow !== undefined &&
+    !cursorRow.group
+      ? rowPath(state.address, cursorRow)
+      : null;
+  useEffect(() => {
+    const parts = followed === null ? null : splitPath(followed);
+    if (parts !== null) {
+      frameControls.showFileInOtherPane(parts.folder, parts.name);
+    }
+  }, [followed]);
+
   // "Always show folder sizes on local disks": each listing read on this PC's own disks
   // counts its folders once, quietly (no job card or note); the next one stops it.
   const countedRef = useRef<number | null>(null);
@@ -539,7 +583,13 @@ export function Pane({
     const row = pane.rowAt(state.cursor);
     if (name === null || row?.name !== name) return;
     pendingRename.current = null;
-    setRenaming({ index: state.cursor, name, isDir: row.isDir, error: null });
+    setRenaming({
+      index: state.cursor,
+      name,
+      isDir: row.isDir,
+      folder: row.folder,
+      error: null,
+    });
   });
 
   // Another folder: no rename carries over.
@@ -561,7 +611,7 @@ export function Pane({
     }
     isSavingName.current = true;
     const result = await commands.opsRename({
-      path: joinPath(state.address, editing.name),
+      path: rowPath(state.address, editing),
       name: text,
     });
     isSavingName.current = false;
@@ -577,8 +627,14 @@ export function Pane({
     controls.focusList();
   };
 
+  // A search's results end with Files: the tab keeps the folder searched for next time.
   useEffect(() => {
-    if (state.address !== "") onPlaceChange(state.address);
+    if (state.address === "") return;
+    onPlaceChange(
+      isSearchAddress(state.address)
+        ? (searchFolderOf(state.address) ?? state.address)
+        : state.address,
+    );
   }, [state.address, onPlaceChange]);
 
   // Becoming the source pane (Tab, or a command) brings the keyboard focus along, unless
@@ -600,6 +656,10 @@ export function Pane({
   const onShape = useCallback((next: CellShape) => {
     shape.current = next;
   }, []);
+
+  // What the place said about this listing (a search that read every folder) shows
+  // until something newer has to be said.
+  const shownNotice = notice ?? state.delta?.note ?? null;
 
   const recent = getCommand(RECENT_COMMAND);
   const openPaneMenu = (x: number, y: number) =>
@@ -705,9 +765,9 @@ export function Pane({
           />
         )}
       </div>
-      {notice !== null && (
+      {shownNotice !== null && (
         <p id="pane-notice" className="pane-notice" role="status">
-          {notice}
+          {shownNotice}
         </p>
       )}
       <div className="pane-body">

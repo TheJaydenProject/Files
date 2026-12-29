@@ -38,4 +38,7 @@ test("programs, icon files and shortcuts show their own icons", () => {
   expect(iconUrl({ name: "logo.ico", isDir: false }, "C:\\x", 32)).toBe(
     own("logo.ico", "C:\\x"),
   );
+  // A search result's comes from the folder it was found in.
+  const found = { name: "tool.exe", isDir: false, folder: "D:\\Tools" };
+  expect(iconUrl(found, "search://1", 32)).toBe(own("tool.exe", "D:\\Tools"));
 });

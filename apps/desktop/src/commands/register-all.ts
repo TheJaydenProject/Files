@@ -28,6 +28,7 @@ import {
   type PreviewControls,
   registerPreviewCommands,
 } from "./preview-commands";
+import { registerSearchCommands, type SearchControls } from "./search-commands";
 import { registerSelectCommands, type SelectControls } from "./select-commands";
 import { registerSizesCommands, type SizesControls } from "./sizes-commands";
 import { registerTabCommands } from "./tab-commands";
@@ -58,6 +59,7 @@ export interface AllControls {
   marks: MarksControls;
   sizes: SizesControls;
   git: GitControls;
+  search: SearchControls;
 }
 
 /** The main window's whole registry, as the app and the parity suite build it. */
@@ -81,4 +83,5 @@ export function registerAllCommands(controls: AllControls): void {
   registerMarksCommands(controls.marks);
   registerSizesCommands(controls.sizes);
   registerGitCommands(controls.git);
+  registerSearchCommands(controls.search);
 }

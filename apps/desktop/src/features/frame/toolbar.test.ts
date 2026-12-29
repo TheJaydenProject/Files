@@ -24,8 +24,9 @@ test("the File buttons are Part II's, in slot order; turned off, only kept ones 
     ["ops.properties", 60],
   ]);
   expect(toolbarItems(listCommands(), false)).toEqual([]);
-  // The right cluster: the Admin pill, kept whatever the File buttons.
+  // The right cluster: Search names, then the Admin pill, whatever the File buttons.
   expect(toolbarPills(listCommands()).map((c) => [c.id, c.bar])).toEqual([
+    ["search.names", 900],
     ["admin.toggle", 950],
   ]);
 });

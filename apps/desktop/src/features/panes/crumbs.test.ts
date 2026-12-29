@@ -29,6 +29,12 @@ test("This PC is one crumb, named as Explorer names it", () => {
   ]);
 });
 
+test("a search's results are one crumb that says so", () => {
+  expect(crumbs("search://4")).toEqual([
+    { label: "Search results", address: "search://4" },
+  ]);
+});
+
 test("an address of another kind stays whole", () => {
   expect(crumbs("")).toEqual([]);
   expect(crumbs("somewhere")).toEqual([

@@ -16,6 +16,7 @@ function row(name: string): Row_Serialize {
     values: [],
     group: null,
     git: null,
+    folder: null,
   };
 }
 

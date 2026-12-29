@@ -1,3 +1,5 @@
+import { rowPath } from "../search/search-model";
+
 /** Where Tauri serves the `files-icon://` protocol on Windows. */
 const ICONS = "http://files-icon.localhost";
 
@@ -13,11 +15,17 @@ function extensionOf(name: string): string {
 }
 
 /**
- * The icon of a row in `folder`, `size` pixels square (screen pixels, so it stays sharp
- * at 150 %): its type's icon, or its own for programs, icon files and shortcuts.
+ * The icon of a row in `folder` (a search result's own folder when it has one), `size`
+ * pixels square (screen pixels, so it stays sharp at 150 %): its type's icon, or its own
+ * for programs, icon files and shortcuts.
  */
 export function iconUrl(
-  row: { name: string; isDir: boolean; drive?: { letter: string } | null },
+  row: {
+    name: string;
+    isDir: boolean;
+    drive?: { letter: string } | null;
+    folder?: string | null;
+  },
   folder: string,
   size: number,
 ): string {
@@ -25,9 +33,10 @@ export function iconUrl(
   if (row.isDir) return `${ICONS}/folder?size=${size}`;
   const ext = extensionOf(row.name);
   if (OWN_ICON.has(ext)) {
-    const path = folder.endsWith("\\")
-      ? `${folder}${row.name}`
-      : `${folder}\\${row.name}`;
+    const path = rowPath(folder, {
+      name: row.name,
+      folder: row.folder ?? null,
+    });
     return `${ICONS}/path/${encodeURIComponent(path)}?size=${size}`;
   }
   return `${ICONS}/ext/${encodeURIComponent(ext)}?size=${size}`;
