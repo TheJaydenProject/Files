@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { formatDate } from "../../lib/format-date";
 import { formatSize } from "../../lib/format-size";
 import {
+  binColumns,
   fitWidth,
   gridTemplate,
   searchColumns,
@@ -26,6 +27,17 @@ test("a folder tab shows its columns in Part II's places; This PC its drive colu
   expect(ids(shownColumns(["title", "nope", "size"], false))).toEqual(["size"]);
   // The Folder column is a search's own.
   expect(ids(shownColumns(["folder", "size"], false))).toEqual(["size"]);
+});
+
+test("the Recycle Bin shows Name, Original location, Date deleted and Size, each sortable", () => {
+  expect(ids(binColumns())).toEqual(["origin", "deleted", "size"]);
+  // The bin's columns are its own.
+  expect(ids(shownColumns(["origin", "deleted", "size"], false))).toEqual([
+    "size",
+  ]);
+  // Where it was sorts as a search's Folder does; when it went, by the date the bin
+  // keeps where a folder keeps its Created date.
+  expect(["origin", "deleted"].map(sortFieldOf)).toEqual(["folder", "created"]);
 });
 
 test("search results show Part II's reduced set: Name, Folder, Size, Modified", () => {

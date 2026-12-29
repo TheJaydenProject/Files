@@ -23,6 +23,10 @@ const SORTS: Readonly<Record<string, SortField>> = {
   accessed: "accessed",
   ext: "extension",
   folder: "folder",
+  // The Recycle Bin keeps where an item was as a search keeps a result's folder, and when
+  // it went where a folder keeps its Created date.
+  origin: "folder",
+  deleted: "created",
 };
 
 /**
@@ -53,6 +57,13 @@ export function searchColumns(isContents: boolean): ColumnDef[] {
   return COLUMNS.filter(
     (c) => SEARCH_COLUMNS.has(c.id) || (isContents && c.id === "match"),
   ).sort((a, b) => a.place - b.place);
+}
+
+/** The Recycle Bin's columns after the name (B-17): Original location, Date deleted, Size. */
+export function binColumns(): ColumnDef[] {
+  return COLUMNS.filter((c) => c.places === "bin" || c.id === "size").sort(
+    (a, b) => a.place - b.place,
+  );
 }
 
 /**

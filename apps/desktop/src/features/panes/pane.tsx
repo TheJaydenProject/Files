@@ -39,8 +39,14 @@ import { TreemapView } from "../usage/treemap-view";
 import { type ActivePane, registerPane, setActivePane } from "./active-pane";
 import { AddressBar } from "./address-bar";
 import { BAR_GLYPHS, BarButton } from "./breadcrumbs";
-import { fitWidth, searchColumns, shownColumns, valueText } from "./columns";
-import { PC_ADDRESS } from "./crumbs";
+import {
+  binColumns,
+  fitWidth,
+  searchColumns,
+  shownColumns,
+  valueText,
+} from "./columns";
+import { BIN_ADDRESS, PC_ADDRESS } from "./crumbs";
 import type { Renaming } from "./details-row";
 import { applyFilterKey } from "./quick-filter";
 import { selectedCounts } from "./selection-model";
@@ -129,6 +135,8 @@ export function Pane({
   const rows = state.delta?.rowsInView ?? 0;
   const isPc = state.address === PC_ADDRESS;
   const isSearch = isSearchAddress(state.address);
+  // The Recycle Bin (B-17): its rows name where items were, not where they are now.
+  const isBin = state.address === BIN_ADDRESS;
   const searchConfig = useSearchConfig();
   // "Group the results by folder" ([search] by_folder) holds in every results pane; the
   // tab keeps its own grouping for its folders.
@@ -155,7 +163,9 @@ export function Pane({
   // Search results show Part II's reduced set, whatever the tab's own columns.
   const shown = isSearch
     ? searchColumns(isContentsSearch(state.address))
-    : shownColumns(columns, isPc);
+    : isBin
+      ? binColumns()
+      : shownColumns(columns, isPc);
   // Cells only in the views with columns; the icon views need none.
   const columnsKey =
     layout.kind === "rows" ? shown.map((c) => c.id).join(",") : "";
@@ -198,10 +208,17 @@ export function Pane({
     state.delta?.done === true && state.error === null && state.address !== "";
   useEffect(() => {
     // A search's results are no folder to come back to.
-    if (!isListed || visitedRef.current === state.address || isSearch) return;
+    if (
+      !isListed ||
+      visitedRef.current === state.address ||
+      isSearch ||
+      isBin
+    ) {
+      return;
+    }
     visitedRef.current = state.address;
     void commands.recentsVisit({ folder: state.address });
-  }, [isListed, state.address, isSearch]);
+  }, [isListed, state.address, isSearch, isBin]);
 
   // The drive bar asks again with each new listing (a navigation or F5), not with every
   // change in the folder.
@@ -236,7 +253,11 @@ export function Pane({
   const cursorRow = rows > 0 ? pane.rowAt(state.cursor) : undefined;
   const archive = archiveParts(state.address);
   const previewTarget: PreviewTarget | null =
-    isPc || archive !== null || cursorRow === undefined || cursorRow.group
+    isPc ||
+    isBin ||
+    archive !== null ||
+    cursorRow === undefined ||
+    cursorRow.group
       ? null
       : {
           path: rowPath(state.address, cursorRow),
@@ -486,6 +507,10 @@ export function Pane({
         setNotice(
           "What is inside an archive can't be changed. Extract it first.",
         );
+        return;
+      }
+      if (isBin) {
+        setNotice("Restore it to rename it: Restore is in its menu.");
         return;
       }
       setRenaming({

@@ -1,7 +1,8 @@
 import type { DriveDto, DriveKindDto, GitBadge } from "../../bindings";
-import { PC_ADDRESS } from "../panes/crumbs";
+import { BIN_ADDRESS, PC_ADDRESS } from "../panes/crumbs";
 
-export type TreeNodeKind = "home" | "favourite" | "pc" | "drive" | "folder";
+export type TreeNodeKind =
+  "home" | "favourite" | "pc" | "drive" | "folder" | "bin";
 
 /** One visible row of the folder tree. */
 export interface TreeNode {
@@ -130,6 +131,10 @@ export function treeModel(input: TreeInput): TreeNode[] {
       chain.length === 1 ? driveId : `${driveId}>${lower(chain.at(-1) ?? "")}`;
   }
   if (input.follow && input.activePath === PC_ADDRESS) selected = "pc";
+  if (input.follow && input.activePath === BIN_ADDRESS) {
+    forced.add("pc");
+    selected = "bin";
+  }
   const isOpen = (id: string) =>
     (expanded.has(id) || forced.has(id)) && !input.collapsed?.has(id);
   const canExpand = (place: string) => children.get(place)?.length !== 0;
@@ -218,6 +223,17 @@ export function treeModel(input: TreeInput): TreeNode[] {
       });
       if (isExpanded) folders(id, place, 2);
     }
+    // After the drives (B-17): a place of its own, with no folders to open beneath it.
+    rows.push({
+      id: "bin",
+      kind: "bin",
+      label: "Recycle Bin",
+      place: BIN_ADDRESS,
+      depth: 1,
+      isExpanded: false,
+      isSelected: selected === "bin",
+      canExpand: false,
+    });
   }
   return rows;
 }

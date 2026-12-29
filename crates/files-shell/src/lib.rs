@@ -11,6 +11,7 @@ mod icons;
 mod login;
 mod picture_app;
 mod properties;
+mod recycle_bin;
 mod registry;
 mod shellnew;
 mod sta;
@@ -35,6 +36,7 @@ pub use picture_app::{
     APP_NAME, PICTURE_PROGID, picture_app_registered, register_picture_app, unregister_picture_app,
 };
 pub use properties::{CAPS, Caps, Contents, count};
+pub use recycle_bin::{BinEntry, bin_items, restore as restore_from_bin};
 pub use registry::RegRoot;
 pub use shellnew::{ShellNewItem, shellnew_items, template_path};
 pub use sta::StaPool;

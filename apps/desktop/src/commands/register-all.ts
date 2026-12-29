@@ -7,6 +7,7 @@ import {
   type ArchiveControls,
   registerArchiveCommands,
 } from "./archive-commands";
+import { type BinControls, registerBinCommands } from "./bin-commands";
 import {
   type ChecksumControls,
   registerChecksumCommands,
@@ -67,6 +68,7 @@ export interface AllControls {
   search: SearchControls;
   archive: ArchiveControls;
   rename: RenameControls;
+  bin: BinControls;
 }
 
 /** The main window's whole registry, as the app and the parity suite build it. */
@@ -93,4 +95,5 @@ export function registerAllCommands(controls: AllControls): void {
   registerSearchCommands(controls.search);
   registerArchiveCommands(controls.archive);
   registerRenameCommands(controls.rename);
+  registerBinCommands(controls.bin);
 }

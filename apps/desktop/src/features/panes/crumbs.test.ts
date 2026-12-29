@@ -49,6 +49,12 @@ test("a search's results are one crumb that says so", () => {
   ]);
 });
 
+test("the Recycle Bin is one crumb, named as Explorer names it", () => {
+  expect(crumbs("bin://Recycle Bin")).toEqual([
+    { label: "Recycle Bin", address: "bin://Recycle Bin" },
+  ]);
+});
+
 test("an address of another kind stays whole", () => {
   expect(crumbs("")).toEqual([]);
   expect(crumbs("somewhere")).toEqual([

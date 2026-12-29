@@ -1,6 +1,7 @@
 pub mod admin;
 pub mod app;
 pub mod archive;
+pub mod bin;
 pub mod clipboard;
 pub mod dragdrop;
 pub mod explorer;
