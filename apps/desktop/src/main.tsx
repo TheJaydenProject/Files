@@ -13,6 +13,7 @@ import {
   paneControls,
   paneViewControls,
   selectControls,
+  viewPaneControls,
 } from "./features/panes/active-pane";
 import { scaleStep } from "./features/panes/zoom";
 import { placesControls } from "./features/places/favourites";
@@ -59,6 +60,7 @@ registerAllCommands({
   select: selectControls,
   frame: frameControls,
   paneView: paneViewControls,
+  viewPane: viewPaneControls,
   // Rust saves both [folders] keys and tells every window, as after an edit on disk.
   view: {
     toggleHidden: () =>

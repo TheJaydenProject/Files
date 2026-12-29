@@ -254,6 +254,8 @@ pub struct TabState {
     pub folders_first: bool,
     pub group: String,
     pub zoom: u32,
+    /// "Keep the pane's zoom": a new view takes the zoom along instead of starting at 100%.
+    pub keep_zoom: bool,
     pub columns: Vec<String>,
 }
 
@@ -267,6 +269,7 @@ impl Default for TabState {
             folders_first: true,
             group: "none".into(),
             zoom: 100,
+            keep_zoom: false,
             columns: ["name", "size", "type", "modified", "attr"]
                 .map(String::from)
                 .into(),

@@ -62,19 +62,28 @@ test("the selecting keys reach the pane", () => {
     ["all"],
     ["none"],
     ["invert"],
-    ["move", 1, "extend"],
+    ["move", "down", "extend"],
     ["move", "end", "extend"],
-    ["move", -1, "keep"],
+    ["move", "up", "keep"],
     ["move", "pageDown", "keep"],
   ]);
 });
 
-test("Shift and Ctrl go with each key that moves in a list of rows", () => {
+test("Shift and Ctrl go with each key that moves the cursor, Left and Right too", () => {
   setup();
   const keymap = buildKeymap(listCommands(), {});
   expect(keymap.conflicts).toEqual([]);
   for (const modifier of ["Shift", "Ctrl"]) {
-    for (const key of ["Up", "Down", "PageUp", "PageDown", "Home", "End"]) {
+    for (const key of [
+      "Up",
+      "Down",
+      "Left",
+      "Right",
+      "PageUp",
+      "PageDown",
+      "Home",
+      "End",
+    ]) {
       const spelled = formatSequence(parseSequence(`${modifier}+${key}`));
       expect(keymap.lookup("main", spelled)).toBeDefined();
     }

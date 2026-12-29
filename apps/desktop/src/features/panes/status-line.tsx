@@ -38,6 +38,11 @@ export function driveBarText(drive: Pick<DriveDto, "letter" | "free">): string {
   return `${drive.letter}: ${formatSize(drive.free, 1024)}`;
 }
 
+/** The zoom widget's value: the picture size in icon views ("128", Part II), else the percent. */
+export function zoomLabel(zoom: number, iconSize: number | null): string {
+  return iconSize === null ? `${zoom}%` : String(iconSize);
+}
+
 export function StatusLine({
   delta,
   selected,
@@ -46,6 +51,7 @@ export function StatusLine({
   drive,
   noBin,
   zoom,
+  iconSize,
   onZoom,
 }: {
   delta: ListingDelta_Serialize | null;
@@ -59,6 +65,8 @@ export function StatusLine({
   noBin: string | null;
   /** The pane's zoom in percent, for its widget (DESIGN Part II). */
   zoom: number;
+  /** In icon views, the pictures' size in pixels, which the widget shows instead. */
+  iconSize: number | null;
   onZoom(zoom: number): void;
 }) {
   const full =
@@ -87,12 +95,14 @@ export function StatusLine({
         <span className="pane-zoom-icon" aria-hidden="true">
           {"\uE71E"}
         </span>
-        <span className="pane-zoom-value">{zoom}%</span>
+        <span className="pane-zoom-value">{zoomLabel(zoom, iconSize)}</span>
         <input
           type="range"
           className="pane-zoom-slider"
           aria-label="Pane zoom"
-          aria-valuetext={`${zoom}%`}
+          aria-valuetext={
+            iconSize === null ? `${zoom}%` : `${iconSize} pixel pictures`
+          }
           min={ZOOM_MIN}
           max={ZOOM_MAX}
           step={ZOOM_STEP}

@@ -125,6 +125,7 @@ export function ContextMenu({
             key={entry.id}
             type="button"
             role={entry.isOn === null ? "menuitem" : "menuitemcheckbox"}
+            aria-haspopup={entry.submenu === null ? undefined : "menu"}
             aria-checked={entry.isOn ?? undefined}
             className="context-menu-item"
             data-id={entry.id}
@@ -144,6 +145,11 @@ export function ContextMenu({
             )}
             <span className="context-menu-title">{entry.title}</span>
             {entry.keys.length > 0 && <KeysHint keys={entry.keys} />}
+            {entry.submenu !== null && (
+              <span className="context-menu-more" aria-hidden="true">
+                ›
+              </span>
+            )}
           </button>
         ),
       )}

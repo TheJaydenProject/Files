@@ -19,6 +19,7 @@ test("menu_items_follow_registry_order: the main menu in Part II's order and gro
     () => [],
   ).map((e) => (e.kind === "item" ? e.title : "|"));
   expect(items).toEqual([
+    "View",
     "Settings",
     "Keyboard shortcuts",
     "Open the settings folder",

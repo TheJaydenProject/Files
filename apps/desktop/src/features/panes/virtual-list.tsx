@@ -7,7 +7,8 @@ import {
 } from "react";
 import type { Row_Serialize, SortField, SortSpec } from "../../bindings";
 import { useNow } from "../../lib/use-now";
-import { DetailsRow, type Renaming, ROW_HEIGHT } from "./details-row";
+import { DetailsRow, type Renaming } from "./details-row";
+import type { ThumbSource } from "./views/picture";
 import { computeWindow } from "./virtual-window";
 
 const OVERSCAN = 10;
@@ -102,8 +103,13 @@ interface VirtualListProps {
   onPaneMenu(x: number, y: number): void;
   /** Row `index` was right-clicked: its menu opens at (x, y). */
   onRowMenu(index: number, x: number, y: number): void;
-  /** The pane's zoom in percent: rows, text and icons grow with it. */
+  /** The pane's zoom in percent: text grows with it. */
   zoom: number;
+  /** A row's height and its picture's size in CSS pixels, from the view and zoom. */
+  rowHeight: number;
+  iconCss: number;
+  /** Details + Thumbnails: where the rows' thumbnails come from; null in Details. */
+  thumbs: ThumbSource | null;
   /** The row whose name is being edited (F2), if any. */
   renaming: Renaming | null;
   /** The edit ended: the name typed, or null when it was given up. */
@@ -136,9 +142,10 @@ export function VirtualList({
   renaming,
   onRenameDone,
   zoom,
+  rowHeight,
+  iconCss,
+  thumbs,
 }: VirtualListProps) {
-  const rowHeight = Math.round((ROW_HEIGHT * zoom) / 100);
-  const iconCss = Math.round((16 * zoom) / 100);
   const iconSize = Math.round(iconCss * window.devicePixelRatio);
   const gridRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -322,6 +329,8 @@ export function VirtualList({
               folder={folder}
               iconSize={iconSize}
               rowHeight={rowHeight}
+              thumbs={thumbs}
+              pictureSize={iconCss}
               onPress={(index, how, x, y) => {
                 const isChosenRow =
                   !isFollowing && rowAt(index)?.selected === true;

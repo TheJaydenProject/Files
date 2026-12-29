@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   commands,
   type DriveDto,
@@ -7,7 +7,7 @@ import {
   type SortSpec,
 } from "../../bindings";
 import type { CursorStep } from "../../commands/nav-commands";
-import { getCommand } from "../../commands/registry";
+import { getCommand, type MenuArea } from "../../commands/registry";
 import { openMenu } from "../../menu";
 import { frameControls } from "../frame/active-frame";
 import { canMakeIn, dragOut, joinPath } from "../ops/ops-actions";
@@ -20,6 +20,9 @@ import { applyFilterKey } from "./quick-filter";
 import { selectedCounts } from "./selection-model";
 import { StatusLine } from "./status-line";
 import { usePane } from "./use-listing";
+import { type CellShape, CellView } from "./views/cell-view";
+import { gridStep } from "./views/grid-window";
+import { type ViewId, viewLayout } from "./views/views";
 import { VirtualList } from "./virtual-list";
 import "./pane.css";
 
@@ -43,12 +46,18 @@ interface PaneProps {
   /** The tab's zoom in percent, as the layout keeps it. */
   zoom: number;
   onZoomChange(zoom: number): void;
+  /** The tab's view (DESIGN Part II), as the layout keeps it. */
+  view: ViewId;
+  onViewChange(view: ViewId): void;
+  /** "Keep the pane's zoom" for this tab. */
+  keepZoom: boolean;
+  onKeepZoomChange(on: boolean): void;
 }
 
 /** Task 2.11 registers it; until then the bar has no clock button. */
 const RECENT_COMMAND = "places.recent";
 
-/** One folder pane: address, details view and status line (DESIGN Part II). */
+/** One folder pane: address, the tab's view and status line (DESIGN Part II). */
 export function Pane({
   tab,
   startAddress,
@@ -59,6 +68,10 @@ export function Pane({
   onSortChange,
   zoom,
   onZoomChange,
+  view,
+  onViewChange,
+  keepZoom,
+  onKeepZoomChange,
 }: PaneProps) {
   const sortRef = useRef(sort);
   useEffect(() => {
@@ -119,7 +132,9 @@ export function Pane({
 
   const sectionRef = useRef<HTMLElement>(null);
   const startRef = useRef(startAddress);
-  const pageRows = useRef(20);
+  // How the arrows and PageUp/PageDown move: one cell a row in the details views.
+  const shape = useRef<CellShape>({ across: 1, flow: "rows", perPage: 20 });
+  const layout = viewLayout(view, zoom);
   const pendingFilter = useRef<string | null>(null);
   const { open } = pane;
 
@@ -208,9 +223,18 @@ export function Pane({
       case "end":
         return dispatch({ type: "cursor", to: rows - 1, how });
       case "pageUp":
-        return dispatch({ type: "move", by: -pageRows.current, how });
+        return dispatch({ type: "move", by: -shape.current.perPage, how });
       case "pageDown":
-        return dispatch({ type: "move", by: pageRows.current, how });
+        return dispatch({ type: "move", by: shape.current.perPage, how });
+      case "up":
+      case "down":
+      case "left":
+      case "right": {
+        // Left and Right in the details views, or past an edge, go nowhere.
+        const to = gridStep(state.cursor, by, shape.current, rows);
+        if (to === state.cursor) return;
+        return dispatch({ type: "move", by: to - state.cursor, how });
+      }
       default:
         return dispatch({ type: "move", by, how });
     }
@@ -282,6 +306,14 @@ export function Pane({
     cursorPoint,
     zoom: () => zoom,
     setZoom: onZoomChange,
+    view: () => view,
+    setView: onViewChange,
+    keepZoom: () => keepZoom,
+    setKeepZoom: onKeepZoomChange,
+    openMenu: (area: MenuArea) => {
+      const at = cursorPoint();
+      openMenu({ area, x: at.x, y: at.y, returnFocus: grid() });
+    },
     sort: () => sort,
     setSort: (next) => {
       void commands.listingSetSort({ tab, sort: next });
@@ -368,6 +400,15 @@ export function Pane({
       .querySelector<HTMLElement>(".pane-grid")
       ?.focus({ preventScroll: true });
   }, [isActive]);
+
+  const thumbs =
+    layout.showsThumbs && state.generation !== null
+      ? { tab, generation: state.generation }
+      : null;
+  // Stable, so the cell view reports a new shape only when it really changes.
+  const onShape = useCallback((next: CellShape) => {
+    shape.current = next;
+  }, []);
 
   const recent = getCommand(RECENT_COMMAND);
   const openPaneMenu = (x: number, y: number) =>
@@ -476,6 +517,36 @@ export function Pane({
         >
           {state.error}
         </p>
+      ) : layout.kind === "cells" ? (
+        <CellView
+          view={view}
+          layout={layout}
+          rows={rows}
+          cursor={state.cursor}
+          generation={state.generation}
+          rowAt={pane.rowAt}
+          isFresh={pane.isFresh}
+          fetchRows={(first, count) => void pane.fetchRows(first, count)}
+          isFollowing={!state.selecting.isChosen}
+          onPick={(index, how) => dispatch({ type: "cursor", to: index, how })}
+          onDragOut={() => void dragOut()}
+          onOpen={(index) => void openRow(index)}
+          onShape={onShape}
+          folder={state.address}
+          thumbs={thumbs}
+          onPaneMenu={openPaneMenu}
+          onRowMenu={(index, x, y) => {
+            // A row outside the selection is selected alone first, as in Explorer.
+            const isChosenRow = state.selecting.isChosen
+              ? pane.rowAt(index)?.selected === true
+              : index === state.cursor;
+            if (!isChosenRow)
+              dispatch({ type: "cursor", to: index, how: "plain" });
+            openRowMenu(x, y);
+          }}
+          renaming={renaming}
+          onRenameDone={(text) => void finishRename(text)}
+        />
       ) : (
         <VirtualList
           rows={rows}
@@ -489,7 +560,7 @@ export function Pane({
           onDragOut={() => void dragOut()}
           onOpen={(index) => void openRow(index)}
           onPageRows={(n) => {
-            pageRows.current = n;
+            shape.current = { across: 1, flow: "rows", perPage: n };
           }}
           sort={sort}
           folder={state.address}
@@ -523,6 +594,9 @@ export function Pane({
             openRowMenu(x, y);
           }}
           zoom={zoom}
+          rowHeight={layout.cell.h}
+          iconCss={layout.icon}
+          thumbs={thumbs}
           renaming={renaming}
           onRenameDone={(text) => void finishRename(text)}
         />
@@ -539,6 +613,7 @@ export function Pane({
         drive={drive}
         noBin={noBin}
         zoom={zoom}
+        iconSize={layout.kind === "cells" ? layout.icon : null}
         onZoom={onZoomChange}
       />
     </section>

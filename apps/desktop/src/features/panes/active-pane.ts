@@ -1,7 +1,10 @@
 import type { Items_Deserialize, SortSpec } from "../../bindings";
 import type { PaneControls } from "../../commands/nav-commands";
 import type { PaneViewControls } from "../../commands/pane-commands";
+import type { MenuArea } from "../../commands/registry";
 import type { SelectControls } from "../../commands/select-commands";
+import type { ViewPaneControls } from "../../commands/view-commands";
+import type { ViewId } from "./views/views";
 
 /** What a mounted pane offers to keys and to the frame. */
 export interface ActivePane extends PaneControls, SelectControls {
@@ -19,6 +22,14 @@ export interface ActivePane extends PaneControls, SelectControls {
   /** The pane's zoom in percent, kept with the tab. */
   zoom(): number;
   setZoom(zoom: number): void;
+  /** The tab's view (DESIGN Part II), kept with the tab. */
+  view(): ViewId;
+  setView(view: ViewId): void;
+  /** "Keep the pane's zoom": a new view takes the zoom along. */
+  keepZoom(): boolean;
+  setKeepZoom(on: boolean): void;
+  /** Opens a menu at the cursor's row, as the palette's View, Sort By and Group By do. */
+  openMenu(area: MenuArea): void;
   /** The name of the row under the cursor; null when there is none. */
   cursorName(): string | null;
   /** Edits the name of the row under the cursor where it is (F2). */
@@ -92,6 +103,17 @@ export const paneViewControls: PaneViewControls = {
   setSort: (sort) => active?.setSort(sort),
   zoom: () => active?.zoom() ?? null,
   setZoom: (zoom) => active?.setZoom(zoom),
+};
+
+/** The same, for the view commands. */
+export const viewPaneControls: ViewPaneControls = {
+  view: () => active?.view() ?? null,
+  setView: (view) => active?.setView(view),
+  zoom: () => active?.zoom() ?? null,
+  setZoom: (zoom) => active?.setZoom(zoom),
+  keepZoom: () => active?.keepZoom() ?? null,
+  setKeepZoom: (on) => active?.setKeepZoom(on),
+  openMenu: (area) => active?.openMenu(area),
 };
 
 /** The same, for the selecting keys. */

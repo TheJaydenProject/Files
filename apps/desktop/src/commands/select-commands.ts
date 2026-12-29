@@ -15,10 +15,12 @@ export interface SelectControls {
   invert(): void;
 }
 
-/** The keys a list of rows moves by, with what each moves. */
+/** The keys the cursor moves by, with what each moves. */
 const STEPS: [key: string, name: string, by: CursorStep][] = [
-  ["Up", "up", -1],
-  ["Down", "down", 1],
+  ["Up", "up", "up"],
+  ["Down", "down", "down"],
+  ["Left", "left", "left"],
+  ["Right", "right", "right"],
   ["PageUp", "page-up", "pageUp"],
   ["PageDown", "page-down", "pageDown"],
   ["Home", "home", "home"],
@@ -27,8 +29,7 @@ const STEPS: [key: string, name: string, by: CursorStep][] = [
 
 /**
  * The selecting keys of the main window ("Main window: selecting and clipboard", and
- * Shift or Ctrl with the navigating keys). Left and Right wait for the grid views, where
- * a row has neighbours on either side (Slice 5).
+ * Shift or Ctrl with the navigating keys, Left and Right included for the grid views).
  */
 export function registerSelectCommands(select: SelectControls): void {
   const command = (

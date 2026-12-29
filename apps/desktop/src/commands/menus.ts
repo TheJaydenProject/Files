@@ -9,6 +9,8 @@ export type MenuEntry =
       isEnabled: boolean;
       /** A toggle's state (Folders first); null for an item that isn't a toggle. */
       isOn: boolean | null;
+      /** The menu it opens in its place (View, Sort By); null for a plain item. */
+      submenu: MenuArea | null;
     }
   | { kind: "separator" };
 
@@ -45,6 +47,7 @@ export function menuEntries(
       isEnabled: command.enabled?.(ctx) ?? true,
       // `lit` text is live status, such as "3 running", not an on or off.
       isOn: typeof lit === "boolean" ? lit : null,
+      submenu: command.submenu ?? null,
     });
   }
   return entries;

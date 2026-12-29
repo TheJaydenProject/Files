@@ -50,7 +50,10 @@ function hitAt(x: number, y: number) {
   const element = document.elementFromPoint(x / ratio, y / ratio);
   return {
     pane: element?.closest<HTMLElement>(".pane") ?? null,
-    row: element?.closest<HTMLElement>(".pane-row[data-name]") ?? null,
+    row:
+      element?.closest<HTMLElement>(
+        ".pane-row[data-name], .pane-tile[data-name]",
+      ) ?? null,
   };
 }
 

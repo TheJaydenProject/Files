@@ -55,6 +55,27 @@ test("a tab keeps its zoom, for the next start", () => {
   expect(zoomed.panes[0]?.tabs[0]?.zoom).toBe(100);
 });
 
+test("a new view starts at its own size, unless the pane keeps its zoom", () => {
+  const key = two.panes[0]?.tabs[0]?.key ?? -1;
+  const zoomed = layoutReducer(two, { type: "tabZoom", key, zoom: 200 });
+  const tiles = layoutReducer(zoomed, { type: "tabView", key, view: "tiles" });
+  expect([
+    tiles.panes[0]?.tabs[0]?.view,
+    tiles.panes[0]?.tabs[0]?.zoom,
+  ]).toEqual(["tiles", 100]);
+  const kept = layoutReducer(
+    layoutReducer(zoomed, { type: "tabKeepZoom", key, on: true }),
+    { type: "tabView", key, view: "large" },
+  );
+  expect(kept.panes[0]?.tabs[0]).toMatchObject({
+    view: "large",
+    zoom: 200,
+    keep_zoom: true,
+  });
+  // The other pane's tab is untouched.
+  expect(kept.panes[1]?.tabs[0]?.view).toBe("details");
+});
+
 test("F9 hides and shows the folder tree", () => {
   const hidden = layoutReducer(two, { type: "toggleTree" });
   expect(hidden.frame.tree).toBe(false);

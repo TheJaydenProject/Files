@@ -7,6 +7,7 @@ import {
   newTab,
   nextTabKey,
   type PaneTabs,
+  type Tab,
   type TabAction,
   tabLayout,
   tabsReducer,
@@ -36,6 +37,10 @@ export type LayoutAction =
   | { type: "tabSort"; key: number; sort: SortSpec }
   /** The zoom a tab's pane changed to, in percent. */
   | { type: "tabZoom"; key: number; zoom: number }
+  /** A tab's view; it starts at 100% unless the tab keeps its zoom. */
+  | { type: "tabView"; key: number; view: string }
+  /** "Keep the pane's zoom" for a tab. */
+  | { type: "tabKeepZoom"; key: number; on: boolean }
   | { type: "tabs"; pane: number; action: TabAction }
   | { type: "swapPanes" }
   /**
@@ -122,6 +127,16 @@ function withPane(s: Layout, index: number, pane: PaneLayout): Layout {
 }
 
 /** Returns the same layout when nothing changes, so nothing re-renders or saves. */
+/** The layout with tab `key` changed by `change`, wherever it is; as it was when no pane has it. */
+function withTab(s: Layout, key: number, change: (t: Tab) => Tab): Layout {
+  for (const [paneIndex, pane] of s.panes.entries()) {
+    if (!pane.tabs.some((t) => t.key === key)) continue;
+    const tabs = pane.tabs.map((t) => (t.key === key ? change(t) : t));
+    return withPane(s, paneIndex, { ...pane, tabs });
+  }
+  return s;
+}
+
 export function layoutReducer(s: Layout, a: LayoutAction): Layout {
   switch (a.type) {
     case "switchPane":
@@ -165,6 +180,14 @@ export function layoutReducer(s: Layout, a: LayoutAction): Layout {
       }
       return s;
     }
+    case "tabView":
+      return withTab(s, a.key, (t) => ({
+        ...t,
+        view: a.view,
+        zoom: t.keep_zoom ? t.zoom : 100,
+      }));
+    case "tabKeepZoom":
+      return withTab(s, a.key, (t) => ({ ...t, keep_zoom: a.on }));
     case "tabSort": {
       const { field, descending, foldersFirst } = a.sort;
       for (const [paneIndex, pane] of s.panes.entries()) {

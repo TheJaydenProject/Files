@@ -3,6 +3,7 @@ import type { DriveColumns, Row_Serialize } from "../../bindings";
 import { formatDate } from "../../lib/format-date";
 import { formatSize } from "../../lib/format-size";
 import { iconUrl } from "./icon-url";
+import { Picture, type ThumbSource } from "./views/picture";
 
 /** A row whose name is being edited where it is (F2). */
 export interface Renaming {
@@ -29,6 +30,9 @@ interface DetailsRowProps {
   iconSize: number;
   /** The row's height with the pane's zoom. */
   rowHeight: number;
+  /** Details + Thumbnails: where thumbnails come from, and their size in CSS pixels. */
+  thumbs: ThumbSource | null;
+  pictureSize: number;
   /** The main button went down on the row, at (x, y) on the page. */
   onPress(
     index: number,
@@ -51,6 +55,8 @@ export function DetailsRow({
   folder,
   iconSize,
   rowHeight,
+  thumbs,
+  pictureSize,
   onPress,
   onOpen,
   renaming,
@@ -90,14 +96,24 @@ export function DetailsRow({
         <>
           <Cell className="pane-cell pane-name">
             {/* The Type column names it, so the picture is decoration. */}
-            <img
-              className="pane-icon"
-              src={iconUrl(row, folder, iconSize)}
-              alt=""
-              width={16}
-              height={16}
-              draggable={false}
-            />
+            {thumbs === null ? (
+              <img
+                className="pane-icon"
+                src={iconUrl(row, folder, iconSize)}
+                alt=""
+                width={16}
+                height={16}
+                draggable={false}
+              />
+            ) : (
+              <Picture
+                key={`${thumbs.generation}-${row.id}`}
+                row={row}
+                folder={folder}
+                size={pictureSize}
+                thumbs={thumbs}
+              />
+            )}
             {renaming === null ? (
               <span className="pane-name-text">{row.name}</span>
             ) : (
@@ -179,7 +195,7 @@ function Cell({
  * selects it (a folder's whole name). Enter or leaving the box keeps the name typed; Esc
  * gives it up.
  */
-function RenameBox({
+export function RenameBox({
   renaming,
   onDone,
 }: {

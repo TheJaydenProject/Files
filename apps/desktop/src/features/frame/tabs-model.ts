@@ -70,6 +70,7 @@ export function newTab(place: string): TabLayout {
     folders_first: true,
     group: "none",
     zoom: 100,
+    keep_zoom: false,
     columns: ["name", "size", "type", "modified", "attr"],
   };
 }

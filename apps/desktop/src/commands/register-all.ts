@@ -11,6 +11,7 @@ import {
 import { type PlacesControls, registerPlacesCommands } from "./places-commands";
 import { registerSelectCommands, type SelectControls } from "./select-commands";
 import { registerTabCommands } from "./tab-commands";
+import { registerViewCommands, type ViewPaneControls } from "./view-commands";
 import {
   registerWindowTabCommands,
   type WindowTabControls,
@@ -23,6 +24,7 @@ export interface AllControls {
   select: SelectControls;
   frame: FrameControls;
   paneView: PaneViewControls;
+  viewPane: ViewPaneControls;
   view: ViewControls;
   places: PlacesControls;
   windowTabs: WindowTabControls;
@@ -39,6 +41,7 @@ export function registerAllCommands(controls: AllControls): void {
   registerTabCommands(controls.frame);
   registerWindowTabCommands(controls.windowTabs);
   registerPaneCommands(controls.paneView, controls.view);
+  registerViewCommands(controls.viewPane);
   registerPlacesCommands(controls.places);
   registerOpsCommands(controls.ops);
   registerNotesCommands(controls.notes);

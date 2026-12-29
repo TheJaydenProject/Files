@@ -64,7 +64,7 @@ import {
 import { SettingsWindow } from "./features/settings/settings-window";
 import { keySheetRows } from "./features/settings/shortcuts-model";
 import { setWindowScale } from "./look";
-import { closeMenu, getMenu, subscribeMenu } from "./menu";
+import { closeMenu, getMenu, openMenu, subscribeMenu } from "./menu";
 import {
   getOverlay,
   isSettingsOverlay,
@@ -125,7 +125,9 @@ const MENU_LABELS: Partial<Record<MenuArea, string>> = {
   crumb: "Breadcrumb menu",
   tree: "Folder tree menu",
   pane: "Pane menu",
+  view: "View menu",
   sort: "Sort menu",
+  group: "Group menu",
 };
 
 /** `args` come from a menu, such as the tab it was opened on. */
@@ -464,6 +466,12 @@ export function App() {
           label={MENU_LABELS[menu.area] ?? "Menu"}
           onRun={(id) => {
             closeMenu();
+            // A submenu (View, Sort By) opens in the menu's place, keeping its args.
+            const submenu = getCommand(id)?.submenu;
+            if (submenu !== undefined) {
+              openMenu({ ...menu, area: submenu });
+              return;
+            }
             runCommand(id, menu.args);
             // A command that removed the item the menu came from (closing its tab)
             // leaves the focus nowhere; give it back to the list.

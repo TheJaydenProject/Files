@@ -1723,6 +1723,8 @@ export type TabState_Deserialize = {
 	folders_first?: boolean,
 	group?: string,
 	zoom?: number,
+	/**  "Keep the pane's zoom": a new view takes the zoom along instead of starting at 100%. */
+	keep_zoom?: boolean,
 	columns?: string[],
 };
 
@@ -1735,6 +1737,8 @@ export type TabState_Serialize = {
 	folders_first: boolean,
 	group: string,
 	zoom: number,
+	/**  "Keep the pane's zoom": a new view takes the zoom along instead of starting at 100%. */
+	keep_zoom: boolean,
 	columns: string[],
 };
 

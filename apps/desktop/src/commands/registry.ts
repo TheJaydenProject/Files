@@ -50,6 +50,7 @@ export interface Command {
   bar?: number; // toolbar slot
   barKept?: boolean; // stays when File buttons are off
   menuText?: (c: Ctx) => string; // dynamic label, e.g. Compress to "name.zip"
+  submenu?: MenuArea; // choosing it in a menu opens this menu there instead
   when?: (c: Ctx) => boolean; // false: hidden
   enabled?: (c: Ctx) => boolean; // false: shown greyed
   lit?: (c: Ctx) => boolean | string; // toggle state or live status text

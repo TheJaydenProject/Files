@@ -1560,7 +1560,12 @@ slice = 5
 
 [[menu]]
 menu = "pane"
-item = "Larger/Smaller tiles"
+item = "Larger tiles"
+slice = 5
+
+[[menu]]
+menu = "pane"
+item = "Smaller tiles"
 slice = 5
 
 [[menu]]

@@ -10,6 +10,8 @@ beforeEach(() => resetRegistryForTests());
 const EVENTS: Record<string, Partial<KeyEventLike>> = {
   Up: { key: "ArrowUp", code: "ArrowUp" },
   Down: { key: "ArrowDown", code: "ArrowDown" },
+  Left: { key: "ArrowLeft", code: "ArrowLeft" },
+  Right: { key: "ArrowRight", code: "ArrowRight" },
   PageUp: { key: "PageUp", code: "PageUp" },
   PageDown: { key: "PageDown", code: "PageDown" },
   Home: { key: "Home", code: "Home" },
@@ -77,7 +79,7 @@ test("keys route to the right pane actions", () => {
     press(k);
   }
   expect(calls).toEqual([
-    ["moveCursor", 1],
+    ["moveCursor", "down"],
     ["moveCursor", "end"],
     ["open"],
     ["back"],
@@ -92,10 +94,20 @@ test("the other cursor keys move by row, page and to the start", () => {
   const { calls, press } = setup();
   for (const k of ["Up", "PageUp", "PageDown", "Home"]) press(k);
   expect(calls).toEqual([
-    ["moveCursor", -1],
+    ["moveCursor", "up"],
     ["moveCursor", "pageUp"],
     ["moveCursor", "pageDown"],
     ["moveCursor", "home"],
+  ]);
+});
+
+test("Left and Right move the cursor across a grid of cells", () => {
+  const { calls, press } = setup();
+  press("Left");
+  press("Right");
+  expect(calls).toEqual([
+    ["moveCursor", "left"],
+    ["moveCursor", "right"],
   ]);
 });
 

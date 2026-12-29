@@ -1,5 +1,10 @@
 import { expect, test } from "bun:test";
-import { driveBarText, pcStatusText, statusText } from "./status-line";
+import {
+  driveBarText,
+  pcStatusText,
+  statusText,
+  zoomLabel,
+} from "./status-line";
 
 test("This PC counts its drives", () => {
   expect(pcStatusText(3)).toBe("3 drives");
@@ -39,4 +44,10 @@ test("one of each is singular", () => {
   expect(statusText(one, one)).toBe(
     "1 / 1 folder  1 / 1 file  1 byte / 1 byte",
   );
+});
+
+test("the zoom widget shows the picture size in icon views, the percent elsewhere", () => {
+  expect(zoomLabel(100, 128)).toBe("128");
+  expect(zoomLabel(150, 192)).toBe("192");
+  expect(zoomLabel(110, null)).toBe("110%");
 });

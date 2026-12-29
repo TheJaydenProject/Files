@@ -405,3 +405,141 @@
 .pane-rename-input[aria-invalid="true"] {
   border-color: var(--error);
 }
+
+/* The icon views (thumbnails, tiles, large and small icons, List): cells, not rows. */
+.pane-grid.pane-cells {
+  display: block;
+  position: relative;
+  overflow: auto;
+}
+
+.pane-cells-space {
+  position: relative;
+}
+
+.pane-tile {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-items: center;
+  box-sizing: border-box;
+  padding: 6px 4px;
+  border-radius: 6px;
+  text-align: center;
+  contain: layout paint;
+}
+
+.pane-tile:hover {
+  background: var(--surface-hover);
+}
+
+.pane-tile[aria-selected="true"] {
+  background: var(--selected-row);
+  color: var(--selected-row-fg);
+}
+
+.pane-tile[data-cursor="true"][aria-selected="true"] {
+  background: var(--cursor-row);
+  color: var(--cursor-row-fg);
+}
+
+.pane-tile[data-cursor="true"][aria-selected="false"] {
+  box-shadow: inset 0 0 0 2px var(--cursor-outline);
+}
+
+.pane .pane-tile[data-drop-target="true"] {
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
+
+/* Tiles: the picture on the left, name, type and size beside it. */
+.pane-cells[data-view="tiles"] .pane-tile {
+  flex-direction: row;
+  gap: 10px;
+  padding: 6px 10px;
+  text-align: left;
+}
+
+/* Small icons and List: one line, the icon before the name. */
+.pane-cells[data-view="small"] .pane-tile,
+.pane-cells[data-view="list"] .pane-tile {
+  flex-direction: row;
+  gap: 6px;
+  padding: 0 6px;
+  text-align: left;
+}
+
+.pane-tile-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* Up to two lines under a picture, then an ellipsis. */
+.pane-tile-name {
+  display: -webkit-box;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.pane-cells[data-view="tiles"] .pane-tile-name {
+  -webkit-line-clamp: 1;
+}
+
+.pane-cells[data-view="small"] .pane-tile-name,
+.pane-cells[data-view="list"] .pane-tile-name {
+  display: block;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pane-tile-detail {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pane-tile[aria-selected="true"] .pane-tile-detail {
+  color: inherit;
+}
+
+/* A picture: the type's icon, and a thumbnail over it once it has loaded. */
+.pane-picture {
+  display: grid;
+  flex: none;
+  place-items: center;
+}
+
+.pane-picture > img {
+  grid-area: 1 / 1;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+.pane-picture-icon {
+  width: 100%;
+  height: 100%;
+}
+
+.pane-picture-thumb {
+  opacity: 0;
+  transition: opacity 120ms ease-out;
+}
+
+.pane-picture-thumb[data-shown="true"] {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pane-picture-thumb {
+    transition: none;
+  }
+}

@@ -75,6 +75,7 @@ test("items carry their keys, their menu text and whether they work", () => {
     keys: ["Ctrl+W", "Ctrl+F4"],
     isEnabled: false,
     isOn: null,
+    submenu: null,
   });
 });
 
@@ -92,6 +93,19 @@ test("a toggle's item says whether it is on; others have no state", () => {
   expect(entries.map((e) => (e.kind === "item" ? e.isOn : "|"))).toEqual([
     true,
     false,
+    null,
+  ]);
+});
+
+test("an item that opens a submenu names the menu it opens", () => {
+  const entries = menuEntries(
+    [cmd("view", "g", 1, { submenu: "view" }), cmd("plain", "g", 2)],
+    "tab",
+    CTX,
+    () => [],
+  );
+  expect(entries.map((e) => (e.kind === "item" ? e.submenu : "|"))).toEqual([
+    "view",
     null,
   ]);
 });

@@ -15,6 +15,7 @@ import {
 import { openMenu } from "../../menu";
 import { paneOfTab } from "../panes/active-pane";
 import { Pane } from "../panes/pane";
+import { viewOf } from "../panes/views/views";
 import { Tree } from "../tree/tree";
 import { setFrameControls } from "./active-frame";
 import {
@@ -544,6 +545,14 @@ export function Frame({
               zoom={tab.zoom}
               onZoomChange={(zoom) =>
                 dispatch({ type: "tabZoom", key: tab.key, zoom })
+              }
+              view={viewOf(tab.view)}
+              onViewChange={(view) =>
+                dispatch({ type: "tabView", key: tab.key, view })
+              }
+              keepZoom={tab.keep_zoom}
+              onKeepZoomChange={(on) =>
+                dispatch({ type: "tabKeepZoom", key: tab.key, on })
               }
             />
           </div>
