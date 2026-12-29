@@ -43,6 +43,7 @@ beforeEach(() => {
     preview: inert,
     viewer: inert,
     marks: inert,
+    sizes: inert,
   } as AllControls);
 });
 

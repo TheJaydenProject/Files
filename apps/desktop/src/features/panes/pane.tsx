@@ -26,6 +26,13 @@ import {
   PreviewPanel,
   type PreviewTarget,
 } from "../preview/preview-panel";
+import {
+  alwaysOnNow,
+  countIn,
+  isCounting,
+  stopCounting,
+} from "../usage/sizes-actions";
+import { TreemapView } from "../usage/treemap-view";
 import { type ActivePane, registerPane, setActivePane } from "./active-pane";
 import { AddressBar } from "./address-bar";
 import { BAR_GLYPHS, BarButton } from "./breadcrumbs";
@@ -145,6 +152,8 @@ export function Pane({
   const [renaming, setRenaming] = useState<Renaming | null>(null);
   // A linked viewer pins this pane's folder ("Link to pane").
   const [isLent, setIsLent] = useState(false);
+  // Disk usage of this folder, shown in place of the list (Ctrl+Shift+U).
+  const [usageFolder, setUsageFolder] = useState<string | null>(null);
   // The preview beside the list (F12), for this pane while Files runs.
   // `fitted`: the fraction of its own size a fitted picture shows at, where Zoom in
   // and out start from.
@@ -405,6 +414,12 @@ export function Pane({
     selectNames: (names) =>
       dispatch({ type: "selectNames", names: [...names] }),
     setLent: setIsLent,
+    folderCount: () => state.delta?.folders ?? 0,
+    cursorIsFolder: () => {
+      const row = pane.rowAt(state.cursor);
+      return row !== undefined && !row.group && row.isDir;
+    },
+    showUsage: setUsageFolder,
     previewShown: () => preview.isShown,
     togglePreview: () =>
       setPreview((p) => ({ ...p, isShown: !p.isShown, zoom: null })),
@@ -484,6 +499,11 @@ export function Pane({
       onSortChange(next);
     },
     filterKey: (key) => {
+      // Esc stops a running size count first (Part II), then clears the filter.
+      if (key === "Escape" && isCounting()) {
+        stopCounting();
+        return true;
+      }
       const next = applyFilterKey(state.filter, key);
       if (next.action === "up") {
         void go(() => commands.paneUp({ tab }));
@@ -505,6 +525,17 @@ export function Pane({
   });
 
   useEffect(() => registerPane(tab, controls));
+
+  // "Always show folder sizes on local disks": each listing read on this PC's own disks
+  // counts its folders, quietly, once.
+  const countedRef = useRef<number | null>(null);
+  const isOwnDisk = drive?.kind === "fixed";
+  useEffect(() => {
+    if (!isListed || !isOwnDisk || state.generation === null) return;
+    if (countedRef.current === state.generation || !alwaysOnNow()) return;
+    countedRef.current = state.generation;
+    void countIn(controls, true, true);
+  });
 
   // A new item's name opens for editing once the cursor reaches its row.
   useEffect(() => {
@@ -684,7 +715,19 @@ export function Pane({
         </p>
       )}
       <div className="pane-body">
-        {state.error !== null ? (
+        {usageFolder !== null ? (
+          <TreemapView
+            tab={tab}
+            folder={usageFolder}
+            cursorName={
+              cursorRow === undefined || cursorRow.group ? null : cursorRow.name
+            }
+            onClose={() => {
+              setUsageFolder(null);
+              requestAnimationFrame(() => controls.focusList());
+            }}
+          />
+        ) : state.error !== null ? (
           // A folder that's gone keeps its pane menu, with "Remove this folder from the
           // favourites" when it was one (Review Focus 3); keys reach it from the palette.
           <p

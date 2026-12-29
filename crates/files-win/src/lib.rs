@@ -50,7 +50,7 @@ pub use dragdrop::{
     register_drop_target, shortcut_target,
 };
 pub use file_op::{BinItem, Recycled, recycle};
-pub use fs::{file_id, replace_file};
+pub use fs::{file_id, file_identity, replace_file};
 pub use held::{Holder, folder_holders, holders};
 pub use instance::{NamedMutex, allow_set_foreground, create_named_mutex};
 pub use link::copy_link;

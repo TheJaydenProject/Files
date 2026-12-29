@@ -23,6 +23,7 @@ pub struct Config {
     pub thumbs: ThumbsConfig,
     pub pictures: PicturesConfig,
     pub viewer: ViewerConfig,
+    pub sizes: SizesConfig,
     /// `[[favourite]]` entries, in the order shown.
     #[serde(rename = "favourite")]
     pub favourites: Vec<Favourite>,
@@ -50,6 +51,7 @@ impl Default for Config {
             thumbs: ThumbsConfig::default(),
             pictures: PicturesConfig::default(),
             viewer: ViewerConfig::default(),
+            sizes: SizesConfig::default(),
             favourites: Vec::new(),
             keys: IndexMap::new(),
         }
@@ -169,6 +171,29 @@ impl Default for ViewerConfig {
             strip_size: 96,
             strip_rows: 1,
             keep_zoom: false,
+        }
+    }
+}
+
+/// `[sizes]`: folder sizes (DESIGN 8.2, FR-8, B-34).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct SizesConfig {
+    /// `sizes.always-on`: folders on this PC's own disks show their sizes as they list.
+    pub always_on: bool,
+    /// A walk reads folders this many levels deep at most.
+    pub max_depth: u32,
+    /// A walk stops after this many entries.
+    #[specta(type = u32)]
+    pub max_entries: u64,
+}
+
+impl Default for SizesConfig {
+    fn default() -> Self {
+        Self {
+            always_on: false,
+            max_depth: 16,
+            max_entries: 100_000,
         }
     }
 }
@@ -438,6 +463,16 @@ pub enum KeyBinding {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folder_sizes_count_on_demand_within_part_twos_caps_unless_told() {
+        let sizes = Config::default().sizes;
+        assert!(!sizes.always_on);
+        assert_eq!((sizes.max_depth, sizes.max_entries), (16, 100_000));
+        let config: Config = toml::from_str("[sizes]\nalways_on = true\n").unwrap();
+        assert!(config.sizes.always_on);
+        assert_eq!(config.sizes.max_depth, 16);
+    }
 
     #[test]
     fn pictures_open_in_the_viewer_and_its_strip_and_zoom_read_unless_told() {

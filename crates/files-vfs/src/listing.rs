@@ -131,6 +131,8 @@ struct Record {
     file_id: u128,
     /// Removed from the folder; the record stays so other entries keep their ids.
     is_gone: bool,
+    /// A folder whose size was counted (FR-8): `size` holds it.
+    is_sized: bool,
 }
 
 impl Record {
@@ -139,7 +141,7 @@ impl Record {
     }
 
     fn size(&self) -> Option<u64> {
-        (!self.is_dir()).then_some(self.size)
+        (!self.is_dir() || self.is_sized).then_some(self.size)
     }
 }
 
@@ -191,6 +193,9 @@ pub struct Listing {
     type_titles: HashMap<String, Arc<str>>,
     /// A checksum grouping's labels, by lower-cased entry name, as the app gave them.
     group_given: HashMap<String, GroupLabel>,
+    /// When each counted folder's walk began, by record: a change after it undoes the
+    /// count. Kept beside the records, as few folders are counted.
+    sized_at: HashMap<u32, i64>,
     /// The header rows: where each group starts in `view` and how many rows it holds.
     spans: Vec<Span>,
 }
@@ -248,6 +253,7 @@ impl Listing {
             group_index: HashMap::new(),
             type_titles: HashMap::new(),
             group_given: HashMap::new(),
+            sized_at: HashMap::new(),
             spans: Vec::new(),
         }
     }
@@ -513,6 +519,29 @@ impl Listing {
         self.version += 1;
     }
 
+    /// A folder's counted size (FR-8), shown in Size and sorted by; false when `name`
+    /// isn't a folder here.
+    pub fn set_folder_size(&mut self, name: &str, bytes: u64, counted_ms: i64) -> bool {
+        let wanted = name.to_lowercase();
+        let Some(at) = (0..index(self.records.len())).find(|&i| {
+            let r = self.record(i);
+            !r.is_gone && r.is_dir() && self.name_of(i).to_lowercase() == wanted
+        }) else {
+            return false;
+        };
+        let record = &mut self.records[at as usize];
+        record.size = bytes;
+        record.is_sized = true;
+        self.sized_at.insert(at, counted_ms);
+        // The bytes counted change the totals' order only when sorting by size.
+        if self.sort.field == SortField::Size {
+            self.rebuild_view();
+        } else {
+            self.version += 1;
+        }
+        true
+    }
+
     /// "Select the marked files": exactly the shown entries with these names, ignoring
     /// case as Windows names do.
     pub fn select_names(&mut self, names: &[String]) {
@@ -743,6 +772,7 @@ impl Listing {
             accessed_ms: to_unix_ms(entry.accessed),
             file_id: entry.file_id,
             is_gone: false,
+            is_sized: false,
         });
         self.note_types();
         self.note_groups();
@@ -822,9 +852,19 @@ impl Listing {
             r.name = name;
             r.key = key;
         }
+        // A folder whose own contents changed after its count began loses the count. Being
+        // read (as the count's own walk reads it) moves only its access time, and Windows
+        // may write down a change from before the count a moment late.
+        let modified_ms = to_unix_ms(entry.modified);
+        if r.is_sized && self.sized_at.get(&i).is_none_or(|&at| modified_ms > at) {
+            r.is_sized = false;
+            self.sized_at.remove(&i);
+        }
+        if !r.is_sized {
+            r.size = entry.size;
+        }
         r.attributes = entry.attributes;
-        r.size = entry.size;
-        r.modified_ms = to_unix_ms(entry.modified);
+        r.modified_ms = modified_ms;
         r.created_ms = to_unix_ms(entry.created);
         r.accessed_ms = to_unix_ms(entry.accessed);
         // A single lookup reports no file id; the one from the folder read stays.
@@ -1331,6 +1371,48 @@ mod tests {
                 "small"
             ]
         );
+    }
+
+    #[test]
+    fn a_counted_folder_shows_its_size_and_sorts_by_it() {
+        let mut l = sized_folder();
+        // Counted from 10 ms on.
+        assert!(l.set_folder_size("DIR", 5_000, 10));
+        let dir = l
+            .window(0, usize::MAX)
+            .into_iter()
+            .find(|r| r.name == "dir")
+            .unwrap();
+        assert_eq!(dir.size, Some(5_000));
+        assert!(!l.set_folder_size("big", 1, 10), "a file's size is its own");
+        assert!(!l.set_folder_size("gone", 1, 10));
+        l.set_sort(SortSpec {
+            field: SortField::Size,
+            descending: true,
+            folders_first: false,
+        });
+        assert_eq!(names(&l), ["big", "dir", "small", "empty"]);
+        // Read since (the count's own walk touches its access time), or a change from
+        // before the count that Windows wrote down late: the count stands.
+        let size_of_dir = |l: &Listing| {
+            l.window(0, usize::MAX)
+                .into_iter()
+                .find(|r| r.name == "dir")
+                .unwrap()
+                .size
+        };
+        l.apply(Change::Upsert(raw("dir", true, 0, 0)));
+        assert_eq!(size_of_dir(&l), Some(5_000));
+        l.apply(Change::Upsert(raw("dir", true, 0, 5)));
+        assert_eq!(size_of_dir(&l), Some(5_000));
+        // Changed after the count began: it no longer stands.
+        l.apply(Change::Upsert(raw("dir", true, 0, 20)));
+        let dir = l
+            .window(0, usize::MAX)
+            .into_iter()
+            .find(|r| r.name == "dir")
+            .unwrap();
+        assert_eq!(dir.size, None);
     }
 
     #[test]

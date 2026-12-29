@@ -46,11 +46,29 @@ function snapshot(): ReadonlyMap<JobId, JobProgress> {
   return jobs;
 }
 
+/** Who waits for a job to end, by job. */
+const enders = new Map<JobId, ((last: JobProgress) => void)[]>();
+
+/** Resolves with a job's last progress once it's done, failed or cancelled. */
+export function whenJobEnds(job: JobId): Promise<JobProgress> {
+  const shown = jobs.get(job);
+  if (shown !== undefined && jobEndText(shown, "") !== null) {
+    return Promise.resolve(shown);
+  }
+  return new Promise((resolve) => {
+    enders.set(job, [...(enders.get(job) ?? []), resolve]);
+  });
+}
+
 /** Keeps a progress unless the window already shows a newer one of that job. */
 function receive(progress: JobProgress): void {
   const shown = jobs.get(progress.job);
   if (shown !== undefined && shown.seq >= progress.seq) return;
   const ended = jobEndText(progress, wordOf(progress.job));
+  if (ended !== null) {
+    for (const end of enders.get(progress.job) ?? []) end(progress);
+    enders.delete(progress.job);
+  }
   if (
     ended !== null &&
     (shown === undefined || jobEndText(shown, "") === null)

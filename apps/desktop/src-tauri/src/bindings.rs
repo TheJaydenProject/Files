@@ -2,7 +2,7 @@ use tauri_specta::{ErrorHandlingMode, collect_commands, collect_events};
 
 use crate::commands::{
     admin, app, clipboard, dragdrop, explorer, held, index, instance, keys, layout, links, listing,
-    ops, places, preview, properties, settings, shell_menu, tray, tree, viewer, window,
+    ops, places, preview, properties, settings, shell_menu, sizes, tray, tree, viewer, window,
 };
 
 /// Every command and event the UI may use; `bindings.ts` is generated from this list.
@@ -94,6 +94,14 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             viewer::viewer_set_default_app,
             window::window_toggle_full_screen,
             listing::listing_row_of_name,
+            sizes::sizes_calculate,
+            sizes::sizes_stop,
+            sizes::sizes_note,
+            sizes::usage_open,
+            sizes::usage_view,
+            sizes::usage_at,
+            sizes::usage_locate,
+            sizes::usage_close,
             admin::admin_status,
             admin::admin_toggle,
             admin::admin_run_as,

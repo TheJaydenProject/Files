@@ -16,6 +16,7 @@ pub mod preview;
 pub mod properties;
 pub mod settings;
 pub mod shell_menu;
+pub mod sizes;
 pub mod tray;
 pub mod tree;
 pub mod viewer;

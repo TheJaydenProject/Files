@@ -635,6 +635,49 @@ impl Panes {
         })
     }
 
+    /// Every folder the tab shows, as full paths: "Calculate sizes of all folders".
+    pub fn folders_shown(&self, key: &TabKey) -> Result<Vec<PathBuf>, IpcError> {
+        let shared = self.tab(key)?;
+        let entry = lock(&shared);
+        let Address::Local(_) = &entry.session.address else {
+            return Ok(Vec::new());
+        };
+        Ok(entry
+            .session
+            .listing
+            .window(0, usize::MAX)
+            .into_iter()
+            .filter(|row| row.group.is_none() && row.is_dir)
+            .map(|row| PathBuf::from(entry.session.address.join(&row.name).display()))
+            .collect())
+    }
+
+    /// A folder's counted size, shown in every tab showing its parent; `counted_ms` is when
+    /// its walk began.
+    pub fn set_folder_size(&self, folder: &Path, bytes: u64, counted_ms: i64) {
+        let (Some(parent), Some(name)) = (folder.parent(), folder.file_name()) else {
+            return;
+        };
+        let parent = Address::Local(parent.display().to_string());
+        let name = name.to_string_lossy();
+        let showing: Vec<_> = lock(&self.tabs).values().cloned().collect();
+        for shared in showing {
+            let mut entry = lock(&shared);
+            let is_there = matches!(
+                (&entry.session.address, &parent),
+                (Address::Local(a), Address::Local(b)) if a.eq_ignore_ascii_case(b)
+            );
+            if is_there
+                && entry
+                    .session
+                    .listing
+                    .set_folder_size(&name, bytes, counted_ms)
+            {
+                (entry.sink)(delta_of(&entry, false));
+            }
+        }
+    }
+
     /// The row showing `name` now, ignoring case; None when it isn't shown.
     pub fn row_of_name(&self, key: &TabKey, name: &str) -> Result<Option<u32>, IpcError> {
         let shared = self.tab(key)?;
@@ -1714,6 +1757,23 @@ mod tests {
         assert_eq!(panes.window(&tab(1), 0, 10).unwrap().follow_row, None);
         panes.close(&tab(1));
     }
+    #[test]
+    fn counted_folders_show_their_sizes_in_the_tabs_showing_them() {
+        let d = folder_with(&["a.txt"]);
+        std::fs::create_dir(d.path().join("x")).unwrap();
+        std::fs::create_dir(d.path().join("y")).unwrap();
+        let panes = Panes::default();
+        let rx = open(&panes, &tab(1), &d.path().display().to_string());
+        let _ = last(&rx);
+        let shown = panes.folders_shown(&tab(1)).unwrap();
+        assert_eq!(shown, [d.path().join("x"), d.path().join("y")]);
+        panes.set_folder_size(&d.path().join("x"), 500, 0);
+        let rows = panes.window(&tab(1), 0, 3).unwrap().rows;
+        let x = rows.iter().find(|r| r.name == "x").unwrap();
+        assert_eq!(x.size, Some(500));
+        panes.close(&tab(1));
+    }
+
     #[test]
     fn a_picture_opened_in_a_pane_goes_to_the_viewer_when_set() {
         let d = folder_with(&["photo.JPG", "notes.txt"]);

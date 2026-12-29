@@ -29,6 +29,12 @@ export interface ActivePane
   tab(): number;
   /** "Select the marked files": exactly the rows with these names. */
   selectNames(names: readonly string[]): void;
+  /** How many folders the listing holds. */
+  folderCount(): number;
+  /** The row under the cursor is a folder. */
+  cursorIsFolder(): boolean;
+  /** Disk usage of `folder` in place of the list, until Esc or Close. */
+  showUsage(folder: string): void;
   /** A linked viewer pins this pane's folder (`data-lent`), or lets it go. */
   setLent(isLent: boolean): void;
   /** The preview panel beside the list (F12). */

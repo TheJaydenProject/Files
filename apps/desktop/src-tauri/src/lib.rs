@@ -102,6 +102,10 @@ pub struct AppState {
     pub viewers: commands::viewer::Viewers,
     /// Pictures marked in a viewer (Space), per folder, for the session.
     pub marks: commands::viewer::Marks,
+    /// Folder-size walks running, and what their caps left out.
+    pub size_walks: commands::sizes::SizeWalks,
+    /// Each tab's disk-usage view.
+    pub usages: commands::sizes::Usages,
 }
 
 impl AppState {
@@ -393,6 +397,8 @@ pub fn run(cli: cli::Cli) {
             file_tokens: protocols::FileTokens::default(),
             viewers: commands::viewer::Viewers::default(),
             marks: commands::viewer::Marks::default(),
+            size_walks: commands::sizes::SizeWalks::default(),
+            usages: commands::sizes::Usages::default(),
         })
         .on_window_event(|window, event| match event {
             // Closed by the user; Exit closes windows without asking, and keeps them all.

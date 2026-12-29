@@ -68,6 +68,7 @@ import {
 } from "./features/settings/problems";
 import { SettingsWindow } from "./features/settings/settings-window";
 import { keySheetRows } from "./features/settings/shortcuts-model";
+import { setSizesConfig } from "./features/usage/sizes-actions";
 import { setWindowScale } from "./look";
 import { closeMenu, getMenu, openMenu, subscribeMenu } from "./menu";
 import {
@@ -234,6 +235,10 @@ export function App() {
   useEffect(() => registerPinnedCommands(opsControls, pinned), [pinned]);
   const confirmsDeletes = settings?.config.deleting.confirm ?? true;
   useEffect(() => setConfirmsDeletes(confirmsDeletes), [confirmsDeletes]);
+  const sizes = settings?.config.sizes;
+  useEffect(() => {
+    if (sizes !== undefined) setSizesConfig(sizes);
+  }, [sizes]);
 
   // Files' drop target (Rust) asks where the panes are and hands drops to them.
   useEffect(() => listenForDrags(), []);

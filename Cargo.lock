@@ -1194,6 +1194,7 @@ dependencies = [
  "blake3",
  "crc32fast",
  "files-vfs",
+ "files-win",
  "md-5",
  "rusqlite",
  "serde",

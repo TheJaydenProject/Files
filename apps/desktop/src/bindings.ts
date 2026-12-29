@@ -223,6 +223,31 @@ export const commands = {
 	windowToggleFullScreen: (options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("window_toggle_full_screen", undefined, options)),
 	/** Where `name` is in the tab's rows: a linked viewer's picture, for the cursor. */
 	listingRowOfName: (request: RowOfNameRequest, options?: InvokeOptions) => typedError<number | null, IpcError_Serialize>(__TAURI_INVOKE("listing_row_of_name", { request }, options)),
+	/**
+	 * Calculate folder sizes (`Shift+Alt+Enter`) or of all folders (`Ctrl+Shift+Alt+Enter`),
+	 * as a job; each folder's size shows in its row as its walk ends.
+	 */
+	sizesCalculate: (request: SizesRequest_Deserialize, channel: Channel<JobProgress_Serialize>, options?: InvokeOptions) => typedError<JobId, IpcError_Serialize>(__TAURI_INVOKE("sizes_calculate", { request, channel }, options)),
+	/** "Stop calculating folder sizes" and Esc: every walk running stops. */
+	sizesStop: (options?: InvokeOptions) => __TAURI_INVOKE<void>("sizes_stop", undefined, options),
+	/** What the last count in `folder` says of its caps, once: shown under the pane. */
+	sizesNote: (request: SizesNoteRequest, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("sizes_note", { request }, options),
+	/**
+	 * Disk usage (`Ctrl+Shift+U`): walks `folder` as a job; the view comes from
+	 * `usage_view` once it's done.
+	 */
+	usageOpen: (request: UsageOpenRequest, channel: Channel<JobProgress_Serialize>, options?: InvokeOptions) => typedError<JobId, IpcError_Serialize>(__TAURI_INVOKE("usage_open", { request, channel }, options)),
+	/**
+	 * The view after a change of size, zoom (`usage_zoom`), grouping (`usage_by`) or
+	 * colours (`usage_colours`); None before the walk is done.
+	 */
+	usageView: (request: UsageChange_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<UsageView_Serialize | null>("usage_view", { request }, options),
+	/** The tile under the pointer (`usage_at`), for the status line. */
+	usageAt: (request: UsageAtRequest, options?: InvokeOptions) => __TAURI_INVOKE<UsageTile | null>("usage_at", { request }, options),
+	/** Where the tile named `name` is (`usage_locate`): the pane's cursor entry, shown. */
+	usageLocate: (request: UsageLocateRequest, options?: InvokeOptions) => __TAURI_INVOKE<Rect | null>("usage_locate", { request }, options),
+	/** Leaves the disk-usage view (`Esc`), letting its tree go. */
+	usageClose: (request: UsageCloseRequest, options?: InvokeOptions) => __TAURI_INVOKE<void>("usage_close", { request }, options),
 	adminStatus: (options?: InvokeOptions) => __TAURI_INVOKE<AdminStatus_Serialize>("admin_status", undefined, options),
 	/**
 	 * Ctrl+Shift+A: admin mode on (one UAC prompt) or off. Off the window's thread: the
@@ -496,6 +521,7 @@ export type Config_Deserialize = {
 	thumbs?: ThumbsConfig_Deserialize,
 	pictures?: PicturesConfig_Deserialize,
 	viewer?: ViewerConfig_Deserialize,
+	sizes?: SizesConfig_Deserialize,
 	/**  `[[favourite]]` entries, in the order shown. */
 	favourite?: Favourite[],
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
@@ -524,6 +550,7 @@ export type Config_Serialize = {
 	thumbs: ThumbsConfig_Serialize,
 	pictures: PicturesConfig_Serialize,
 	viewer: ViewerConfig_Serialize,
+	sizes: SizesConfig_Serialize,
 	/**  `[[favourite]]` entries, in the order shown. */
 	favourite: Favourite[],
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
@@ -1660,6 +1687,14 @@ export type RecentVisitRequest = {
 	folder: string,
 };
 
+/**  A rectangle in the view's pixels. */
+export type Rect = {
+	x: number | null,
+	y: number | null,
+	w: number | null,
+	h: number | null,
+};
+
 export type RenameRequest = {
 	path: string,
 	name: string,
@@ -1939,6 +1974,47 @@ export type ShowingRequest_Serialize = {
 	path: string | null,
 };
 
+/**  `[sizes]`: folder sizes (DESIGN 8.2, FR-8, B-34). */
+export type SizesConfig = SizesConfig_Serialize | SizesConfig_Deserialize;
+
+/**  `[sizes]`: folder sizes (DESIGN 8.2, FR-8, B-34). */
+export type SizesConfig_Deserialize = {
+	/**  `sizes.always-on`: folders on this PC's own disks show their sizes as they list. */
+	always_on?: boolean,
+	/**  A walk reads folders this many levels deep at most. */
+	max_depth?: number,
+	/**  A walk stops after this many entries. */
+	max_entries?: number,
+};
+
+/**  `[sizes]`: folder sizes (DESIGN 8.2, FR-8, B-34). */
+export type SizesConfig_Serialize = {
+	/**  `sizes.always-on`: folders on this PC's own disks show their sizes as they list. */
+	always_on: boolean,
+	/**  A walk reads folders this many levels deep at most. */
+	max_depth: number,
+	/**  A walk stops after this many entries. */
+	max_entries: number,
+};
+
+export type SizesNoteRequest = {
+	folder: string,
+};
+
+export type SizesRequest = SizesRequest_Serialize | SizesRequest_Deserialize;
+
+export type SizesRequest_Deserialize = {
+	tab: TabId,
+	/**  The folders to count; none counts every folder the tab shows. */
+	items?: Items_Deserialize | null,
+};
+
+export type SizesRequest_Serialize = {
+	tab: TabId,
+	/**  The folders to count; none counts every folder the tab shows. */
+	items: Items_Serialize | null,
+};
+
 /**
  *  What a listing sorts by. Here rather than in `files-vfs` because `state.toml` keeps it
  *  for every tab (DESIGN 8.3).
@@ -2147,6 +2223,111 @@ export type UpdatesConfig_Serialize = {
 	check: UpdateCheck,
 	/**  Empty: the official latest.json on GitHub Releases. Set only for testing. */
 	feed: string,
+};
+
+export type UsageAtRequest = {
+	tab: TabId,
+	x: number | null,
+	y: number | null,
+};
+
+/**  What the view's tiles are. */
+export type UsageBy = 
+/**  The folder's own files and folders. */
+"folders" | 
+/**  Every file under the folder, by extension. */
+"types";
+
+export type UsageChange = UsageChange_Serialize | UsageChange_Deserialize;
+
+export type UsageChange_Deserialize = {
+	tab: TabId,
+	/**  The view's size in pixels, when it changed. */
+	width?: number | null,
+	height?: number | null,
+	/**  A folder tile to zoom into (`usage_zoom`); `zoom_out` goes up a level. */
+	zoomInto?: number | null,
+	zoomOut?: boolean,
+	by?: UsageBy | null,
+	colours?: UsageColours | null,
+};
+
+export type UsageChange_Serialize = {
+	tab: TabId,
+	/**  The view's size in pixels, when it changed. */
+	width: number | null,
+	height: number | null,
+	/**  A folder tile to zoom into (`usage_zoom`); `zoom_out` goes up a level. */
+	zoomInto: number | null,
+	zoomOut: boolean,
+	by: UsageBy | null,
+	colours: UsageColours | null,
+};
+
+export type UsageCloseRequest = {
+	tab: TabId,
+};
+
+/**  What files' kinds are coloured by in the disk-usage view. */
+export type UsageColours = 
+/**  Pictures, video, audio, documents, archives, code, programs, other. */
+"kind" | 
+/**  How long ago they changed. */
+"age";
+
+export type UsageLocateRequest = {
+	tab: TabId,
+	name: string,
+};
+
+export type UsageOpenRequest = {
+	tab: TabId,
+	folder: string,
+};
+
+/**  One tile of the view. */
+export type UsageTile = {
+	/**  The node's id (by folders) or the type's place (by types). */
+	id: number,
+	name: string,
+	bytes: number,
+	isDir: boolean,
+	/**  Its part of the folder's bytes, 0 to 1. */
+	share: number | null,
+	/**  What it's coloured by: a kind ("pictures", "folder") or an age ("age-2"). */
+	colour: string,
+	rect: Rect,
+};
+
+/**  What the disk-usage view shows now. */
+export type UsageView = UsageView_Serialize | UsageView_Deserialize;
+
+/**  What the disk-usage view shows now. */
+export type UsageView_Deserialize = {
+	/**  The folder shown, and the names from the walk's folder down to it. */
+	folder: string,
+	crumbs: string[],
+	bytes: number,
+	tiles: UsageTile[],
+	/**  What the walk's caps left out, in Part II's words. */
+	note?: string | null,
+	by: UsageBy,
+	colours: UsageColours,
+	canZoomOut: boolean,
+};
+
+/**  What the disk-usage view shows now. */
+export type UsageView_Serialize = {
+	/**  The folder shown, and the names from the walk's folder down to it. */
+	folder: string,
+	crumbs: string[],
+	bytes: number,
+	tiles: UsageTile[],
+	/**  What the walk's caps left out, in Part II's words. */
+	note: string | null,
+	by: UsageBy,
+	colours: UsageColours,
+	canZoomOut: boolean,
 };
 
 /**  The listing's version after a sort or filter change. */

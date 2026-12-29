@@ -28,6 +28,7 @@ import {
   registerPreviewCommands,
 } from "./preview-commands";
 import { registerSelectCommands, type SelectControls } from "./select-commands";
+import { registerSizesCommands, type SizesControls } from "./sizes-commands";
 import { registerTabCommands } from "./tab-commands";
 import { registerViewCommands, type ViewPaneControls } from "./view-commands";
 import {
@@ -54,6 +55,7 @@ export interface AllControls {
   preview: PreviewControls;
   viewer: ViewerControls;
   marks: MarksControls;
+  sizes: SizesControls;
 }
 
 /** The main window's whole registry, as the app and the parity suite build it. */
@@ -75,4 +77,5 @@ export function registerAllCommands(controls: AllControls): void {
   registerPreviewCommands(controls.preview);
   registerViewerCommands(controls.viewer);
   registerMarksCommands(controls.marks);
+  registerSizesCommands(controls.sizes);
 }

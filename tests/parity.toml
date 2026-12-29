@@ -1496,6 +1496,7 @@ slice = 5
 [[menu]]
 menu = "main"
 item = "Always show folder sizes on local disks + Stop…"
+files = "Always show folder sizes on local disks"
 slice = 5
 
 [[menu]]
@@ -1586,6 +1587,7 @@ slice = 6
 [[menu]]
 menu = "pane"
 item = "size items including Stop calculating folder sizes"
+files = "Stop calculating folder sizes"
 slice = 5
 
 [[menu]]
@@ -1874,6 +1876,7 @@ slice = 3
 
 [[dialog]]
 dialog = "sizes.ask"
+command = "sizes.calculate-all"
 slice = 5
 
 [[dialog]]
