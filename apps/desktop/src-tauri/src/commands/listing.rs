@@ -1759,11 +1759,8 @@ fn copy_out(file: &str, inner: &str, password: Option<&str>) -> Result<PathBuf, 
         .join(format!("{:016x}", hasher.finish()));
     std::fs::create_dir_all(&folder)?;
     let name = inner.rsplit('\\').next().unwrap_or(inner);
-    let copy = folder.join(files_core::safe_name(
-        name,
-        files_core::SafeStyle::LookAlike,
-    ));
-    let mut out = std::fs::File::create(&copy)?;
+    let name = files_core::safe_name(name, files_core::SafeStyle::LookAlike);
+    let (copy, mut out) = new_copy(&folder, &name)?;
     match index.extract_entry(inner, password, &mut out) {
         Ok(_) => {
             drop(out);
@@ -1782,6 +1779,36 @@ fn copy_out(file: &str, inner: &str, password: Option<&str>) -> Result<PathBuf, 
             Err(files_vfs::archive_error(archive, e))
         }
     }
+}
+
+/// How many names a copy out of an archive tries before it gives up.
+const COPY_TRIES: u32 = 1000;
+
+/// A new file named `name` in `folder`, or "name (2)" and on when an earlier copy is
+/// there: that one may have been edited and saved in its program, so it is never emptied.
+fn new_copy(folder: &Path, name: &str) -> std::io::Result<(PathBuf, std::fs::File)> {
+    let (stem, ending) = match name.rfind('.') {
+        Some(at) if at > 0 => name.split_at(at),
+        _ => (name, ""),
+    };
+    for n in 1..=COPY_TRIES {
+        let candidate = if n == 1 {
+            name.to_owned()
+        } else {
+            format!("{stem} ({n}){ending}")
+        };
+        let path = folder.join(candidate);
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(file) => return Ok((path, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists))
 }
 
 /// Where entry `id` named `name` is on disk: in the folder it was found in for a search
@@ -2273,6 +2300,24 @@ mod tests {
         let copy = copy_out(&zip.display().to_string(), "readme.txt", None).unwrap();
         let marked = format!("{}:Zone.Identifier", copy.display());
         assert_eq!(std::fs::read_to_string(marked).unwrap(), zone);
+    }
+
+    #[test]
+    fn opening_a_file_from_an_archive_again_keeps_the_first_copy() {
+        // The first copy may have been edited and saved in its program; opening the entry
+        // again gives a copy of its own and leaves that one as it is.
+        let d = tempfile::tempdir().unwrap();
+        let zip = zip_in(d.path(), None);
+        let file = zip.display().to_string();
+        let first = copy_out(&file, "readme.txt", None).unwrap();
+        std::fs::write(&first, "edited in its program").unwrap();
+        let second = copy_out(&file, "readme.txt", None).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(
+            std::fs::read_to_string(&first).unwrap(),
+            "edited in its program"
+        );
+        assert_eq!(std::fs::read(&second).unwrap(), b"hello");
     }
 
     #[test]
