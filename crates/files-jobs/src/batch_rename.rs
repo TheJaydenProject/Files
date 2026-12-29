@@ -9,12 +9,15 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use files_core::{Address, IpcError, name_problem};
+use files_core::{Address, ErrorCode, IpcError, name_problem};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
+use crate::ask::{ForAll, attempt};
 use crate::clash::{keep_both_name, split_extension};
 use crate::copy::{failure_of, state_of, summary_of};
+use crate::held::{check_free, explain_folder_refusal};
+use crate::queue::cancelled_error;
 use crate::journal::{Journal, OpRecord, now_ms};
 use crate::undo::{Moved, UndoStep, not_there, taken};
 use crate::{DiskId, JobCtx, JobState, JobSummary, JobWork};
@@ -129,6 +132,7 @@ pub fn plan_renames_beside(
             }
         })
         .collect();
+    skip_nested(items, &mut outcomes);
     skip_meetings(items, &mut outcomes, outside);
     let count = |is: fn(&RenameOutcome) -> bool| {
         u32::try_from(outcomes.iter().filter(|o| is(o)).count()).unwrap_or(u32::MAX)
@@ -138,6 +142,51 @@ pub fn plan_renames_beside(
         skipped: count(|o| matches!(o, RenameOutcome::Skipped { .. })),
         outcomes,
     })
+}
+
+/// Skips each rename inside a folder this batch renames too (search results can hold
+/// both): the folder's new name would move the item's path from under it mid-batch.
+fn skip_nested(items: &[RenameItem], outcomes: &mut [RenameOutcome]) {
+    let renamed: HashMap<String, String> = items
+        .iter()
+        .zip(outcomes.iter())
+        .filter(|(_, o)| matches!(o, RenameOutcome::Renamed { .. }))
+        .map(|(item, _)| (path_key(&item.folder, &item.name), item.name.clone()))
+        .collect();
+    if renamed.is_empty() {
+        return;
+    }
+    for (item, outcome) in items.iter().zip(outcomes.iter_mut()) {
+        if !matches!(outcome, RenameOutcome::Renamed { .. }) {
+            continue;
+        }
+        if let Some(folder) = renamed_above(&item.folder, &renamed) {
+            *outcome = RenameOutcome::Skipped {
+                reason: format!(
+                    "Its folder “{folder}” is renamed in this batch too. Rename it on its own."
+                ),
+            };
+        }
+    }
+}
+
+/// `folder\name` as a key: Windows compares names ignoring case.
+fn path_key(folder: &str, name: &str) -> String {
+    format!(r"{}\{name}", folder.trim_end_matches('\\')).to_lowercase()
+}
+
+/// The name of the nearest folder at or above `folder` that `renamed` holds, if any.
+fn renamed_above<'a>(folder: &str, renamed: &'a HashMap<String, String>) -> Option<&'a str> {
+    let mut at = folder.trim_end_matches('\\').to_lowercase();
+    loop {
+        if let Some(name) = renamed.get(&at) {
+            return Some(name);
+        }
+        match at.rsplit_once('\\') {
+            Some((up, _)) if !up.is_empty() => at = up.to_owned(),
+            _ => return None,
+        }
+    }
 }
 
 /// Skips each rename whose new name is taken in its folder: by an item that stays, by an
@@ -489,6 +538,12 @@ impl Clock {
 pub(crate) struct BatchOutcome {
     pub done: Vec<Moved>,
     pub skipped: u64,
+    /// Items that kept their names though nobody said to skip them: each one's name and
+    /// why, for the end note.
+    pub failed: Vec<(String, String)>,
+    /// Items left neither at their new name nor at their old one: where each waits, as a
+    /// step undo can take back.
+    pub stranded: Vec<Moved>,
     pub ended: Result<(), IpcError>,
 }
 
@@ -510,26 +565,45 @@ pub(crate) fn rename_all(
     let mut outcome = BatchOutcome {
         done: Vec::new(),
         skipped: 0,
+        failed: Vec::new(),
+        stranded: Vec::new(),
         ended: Ok(()),
     };
+    let nested = nested_in(renames);
     for (at, (path, _)) in renames.iter().enumerate() {
-        if let Err(e) = checkpoint(0, at as u64, &label_of(path)) {
-            put_back(renames, &mut parked);
+        let label = label_of(path);
+        if let Err(e) = checkpoint(0, at as u64, &label) {
+            outcome.stranded.extend(put_back(renames, &mut parked));
             outcome.ended = Err(e);
             return outcome;
         }
-        match temporary_beside(path, at) {
-            Ok(temp) if files_win::move_path(path, &temp).is_ok() => parked[at] = Some(temp),
-            // In use, gone or locked: it keeps its name.
-            _ => outcome.skipped += 1,
+        // Inside a folder the batch renames too: its path would move from under it.
+        if nested[at] {
+            outcome.skipped += 1;
+            outcome
+                .failed
+                .push((label, "Its folder is renamed in this batch too.".to_owned()));
+            continue;
+        }
+        let moved = temporary_beside(path, at)
+            .and_then(|temp| files_win::move_path(path, &temp).map(|()| temp));
+        match moved {
+            Ok(temp) => parked[at] = Some(temp),
+            // In use, gone or locked: it keeps its name, and the end note says why.
+            Err(e) => {
+                outcome.skipped += 1;
+                let why = why_unmoved(path, &label, e);
+                outcome.failed.push((label, why));
+            }
         }
     }
     for (at, (path, name)) in renames.iter().enumerate() {
         let Some(temp) = parked[at].clone() else {
             continue;
         };
+        let label = label_of(path);
         let done = outcome.done.len() as u64 + outcome.skipped;
-        if let Err(e) = checkpoint(done, (renames.len() + at) as u64, &label_of(path)) {
+        if let Err(e) = checkpoint(done, (renames.len() + at) as u64, &label) {
             // What was renamed goes back first: a parked item's old name may be another's
             // new one by now (a swap), and it would wait as "name (2)" instead.
             match undo_renames(&outcome.done) {
@@ -539,47 +613,126 @@ pub(crate) fn rename_all(
                     outcome.done.len()
                 ),
             }
-            put_back(renames, &mut parked);
+            outcome.stranded.extend(put_back(renames, &mut parked));
             outcome.ended = Err(e);
             return outcome;
         }
         let to = path.with_file_name(name);
         parked[at] = None;
-        if files_win::move_path(&temp, &to).is_ok() {
-            outcome.done.push(Moved {
+        match files_win::move_path(&temp, &to) {
+            Ok(()) => outcome.done.push(Moved {
                 from: path.clone(),
                 to,
-            });
-        } else {
-            back_to(path, &temp);
-            outcome.skipped += 1;
+            }),
+            Err(e) => {
+                outcome.skipped += 1;
+                let why = if fs::symlink_metadata(&to).is_ok() {
+                    format!("“{name}” turned up there meanwhile.")
+                } else {
+                    why_unmoved(&temp, &label, e)
+                };
+                match back_to(path, &temp) {
+                    None => outcome.failed.push((label, why)),
+                    Some(waits) => outcome.stranded.push(Moved {
+                        from: path.clone(),
+                        to: waits,
+                    }),
+                }
+            }
         }
     }
     outcome
 }
 
-/// Every item still on a temporary name, back to its old one.
-fn put_back(renames: &[(PathBuf, String)], parked: &mut [Option<PathBuf>]) {
+/// For each item, whether it is inside another item of the batch (names compared as
+/// Windows compares them, ignoring case).
+fn nested_in(renames: &[(PathBuf, String)]) -> Vec<bool> {
+    let key = |path: &Path| path.to_string_lossy().to_lowercase();
+    let paths: HashSet<String> = renames.iter().map(|(path, _)| key(path)).collect();
+    renames
+        .iter()
+        .map(|(path, _)| path.ancestors().skip(1).any(|up| paths.contains(&key(up))))
+        .collect()
+}
+
+/// Why `path` couldn't move: the programs holding it when Windows can tell, as a copy
+/// names them, else Windows' reason.
+fn why_unmoved(path: &Path, label: &str, error: io::Error) -> String {
+    if path.is_dir() {
+        return explain_folder_refusal(path, label, error).message;
+    }
+    if let Err(held) = check_free(path, label) {
+        return held.message;
+    }
+    IpcError::from(error).message
+}
+
+/// Every item still on a temporary name, back to its old one; those that couldn't go
+/// home, with where each waits.
+fn put_back(renames: &[(PathBuf, String)], parked: &mut [Option<PathBuf>]) -> Vec<Moved> {
+    let mut stranded = Vec::new();
     for ((path, _), temp) in renames.iter().zip(parked.iter_mut()) {
-        if let Some(temp) = temp.take() {
-            back_to(path, &temp);
+        if let Some(temp) = temp.take()
+            && let Some(waits) = back_to(path, &temp)
+        {
+            stranded.push(Moved {
+                from: path.clone(),
+                to: waits,
+            });
+        }
+    }
+    stranded
+}
+
+/// Moves `temp` to `home`, or, when that is taken now, beside it as "name (2)": the item
+/// keeps a name of its own either way. Where it waits, when that isn't `home`.
+fn back_to(home: &Path, temp: &Path) -> Option<PathBuf> {
+    if files_win::move_path(temp, home).is_ok() {
+        return None;
+    }
+    let (Some(folder), Some(name)) = (home.parent(), home.file_name()) else {
+        return Some(temp.to_path_buf());
+    };
+    let is_taken = |n: &str| fs::symlink_metadata(folder.join(n)).is_ok();
+    let free = folder.join(keep_both_name(&name.to_string_lossy(), &is_taken));
+    match files_win::move_path(temp, &free) {
+        Ok(()) => Some(free),
+        Err(e) => {
+            tracing::warn!("a renamed item stayed at {}: {e}", temp.display());
+            Some(temp.to_path_buf())
         }
     }
 }
 
-/// Moves `temp` to `home`, or, when that is taken now, beside it as "name (2)": the item
-/// keeps a name of its own either way.
-fn back_to(home: &Path, temp: &Path) {
-    if files_win::move_path(temp, home).is_ok() {
-        return;
-    }
-    let (Some(folder), Some(name)) = (home.parent(), home.file_name()) else {
-        return;
+/// The end note for what a batch passed over without being told to, if anything: first
+/// what waits under another name, then what kept its name and why.
+pub(crate) fn batch_note(failed: &[(String, String)], stranded: &[Moved]) -> Option<String> {
+    let waits = match stranded {
+        [] => None,
+        [one] => Some(format!(
+            "“{}” waits as “{}”, as its own name was taken. Undo rename puts it back once the name is free.",
+            label_of(&one.from),
+            label_of(&one.to)
+        )),
+        [first, ..] => Some(format!(
+            "{} items wait under other names, such as “{}” as “{}”, as their own names were taken. Undo rename puts them back once the names are free.",
+            stranded.len(),
+            label_of(&first.from),
+            label_of(&first.to)
+        )),
     };
-    let is_taken = |n: &str| fs::symlink_metadata(folder.join(n)).is_ok();
-    let free = folder.join(keep_both_name(&name.to_string_lossy(), &is_taken));
-    if let Err(e) = files_win::move_path(temp, &free) {
-        tracing::warn!("a renamed item stayed at {}: {e}", temp.display());
+    let kept = match failed {
+        [] => None,
+        [(label, why)] => Some(format!("“{label}” kept its name. {why}")),
+        [(label, why), ..] => Some(format!(
+            "{} items kept their names, such as “{label}”. {why}",
+            failed.len()
+        )),
+    };
+    match (waits, kept) {
+        (None, None) => None,
+        (Some(one), None) | (None, Some(one)) => Some(one),
+        (Some(waits), Some(kept)) => Some(format!("{waits} {kept}")),
     }
 }
 
@@ -625,14 +778,18 @@ pub(crate) fn undo_renames(renamed: &[Moved]) -> Result<(), IpcError> {
             Err(e) => {
                 // Nothing undone yet: every parked item goes back where it was.
                 for (m, temp) in &parked {
-                    back_to(&m.to, temp);
+                    if let Some(waits) = back_to(&m.to, temp) {
+                        tracing::warn!("a renamed item waits at {}", waits.display());
+                    }
                 }
                 return Err(e.into());
             }
         }
     }
     for (m, temp) in &parked {
-        back_to(&m.from, temp);
+        if let Some(waits) = back_to(&m.from, temp) {
+            tracing::warn!("an undone rename waits at {}", waits.display());
+        }
     }
     Ok(())
 }
@@ -666,24 +823,56 @@ impl JobWork for BatchRenameJob {
     fn run(&mut self, ctx: &mut JobCtx) -> Result<JobSummary, IpcError> {
         let started_ms = now_ms();
         let total = self.renames.len();
-        // A rename moves no bytes, so the byte counters carry its steps (two an item):
-        // the card's percentage follows them through both passes, and its count stays
-        // the items renamed so far.
         ctx.set_totals(total as u64, 2 * total as u64);
         ctx.list(self.renames.iter().map(|(path, _)| label_of(path)), total);
         ctx.set_state(JobState::Running);
-        let outcome = rename_all(&self.renames, &mut |done, steps, current| {
-            ctx.progress(done, steps, Some(current));
-            ctx.checkpoint()
+        // Each item a program holds is asked about first, while nothing is parked yet:
+        // Retry, Wait or Skip, as for any job's failed step.
+        let mut for_all = ForAll::new();
+        let mut renames = Vec::with_capacity(total);
+        let mut passed: u64 = 0;
+        for (path, name) in &self.renames {
+            let label = label_of(path);
+            ctx.progress(0, 0, Some(&label));
+            match attempt(&mut for_all, ctx, &label, |_| check_free(path, &label))? {
+                Some(()) => renames.push((path.clone(), name.clone())),
+                None => passed += 1,
+            }
+        }
+        // A rename moves no bytes, so the byte counters carry its steps (two an item):
+        // the card's percentage follows them through both passes, and its count stays
+        // the items renamed so far.
+        ctx.set_totals(total as u64, 2 * renames.len() as u64);
+        // Stop renaming cancels; a pause doesn't hold the batch, as its items would wait
+        // under temporary names until Go on, or for good if Files quit meanwhile.
+        let BatchOutcome {
+            done,
+            skipped,
+            failed,
+            stranded,
+            ended,
+        } = rename_all(&renames, &mut |done, steps, current| {
+            ctx.progress(done + passed, steps, Some(current));
+            if ctx.is_cancelled() {
+                Err(cancelled_error())
+            } else {
+                Ok(())
+            }
         });
+        if let Some(note) = batch_note(&failed, &stranded) {
+            ctx.note(IpcError::new(ErrorCode::InUse, note));
+        }
         let summary = JobSummary {
-            items_done: outcome.done.len() as u64,
-            items_skipped: outcome.skipped,
+            items_done: done.len() as u64,
+            items_skipped: skipped + passed,
             bytes_done: 0,
         };
-        let result = outcome.ended.map(|()| summary.clone());
+        let result = ended.map(|()| summary.clone());
         if let Some(journal) = &self.journal {
-            self.record(journal, outcome.done, &summary, &result, started_ms);
+            // What waits under another name is undone with the rest: it goes home.
+            let mut undoable = done;
+            undoable.extend(stranded);
+            self.record(journal, undoable, &summary, &result, started_ms);
         }
         result
     }
@@ -949,6 +1138,53 @@ mod tests {
     }
 
     #[test]
+    fn an_item_inside_a_folder_renamed_with_it_waits() {
+        // Search results can hold a folder and items inside it. Renamed together, the
+        // folder would move the items' paths from under them, so the ones inside wait for
+        // a batch of their own, whichever comes first; a sibling folder's item doesn't.
+        let folder = RenameItem {
+            folder: r"C:\t".to_owned(),
+            is_dir: true,
+            ..item("z_old")
+        };
+        let inside = RenameItem {
+            folder: r"C:\t\z_old".to_owned(),
+            ..item("a_2023.txt")
+        };
+        let deeper = RenameItem {
+            folder: r"C:\t\Z_OLD\sub".to_owned(),
+            ..item("b_1.txt")
+        };
+        let beside = RenameItem {
+            folder: r"C:\t\z_older".to_owned(),
+            ..item("c_2.txt")
+        };
+        let why = "skipped: Its folder “z_old” is renamed in this batch too. Rename it on its own.";
+        let plan = |items: &[RenameItem]| {
+            shown(&plan_renames(items, &[Rule::default()], &utc).unwrap())
+        };
+        assert_eq!(
+            plan(&[inside.clone(), folder.clone(), deeper.clone(), beside.clone()]),
+            [why, "z - old", why, "c - 2.txt"]
+        );
+        assert_eq!(
+            plan(&[folder.clone(), deeper.clone(), inside.clone()]),
+            ["z - old", why, why]
+        );
+        // A folder that stays as it is moves nothing: what is inside renames.
+        let staying = RenameItem {
+            folder: r"C:\t".to_owned(),
+            is_dir: true,
+            ..item("plain")
+        };
+        let in_staying = RenameItem {
+            folder: r"C:\t\plain".to_owned(),
+            ..item("d_4.txt")
+        };
+        assert_eq!(plan(&[staying, in_staying]), ["=", "d - 4.txt"]);
+    }
+
+    #[test]
     fn forbidden_result_names_are_skipped() {
         assert_eq!(
             rename("x.txt", &[rule(None, "con.{ext}")]),
@@ -1066,6 +1302,109 @@ mod tests {
         assert_eq!(names_in(d.path()), ["a.txt", "b.txt"]);
         assert_eq!(fs::read_to_string(&a).unwrap(), "A");
         assert_eq!(fs::read_to_string(&b).unwrap(), "B");
+    }
+
+    #[test]
+    fn an_item_inside_a_renamed_folder_is_left_out_on_disk() {
+        // A batch holding a folder and an item inside it (the planner skips that; a batch
+        // made otherwise mustn't strand the item in the moved folder), in either order.
+        for inner_first in [true, false] {
+            let d = tempfile::tempdir().unwrap();
+            let folder = d.path().join("z_old");
+            fs::create_dir(&folder).unwrap();
+            let inner = folder.join("a_2023.txt");
+            fs::write(&inner, "inner").unwrap();
+            let mut renames = vec![
+                (inner.clone(), "a - 2023.txt".to_owned()),
+                (folder.clone(), "z - old".to_owned()),
+            ];
+            if !inner_first {
+                renames.reverse();
+            }
+            let outcome = rename_all(&renames, &mut go_on);
+            assert!(outcome.ended.is_ok());
+            assert_eq!(
+                outcome.done,
+                [Moved {
+                    from: folder.clone(),
+                    to: d.path().join("z - old")
+                }],
+                "inner first: {inner_first}"
+            );
+            assert_eq!(names_in(&d.path().join("z - old")), ["a_2023.txt"]);
+            assert_eq!(outcome.skipped, 1);
+            assert_eq!(
+                outcome.failed,
+                [(
+                    "a_2023.txt".to_owned(),
+                    "Its folder is renamed in this batch too.".to_owned()
+                )]
+            );
+            assert_eq!(outcome.stranded, []);
+        }
+    }
+
+    #[test]
+    fn an_item_that_cant_go_home_is_named_where_it_waits() {
+        // Between the passes another program takes both the new name and the old one: the
+        // item can have neither, so it waits as "a (2).txt", and the batch says where.
+        let d = tempfile::tempdir().unwrap();
+        let a = d.path().join("a.txt");
+        fs::write(&a, "A").unwrap();
+        let outcome = rename_all(&[(a.clone(), "b.txt".to_owned())], &mut |_, steps, _| {
+            if steps == 1 {
+                fs::write(d.path().join("b.txt"), "new taken").unwrap();
+                fs::write(d.path().join("a.txt"), "old taken").unwrap();
+            }
+            Ok(())
+        });
+        assert!(outcome.ended.is_ok());
+        assert_eq!(outcome.done, []);
+        let waits = d.path().join("a (2).txt");
+        assert_eq!(
+            outcome.stranded,
+            [Moved {
+                from: a.clone(),
+                to: waits.clone()
+            }]
+        );
+        assert_eq!(fs::read_to_string(&waits).unwrap(), "A");
+        // Once its name is free, undoing that step puts it home.
+        fs::remove_file(&a).unwrap();
+        undo_renames(&outcome.stranded).unwrap();
+        assert_eq!(fs::read_to_string(&a).unwrap(), "A");
+    }
+
+    #[test]
+    fn a_batch_names_what_it_passed_over() {
+        assert_eq!(batch_note(&[], &[]), None);
+        let held = "“a.txt” is open in Excel (PID 4120).".to_owned();
+        let one = [("a.txt".to_owned(), held.clone())];
+        assert_eq!(
+            batch_note(&one, &[]).unwrap(),
+            "“a.txt” kept its name. “a.txt” is open in Excel (PID 4120)."
+        );
+        let three = [
+            ("a.txt".to_owned(), held),
+            ("b.txt".to_owned(), "Windows refused access.".to_owned()),
+            ("c.txt".to_owned(), "Windows refused access.".to_owned()),
+        ];
+        assert_eq!(
+            batch_note(&three, &[]).unwrap(),
+            "3 items kept their names, such as “a.txt”. “a.txt” is open in Excel (PID 4120)."
+        );
+        let waits = [Moved {
+            from: PathBuf::from(r"C:\x\a.txt"),
+            to: PathBuf::from(r"C:\x\a (2).txt"),
+        }];
+        assert_eq!(
+            batch_note(&[], &waits).unwrap(),
+            "“a.txt” waits as “a (2).txt”, as its own name was taken. Undo rename puts it back once the name is free."
+        );
+        assert_eq!(
+            batch_note(&one[..], &waits).unwrap(),
+            "“a.txt” waits as “a (2).txt”, as its own name was taken. Undo rename puts it back once the name is free. “a.txt” kept its name. “a.txt” is open in Excel (PID 4120)."
+        );
     }
 
     #[test]

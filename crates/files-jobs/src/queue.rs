@@ -361,6 +361,12 @@ impl JobCtx {
         lock(&self.orders.now).cancelled
     }
 
+    /// What to tell beside the counts once the job ends well (items it passed over, and
+    /// why): its last progress carries it as `error`.
+    pub fn note(&mut self, problem: IpcError) {
+        self.now.error = Some(problem);
+    }
+
     /// Waits here while the job is paused; `Err` with code `Cancelled` once it is cancelled.
     pub fn checkpoint(&mut self) -> Result<(), IpcError> {
         let (paused, cancelled) = {
