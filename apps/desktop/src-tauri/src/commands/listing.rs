@@ -1765,7 +1765,17 @@ fn copy_out(file: &str, inner: &str, password: Option<&str>) -> Result<PathBuf, 
     ));
     let mut out = std::fs::File::create(&copy)?;
     match index.extract_entry(inner, password, &mut out) {
-        Ok(_) => Ok(copy),
+        Ok(_) => {
+            drop(out);
+            // A downloaded archive's file stays "from the internet", as Explorer keeps it,
+            // so Protected View and SmartScreen still look at the copy.
+            if let Some(zone) = files_archive::zone_of(&files_win::verbatim(archive))
+                && let Err(e) = files_archive::mark(&copy, &zone)
+            {
+                tracing::warn!("the Mark of the Web couldn't be kept on a copy: {e}");
+            }
+            Ok(copy)
+        }
         Err(e) => {
             drop(out);
             let _ = std::fs::remove_file(&copy);
@@ -2250,6 +2260,19 @@ mod tests {
                 .is_err()
         );
         panes.close(&tab(1));
+    }
+
+    #[test]
+    fn a_file_opened_from_a_downloaded_archive_keeps_its_mark() {
+        // Explorer keeps a downloaded zip's Mark of the Web on what it opens from it, so
+        // Protected View and SmartScreen still look at the copy.
+        let d = tempfile::tempdir().unwrap();
+        let zip = zip_in(d.path(), None);
+        let zone = "[ZoneTransfer]\r\nZoneId=3\r\n";
+        std::fs::write(format!("{}:Zone.Identifier", zip.display()), zone).unwrap();
+        let copy = copy_out(&zip.display().to_string(), "readme.txt", None).unwrap();
+        let marked = format!("{}:Zone.Identifier", copy.display());
+        assert_eq!(std::fs::read_to_string(marked).unwrap(), zone);
     }
 
     #[test]

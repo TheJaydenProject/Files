@@ -223,6 +223,7 @@ impl ExtractJob {
                 is_fresh,
                 seen: HashSet::new(),
                 replacing: HashSet::new(),
+                zone: files_archive::zone_of(&source.archive),
                 current: String::new(),
                 offset,
             };
@@ -379,6 +380,8 @@ struct Hooks<'a> {
     seen: HashSet<PathBuf>,
     /// Where the person chose Replace: those alone may land over a file.
     replacing: HashSet<PathBuf>,
+    /// The archive's Mark of the Web, which every file taken out of it keeps.
+    zone: Option<Vec<u8>>,
     current: String,
     offset: i32,
 }
@@ -496,13 +499,20 @@ impl Unpack for Hooks<'_> {
 
     fn put(&mut self, item: &Item, partial: &Path, at: &Path) -> Result<Option<PathBuf>, Halt> {
         let replace = self.replacing.remove(at);
-        land(partial, at, replace, &mut |taken| {
+        let landed = land(partial, at, replace, &mut |taken| {
             let answer = self.settle(item, taken)?;
             if let Some((next, _)) = &answer {
                 self.note_top(next);
             }
             Ok(answer)
-        })
+        })?;
+        // A downloaded archive's files stay "from the internet", as Explorer keeps them.
+        if let (Some(landed), Some(zone)) = (&landed, &self.zone)
+            && let Err(e) = files_archive::mark(landed, zone)
+        {
+            tracing::warn!(entry = %item.path, "the Mark of the Web couldn't be kept: {e}");
+        }
+        Ok(landed)
     }
 
     // SIMPLIFICATION: why an entry was left out goes to the log; its card counts it as

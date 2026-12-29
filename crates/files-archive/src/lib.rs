@@ -8,6 +8,7 @@ mod detect;
 mod extract;
 mod index;
 mod safe_path;
+mod zone;
 
 #[cfg(test)]
 mod fixtures;
@@ -17,6 +18,7 @@ pub use detect::is_archive_name;
 pub use extract::{Item, Unpack, Unpacking, check_password, unpack};
 pub use index::{ArchiveEntry, ArchiveIndex, Format, When};
 pub use safe_path::{UnsafePath, safe_join};
+pub use zone::{mark, zone_of};
 
 /// More entries than Files lists (decided in the Slice 6 plan; Part II names the refusal).
 pub const MAX_ENTRIES: u64 = 1_000_000;

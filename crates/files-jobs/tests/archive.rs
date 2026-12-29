@@ -359,6 +359,36 @@ fn compressing_makes_the_archive_through_a_partial_file_and_asks_on_a_clash() {
     );
 }
 
+/// What Windows writes beside a downloaded file: the Mark of the Web.
+const ZONE: &str = "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=about:internet\r\n";
+
+#[test]
+fn extracted_files_keep_the_archives_mark_of_the_web() {
+    // A downloaded archive's files must stay "from the internet", as Explorer keeps them,
+    // so Office's Protected View and SmartScreen still look at them.
+    let d = tempfile::tempdir().unwrap();
+    let archive = zip_in(
+        d.path(),
+        "download.zip",
+        &[("report.docm", b"macros".to_vec())],
+    );
+    fs::write(format!("{}:Zone.Identifier", archive.display()), ZONE).unwrap();
+    let target = d.path().join("out");
+    fs::create_dir(&target).unwrap();
+    let job = ExtractJob::new(vec![whole(&archive, ExtractInto::Folder(target.clone()))]);
+    let (last, _) = finish(Box::new(job), &[], |_| {});
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    let marked = format!("{}:Zone.Identifier", target.join("report.docm").display());
+    assert_eq!(fs::read_to_string(marked).unwrap(), ZONE);
+    // An archive without the mark gives none.
+    let plain = zip_in(d.path(), "made-here.zip", &[("notes.txt", b"n".to_vec())]);
+    let job = ExtractJob::new(vec![whole(&plain, ExtractInto::Folder(target.clone()))]);
+    let (last, _) = finish(Box::new(job), &[], |_| {});
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    let unmarked = format!("{}:Zone.Identifier", target.join("notes.txt").display());
+    assert!(fs::read(unmarked).is_err());
+}
+
 /// `root\rel` as only a `\\?\` path reaches it: a name ending in a dot, or a device name.
 fn made(root: &Path, rel: &str) -> PathBuf {
     PathBuf::from(format!(r"\\?\{}\{rel}", root.display()))
