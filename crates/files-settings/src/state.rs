@@ -270,7 +270,7 @@ impl Default for TabState {
             group: "none".into(),
             zoom: 100,
             keep_zoom: false,
-            columns: ["name", "size", "type", "modified", "attr"]
+            columns: ["name", "size", "type", "modified"]
                 .map(String::from)
                 .into(),
         }
@@ -361,6 +361,15 @@ fn save_keys(dir: &DataDir, value: &impl Serialize, keys: &[&str]) -> Result<(),
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_tab_shows_name_size_type_and_modified() {
+        // Attr is off by default (the owner's choice); the Columns menu still has it.
+        assert_eq!(
+            TabState::default().columns,
+            ["name", "size", "type", "modified"]
+        );
+    }
 
     #[test]
     fn state_layout_uses_design_key_names() {

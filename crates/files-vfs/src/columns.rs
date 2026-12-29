@@ -167,12 +167,14 @@ pub const COLUMNS: &[ColumnDef] = &[
         K::Date,
         P::Folders,
     ),
+    // Off by default (the owner's choice, not Part II's): few people read attribute
+    // letters, and the Columns menu still has it.
     col(
         "attr",
         "Attr",
         50,
         64,
-        true,
+        false,
         S::General,
         K::Letters,
         P::Folders,
@@ -454,7 +456,8 @@ mod tests {
                 ("modified", 30, 156, true),
                 ("created", 40, 156, false),
                 ("accessed", 45, 156, false),
-                ("attr", 50, 64, true),
+                // Off by default: the owner's choice (29 Dec 2026), not Part II's.
+                ("attr", 50, 64, false),
                 ("fs", 50, 72, true),
                 ("full", 40, 100, true),
                 ("free", 30, 80, true),

@@ -91,12 +91,12 @@ test("a tab keeps the columns chosen for it", () => {
     columns: ["name", "size", "dims"],
   });
   expect(chosen.panes[1]?.tabs[0]?.columns).toEqual(["name", "size", "dims"]);
+  // A new tab's own: no Attr, which is off by default (the owner's choice).
   expect(chosen.panes[0]?.tabs[0]?.columns).toEqual([
     "name",
     "size",
     "type",
     "modified",
-    "attr",
   ]);
 });
 
