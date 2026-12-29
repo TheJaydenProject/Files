@@ -7,6 +7,7 @@ import type {
 import { useModalDialog } from "../../components/use-modal-dialog";
 import { useNow } from "../../lib/use-now";
 import { answerJob, cancelJob, useJobs } from "./jobs";
+import { NameMapDialog } from "./name-map-dialog";
 import {
   ANSWERS,
   answersFor,
@@ -30,10 +31,21 @@ export function JobQuestion() {
     (p) => p.state === "waitingForAnswer" && p.question !== null,
   );
   if (waiting === undefined || waiting.question === null) return null;
+  const key = `${waiting.job}:${waiting.seq}`;
+  if (waiting.question.kind === "names") {
+    return (
+      <NameMapDialog
+        key={key}
+        job={waiting.job}
+        seq={waiting.seq}
+        question={waiting.question}
+      />
+    );
+  }
   // A new question starts a new dialog, with "for all" unticked again.
   return (
     <QuestionDialog
-      key={`${waiting.job}:${waiting.seq}`}
+      key={key}
       job={waiting.job}
       seq={waiting.seq}
       question={waiting.question}
@@ -45,7 +57,7 @@ interface QuestionDialogProps {
   job: JobId;
   /** The progress that carried the question: the answer names it. */
   seq: number;
-  question: Question;
+  question: Exclude<Question, { kind: "names" }>;
 }
 
 /**

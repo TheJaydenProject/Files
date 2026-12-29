@@ -1117,6 +1117,11 @@ impl Panes {
                 .to_string(),
             other => other.display(),
         };
+        // Programs and the viewer take plain paths, which would reach another file (B-19).
+        crate::commands::ops::refuse_unreachable(
+            &[PathBuf::from(&path)],
+            crate::commands::ops::PROGRAMS_CANT_OPEN,
+        )?;
         let is_picture = Path::new(&path)
             .extension()
             .is_some_and(|ext| files_media::is_picture(&ext.to_string_lossy()));

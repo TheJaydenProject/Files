@@ -180,6 +180,22 @@ mod tests {
     }
 
     #[test]
+    fn a_plain_path_moves_the_name_it_names() {
+        // Only a `\\?\` path makes "a."; a plain "…\a." would be read as "…\a" (B-19).
+        let dir = tempfile::tempdir().unwrap();
+        let dotted = std::path::PathBuf::from(format!(r"\\?\{}\a.", dir.path().display()));
+        fs::write(&dotted, "dot").unwrap();
+        fs::write(dir.path().join("a"), "decoy").unwrap();
+        move_path(&dir.path().join("a."), &dir.path().join("moved.txt")).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.path().join("moved.txt")).unwrap(),
+            "dot"
+        );
+        assert_eq!(fs::read_to_string(dir.path().join("a")).unwrap(), "decoy");
+        assert!(fs::symlink_metadata(&dotted).is_err());
+    }
+
+    #[test]
     fn move_path_moves_within_a_volume_and_never_overwrites() {
         let dir = tempfile::tempdir().unwrap();
         let (a, b, c) = (

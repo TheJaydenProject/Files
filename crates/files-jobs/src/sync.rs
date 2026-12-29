@@ -673,12 +673,13 @@ fn standing(
     if !differs {
         return CompareState::Same;
     }
-    if same_date {
-        return CompareState::Different;
-    }
+    // Before the dates: two edits saved in the same second are still both changes.
     let changed_since = |e: &SyncEntry| last_sync_ms.is_some_and(|synced| e.modified_ms > synced);
     if changed_since(l) && changed_since(r) {
         return CompareState::Conflict;
+    }
+    if same_date {
+        return CompareState::Different;
     }
     if l.modified_ms > r.modified_ms {
         CompareState::LeftNewer
@@ -886,6 +887,20 @@ mod tests {
             rows.iter()
                 .any(|r| r.path == "odd.txt" && r.state == CompareState::Same)
         );
+    }
+
+    #[test]
+    fn changed_on_both_sides_in_one_second_is_still_a_conflict() {
+        // Both edited since the sync and saved in the same second: the dates can't say
+        // which is newer, but both changed, so neither may stand for the other.
+        let synced = T;
+        let left = [file("both.txt", 10, synced + MINUTE)];
+        let right = [file("both.txt", 12, synced + MINUTE)];
+        let rows = compare(&left, &right, BY_SIZE_AND_DATE, Some(synced), &mut unread);
+        assert_eq!(states(&rows), ["both.txt: Conflict"]);
+        // With no sync to measure from, one date and two sizes stay Different.
+        let rows = compare(&left, &right, BY_SIZE_AND_DATE, None, &mut unread);
+        assert_eq!(states(&rows), ["both.txt: Different"]);
     }
 
     #[test]

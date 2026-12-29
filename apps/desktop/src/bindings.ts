@@ -482,7 +482,11 @@ export type Algo = "sha256" | "md5" | "sha1" | "crc32" | "blake3" | "sha512";
 
 export type Answer = "replace" | "skip" | "keepBoth" | "merge" | "retry" | "retryAsAdmin" | "wait" | 
 /**  A big unpack goes ahead (Question::BigUnpack). */
-"extractAnyway";
+"extractAnyway" | 
+/**  Names Windows can't take become ones it does, with look-alike characters (B-20). */
+"lookAlike" | 
+/**  The same, with underscores. */
+"underscores";
 
 export type AnswerDto = {
 	answer: Answer,
@@ -1703,6 +1707,17 @@ export type MaxButtonPlaceRequest = {
 	height: number | null,
 };
 
+/**  One name Windows can't take, as the question about names lists it (B-20). */
+export type NameMap = {
+	/**  Where it is in what was chosen: `tree\a:b.txt`. */
+	item: string,
+	/**  The rule its name breaks, in a few words: "holds “:”". */
+	why: string,
+	/**  The name it gets with look-alike characters, and with underscores. */
+	lookAlike: string,
+	underscores: string,
+};
+
 /**
  *  A new file: a name of its own (New…), a type from the New submenu or New text file,
  *  or both.
@@ -2011,7 +2026,13 @@ export type Question_Deserialize =
 /**  Bytes it says it unpacks to. */
 total: number; 
 /**  How many times its own size that is. */
-ratio: number };
+ratio: number } | 
+/**
+ *  Names Windows can't take, found before anything moved (B-20): copied or moved
+ *  under names it takes, in one style or the other, or skipped. The first
+ *  `NAMES_LISTED` are listed; `more` counts the rest, renamed the same way.
+ */
+{ kind: "names"; renames: NameMap[]; more: number; moving: boolean };
 
 /**  What a job asks before it goes on. */
 export type Question_Serialize = 
@@ -2027,7 +2048,13 @@ export type Question_Serialize =
 /**  Bytes it says it unpacks to. */
 total: number; 
 /**  How many times its own size that is. */
-ratio: number };
+ratio: number } | 
+/**
+ *  Names Windows can't take, found before anything moved (B-20): copied or moved
+ *  under names it takes, in one style or the other, or skipped. The first
+ *  `NAMES_LISTED` are listed; `more` counts the rest, renamed the same way.
+ */
+{ kind: "names"; renames: NameMap[]; more: number; moving: boolean };
 
 /**  Sent to a window when quitting would stop jobs still running: it asks first. */
 export type QuitAsked = {

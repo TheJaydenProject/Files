@@ -103,10 +103,16 @@ pub struct DeleteJob {
     journal: Option<Arc<Journal>>,
 }
 
+/// `paths` in `\\?\` form, so names such as `nul` or `a.` are the ones deleted, never
+/// another a plain path would reach (B-19).
+fn verbatim_all(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    paths.iter().map(|p| files_win::verbatim(p)).collect()
+}
+
 impl DeleteJob {
     pub fn to_bin(paths: Vec<PathBuf>) -> Self {
         Self {
-            paths,
+            paths: verbatim_all(paths),
             permanently: false,
             env: DeleteEnv::default(),
             journal: None,
@@ -115,7 +121,7 @@ impl DeleteJob {
 
     pub fn permanently(paths: Vec<PathBuf>) -> Self {
         Self {
-            paths,
+            paths: verbatim_all(paths),
             permanently: true,
             env: DeleteEnv::default(),
             journal: None,

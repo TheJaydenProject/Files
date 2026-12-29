@@ -44,8 +44,8 @@ pub enum Recycled {
 // batch them and report each item from the sink.
 pub fn recycle(path: &Path) -> io::Result<Recycled> {
     // The shell's parsing names don't take the `\\?\` form; the bin takes no path too long
-    // to need it.
-    let path = std::path::absolute(path)?;
+    // to need it, nor a name only that form reaches (the job refuses those first).
+    let path = crate::fs::plain(&std::path::absolute(path)?);
     let path_w: Vec<u16> = path
         .as_os_str()
         .to_string_lossy()
@@ -285,8 +285,29 @@ mod tests {
         };
         assert_eq!(item.original, file);
         assert_eq!(fs::read_to_string(&item.in_bin).unwrap(), "bin");
+        take_back(&item);
+    }
 
-        // Take back only what this test put there: the $R file and its $I record.
+    #[test]
+    fn a_verbatim_path_goes_to_the_bin_too() {
+        // Jobs hand over `\\?\` paths (B-19); the shell's parsing names take the plain form.
+        let _com = ComApartment::enter();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("recycle-me-too.txt");
+        fs::write(&file, "bin").unwrap();
+
+        let verbatim = PathBuf::from(format!(r"\\?\{}", file.display()));
+        let landed = recycle(&verbatim).unwrap();
+        assert!(!file.exists());
+        let Recycled::Bin(item) = landed else {
+            panic!("not in the bin: {landed:?}");
+        };
+        assert_eq!(item.original, file, "named as the bin names it");
+        take_back(&item);
+    }
+
+    /// Takes back only what a test put in the bin: the $R file and its $I record.
+    fn take_back(item: &BinItem) {
         let name = item
             .in_bin
             .file_name()

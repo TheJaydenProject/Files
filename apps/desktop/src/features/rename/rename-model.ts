@@ -5,6 +5,7 @@ import type {
   RenamePlan,
   Rule_Serialize as Rule,
 } from "../../bindings";
+import { isSearchAddress } from "../search/search-model";
 
 /** A rule as the dialog edits it, with an id of its own so removing one keeps the rest. */
 export interface RuleRow extends Rule {
@@ -55,6 +56,14 @@ export function setPattern(
 /** The rules as Rust takes them, in order. */
 export function rulesOf(rows: readonly RuleRow[]): Rule[] {
   return rows.map(({ find, pattern }) => ({ find, pattern }));
+}
+
+/**
+ * Whether the pane a batch was renamed in reads again once the batch ends: search results
+ * watch no folder, so they would keep the old names; a folder follows by itself.
+ */
+export function readsAgainAfterRenaming(address: string): boolean {
+  return isSearchAddress(address);
 }
 
 export function renamedCount(plan: RenamePlan): number {

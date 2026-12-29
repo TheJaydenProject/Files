@@ -1456,6 +1456,7 @@ dependencies = [
  "files-ipc",
  "files-vfs",
  "files-win",
+ "proptest",
  "regex",
  "rusqlite",
  "serde",

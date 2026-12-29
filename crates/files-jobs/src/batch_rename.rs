@@ -488,15 +488,16 @@ pub(crate) struct BatchOutcome {
 /// Renames each `(path, new name)`: first every item to a temporary name in its folder,
 /// then each to its new name. An item that can't move keeps its name, and a new name
 /// taken by then sends its item back to its old one: skipped, never overwritten.
-/// `checkpoint(items done, item)` comes before each step of each item; an error from it
-/// (Stop renaming) puts every item still on a temporary name back.
+/// `checkpoint(items done, steps done, item)` comes before each step of each item (two an
+/// item, so a count of steps moves through the first pass too); an error from it (Stop
+/// renaming) puts every item back under its old name, the ones renamed by then included.
 //
 // SIMPLIFICATION: if Files is killed between the two steps, items keep their temporary
 // names ("~files-rename-…"). Upgrade: journal the batch before it starts and finish or
 // put back what a start finds.
 pub(crate) fn rename_all(
     renames: &[(PathBuf, String)],
-    checkpoint: &mut dyn FnMut(u64, &str) -> Result<(), IpcError>,
+    checkpoint: &mut dyn FnMut(u64, u64, &str) -> Result<(), IpcError>,
 ) -> BatchOutcome {
     let mut parked: Vec<Option<PathBuf>> = vec![None; renames.len()];
     let mut outcome = BatchOutcome {
@@ -505,7 +506,7 @@ pub(crate) fn rename_all(
         ended: Ok(()),
     };
     for (at, (path, _)) in renames.iter().enumerate() {
-        if let Err(e) = checkpoint(0, &label_of(path)) {
+        if let Err(e) = checkpoint(0, at as u64, &label_of(path)) {
             put_back(renames, &mut parked);
             outcome.ended = Err(e);
             return outcome;
@@ -521,7 +522,16 @@ pub(crate) fn rename_all(
             continue;
         };
         let done = outcome.done.len() as u64 + outcome.skipped;
-        if let Err(e) = checkpoint(done, &label_of(path)) {
+        if let Err(e) = checkpoint(done, (renames.len() + at) as u64, &label_of(path)) {
+            // What was renamed goes back first: a parked item's old name may be another's
+            // new one by now (a swap), and it would wait as "name (2)" instead.
+            match undo_renames(&outcome.done) {
+                Ok(()) => outcome.done.clear(),
+                Err(problem) => tracing::warn!(
+                    "a stopped batch kept {} renames: {problem:?}",
+                    outcome.done.len()
+                ),
+            }
             put_back(renames, &mut parked);
             outcome.ended = Err(e);
             return outcome;
@@ -629,7 +639,11 @@ pub struct BatchRenameJob {
 impl BatchRenameJob {
     pub fn new(renames: Vec<(PathBuf, String)>) -> BatchRenameJob {
         BatchRenameJob {
-            renames,
+            // In `\\?\` form, so names such as `nul` or `a.` are the ones renamed (B-19).
+            renames: renames
+                .into_iter()
+                .map(|(path, name)| (files_win::verbatim(&path), name))
+                .collect(),
             journal: None,
         }
     }
@@ -645,11 +659,14 @@ impl JobWork for BatchRenameJob {
     fn run(&mut self, ctx: &mut JobCtx) -> Result<JobSummary, IpcError> {
         let started_ms = now_ms();
         let total = self.renames.len();
-        ctx.set_totals(total as u64, 0);
+        // A rename moves no bytes, so the byte counters carry its steps (two an item):
+        // the card's percentage follows them through both passes, and its count stays
+        // the items renamed so far.
+        ctx.set_totals(total as u64, 2 * total as u64);
         ctx.list(self.renames.iter().map(|(path, _)| label_of(path)), total);
         ctx.set_state(JobState::Running);
-        let outcome = rename_all(&self.renames, &mut |done, current| {
-            ctx.progress(done, 0, Some(current));
+        let outcome = rename_all(&self.renames, &mut |done, steps, current| {
+            ctx.progress(done, steps, Some(current));
             ctx.checkpoint()
         });
         let summary = JobSummary {
@@ -911,7 +928,7 @@ mod tests {
         names
     }
 
-    fn go_on(_: u64, _: &str) -> Result<(), IpcError> {
+    fn go_on(_: u64, _: u64, _: &str) -> Result<(), IpcError> {
         Ok(())
     }
 
@@ -980,9 +997,10 @@ mod tests {
         let (a, b) = (d.path().join("a.txt"), d.path().join("b.txt"));
         fs::write(&a, "A").unwrap();
         fs::write(&b, "B").unwrap();
-        // Checkpoints: a, b to temporary names, then a, b to new names; stop at the last.
+        // Checkpoints: a, b to temporary names, then a, b to new names; stop at the last:
+        // a, renamed by then, goes back too.
         let mut seen = 0;
-        let mut stop_at_four = |_: u64, _: &str| {
+        let mut stop_at_four = |_: u64, _: u64, _: &str| {
             seen += 1;
             if seen == 4 {
                 Err(IpcError::new(ErrorCode::Cancelled, "Cancelled."))
@@ -998,15 +1016,32 @@ mod tests {
             &mut stop_at_four,
         );
         assert_eq!(outcome.ended.unwrap_err().code, ErrorCode::Cancelled);
-        // a was renamed before the stop; b is back under its own name.
-        assert_eq!(
-            outcome.done,
-            [Moved {
-                from: a,
-                to: d.path().join("x.txt")
-            }]
-        );
-        assert_eq!(names_in(d.path()), ["b.txt", "x.txt"]);
+        // A stopped batch changes nothing: both are back under their own names.
+        assert_eq!(outcome.done, []);
+        assert_eq!(names_in(d.path()), ["a.txt", "b.txt"]);
+        assert_eq!(fs::read_to_string(&a).unwrap(), "A");
         assert_eq!(fs::read_to_string(&b).unwrap(), "B");
+    }
+
+    #[test]
+    fn progress_moves_through_both_passes() {
+        // Each item takes two steps, away to a temporary name and then to its new one: the
+        // steps rise through the first pass too, while the items count only the renamed.
+        let d = tempfile::tempdir().unwrap();
+        let renames: Vec<(PathBuf, String)> = ["a.txt", "b.txt", "c.txt"]
+            .iter()
+            .map(|n| {
+                let path = d.path().join(n);
+                fs::write(&path, n).unwrap();
+                (path, format!("new-{n}"))
+            })
+            .collect();
+        let mut seen = Vec::new();
+        let outcome = rename_all(&renames, &mut |items, steps, _: &str| {
+            seen.push((items, steps));
+            Ok(())
+        });
+        assert!(outcome.ended.is_ok());
+        assert_eq!(seen, [(0, 0), (0, 1), (0, 2), (0, 3), (1, 4), (2, 5)]);
     }
 }
