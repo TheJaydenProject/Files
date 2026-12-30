@@ -8,6 +8,7 @@ import {
   titleOf,
 } from "../../commands/registry";
 import { toolbarItems } from "../frame/toolbar";
+import { paletteItems } from "../palette/palette-model";
 import {
   registerViewerCommands,
   type ViewerControls,
@@ -59,6 +60,10 @@ beforeEach(() => {
   controls.isAnimated = () => isAnimated;
   calls.length = 0;
   registerViewerCommands(controls);
+});
+
+test("the viewer's commands stay out of the main window's palette", () => {
+  expect(paletteItems(listCommands(), () => [])).toEqual([]);
 });
 
 test("Part II's viewer keys run the viewer's commands", async () => {

@@ -18,6 +18,7 @@ pub mod ops;
 pub mod places;
 pub mod preview;
 pub mod properties;
+pub mod readers;
 pub mod rename;
 pub mod search;
 pub mod settings;

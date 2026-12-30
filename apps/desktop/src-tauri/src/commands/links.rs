@@ -84,22 +84,30 @@ pub fn links_registered() -> bool {
     files_shell::scheme_is_ours(&RegRoot::user(), SCHEME)
 }
 
-/// "Register Files links": registers `files-app://` and `files.viewer:` for this Files,
-/// or removes them while they're Files' own. Another app's scheme changes nothing.
+/// The links "Register Files links" registers: `files-app://`, `files.viewer:` and
+/// `files.book:` (DESIGN §7.5, B-11).
+pub const LINK_SCHEMES: [&str; 3] = [SCHEME, crate::cli::VIEWER_SCHEME, crate::cli::BOOK_SCHEME];
+
+/// "Register Files links": registers Files' links for this Files, or removes them while
+/// they're Files' own. Another app's scheme changes nothing.
 #[tauri::command(async)]
 pub fn links_register(on: bool) -> Result<bool, IpcError> {
-    let root = RegRoot::user();
-    for scheme in [SCHEME, crate::cli::VIEWER_SCHEME] {
+    register_links(&RegRoot::user(), on, &std::env::current_exe()?)?;
+    Ok(links_registered())
+}
+
+/// Registers each of Files' links under `root` to open `files_exe`, or removes them.
+fn register_links(root: &RegRoot, on: bool, files_exe: &std::path::Path) -> Result<(), IpcError> {
+    for scheme in LINK_SCHEMES {
         if on {
-            let files_exe = std::env::current_exe()?;
-            files_shell::register_scheme(&root, scheme, &files_exe)
+            files_shell::register_scheme(root, scheme, files_exe)
                 .map_err(crate::commands::explorer::takeover_error)?;
         } else {
-            files_shell::unregister_scheme(&root, scheme)
+            files_shell::unregister_scheme(root, scheme)
                 .map_err(crate::commands::explorer::takeover_error)?;
         }
     }
-    Ok(links_registered())
+    Ok(())
 }
 
 #[cfg(test)]
@@ -110,6 +118,27 @@ mod tests {
         LinkAnswer::Notice {
             message: message.to_owned(),
         }
+    }
+
+    #[test]
+    fn registering_files_links_takes_book_links_too_and_removing_them_takes_all() {
+        // A registry sandbox of the test's own: nothing Windows reads changes.
+        let root = RegRoot::sandbox(&format!("links-book-{}", std::process::id()));
+        let exe = std::path::Path::new(r"C:\Users\me\AppData\Local\Files\files.exe");
+        assert!(LINK_SCHEMES.contains(&crate::cli::BOOK_SCHEME));
+        register_links(&root, true, exe).unwrap();
+        let ours: Vec<bool> = LINK_SCHEMES
+            .iter()
+            .map(|scheme| files_shell::scheme_is_ours(&root, scheme))
+            .collect();
+        register_links(&root, false, exe).unwrap();
+        let left: Vec<bool> = LINK_SCHEMES
+            .iter()
+            .map(|scheme| files_shell::scheme_is_ours(&root, scheme))
+            .collect();
+        root.remove_sandbox().unwrap();
+        assert_eq!(ours, [true, true, true]);
+        assert_eq!(left, [false, false, false]);
     }
 
     #[test]

@@ -32,8 +32,11 @@ export function Titlebar(props: {
   title?: string;
   /** The main menu and the bell; on unless turned off. */
   showsMenu?: boolean;
+  /** What the close button does; closes the window unless given (the PDF reader saves
+   * its ink first). */
+  onClose?: () => void;
 }) {
-  const { children } = props;
+  const { children, onClose } = props;
   const title = props.title ?? "Files";
   const showsMenu = props.showsMenu ?? true;
   const [isMaximized, setIsMaximized] = useState(false);
@@ -167,7 +170,10 @@ export function Titlebar(props: {
           className="titlebar-button titlebar-close"
           aria-label="Close"
           title="Close"
-          onClick={() => void commands.windowClose()}
+          onClick={() => {
+            if (onClose === undefined) void commands.windowClose();
+            else onClose();
+          }}
         >
           <span aria-hidden="true">{GLYPHS.close}</span>
         </button>

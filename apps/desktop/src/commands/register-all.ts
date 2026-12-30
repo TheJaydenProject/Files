@@ -1,4 +1,12 @@
 import {
+  type BookControls,
+  registerBookCommands,
+} from "../features/books/book-commands";
+import {
+  type PdfControls,
+  registerPdfCommands,
+} from "../features/pdf/pdf-commands";
+import {
   registerViewerCommands,
   type ViewerControls,
 } from "../features/viewer/viewer-commands";
@@ -8,6 +16,7 @@ import {
   registerArchiveCommands,
 } from "./archive-commands";
 import { type BinControls, registerBinCommands } from "./bin-commands";
+import { type BooksControls, registerBooksCommands } from "./books-commands";
 import {
   type ChecksumControls,
   registerChecksumCommands,
@@ -66,6 +75,9 @@ export interface AllControls {
   checksums: ChecksumControls;
   preview: PreviewControls;
   viewer: ViewerControls;
+  pdf: PdfControls;
+  book: BookControls;
+  books: BooksControls;
   marks: MarksControls;
   sizes: SizesControls;
   git: GitControls;
@@ -94,6 +106,9 @@ export function registerAllCommands(controls: AllControls): void {
   registerChecksumCommands(controls.checksums);
   registerPreviewCommands(controls.preview);
   registerViewerCommands(controls.viewer);
+  registerPdfCommands(controls.pdf);
+  registerBookCommands(controls.book);
+  registerBooksCommands(controls.books);
   registerMarksCommands(controls.marks);
   registerSizesCommands(controls.sizes);
   registerGitCommands(controls.git);

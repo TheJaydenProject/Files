@@ -40,6 +40,8 @@ export type Overlay =
   | "extractTo"
   /** Compress to zip or 7z… (archive.compress): the archive's name, kind and folder. */
   | "compress"
+  /** Books folder… (books.folder): where the Books shelf reads its books. */
+  | "booksFolder"
   | null;
 
 /** Whether the overlay is the Settings window, whose keys are the "settings" area's. */

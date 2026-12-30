@@ -1,0 +1,179 @@
+// Ink saved into the PDF (Part II "PDF and books"): pdf.js's ink editor draws, and its
+// save is the bytes it read plus an update holding every stroke. Only that update goes to
+// Rust, which writes it after the file's first bytes, replacing the last save's update.
+import type { PDFDocumentProxy } from "pdfjs-dist";
+
+/** `viewer.ink_color`'s default, the colour Part II gives. */
+export const INK_DEFAULT_COLOR = "#e5484d";
+const INK_DEFAULT_WIDTH = 2;
+
+/** A `#rrggbb` colour as pdf.js's editor takes it; a hand edit it can't read is the default. */
+export function inkColorOf(hex: string): [number, number, number] {
+  const match = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex.trim());
+  if (match === null) return inkColorOf(INK_DEFAULT_COLOR);
+  const part = (at: number) => Number.parseInt(match[at] ?? "0", 16);
+  return [part(1), part(2), part(3)];
+}
+
+/** `viewer.ink_width` as a line width, 1 to 20; a hand edit it can't read is 2. */
+export function inkWidthOf(width: number): number {
+  if (!Number.isFinite(width)) return INK_DEFAULT_WIDTH;
+  return Math.min(20, Math.max(1, width));
+}
+
+/** `viewer.ink_color` as the `#rrggbb` pdf.js's editor takes. */
+export function inkHexOf(hex: string): string {
+  return `#${inkColorOf(hex)
+    .map((part) => part.toString(16).padStart(2, "0"))
+    .join("")}`;
+}
+
+/** The parts of pdf.js's annotation storage the ink is watched through. */
+interface WatchedStorage {
+  setValue(key: string, value: unknown): void;
+  remove(key: string): void;
+}
+
+/**
+ * Calls `onChange` whenever a stroke is drawn, changed or undone; the return stops it.
+ * pdf.js's own hook (`onSetModified`) says only the first change after a save, and not
+ * an undone stroke, which it takes out with `remove`: both are watched here instead.
+ */
+export function watchInk(
+  doc: PDFDocumentProxy,
+  onChange: () => void,
+): () => void {
+  const storage = doc.annotationStorage as unknown as WatchedStorage;
+  const own = { setValue: storage.setValue, remove: storage.remove };
+  storage.setValue = (key, value) => {
+    own.setValue.call(storage, key, value);
+    onChange();
+  };
+  storage.remove = (key) => {
+    own.remove.call(storage, key);
+    onChange();
+  };
+  return () => {
+    storage.setValue = own.setValue;
+    storage.remove = own.remove;
+  };
+}
+
+/**
+ * What's drawn now, as pdf.js would save it: the same twice means nothing changed in
+ * between, a stroke undone included ("" when there's nothing).
+ */
+export function inkDrawn(doc: PDFDocumentProxy): string {
+  return doc.annotationStorage.serializable.hash;
+}
+
+/** Saving the ink as the window does it: what's drawn, and writing it into the file. */
+export interface InkWriter {
+  /** What's drawn now (`inkDrawn`). */
+  drawn(): string;
+  /** Writes what's drawn now into the file; null once it's there, or why it isn't. */
+  write(): Promise<string | null>;
+}
+
+/**
+ * Saves ink one save at a time (final review C1): a save asked for while one runs waits
+ * for it, then saves once more if anything changed meanwhile, so two saves never write
+ * the file together. Nothing drawn since the file last took the ink writes nothing (I1).
+ */
+export class InkSaver {
+  readonly #writer: InkWriter;
+  /** What the file holds, as `drawn` said it when it was written. */
+  #saved: string;
+  #running: Promise<string | null> = Promise.resolve(null);
+  #isRunning = false;
+  #again = false;
+
+  constructor(writer: InkWriter) {
+    this.#writer = writer;
+    this.#saved = writer.drawn();
+  }
+
+  /** Something is drawn that the file doesn't hold yet. */
+  get isUnsaved(): boolean {
+    return this.#writer.drawn() !== this.#saved;
+  }
+
+  /** Saves what's drawn; null once the file holds it, or why it couldn't. */
+  save(): Promise<string | null> {
+    if (this.#isRunning) {
+      this.#again = true;
+      return this.#running;
+    }
+    this.#running = this.#saveAll();
+    return this.#running;
+  }
+
+  async #saveAll(): Promise<string | null> {
+    this.#isRunning = true;
+    try {
+      do {
+        this.#again = false;
+        // Read just before writing: pdf.js takes what it saves as the write starts.
+        const drawn = this.#writer.drawn();
+        if (drawn !== this.#saved) {
+          const why = await this.#writer.write();
+          if (why !== null) return why;
+          this.#saved = drawn;
+        }
+      } while (this.#again);
+      return null;
+    } finally {
+      this.#isRunning = false;
+    }
+  }
+}
+
+/**
+ * The window's writer: pdf.js's update after the `baseSize` bytes it read, handed to
+ * `send` (which gives it to Rust); a save pdf.js can't make says why.
+ */
+export function pdfInkWriter(
+  doc: PDFDocumentProxy,
+  baseSize: number,
+  send: (tail: Uint8Array) => Promise<string | null>,
+): InkWriter {
+  return {
+    drawn: () => inkDrawn(doc),
+    write: () =>
+      inkTail(doc, baseSize).then(
+        send,
+        (e: unknown) =>
+          `The ink wasn't saved: ${e instanceof Error ? e.message : String(e)}`,
+      ),
+  };
+}
+
+/**
+ * Closes once the ink is in the file; when it can't be, tells `refused` why and leaves
+ * the window open (final review I3), to keep it or close without saving.
+ */
+export async function saveThenClose(
+  save: () => Promise<string | null>,
+  close: () => void,
+  refused: (why: string) => void,
+): Promise<void> {
+  const why = await save();
+  if (why === null) close();
+  else refused(why);
+}
+
+/**
+ * pdf.js's update after the `baseSize` bytes it read, holding every stroke drawn so far.
+ * Its save always starts with those bytes unchanged; anything else is refused rather than
+ * written over the file.
+ */
+export async function inkTail(
+  doc: PDFDocumentProxy,
+  baseSize: number,
+): Promise<Uint8Array> {
+  const saved = await doc.saveDocument();
+  if (saved.length < baseSize) {
+    throw new Error("pdf.js's save is shorter than the PDF it read.");
+  }
+  return saved.slice(baseSize);
+}

@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "IPC for the app's own windows: the main one, those torn off it (files-2, files-3, ...) and the image viewers (viewer-1, ...). No remote origin gets any.",
-  "windows": ["main", "files-*", "viewer-*"],
+  "description": "IPC for the app's own windows: the main one, those torn off it (files-2, files-3, ...), the image viewers (viewer-1, ...) and the readers (pdf-1, book-1, ...). No remote origin gets any.",
+  "windows": ["main", "files-*", "viewer-*", "pdf-*", "book-*"],
   "permissions": ["core:event:default"]
 }

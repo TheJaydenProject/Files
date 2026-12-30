@@ -59,6 +59,24 @@
   font-weight: 700;
 }
 
+/* A greyed command's title shows dimmed, with why it can't act after it. */
+.palette-row[aria-disabled="true"] .palette-title {
+  opacity: 0.6;
+}
+
+.palette-why {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.palette-row[aria-selected="true"] .palette-why {
+  color: var(--cursor-row-fg);
+}
+
 .palette-lit {
   color: var(--lit);
   font-weight: 600;

@@ -3,8 +3,10 @@ import { formatDate } from "../../lib/format-date";
 import { formatSize } from "../../lib/format-size";
 import {
   binColumns,
+  booksColumns,
   fitWidth,
   gridTemplate,
+  percentText,
   searchColumns,
   shownColumns,
   sortFieldOf,
@@ -31,6 +33,13 @@ test("a folder tab shows its columns in Part II's places; This PC its drive colu
 
 test("the Recycle Bin shows Name, Original location, Date deleted and Size, each sortable", () => {
   expect(ids(binColumns())).toEqual(["origin", "deleted", "size"]);
+  // The Books shelf: Progress, Server, Title and Author, in Part II's places.
+  expect(ids(booksColumns())).toEqual([
+    "progress",
+    "server",
+    "title",
+    "author",
+  ]);
   // The bin's columns are its own.
   expect(ids(shownColumns(["origin", "deleted", "size"], false))).toEqual([
     "size",
@@ -75,6 +84,9 @@ test("cells read as the details view shows them", () => {
   expect(valueText({ kind: "badge", badge: "untracked" }, now)).toBe("?");
   expect(valueText({ kind: "text", text: "RHA" }, now)).toBe("RHA");
   expect(valueText({ kind: "percent", percent: 42 }, now)).toBe("42% full");
+  // A book's progress is how far it's read, not how full it is.
+  expect(percentText("progress", 42)).toBe("42% read");
+  expect(percentText("full", 42)).toBe("42% full");
   expect(valueText({ kind: "none" }, now)).toBe("");
   expect(valueText(undefined, now)).toBe("");
 });
@@ -104,6 +116,15 @@ test("a column's header sorts by its field; columns without an order don't sort"
     null,
     null,
     null,
+  ]);
+});
+
+test("the Books shelf sorts by its Title, Author, Progress and Server headers", () => {
+  expect(["title", "author", "progress", "server"].map(sortFieldOf)).toEqual([
+    "title",
+    "author",
+    "progress",
+    "server",
   ]);
 });
 

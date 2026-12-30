@@ -28,6 +28,36 @@ struct Opened {
     opener: Option<String>,
 }
 
+impl Viewers {
+    /// The next number for a document window's label, shared with the readers.
+    pub(crate) fn next_number(&self) -> u32 {
+        self.next.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// Notes what the window `label` opened at, and the window that opened it.
+    pub(crate) fn record(&self, label: &str, path: &Path, opener: Option<String>) {
+        self.opened
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                label.to_owned(),
+                Opened {
+                    path: path.to_path_buf(),
+                    opener,
+                },
+            );
+    }
+
+    /// What the window `label` opened at.
+    pub(crate) fn first_path(&self, label: &str) -> Option<PathBuf> {
+        self.opened
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(label)
+            .map(|o| o.path.clone())
+    }
+}
+
 /// Marks (Space in the viewer), per folder, for the session (DESIGN: Part II doesn't
 /// say where marks are kept; Files keeps them per folder while it runs).
 #[derive(Default)]
@@ -185,7 +215,7 @@ pub fn open_viewer(app: &tauri::AppHandle, path: &Path, opener: Option<&str>) {
 
 /// A viewer's place: over the window that opened it, a little in from its corner, so
 /// it opens on that window's monitor.
-fn near(window: &tauri::WebviewWindow) -> Option<files_settings::WindowGeometry> {
+pub(crate) fn near(window: &tauri::WebviewWindow) -> Option<files_settings::WindowGeometry> {
     let at = window.outer_position().ok()?;
     let size = window.outer_size().ok()?;
     let scale = window.scale_factor().unwrap_or(1.0);
@@ -316,15 +346,40 @@ pub fn marks_list(state: tauri::State<'_, AppState>, request: FolderMarksRequest
     state.marks.list(&request.folder)
 }
 
-/// Whether Windows is offered Files for pictures ("Open pictures in Files' viewer").
+/// Whether Files is offered for PDFs ("Offer Files for PDFs").
+#[tauri::command(async)]
+pub fn pdf_app_offered() -> bool {
+    files_shell::pdf_app_registered(&files_shell::RegRoot::user())
+}
+
+/// "Offer Files for PDFs": Files in Open with for PDFs, and among the kinds Default apps
+/// can give it; off takes the offer back. Only you can make Files the default.
+#[tauri::command(async)]
+pub fn pdf_app_offer(on: bool) -> Result<bool, IpcError> {
+    let root = files_shell::RegRoot::user();
+    let changed = if on {
+        files_shell::register_pdf_app(&root, &std::env::current_exe()?)
+    } else {
+        files_shell::unregister_pdf_app(&root)
+    };
+    changed.map_err(|e| {
+        IpcError::new(
+            ErrorCode::AccessDenied,
+            format!("Windows refused a registry change: {e}"),
+        )
+    })?;
+    Ok(pdf_app_offered())
+}
+
+/// Whether Windows is offered Files for pictures ("Offer Files for pictures").
 #[tauri::command(async)]
 pub fn viewer_default_app() -> bool {
     files_shell::picture_app_registered(&files_shell::RegRoot::user())
 }
 
-/// "Open pictures in Files' viewer": offers Files to Windows for every kind the viewer
-/// opens, then opens Default apps at Files, since only you may choose the default; off
-/// takes the offer back.
+/// "Offer Files for pictures": offers Files to Windows for every kind the viewer opens,
+/// then opens Default apps at Files, since only you may choose the default; off takes the
+/// offer back.
 #[tauri::command(async)]
 pub fn viewer_set_default_app(on: bool) -> Result<bool, IpcError> {
     let root = files_shell::RegRoot::user();

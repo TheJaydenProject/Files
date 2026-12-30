@@ -41,12 +41,13 @@ import { AddressBar } from "./address-bar";
 import { BAR_GLYPHS, BarButton } from "./breadcrumbs";
 import {
   binColumns,
+  booksColumns,
   fitWidth,
   searchColumns,
   shownColumns,
   valueText,
 } from "./columns";
-import { BIN_ADDRESS, PC_ADDRESS } from "./crumbs";
+import { BIN_ADDRESS, BOOKS_ADDRESS, PC_ADDRESS } from "./crumbs";
 import type { Renaming } from "./details-row";
 import { applyFilterKey } from "./quick-filter";
 import { selectedCounts } from "./selection-model";
@@ -160,12 +161,15 @@ export function Pane({
     followCursorEntry();
     void commands.listingSetGroup({ tab, group: groupRef.current });
   }, [shownGroup, groupSpec.headers, tab, followCursorEntry]);
-  // Search results show Part II's reduced set, whatever the tab's own columns.
+  // Search results show Part II's reduced set, whatever the tab's own columns; the Books
+  // shelf its own.
   const shown = isSearch
     ? searchColumns(isContentsSearch(state.address))
     : isBin
       ? binColumns()
-      : shownColumns(columns, isPc);
+      : state.address === BOOKS_ADDRESS
+        ? booksColumns()
+        : shownColumns(columns, isPc);
   // Cells only in the views with columns; the icon views need none.
   const columnsKey =
     layout.kind === "rows" ? shown.map((c) => c.id).join(",") : "";
