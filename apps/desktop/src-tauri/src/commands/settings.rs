@@ -90,6 +90,9 @@ pub fn settings_set(
         .panes
         .set_visibility(config.folders.hidden, config.folders.system);
     state.panes.set_git(config.git.show, config.git.clean);
+    if request.key.starts_with("captures.") {
+        crate::commands::capture::push_settings(&state);
+    }
     // Every window hears of it, as of an edit on disk: another window's copy of the
     // settings would otherwise stay as it was.
     Ok(announce(&app, &state))

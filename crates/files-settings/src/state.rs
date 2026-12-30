@@ -24,6 +24,18 @@ pub struct State {
     #[specta(skip)]
     pub palette: PaletteState,
     pub flags: Flags,
+    #[specta(skip)]
+    pub captures: CapturesState,
+}
+
+/// `[captures]` in state.toml (DESIGN Part II): `last = [x, y, w, h]`, the region last
+/// grabbed, which "Capture the last region again" takes.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CapturesState {
+    /// x, y, width and height in physical pixels of the virtual desktop; empty until a
+    /// region is grabbed.
+    pub last: Vec<i32>,
 }
 
 /// One window: where it was, which window tab it showed and its window tabs.
@@ -79,6 +91,7 @@ impl Default for State {
             recent: RecentState::default(),
             palette: PaletteState::default(),
             flags: Flags::default(),
+            captures: CapturesState::default(),
         }
     }
 }
@@ -113,6 +126,7 @@ impl State {
             recent: section(&table, "recent", &mut bad),
             palette: section(&table, "palette", &mut bad),
             flags: section(&table, "flags", &mut bad),
+            captures: section(&table, "captures", &mut bad),
         };
         let problem = (!bad.is_empty()).then(|| {
             SettingsProblem::whole_file(
@@ -331,6 +345,15 @@ pub fn save_flags(dir: &DataDir, flags: &Flags) -> Result<(), EditError> {
         flags: &'a Flags,
     }
     save_keys(dir, &FlagsDoc { flags }, &["flags"])
+}
+
+/// Saves `[captures]` and keeps the rest of `state.toml`.
+pub fn save_captures(dir: &DataDir, captures: &CapturesState) -> Result<(), EditError> {
+    #[derive(Serialize)]
+    struct CapturesDoc<'a> {
+        captures: &'a CapturesState,
+    }
+    save_keys(dir, &CapturesDoc { captures }, &["captures"])
 }
 
 /// Writes `keys`, taken from `value` serialized as a TOML document, into `state.toml`

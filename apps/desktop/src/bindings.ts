@@ -297,6 +297,8 @@ export const commands = {
 	renameRun: (request: BatchRenameRequest_Deserialize, channel: Channel<JobProgress_Serialize>, options?: InvokeOptions) => typedError<JobId, IpcError_Serialize>(__TAURI_INVOKE("rename_run", { request, channel }, options)),
 	/** "Restore" in the Recycle Bin: what is chosen goes back where it was. */
 	binRestore: (request: BinRestoreRequest_Deserialize, options?: InvokeOptions) => typedError<BinRestored, IpcError_Serialize>(__TAURI_INVOKE("bin_restore", { request }, options)),
+	/** Settings, Captures: which capture keys are held, who holds the rest, and the fixes. */
+	capturesStatus: (options?: InvokeOptions) => __TAURI_INVOKE<CapturesStatus_Serialize>("captures_status", undefined, options),
 	/** What the last count in `folder` says of its caps, once: shown under the pane. */
 	sizesNote: (request: SizesNoteRequest, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("sizes_note", { request }, options),
 	/**
@@ -578,19 +580,100 @@ export type BinRestored = {
 	problems: string[],
 };
 
-/**  `[captures]`: the resident helper, and screen captures from Slice 9 (DESIGN 8.2). */
+/**  `[captures]`: the resident helper and screen captures (DESIGN 8.2, FR-16, D-34). */
 export type CapturesConfig = CapturesConfig_Serialize | CapturesConfig_Deserialize;
 
-/**  `[captures]`: the resident helper, and screen captures from Slice 9 (DESIGN 8.2). */
+/**  `[captures]`: the resident helper and screen captures (DESIGN 8.2, FR-16, D-34). */
 export type CapturesConfig_Deserialize = {
+	/**  The helper takes the capture keys (PrtSc and the rest). */
+	keys?: boolean,
 	/**  Windows starts the resident helper (the tray icon, the hotkeys) at sign-in. */
 	at_login?: boolean,
+	/**  Win+Shift+S snips; also turns off Win+S, Windows search. */
+	snip?: boolean,
+	/**  A finished recording goes on the clipboard as a file. */
+	copy_recordings?: boolean,
+	/**  ffmpeg, only for formats Windows can't handle (B-10); empty: none. */
+	ffmpeg?: string,
+	/**  A GIF recording's frame rate (at most 50). */
+	gif_fps?: number,
+	/**  A GIF over this many MB offers an MP4 instead. */
+	gif_offer_mb?: number,
+	/**  Recordings take the screen's refresh rate up to this (D-34). */
+	max_fps?: number,
+	/**  The recording follows the clicked window and ends when it closes. */
+	follow_window?: boolean,
+	/**  "Record 1280x720 here": the size preset, `<width>x<height>`. */
+	size?: string,
+	/**  System sound and the microphone as two tracks. */
+	audio_two_tracks?: boolean,
+	/**  Minutes kept awake after a recording; 0: only while recording. */
+	keep_awake?: number,
+	/**  Where captures go; empty: Captures in the Pictures folder. */
+	folder?: string,
 };
 
-/**  `[captures]`: the resident helper, and screen captures from Slice 9 (DESIGN 8.2). */
+/**  `[captures]`: the resident helper and screen captures (DESIGN 8.2, FR-16, D-34). */
 export type CapturesConfig_Serialize = {
+	/**  The helper takes the capture keys (PrtSc and the rest). */
+	keys: boolean,
 	/**  Windows starts the resident helper (the tray icon, the hotkeys) at sign-in. */
 	at_login: boolean,
+	/**  Win+Shift+S snips; also turns off Win+S, Windows search. */
+	snip: boolean,
+	/**  A finished recording goes on the clipboard as a file. */
+	copy_recordings: boolean,
+	/**  ffmpeg, only for formats Windows can't handle (B-10); empty: none. */
+	ffmpeg: string,
+	/**  A GIF recording's frame rate (at most 50). */
+	gif_fps: number,
+	/**  A GIF over this many MB offers an MP4 instead. */
+	gif_offer_mb: number,
+	/**  Recordings take the screen's refresh rate up to this (D-34). */
+	max_fps: number,
+	/**  The recording follows the clicked window and ends when it closes. */
+	follow_window: boolean,
+	/**  "Record 1280x720 here": the size preset, `<width>x<height>`. */
+	size: string,
+	/**  System sound and the microphone as two tracks. */
+	audio_two_tracks: boolean,
+	/**  Minutes kept awake after a recording; 0: only while recording. */
+	keep_awake: number,
+	/**  Where captures go; empty: Captures in the Pictures folder. */
+	folder: string,
+};
+
+/**  The capture keys as Settings shows them (DESIGN Part II, Capture hotkeys). */
+export type CapturesStatus = CapturesStatus_Serialize | CapturesStatus_Deserialize;
+
+/**  The capture keys as Settings shows them (DESIGN Part II, Capture hotkeys). */
+export type CapturesStatus_Deserialize = {
+	/**  The helper answers: capture mode is running. */
+	running: boolean,
+	/**  This Files keeps a data folder of its own, so it leaves the keys alone. */
+	ownFolder: boolean,
+	/**  `[captures] keys`. */
+	keysOn: boolean,
+	/**  The keys held, as chords ("PrtSc"). */
+	held: string[],
+	failed: FailedKey_Deserialize[],
+	/**  Each conflict's sentence, with its fix. */
+	fixes: string[],
+};
+
+/**  The capture keys as Settings shows them (DESIGN Part II, Capture hotkeys). */
+export type CapturesStatus_Serialize = {
+	/**  The helper answers: capture mode is running. */
+	running: boolean,
+	/**  This Files keeps a data folder of its own, so it leaves the keys alone. */
+	ownFolder: boolean,
+	/**  `[captures] keys`. */
+	keysOn: boolean,
+	/**  The keys held, as chords ("PrtSc"). */
+	held: string[],
+	failed: FailedKey_Serialize[],
+	/**  Each conflict's sentence, with its fix. */
+	fixes: string[],
 };
 
 /**
@@ -1000,6 +1083,25 @@ export type ExtractWhere =
 { kind: "ownFolder" } | 
 /**  A folder typed in Extract to…, or the other pane's: made when it isn't there. */
 { kind: "folder"; path: string };
+
+/**  A capture key the helper couldn't take. */
+export type FailedKey = FailedKey_Serialize | FailedKey_Deserialize;
+
+/**  A capture key the helper couldn't take. */
+export type FailedKey_Deserialize = {
+	/**  "Ctrl+PrtSc". */
+	chord: string,
+	/**  Who holds it, when Files can tell. */
+	holder?: string | null,
+};
+
+/**  A capture key the helper couldn't take. */
+export type FailedKey_Serialize = {
+	/**  "Ctrl+PrtSc". */
+	chord: string,
+	/**  Who holds it, when Files can tell. */
+	holder: string | null,
+};
 
 /**  A favourite place: shown in the tree and the favourites bar. */
 export type Favourite = {

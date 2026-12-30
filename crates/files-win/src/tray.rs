@@ -32,6 +32,8 @@ const TRAY_MESSAGE: u32 = WM_APP + 1;
 /// Asks the tray's own thread to hold Win+E (wparam 1) or let it go (0): Windows ties a
 /// hotkey to the thread that owns the window it's registered on.
 const HOLD_WIN_E: u32 = WM_APP + 2;
+/// Asks the tray's own thread to run what was queued for it (`TrayPick::Wake`).
+const WAKE: u32 = WM_APP + 3;
 /// The id Win+E is registered under.
 const WIN_E_ID: i32 = 1;
 const VK_E: u32 = 0x45;
@@ -48,6 +50,11 @@ pub enum TrayPick {
     /// Whether the tray holds Win+E now, after it was asked to hold it or let it go
     /// (Explorer keeps it until it restarts with `E` in DisabledHotkeys).
     WinEHeld(bool),
+    /// Another key registered on the tray's window (or posted by a `KeyHook`) was
+    /// pressed: its id.
+    Hotkey(i32),
+    /// `TrayQuitter::wake` was called: run what was queued for this thread.
+    Wake,
 }
 
 /// Files' icon in the notification area, owned by the thread that made it.
@@ -197,6 +204,25 @@ impl TrayQuitter {
         }
     }
 
+    /// Has the tray's thread report `TrayPick::Wake`, so work that must run there (keys
+    /// are tied to the thread that registers them) runs there.
+    pub fn wake(&self) {
+        // SAFETY: posting to a window that's gone fails harmlessly.
+        unsafe {
+            let _ = PostMessageW(
+                Some(HWND(self.0 as *mut c_void)),
+                WAKE,
+                WPARAM(0),
+                LPARAM(0),
+            );
+        }
+    }
+
+    /// The tray's hidden window, which keys register on and a `KeyHook` posts to.
+    pub fn window(&self) -> isize {
+        self.0
+    }
+
     /// Ends the tray's `run`: its icon goes and its window closes.
     pub fn quit(&self) {
         // SAFETY: posting to a window that's gone fails harmlessly.
@@ -252,6 +278,14 @@ unsafe extern "system" fn tray_procedure(
             }
             if message == WM_HOTKEY && wparam.0 == WIN_E_ID as usize {
                 ((*live).on_pick)(TrayPick::WinE);
+                return LRESULT(0);
+            }
+            if message == WM_HOTKEY {
+                ((*live).on_pick)(TrayPick::Hotkey(wparam.0 as i32));
+                return LRESULT(0);
+            }
+            if message == WAKE {
+                ((*live).on_pick)(TrayPick::Wake);
                 return LRESULT(0);
             }
             if message == WM_CLOSE {

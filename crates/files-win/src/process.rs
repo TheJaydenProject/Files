@@ -17,6 +17,9 @@ use windows::Win32::Security::{
     GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenUser,
 };
 use windows::Win32::Storage::FileSystem::{FILE_FLAGS_AND_ATTRIBUTES, SetFileAttributesW};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
 use windows::Win32::System::SystemServices::{
     PROCESS_MITIGATION_REDIRECTION_TRUST_POLICY, PROCESS_MITIGATION_REDIRECTION_TRUST_POLICY_0,
 };
@@ -301,6 +304,32 @@ pub fn run_elevated(exe: &Path, parameters: &str, window: StartWindow) -> io::Re
     Ok(Elevated { process, pid })
 }
 
+/// The program file names of every process running now (`explorer.exe`), as the capture
+/// keys' conflict check looks for ShareX.
+pub fn process_names() -> io::Result<Vec<String>> {
+    // SAFETY: the snapshot handle is closed by Owned; `entry` is a local whose dwSize
+    // says its size, as Process32FirstW and Process32NextW need.
+    unsafe {
+        let snapshot = Owned(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)?);
+        let mut entry = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut names = Vec::new();
+        let mut more = Process32FirstW(snapshot.0, &raw mut entry).is_ok();
+        while more {
+            let name = &entry.szExeFile;
+            let len = name
+                .iter()
+                .position(|&unit| unit == 0)
+                .unwrap_or(name.len());
+            names.push(String::from_utf16_lossy(&name[..len]));
+            more = Process32NextW(snapshot.0, &raw mut entry).is_ok();
+        }
+        Ok(names)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -326,6 +355,22 @@ mod tests {
     #[test]
     fn the_user_has_a_sid() {
         assert!(user_sid().unwrap().starts_with("S-1-"));
+    }
+
+    #[test]
+    fn the_running_programs_include_this_one() {
+        let names = process_names().unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let mine = exe.file_name().unwrap().to_string_lossy().to_lowercase();
+        assert!(
+            names.iter().any(|name| name.to_lowercase() == mine),
+            "{mine} among {} programs",
+            names.len()
+        );
+        assert!(
+            names.iter().all(|name| !name.contains('\\')),
+            "names, not paths"
+        );
     }
 
     #[test]

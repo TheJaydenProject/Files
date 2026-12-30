@@ -1,9 +1,9 @@
 use tauri_specta::{ErrorHandlingMode, collect_commands, collect_events};
 
 use crate::commands::{
-    admin, app, archive, bin, clipboard, dragdrop, explorer, git, held, index, instance, keys,
-    layout, links, listing, ops, places, preview, properties, search, settings, shell_menu, sizes,
-    tray, tree, viewer, window,
+    admin, app, archive, bin, capture, clipboard, dragdrop, explorer, git, held, index, instance,
+    keys, layout, links, listing, ops, places, preview, properties, search, settings, shell_menu,
+    sizes, tray, tree, viewer, window,
 };
 
 /// Every command and event the UI may use; `bindings.ts` is generated from this list.
@@ -112,6 +112,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::commands::rename::rename_preview,
             crate::commands::rename::rename_run,
             bin::bin_restore,
+            capture::captures_status,
             sizes::sizes_note,
             sizes::usage_open,
             sizes::usage_view,

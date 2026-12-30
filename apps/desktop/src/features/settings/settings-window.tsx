@@ -8,6 +8,7 @@ import type { Keymap } from "../../commands/keymap";
 import { listCommands } from "../../commands/registry";
 import { useModalDialog } from "../../components/use-modal-dialog";
 import { describeProblem } from "./problems";
+import { CapturesSection } from "./sections/captures-section";
 import { FoldersSection } from "./sections/folders-section";
 import { GitSection } from "./sections/git-section";
 import { LookSection } from "./sections/look-section";
@@ -81,6 +82,7 @@ export function SettingsWindow({
     window: SECTION_ROWS.window.some(isShown),
     keys: keyRows.length > 0,
     file: isShown(ROW_WORDS.file),
+    captures: SECTION_ROWS.captures.some(isShown),
     windows: SECTION_ROWS.windows.some(isShown),
     git: SECTION_ROWS.git.some(isShown),
     search: SECTION_ROWS.search.some(isShown),
@@ -169,6 +171,9 @@ export function SettingsWindow({
       )}
       {settings !== null && shows.file && (
         <SettingsFileSection file={settings.file} onOpenFolder={onOpenFolder} />
+      )}
+      {sectionProps !== null && shows.captures && (
+        <CapturesSection {...sectionProps} />
       )}
       {shows.windows && <WindowsSection isShown={isShown} />}
       {sectionProps !== null && shows.git && <GitSection {...sectionProps} />}

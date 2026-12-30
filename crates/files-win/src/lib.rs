@@ -13,6 +13,7 @@ mod everything;
 mod file_op;
 mod fs;
 mod held;
+mod hotkey;
 mod instance;
 mod link;
 mod picture;
@@ -54,6 +55,7 @@ pub use everything::{EverythingHit, everything_is_loaded, everything_query};
 pub use file_op::{BinItem, Recycled, recycle};
 pub use fs::{file_id, file_identity, plain, replace_file, verbatim};
 pub use held::{Holder, folder_holders, holders};
+pub use hotkey::{HotkeyChord, KeyHook, register_hotkey, unregister_hotkey};
 pub use instance::{NamedMutex, allow_set_foreground, create_named_mutex};
 pub use link::copy_link;
 pub use picture::{
@@ -65,15 +67,15 @@ pub use pipe::{
 };
 pub use process::{
     Elevated, StartWindow, enforce_redirection_trust, enforces_redirection_trust, image_path,
-    is_elevated, process_user_sid, run_elevated, set_attributes, sha256, terminate_process,
-    user_sid,
+    is_elevated, process_names, process_user_sid, run_elevated, set_attributes, sha256,
+    terminate_process, user_sid,
 };
 pub use registry::{
     RegValue, hkcu_delete_key_if_empty, hkcu_delete_tree, hkcu_delete_value, hkcu_get,
     hkcu_key_exists, hkcu_set,
 };
 pub use seek::{disk_of, seek_penalty};
-pub use shell::{open_with, shell_open, show_properties};
+pub use shell::{open_with, pictures_folder, shell_open, show_properties};
 pub use shell_icon::{ComApartment, ShellIcon, pump_messages, shell_icon_png, shell_type_name};
 pub use shell_menu::{ShellChosen, shell_invoke, shell_menu, shell_verbs};
 pub use shell_new::{ShellNewEntry, ShellNewKind, shell_new_entries};

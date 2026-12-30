@@ -101,6 +101,22 @@ export const ROW_WORDS = {
     "viewer",
   ],
   restartExplorer: ["Restart File Explorer", "Windows"],
+  captureKeys: [
+    "Capture keys",
+    "captures.keys",
+    "Captures",
+    "PrtSc",
+    "Print Screen",
+    "screenshot",
+    "hotkey",
+  ],
+  captureAtLogin: [
+    "Start capture mode at login",
+    "captures.at_login",
+    "Captures",
+    "tray",
+    "sign in",
+  ],
   gitShow: ["Show git state", "git.show", "Git", "badges", "branch"],
   gitClean: [
     "Also mark clean files and folders",
@@ -130,6 +146,7 @@ export const SECTION_ROWS = {
   look: [ROW_WORDS.theme, ROW_WORDS.material, ROW_WORDS.scale],
   folders: [ROW_WORDS.hidden, ROW_WORDS.system],
   window: [ROW_WORDS.favourites, ROW_WORDS.treeFollow],
+  captures: [ROW_WORDS.captureKeys, ROW_WORDS.captureAtLogin],
   windows: [
     ROW_WORDS.explorerFolders,
     ROW_WORDS.winE,

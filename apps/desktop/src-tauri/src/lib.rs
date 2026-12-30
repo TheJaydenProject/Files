@@ -75,6 +75,8 @@ pub struct AppState {
     pub tray_told: std::sync::atomic::AtomicBool,
     /// The tray holds Win+E now, as the helper last said (DESIGN §7.3 `hotkeys.status`).
     pub win_e_held: std::sync::atomic::AtomicBool,
+    /// The capture keys the helper last said it holds (`capture.keys`).
+    pub capture_keys: Mutex<Option<files_capture::KeysReport>>,
     /// A `files-app://` link waiting for the window in front (B-11).
     pub pending_link: Mutex<Option<commands::links::LinkAnswer>>,
     /// `[flags] last_update_check`, in seconds since 1970 (0: never).
@@ -206,11 +208,17 @@ pub fn run_capture_helper() -> i32 {
         && files_shell::Takeover::new(files_shell::RegRoot::user())
             .status()
             .tray_holds_win_e;
+    // At sign-in no main runs to push the settings: the helper reads them itself.
+    let settings = commands::capture::capture_settings(&Settings::load(dir).config());
     files_capture::run_helper(files_capture::HelperOptions {
+        // Only the everyday Files takes the capture keys: a copy with a data folder of
+        // its own (a test, a portable copy) leaves them to it, as with Win+E.
+        takes_keys: role == "capture",
         role,
         pipe,
         files_exe,
         hold_win_e,
+        settings,
     })
 }
 
@@ -386,6 +394,7 @@ pub fn run(cli: cli::Cli) {
             tray_exit: std::sync::atomic::AtomicBool::new(false),
             tray_told: std::sync::atomic::AtomicBool::new(saved.flags.tray_told),
             win_e_held: std::sync::atomic::AtomicBool::new(false),
+            capture_keys: Mutex::default(),
             pending_link: Mutex::new(None),
             last_update_check: std::sync::atomic::AtomicU64::new(saved.flags.last_update_check),
             update_ready: Mutex::new(None),
@@ -510,17 +519,32 @@ pub fn run(cli: cli::Cli) {
             if let (Ok(pipe), Ok(files_exe)) =
                 (commands::tray::helper_pipe(&helper_role), std::env::current_exe())
             {
-                let (tray, held, restarted) =
-                    (app.handle().clone(), app.handle().clone(), app.handle().clone());
+                let (tray, held, keys, restarted) = (
+                    app.handle().clone(),
+                    app.handle().clone(),
+                    app.handle().clone(),
+                    app.handle().clone(),
+                );
                 let supervisor = files_capture::supervise(
                     files_capture::HelperLaunch { files_exe, pipe },
-                    move |item| commands::tray::tray_action(&tray, item),
-                    move |is_held| {
-                        held.state::<AppState>()
-                            .win_e_held
-                            .store(is_held, std::sync::atomic::Ordering::SeqCst);
+                    files_capture::SupervisorCalls {
+                        on_tray: Arc::new(move |item| commands::tray::tray_action(&tray, item)),
+                        on_held: Arc::new(move |is_held| {
+                            held.state::<AppState>()
+                                .win_e_held
+                                .store(is_held, std::sync::atomic::Ordering::SeqCst);
+                        }),
+                        on_keys: Arc::new(move |report| {
+                            *keys
+                                .state::<AppState>()
+                                .capture_keys
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner) = Some(report);
+                        }),
+                        on_restart: Arc::new(move || {
+                            commands::tray::helper_restarted(&restarted);
+                        }),
                     },
-                    move || commands::tray::helper_restarted(&restarted),
                 );
                 // Never "let go" at start: the helper may hold Win+E for an Explorer that
                 // ignores it until it restarts.
@@ -528,6 +552,7 @@ pub fn run(cli: cli::Cli) {
                     supervisor.hold_win_e(true);
                 }
                 *state.helper.lock().unwrap_or_else(PoisonError::into_inner) = Some(supervisor);
+                commands::capture::push_settings(&state);
             }
             commands::tray::apply_at_login(&state.role, &settings.config());
             updates::watch_for_updates(app.handle(), &state.role);
@@ -602,6 +627,7 @@ fn broadcast(handle: &tauri::AppHandle, settings: &Settings, event: &SettingsEve
                 .admin
                 .set_minutes(config.admin.minutes);
             commands::tray::apply_at_login(&handle.state::<AppState>().role, config);
+            commands::capture::push_settings(&handle.state::<AppState>());
         }
         SettingsEvent::Problem(problem) => {
             tracing::warn!(%problem, "config.toml has a problem; keeping the last good values");
