@@ -1,21 +1,66 @@
 import { expect, test } from "bun:test";
 import type { QuitAsked } from "../../bindings";
+import type { Confirmation } from "./confirm";
 import {
-  asksWithExitQuestions,
+  answerQuitAsk,
   type ExitAsk,
+  exitQuestionStayed,
   listenToExitAsks,
+  onExitQuestionStay,
 } from "./exit-questions";
 
-test("every window that isn't a pane window shows the exit questions itself", () => {
-  // Left as the last window, a viewer, a reader or the editor is where Rust asks; with
-  // nothing there to show the question, the close waited with nothing on screen.
-  for (const label of ["viewer-1", "editor", "pdf-2", "book-12"]) {
-    expect(asksWithExitQuestions(label)).toBe(true);
-  }
-  // A window of panes asks through its own dialogs.
-  for (const label of ["main", "files-2", "files-17"]) {
-    expect(asksWithExitQuestions(label)).toBe(false);
-  }
+const busy: QuitAsked = { jobs: 1, unsaved: false, programs: 0 };
+
+/** The quit question's answers, recorded; `yes` is what the person answers. */
+function answers(yes: boolean) {
+  const done = { asked: [] as Confirmation[], quit: 0, stayed: 0 };
+  return {
+    done,
+    answers: {
+      confirm: async (question: Confirmation) => {
+        done.asked.push(question);
+        return yes;
+      },
+      quitAnyway: () => {
+        done.quit++;
+      },
+      stay: () => {
+        done.stayed++;
+      },
+    },
+  };
+}
+
+test("Quit anyway quits; Cancel keeps Files open and tells the window, once", async () => {
+  // Review H5: deleting the Cancel branch's call failed no test before.
+  const cancelled = answers(false);
+  await answerQuitAsk(busy, cancelled.answers);
+  expect(cancelled.done.asked.map((q) => q.message)).toEqual([
+    "A job is still running. Quit anyway?",
+  ]);
+  expect(cancelled.done).toMatchObject({ quit: 0, stayed: 1 });
+  const quit = answers(true);
+  await answerQuitAsk(busy, quit.answers);
+  expect(quit.done).toMatchObject({ quit: 1, stayed: 0 });
+});
+
+test("what a window does when Files stays runs each time, until it stops", async () => {
+  // The editor marks its tabs unsaved again, a PDF reader can close again (review H2).
+  let heard = 0;
+  const stop = onExitQuestionStay(() => {
+    heard++;
+  });
+  const cancelled = answers(false);
+  await answerQuitAsk(busy, {
+    ...cancelled.answers,
+    stay: exitQuestionStayed,
+  });
+  expect(heard).toBe(1);
+  exitQuestionStayed();
+  expect(heard).toBe(2);
+  stop();
+  exitQuestionStayed();
+  expect(heard).toBe(2);
 });
 
 test("a window shows each exit question it hears, until it stops listening", async () => {
@@ -42,7 +87,6 @@ test("a window shows each exit question it hears, until it stops listening", asy
     },
     (ask) => shown.push(ask),
   );
-  const busy = { jobs: 1, unsaved: false, programs: 0 };
   for (const heard of quitHeard) heard(busy);
   for (const heard of recordingHeard) heard();
   for (const heard of staleHeard) heard("Another copy of Files was started.");

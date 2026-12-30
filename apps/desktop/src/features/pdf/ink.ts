@@ -162,6 +162,37 @@ export async function saveThenClose(
   else refused(why);
 }
 
+/** What a reader's close does: save the ink, close, or say why it didn't save. */
+export interface ReaderCloseSteps {
+  save(): Promise<string | null>;
+  close(): void;
+  refused(why: string): void;
+}
+
+/**
+ * A reader's close, one at a time: X, Esc, Alt+F4 or Windows asking start it, and it
+ * saves the ink, then closes. A close kept open (a save refused) or held by an exit
+ * question that ended with Files open can start again (review H2: X did nothing after
+ * the quit question's Cancel).
+ */
+export class ReaderClose {
+  private isClosing = false;
+
+  start(steps: ReaderCloseSteps): void {
+    if (this.isClosing) return;
+    this.isClosing = true;
+    void saveThenClose(steps.save, steps.close, (why) => {
+      this.isClosing = false;
+      steps.refused(why);
+    });
+  }
+
+  /** The window closed itself, and an exit question held it there: Files stayed. */
+  held(): void {
+    this.isClosing = false;
+  }
+}
+
 /**
  * pdf.js's update after the `baseSize` bytes it read, holding every stroke drawn so far.
  * Its save always starts with those bytes unchanged; anything else is refused rather than

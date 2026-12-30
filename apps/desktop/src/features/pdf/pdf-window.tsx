@@ -14,6 +14,7 @@ import { createDispatcher } from "../../commands/dispatcher";
 import { buildKeymap } from "../../commands/keymap";
 import { getCommand, listCommands, titleOf } from "../../commands/registry";
 import { Titlebar } from "../frame/titlebar";
+import { onExitQuestionStay } from "../ops/exit-questions";
 import { startJob } from "../ops/jobs";
 import { setActivePdf } from "./active-pdf";
 import {
@@ -21,7 +22,7 @@ import {
   inkHexOf,
   inkWidthOf,
   pdfInkWriter,
-  saveThenClose,
+  ReaderClose,
   watchInk,
 } from "./ink";
 import {
@@ -267,8 +268,8 @@ export function PdfWindow() {
   const saverRef = useRef<InkSaver | null>(null);
   /** pdf.js's editing manager, once the document shows. */
   const inkEditingRef = useRef<InkEditing | null>(null);
-  /** Closing is under way: X or Esc again doesn't start a second save. */
-  const isClosingRef = useRef(false);
+  /** The window's close: X or Esc again while it's under way doesn't start a second save. */
+  const [readerClose] = useState(() => new ReaderClose());
   /** Rust said the file and its folder can take a save, when ink was first turned on. */
   const isInkCheckedRef = useRef(false);
   /** Bumped when the layout must be worked out again: pages ready, window resized. */
@@ -670,20 +671,30 @@ export function PdfWindow() {
   /** Closes the window once the ink is in the file; when it can't be, says why and stays
    * open, to keep it or to close without saving. */
   const closeAfterSaving = () => {
-    if (isClosingRef.current) return;
-    isClosingRef.current = true;
-    commitInk();
-    const saver = saverRef.current;
-    void saveThenClose(
-      () => (saver === null ? Promise.resolve(null) : saver.save()),
-      () => void commands.windowCloseNow(),
-      (why) => {
-        isClosingRef.current = false;
+    readerClose.start({
+      save: () => {
+        commitInk();
+        const saver = saverRef.current;
+        return saver === null ? Promise.resolve(null) : saver.save();
+      },
+      close: () => void commands.windowCloseNow(),
+      refused: (why) => {
         void commands.readerCloseKept();
         setPrompt({ kind: "unsaved", why });
       },
-    );
+    });
   };
+
+  // Left as the last window, the reader closed itself and Rust held the close for an exit
+  // question; Files stayed (Cancel), so X, Esc and Alt+F4 close it again (review H2).
+  useEffect(
+    () =>
+      onExitQuestionStay(() => {
+        readerClose.held();
+        void commands.readerCloseKept();
+      }),
+    [readerClose],
+  );
 
   // Alt+F4, the taskbar or Windows asking the window to close: the ink is saved first
   // (Rust waits for this page, and closes it anyway if it never answers).
