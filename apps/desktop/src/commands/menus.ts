@@ -16,6 +16,22 @@ export type MenuEntry =
     }
   | { kind: "separator" };
 
+type MenuItem = Extract<MenuEntry, { kind: "item" }>;
+
+/**
+ * Whether the arrow keys stop on an item: every item that works, and a greyed one that
+ * says why, so keyboard and screen-reader users hear the reason (final review B-9).
+ * A greyed item without one is passed over.
+ */
+export function isReachable(item: MenuItem): boolean {
+  return item.isEnabled || item.why !== null;
+}
+
+/** Whether choosing an item runs its command: never a greyed one's. */
+export function runsWhenChosen(item: MenuItem): boolean {
+  return item.isEnabled;
+}
+
 /**
  * One menu's entries (DESIGN 7.10): every command that lists `area`, by its `order`,
  * with a separator wherever the group changes. `when` hides an item, `enabled` greys it.

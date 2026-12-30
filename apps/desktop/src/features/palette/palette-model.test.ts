@@ -31,6 +31,36 @@ test("the palette's commands are the ones whose `when` holds as it opens", () =>
   expect(paletteItems(commands, keysFor)[0]?.keys).toBe("Ctrl+A");
 });
 
+test("a greyed command shows greyed in the palette, with its reason", () => {
+  const commands: Command[] = [
+    { id: "a", on: "tab", areas: ["main"], title: "Works", run: () => {} },
+    {
+      id: "b",
+      on: "tab",
+      areas: ["main"],
+      title: "Sync books",
+      enabled: () => false,
+      why: () => "Needs the books' server, not set up yet.",
+      run: () => {},
+    },
+    {
+      id: "c",
+      on: "tab",
+      areas: ["main"],
+      title: "Greyed",
+      enabled: () => false,
+      run: () => {},
+    },
+  ];
+  expect(
+    paletteItems(commands, () => []).map((i) => [i.title, i.isEnabled, i.why]),
+  ).toEqual([
+    ["Works", true, null],
+    ["Sync books", false, "Needs the books' server, not set up yet."],
+    ["Greyed", false, null],
+  ]);
+});
+
 const items: PaletteItem[] = [
   { id: "settings.open", title: "Settings", keys: "Ctrl+," },
   { id: "app.exit", title: "Exit Files", keys: "Ctrl+Shift+Q" },

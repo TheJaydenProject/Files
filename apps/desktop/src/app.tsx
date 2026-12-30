@@ -28,6 +28,7 @@ import {
 import { CompressDialog } from "./features/archive/compress-dialog";
 import { ExtractToDialog } from "./features/archive/extract-to-dialog";
 import { PasswordDialog } from "./features/archive/password-dialog";
+import { booksFolderOfferNow } from "./features/books/books-actions";
 import { BooksFolderDialog } from "./features/books/books-folder-dialog";
 import { CompareOverlay } from "./features/compare/compare-view";
 import { DiagnosticsPage } from "./features/diagnostics/diagnostics-page";
@@ -50,7 +51,6 @@ import { HeldDialog } from "./features/ops/held-dialog";
 import { JobCards } from "./features/ops/job-cards";
 import { NewFileDialog } from "./features/ops/new-file-dialog";
 import {
-  isLocalFolder,
   opsControls,
   refreshClipboard,
   setConfirmsDeletes,
@@ -197,6 +197,9 @@ export function App() {
   // What Extract to… and Compress to zip or 7z… ask about, kept when they opened.
   const extractToAsk = overlay === "extractTo" ? extractToAskNow() : null;
   const compressAsk = overlay === "compress" ? compressAskNow() : null;
+  // The folder Books folder... offers, worked out as it opened (the shelf fills the pane).
+  const booksFolderShown =
+    overlay === "booksFolder" ? booksFolderOfferNow() : "";
 
   // The palette's last commands, from state.toml.
   useEffect(() => {
@@ -539,11 +542,7 @@ export function App() {
       )}
       {overlay === "booksFolder" && (
         <BooksFolderDialog
-          shown={
-            isLocalFolder(activePane()?.address() ?? "")
-              ? (activePane()?.address() ?? "")
-              : ""
-          }
+          shown={booksFolderShown}
           onDone={() => {
             setOverlay(null);
             // A shelf open now reads the folder it reads from now.

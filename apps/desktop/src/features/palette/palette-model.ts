@@ -7,6 +7,10 @@ export interface PaletteItem {
   title: string;
   keys: string;
   lit?: boolean | string;
+  /** False for a greyed command: it shows, says why where it can, and doesn't run. */
+  isEnabled?: boolean;
+  /** Why a greyed command can't act, where it says; null otherwise. */
+  why?: string | null;
 }
 
 const CTX = { area: "main" } as const;
@@ -18,12 +22,17 @@ export function paletteItems(
 ): PaletteItem[] {
   return commands
     .filter((c) => c.palette !== false && (c.when?.(CTX) ?? true))
-    .map((c) => ({
-      id: c.id,
-      title: titleOf(c, CTX),
-      keys: keysFor(c.id).join(", "),
-      lit: c.lit?.(CTX),
-    }));
+    .map((c) => {
+      const isEnabled = c.enabled?.(CTX) ?? true;
+      return {
+        id: c.id,
+        title: titleOf(c, CTX),
+        keys: keysFor(c.id).join(", "),
+        lit: c.lit?.(CTX),
+        isEnabled,
+        why: isEnabled ? null : (c.why?.(CTX) ?? null),
+      };
+    });
 }
 
 const byTitle = (a: PaletteItem, b: PaletteItem) =>

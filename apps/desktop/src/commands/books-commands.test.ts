@@ -1,4 +1,5 @@
 import { beforeEach, expect, test } from "bun:test";
+import { paletteItems } from "../features/palette/palette-model";
 import {
   type BooksControls,
   NO_BOOKS_SERVER,
@@ -64,4 +65,16 @@ test("server_commands_are_greyed_with_reason", async () => {
   // Elsewhere, the pane's menu doesn't offer them.
   isShelf = false;
   expect(menuEntries(listCommands(), "pane", CTX, () => [])).toEqual([]);
+});
+
+test("the palette offers the server commands greyed, saying why", () => {
+  const greyed = paletteItems(listCommands(), () => [])
+    .filter((i) => i.isEnabled === false)
+    .map((i) => [i.title, i.why]);
+  expect(greyed).toEqual([
+    ["Sync books", NO_BOOKS_SERVER],
+    ["Connect the books' server", NO_BOOKS_SERVER],
+    ["Upload again", NO_BOOKS_SERVER],
+    ["Delete here", NO_BOOKS_SERVER],
+  ]);
 });

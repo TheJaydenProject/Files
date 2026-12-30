@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { menuEntries } from "./menus";
+import { isReachable, menuEntries, runsWhenChosen } from "./menus";
 import type { Command } from "./registry";
 
 const CTX = { area: "main" as const };
@@ -110,4 +110,24 @@ test("an item that opens a submenu names the menu it opens", () => {
     "view",
     null,
   ]);
+});
+
+test("a greyed item that says why is reached by the arrow keys, and doesn't run", () => {
+  const entries = menuEntries(
+    [
+      cmd("works", "g", 1),
+      cmd("server", "g", 2, {
+        enabled: () => false,
+        why: () => "Needs the books' server, not set up yet.",
+      }),
+      cmd("greyed", "g", 3, { enabled: () => false }),
+    ],
+    "tab",
+    CTX,
+    () => [],
+  );
+  const items = entries.flatMap((e) => (e.kind === "item" ? [e] : []));
+  // Keyboard and screen-reader users land on the greyed item and hear its reason.
+  expect(items.map(isReachable)).toEqual([true, true, false]);
+  expect(items.map(runsWhenChosen)).toEqual([true, false, false]);
 });

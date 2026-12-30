@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { type BooksFolder, commands } from "../../bindings";
 import { useModalDialog } from "../../components/use-modal-dialog";
+import { typedFolder } from "./books-folder";
 import "../palette/palette.css";
 
 /**
@@ -12,7 +13,7 @@ export function BooksFolderDialog({
   onDone,
   onClose,
 }: {
-  /** The folder the active pane shows, offered as the one to use. */
+  /** The folder offered as the one to use: the other pane's, or the one shown last. */
   shown: string;
   onDone(): void;
   onClose(): void;
@@ -59,7 +60,7 @@ export function BooksFolderDialog({
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          void choose(text.trim() === "" ? null : text);
+          void choose(typedFolder(text));
         }}
       >
         <input
@@ -89,6 +90,7 @@ export function BooksFolderDialog({
             type="button"
             className="button"
             disabled={shown === ""}
+            title={shown === "" ? undefined : shown}
             onClick={() => void choose(shown)}
           >
             Use the folder shown

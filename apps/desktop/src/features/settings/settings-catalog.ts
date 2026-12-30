@@ -88,12 +88,22 @@ export const ROW_WORDS = {
     "Register Files links",
     "files-app",
     "files.viewer",
+    "files.book",
     "Windows",
     "URL",
     "deep link",
   ],
+  viewerSwitch: [
+    "Open pictures, PDFs and books in Files' viewer",
+    "pictures.open_in_viewer",
+    "pictures",
+    "PDF",
+    "books",
+    "reader",
+    "viewer",
+  ],
   pictureApp: [
-    "Open pictures in Files' viewer",
+    "Offer Files for pictures",
     "Windows",
     "Default apps",
     "pictures",
@@ -133,6 +143,10 @@ export const ROW_WORDS = {
   searchByFolder: ["Group the results by folder", "search.by_folder", "Search"],
 } satisfies Record<string, readonly string[]>;
 
+/** What "Register Files links" says its links open. */
+export const LINKS_HELP =
+  "Lets web pages and other apps open Files with files-app:// links, such as files-app://settings, pictures with files.viewer: links and books with files.book: links. Links that would change something ask you first.";
+
 /** The rows of each section, in the order Part II stacks the sections. */
 export const SECTION_ROWS = {
   look: [ROW_WORDS.theme, ROW_WORDS.material, ROW_WORDS.scale],
@@ -143,6 +157,7 @@ export const SECTION_ROWS = {
     ROW_WORDS.winE,
     ROW_WORDS.trayWinE,
     ROW_WORDS.links,
+    ROW_WORDS.viewerSwitch,
     ROW_WORDS.pictureApp,
     ROW_WORDS.pdfApp,
     ROW_WORDS.restartExplorer,

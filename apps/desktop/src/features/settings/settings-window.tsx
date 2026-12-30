@@ -170,7 +170,9 @@ export function SettingsWindow({
       {settings !== null && shows.file && (
         <SettingsFileSection file={settings.file} onOpenFolder={onOpenFolder} />
       )}
-      {shows.windows && <WindowsSection isShown={isShown} />}
+      {shows.windows && (
+        <WindowsSection isShown={isShown} section={sectionProps} />
+      )}
       {sectionProps !== null && shows.git && <GitSection {...sectionProps} />}
       {sectionProps !== null && shows.search && (
         <SearchSection {...sectionProps} />

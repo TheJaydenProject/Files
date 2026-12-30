@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { commands, type TakeoverState_Serialize } from "../../../bindings";
-import { ROW_WORDS, type SectionProps } from "../settings-catalog";
+import { LINKS_HELP, ROW_WORDS, type SectionProps } from "../settings-catalog";
 import { describeTakeover } from "../takeover-lines";
+import { SwitchRow } from "./switch-row";
 
 const WIN_E_CHOICES = [
   { opensFiles: false, label: "Explorer" },
@@ -10,9 +11,13 @@ const WIN_E_CHOICES = [
 
 /**
  * Windows: Files in File Explorer's place, opt-in (DESIGN FR-1, B-4). The switches show
- * what the registry holds, not config.toml, so a refused change never looks done.
+ * what the registry holds, not config.toml, so a refused change never looks done; the
+ * viewer switch is config.toml's (`[pictures] open_in_viewer`), shown once it's read.
  */
-export function WindowsSection({ isShown }: Pick<SectionProps, "isShown">) {
+export function WindowsSection({
+  isShown,
+  section,
+}: Pick<SectionProps, "isShown"> & { section: SectionProps | null }) {
   const [state, setState] = useState<TakeoverState_Serialize | null>(null);
   const [isLinksOn, setIsLinksOn] = useState(false);
   const [isPictureApp, setIsPictureApp] = useState(false);
@@ -169,11 +174,19 @@ export function WindowsSection({ isShown }: Pick<SectionProps, "isShown">) {
             id="settings-help-files-links"
             className="settings-help settings-help-tight"
           >
-            Lets web pages and other apps open Files with files-app:// links,
-            such as files-app://settings, and pictures with files.viewer: links.
-            Links that would change something ask you first.
+            {LINKS_HELP}
           </p>
         </div>
+      )}
+      {section !== null && isShown(ROW_WORDS.viewerSwitch) && (
+        <SwitchRow
+          settingKey="pictures.open_in_viewer"
+          label="Open pictures, PDFs and books in Files' viewer"
+          help="Pictures, PDFs and books you open from a pane open in Files' own viewer and readers. Off, they open in the program Windows gives them."
+          isOn={section.config.pictures.open_in_viewer}
+          save={section.save}
+          saveError={section.saveError}
+        />
       )}
       {isShown(ROW_WORDS.pictureApp) && (
         <div className="settings-row">
@@ -185,7 +198,7 @@ export function WindowsSection({ isShown }: Pick<SectionProps, "isShown">) {
               aria-describedby="settings-help-picture-app"
               onChange={(e) => void changePictureApp(e.target.checked)}
             />
-            Open pictures in Files' viewer
+            Offer Files for pictures
           </label>
           <p
             id="settings-help-picture-app"
