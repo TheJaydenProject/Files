@@ -150,12 +150,13 @@ pub fn net_connection_save(
     state: tauri::State<'_, AppState>,
     request: ConnectionSaveRequest,
 ) -> Result<SavedConnectionDto, IpcError> {
-    let mut list = state.settings.config().connections.clone();
+    let list = state.settings.config().connections.clone();
     let entry = connection_to_save(&list, &request)?;
-    list.push(entry.clone());
+    // Only the new [[connection]] is written: every other entry, its comments, unknown
+    // keys and anything Files refused in it, stays exactly as written.
     state
         .settings
-        .set_connections(&list)
+        .save_connection(&entry)
         .map_err(to_ipc_error)?;
     announce(&app, &state);
     let (kept, _) = connections_of(std::slice::from_ref(&entry));
@@ -180,16 +181,45 @@ pub fn net_connection_remove(
     let list = state.settings.config().connections.clone();
     let (kept, _) = connections_of(&list);
     let gone = kept.iter().find(|c| c.id == request.id).cloned();
-    let rest: Vec<ConnectionConfig> = list.into_iter().filter(|c| c.id != request.id).collect();
+    // Only that [[connection]] goes; the others stay exactly as written.
     state
         .settings
-        .set_connections(&rest)
+        .remove_connection(&request.id)
         .map_err(to_ipc_error)?;
     announce(&app, &state);
     if let Some(connection) = gone {
-        files_net::delete_secret(&files_net::secret_target(&connection))?;
+        // Under the entry's own user and the one it signed in as (F24).
+        for target in files_net::secret_targets_to_forget(&connection, &ssh_config()) {
+            files_net::delete_secret(&target)?;
+        }
     }
     Ok(())
+}
+
+/// What config.toml's connections hold that Files left out (an entry, or a secret-looking
+/// option), as notes beside the other settings notes (the 7.1 ruling): never the value.
+pub fn connection_notes(
+    entries: &[ConnectionConfig],
+    file: &str,
+) -> Vec<files_settings::SettingsProblem> {
+    let (_, problems) = connections_of(entries);
+    problems
+        .into_iter()
+        .map(|problem| files_settings::SettingsProblem {
+            file: file.to_owned(),
+            line: 0,
+            column: 0,
+            message: problem.message,
+        })
+        .collect()
+}
+
+/// `~/.ssh/config` (under FILES_SSH_HOME when set), parsed; empty when there is none.
+fn ssh_config() -> files_net::SshConfig {
+    home()
+        .and_then(|h| std::fs::read_to_string(h.join(".ssh").join("config")).ok())
+        .map(|text| files_net::parse_ssh_config(&text))
+        .unwrap_or_default()
 }
 
 /// The connection an `ssh://` address reaches: a saved one for the same server (with the
@@ -571,11 +601,7 @@ impl Net {
     /// agent, Credential Manager; a pinned key is kept in state.toml at once.
     fn ssh_context(&self) -> Arc<SshContext> {
         let home = home();
-        let config = home
-            .as_ref()
-            .and_then(|h| std::fs::read_to_string(h.join(".ssh").join("config")).ok())
-            .map(|text| files_net::parse_ssh_config(&text))
-            .unwrap_or_default();
+        let config = ssh_config();
         let settings = self.settings.clone();
         // Only the entry pinned is written, onto state.toml as it is now.
         let keep: files_net::KeepPins = Arc::new(move |name: &str, value: &str| {
@@ -1202,6 +1228,19 @@ pub fn net_edit(
             "Edit (Shift+F4) here works on files on a server.",
         )
     })?;
+    // A file no program is set to open can't open from its copy: said before fetching
+    // (a program is refused by start_edit, in its own words).
+    let name = address.file_name().unwrap_or_default();
+    let assoc = files_net::WindowsAssociations;
+    if !files_net::is_program(&name) && !files_net::has_program_to_open(&name, &assoc) {
+        return Err(IpcError::new(
+            ErrorCode::Unsupported,
+            format!(
+                "No program on this PC is set to open {name}. Copy it to this PC (Copy to \
+                 other pane), then open it with Open with."
+            ),
+        ));
+    }
     let remotes = state.net.running()?;
     let link = remotes
         .link(&server)
@@ -1485,16 +1524,43 @@ pub fn smb_sign_in(
         Some(_) => place.clone(),
         None => format!(r"\\{}\IPC$", place.trim_start_matches('\\')),
     };
-    let password = files_net::Secret::new(request.password);
+    let server = files_net::server_and_share(&unc)
+        .map(|(s, _)| s)
+        .unwrap_or_default();
+    // Left empty, the password kept for this user on this server signs in; with none kept,
+    // the empty password is sent as typed (a guest sign-in).
+    let password = smb_password(&request.password, &request.user, &server, &kept_secret)
+        .unwrap_or_else(|| files_net::Secret::new(""));
     files_net::sign_in(&state.net.wnet, &unc, &request.user, &password)?;
-    if request.save {
-        let server = files_net::server_and_share(&unc)
-            .map(|(s, _)| s)
-            .unwrap_or_default();
+    if request.save && !request.password.is_empty() {
         let target = files_net::credential_target(ConnKind::Smb, request.user.trim(), &server);
         files_net::save_secret(&target, &password)?;
     }
     Ok(())
+}
+
+/// The password a share is signed in or mapped with: the one typed, else the one kept for
+/// `user` on `server` (smb.map's "the kept one, if any"); None with neither, or no user
+/// (Windows' own sign-in then).
+fn smb_password(
+    typed: &str,
+    user: &str,
+    server: &str,
+    kept: &dyn Fn(&str) -> Option<files_net::Secret>,
+) -> Option<files_net::Secret> {
+    if !typed.is_empty() {
+        return Some(files_net::Secret::new(typed));
+    }
+    let user = user.trim();
+    if user.is_empty() {
+        return None;
+    }
+    kept(&files_net::credential_target(ConnKind::Smb, user, server))
+}
+
+/// Credential Manager's password under `target`, when one is kept and readable.
+fn kept_secret(target: &str) -> Option<files_net::Secret> {
+    files_net::load_secret(target).ok().flatten()
 }
 
 /// The letters a drive could be mapped to now, `Z:` first.
@@ -1530,8 +1596,17 @@ pub fn smb_map(state: tauri::State<'_, AppState>, request: SmbMapRequest) -> Res
         .next()
         .ok_or_else(|| IpcError::new(ErrorCode::Invalid, "Pick a drive letter."))?;
     let user = (!request.user.trim().is_empty()).then(|| request.user.trim().to_owned());
-    let password = (!request.password.is_empty()).then(|| files_net::Secret::new(request.password));
     let unc = dav_unc(request.unc.trim()).unwrap_or_else(|| request.unc.trim().to_owned());
+    // "the kept one, if any": left empty with a user named, the kept password is used.
+    let server = files_net::server_and_share(&unc)
+        .map(|(s, _)| s)
+        .unwrap_or_default();
+    let password = smb_password(
+        &request.password,
+        user.as_deref().unwrap_or_default(),
+        &server,
+        &kept_secret,
+    );
     files_net::map_drive(
         &state.net.wnet,
         &state.net.drives,
@@ -1883,6 +1958,51 @@ mod tests {
         );
         // A copy that's gone is skipped.
         assert!(due_copies(&edits, &mut tried, &fetching, &|_| None).is_empty());
+    }
+
+    #[test]
+    fn a_share_uses_the_password_typed_else_the_one_kept_for_its_user() {
+        let asked = Mutex::new(Vec::new());
+        let kept = |target: &str| {
+            lock(&asked).push(target.to_owned());
+            Some(files_net::Secret::new("kept-pw"))
+        };
+        // Typed wins, and nothing is looked up.
+        assert_eq!(
+            smb_password("typed", "me", "nas", &kept).map(|s| s.expose().to_owned()),
+            Some("typed".to_owned())
+        );
+        assert!(lock(&asked).is_empty());
+        // Left empty: the one Credential Manager keeps for me on nas.
+        assert_eq!(
+            smb_password("", "me", "NAS", &kept).map(|s| s.expose().to_owned()),
+            Some("kept-pw".to_owned())
+        );
+        assert_eq!(
+            lock(&asked).as_slice(),
+            ["io.github.thejaydenproject.files:smb:me@nas"]
+        );
+        // No user: Windows' own sign-in, nothing looked up.
+        assert!(smb_password("", " ", "nas", &kept).is_none());
+    }
+
+    #[test]
+    fn refused_connection_entries_are_reported_with_the_settings_notes() {
+        let mut work = entry("w", "ssh", "Work", "work.lan");
+        work.options
+            .insert("password".to_owned(), "hunter2".to_owned());
+        let notes = connection_notes(&[work], r"C:\data\config.toml");
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert_eq!(notes[0].file, r"C:\data\config.toml");
+        assert!(
+            notes[0]
+                .message
+                .contains("no secret is written to the config"),
+            "{}",
+            notes[0].message
+        );
+        // The secret itself is never in the note.
+        assert!(!notes[0].message.contains("hunter2"));
     }
 
     #[test]

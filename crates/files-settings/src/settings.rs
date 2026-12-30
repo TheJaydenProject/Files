@@ -111,42 +111,87 @@ impl Settings {
         self.set_configs(vec![("favourite", Item::ArrayOfTables(entries))])
     }
 
-    /// Writes the `[[connection]]` entries, in this order, leaving out blank fields; none
-    /// removes them all.
-    pub fn set_connections(
-        &self,
-        connections: &[ConnectionConfig],
-    ) -> Result<Arc<Config>, EditError> {
-        let mut entries = toml_edit::ArrayOfTables::new();
-        for connection in connections {
-            let mut table = toml_edit::Table::new();
+    /// Saves one `[[connection]]` in place: the entry with its id is changed field by
+    /// field (its other keys and its comments stay), or it's added at the end; every
+    /// other entry is left exactly as written.
+    pub fn save_connection(&self, entry: &ConnectionConfig) -> Result<Arc<Config>, EditError> {
+        self.edit_config(|store| {
+            let not_a_list = store.problem_here("`connection` isn't a list of tables".into());
+            let doc = store.doc_mut();
+            let item = doc
+                .entry("connection")
+                .or_insert(Item::ArrayOfTables(toml_edit::ArrayOfTables::new()));
+            let Some(list) = item.as_array_of_tables_mut() else {
+                return Err(not_a_list);
+            };
+            let at = list
+                .iter()
+                .position(|t| t.get("id").and_then(Item::as_str) == Some(entry.id.as_str()));
+            let table = match at {
+                Some(at) => list.get_mut(at),
+                None => {
+                    list.push(toml_edit::Table::new());
+                    let last = list.len() - 1;
+                    list.get_mut(last)
+                }
+            };
+            let Some(table) = table else {
+                return Err(not_a_list);
+            };
             for (key, text) in [
-                ("id", &connection.id),
-                ("kind", &connection.kind),
-                ("name", &connection.name),
-                ("host", &connection.host),
-                ("user", &connection.user),
+                ("id", &entry.id),
+                ("kind", &entry.kind),
+                ("name", &entry.name),
+                ("host", &entry.host),
+                ("user", &entry.user),
             ] {
-                if !text.is_empty() {
+                if text.is_empty() {
+                    table.remove(key);
+                } else {
                     table.insert(key, toml_edit::value(text.as_str()));
                 }
             }
-            if let Some(port) = connection.port {
-                table.insert("port", toml_edit::value(i64::from(port)));
+            match entry.port {
+                Some(port) => {
+                    table.insert("port", toml_edit::value(i64::from(port)));
+                }
+                None => {
+                    table.remove("port");
+                }
             }
-            if let Some(path) = &connection.path {
-                table.insert("path", toml_edit::value(path.as_str()));
+            match &entry.path {
+                Some(path) => {
+                    table.insert("path", toml_edit::value(path.as_str()));
+                }
+                None => {
+                    table.remove("path");
+                }
             }
-            if !connection.options.is_empty() {
+            if entry.options.is_empty() {
+                table.remove("options");
+            } else {
                 let mut options = toml_edit::InlineTable::new();
-                for (name, value) in &connection.options {
+                for (name, value) in &entry.options {
                     options.insert(name, value.as_str().into());
                 }
                 table.insert("options", toml_edit::value(options));
             }
-            entries.push(table);
-        }
-        self.set_configs(vec![("connection", Item::ArrayOfTables(entries))])
+            Ok(())
+        })
+    }
+
+    /// Removes the `[[connection]]` with `id` and nothing else.
+    pub fn remove_connection(&self, id: &str) -> Result<Arc<Config>, EditError> {
+        self.edit_config(|store| {
+            if let Some(list) = store
+                .doc_mut()
+                .get_mut("connection")
+                .and_then(Item::as_array_of_tables_mut)
+            {
+                list.retain(|t| t.get("id").and_then(Item::as_str) != Some(id));
+            }
+            Ok(())
+        })
     }
 
     /// Several settings in one save, as `set_config` changes one: none or all of them.

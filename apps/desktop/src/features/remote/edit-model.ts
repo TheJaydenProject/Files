@@ -21,7 +21,17 @@ export function rowLabel(verb: string, name: string): string {
   return `${verb} ${name}`;
 }
 
-/** A row's address in a remote folder. */
+/** A row's address in a remote folder. Its name goes in as an address shows names (Rust's
+ * Address::display): %, \ and control characters as %xx, so Rust reads back the same name. */
 export function remoteChild(folder: string, name: string): string {
-  return `${folder.replace(/\/+$/, "")}/${name}`;
+  const shown = [...name]
+    .map((c) =>
+      c === "%" || c === "\\" || /\p{Cc}/u.test(c)
+        ? [...new TextEncoder().encode(c)]
+            .map((b) => `%${b.toString(16).toUpperCase().padStart(2, "0")}`)
+            .join("")
+        : c,
+    )
+    .join("");
+  return `${folder.replace(/\/+$/, "")}/${shown}`;
 }

@@ -270,6 +270,77 @@ async fn keep_both_moves_the_copy_and_a_case_twin_cant_share_it() {
     assert_eq!(twin.code, ErrorCode::InUse);
 }
 
+/// File types as a PC's registry might associate them, without touching this PC's.
+struct FakeAssociations(HashMap<&'static str, &'static str>);
+
+impl files_net::Associations for FakeAssociations {
+    fn dangerous(&self, ext: &str) -> bool {
+        ext.eq_ignore_ascii_case("hta")
+    }
+
+    fn open_command(&self, ext: &str) -> Option<String> {
+        self.0
+            .get(ext.to_ascii_lowercase().as_str())
+            .map(|c| (*c).to_owned())
+    }
+}
+
+#[test]
+fn what_open_would_run_decides_whether_a_remote_file_is_a_program() {
+    let assoc = FakeAssociations(HashMap::from([
+        (
+            "sh",
+            r#""C:\Program Files\Git\git-bash.exe" --no-cd "%L" %*"#,
+        ),
+        ("py", r#""C:\Windows\py.exe" "%L" %*"#),
+        (
+            "jar",
+            r#""C:\Program Files\Java\bin\javaw.exe" -jar "%1" %*"#,
+        ),
+        ("pl", r#"C:\Strawberry\perl\bin\perl.exe "%1" %*"#),
+        ("selfrun", r#""%1" %*"#),
+        ("txt", r#"%SystemRoot%\system32\NOTEPAD.EXE %1"#),
+        ("pdf", r#""C:\Program Files\Reader\reader.exe" "%1""#),
+    ]));
+    // Interpreters, self-running types, Windows' own unsafe list and Files' own.
+    for name in [
+        "deploy.sh",
+        "cleanup.py",
+        "tool.jar",
+        "x.pl",
+        "a.selfrun",
+        "page.hta",
+        "setup.exe",
+    ] {
+        assert!(files_net::is_program_with(name, &assoc), "{name}");
+    }
+    for name in ["notes.txt", "paper.pdf", "README", "data.unknownext"] {
+        assert!(!files_net::is_program_with(name, &assoc), "{name}");
+    }
+    // Opening needs a program: none is set for these, so Files says so before fetching.
+    assert!(files_net::has_program_to_open("notes.txt", &assoc));
+    assert!(!files_net::has_program_to_open("README", &assoc));
+    assert!(!files_net::has_program_to_open("data.unknownext", &assoc));
+}
+
+#[tokio::test]
+async fn a_fetched_copy_carries_a_mark_of_the_web_naming_the_server_without_its_user() {
+    let server = FakeServer::with("/srv/a.txt", b"text");
+    let (dir, edits) = (tempfile::tempdir().unwrap(), store());
+    let edit = start_edit(&server, &edits, dir.path(), SERVER, "/srv/a.txt")
+        .await
+        .unwrap();
+    let mut stream = edit.local.as_os_str().to_os_string();
+    stream.push(":Zone.Identifier");
+    let mark = std::fs::read_to_string(std::path::PathBuf::from(stream)).unwrap();
+    assert!(mark.contains("ZoneId=3"), "{mark}");
+    assert!(
+        mark.contains("HostUrl=ssh://box.lan:22/srv/a.txt"),
+        "{mark}"
+    );
+    assert!(!mark.contains("me@"), "{mark}");
+}
+
 #[test]
 fn rows_left_uploading_or_changed_turn_edited_at_start() {
     let dir = tempfile::tempdir().unwrap();

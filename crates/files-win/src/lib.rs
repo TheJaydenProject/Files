@@ -39,7 +39,7 @@ mod window;
 mod window_menu;
 mod wnet;
 
-pub use assoc::assoc_is_dangerous;
+pub use assoc::{assoc_is_dangerous, assoc_open_command};
 pub use caption::{ButtonState, MaxButtonSink, SinkKind};
 pub use clipboard::{ClipFormat, clipboard_get, clipboard_has, clipboard_set};
 pub use console::attach_parent_console;

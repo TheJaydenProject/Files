@@ -140,6 +140,17 @@ struct Target {
     identities_only: bool,
 }
 
+/// The user an SSH connection signs in as: its own, else the one `~/.ssh/config` gives,
+/// else (as OpenSSH does) the name you signed in to Windows with.
+pub fn resolved_user(connection: &Connection, config: &SshConfig) -> String {
+    let settings = config.resolve(connection.host.trim());
+    [Some(connection.user.trim().to_owned()), settings.user]
+        .into_iter()
+        .flatten()
+        .find(|u| !u.is_empty())
+        .unwrap_or_else(|| std::env::var("USERNAME").unwrap_or_default())
+}
+
 impl Target {
     fn of(connection: &Connection, ctx: &SshContext) -> Target {
         let settings = ctx.config.resolve(connection.host.trim());
@@ -148,15 +159,7 @@ impl Target {
             .clone()
             .unwrap_or_else(|| connection.host.trim().to_owned());
         let port = connection.port.or(settings.port).unwrap_or(22);
-        let user = [
-            Some(connection.user.trim().to_owned()),
-            settings.user.clone(),
-        ]
-        .into_iter()
-        .flatten()
-        .find(|u| !u.is_empty())
-        // OpenSSH's default: the name you signed in to Windows with.
-        .unwrap_or_else(|| std::env::var("USERNAME").unwrap_or_default());
+        let user = resolved_user(connection, &ctx.config);
         let written: Vec<String> = if settings.identity_files.is_empty() {
             ["id_ed25519", "id_ecdsa", "id_rsa"]
                 .iter()

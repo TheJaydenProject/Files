@@ -10,6 +10,7 @@ import { setOverlay } from "../../overlay";
 import { notify } from "../notifications/notes";
 import { activePane, paneControls } from "../panes/active-pane";
 import * as edit from "./edit-actions";
+import { remoteChild } from "./edit-model";
 import { showKeyChange } from "./key-changed-dialog";
 import {
   type ConnectTarget,
@@ -147,7 +148,8 @@ function cursorAddress(): string | null {
   const name = pane?.cursorName() ?? null;
   const at = pane?.address() ?? "";
   if (name === null || !isRemoteAddress(at)) return null;
-  return `${at.replace(/\/$/, "")}/${name}`;
+  // Encoded as Rust shows names, so % and \ in it reach the same file (F12).
+  return remoteChild(at, name);
 }
 
 /** The active pane's folder, when it is a remote one; says so otherwise. */

@@ -237,13 +237,21 @@ fn a_webdav_server_connects_when_asked_and_keeps_a_typed_password() {
     );
     assert_eq!(names, ["a.txt"]);
 
-    // The kept password signs in next time without a question.
+    // Over plain http:// nothing is kept or sent on its own: the next sign-in asks again
+    // (a password kept for https:// is never the one sent to http://).
     assert!(remotes.disconnect(&key));
-    let silent = Script::new(Vec::new());
+    let again = Script::new(vec![support::password("dav-pw", true)]);
     remotes
-        .connect_dav(&at, secrets.clone(), silent.clone())
+        .connect_dav(&at, secrets.clone(), again.clone())
         .unwrap();
-    assert!(silent.asked().is_empty());
+    assert!(
+        matches!(
+            again.asked().as_slice(),
+            [Question::Password { wrong: false, .. }]
+        ),
+        "{:?}",
+        again.asked()
+    );
 }
 
 #[test]

@@ -25,6 +25,7 @@ pub use connections::{
 };
 pub use credentials::{
     Secret, credential_target, delete_secret, load_secret, save_secret, secret_target,
+    secret_targets_to_forget,
 };
 pub use dav::{DAV_CAPS, DavClient};
 pub use dav_xml::{DavError, DavProps, parse_propfind};
@@ -34,8 +35,9 @@ pub use remote::{
     ListingRules, LiveDav, LiveServer, RemoteEvent, RemoteLink, Remotes, dav_key, server_key,
 };
 pub use remote_edit::{
-    EditState, EditStore, RemoteEdit, RemoteFiles, copy_stamp, discard_edit, edit_copy_path,
-    has_unsent_change, host_url, is_program, start_edit, upload_edit,
+    Associations, EditState, EditStore, RemoteEdit, RemoteFiles, WindowsAssociations, copy_stamp,
+    discard_edit, edit_copy_path, has_program_to_open, has_unsent_change, host_url, is_program,
+    is_program_with, start_edit, upload_edit,
 };
 pub use sftp::{RemoteCaps, RemoteStat, SFTP_CAPS, SftpClient};
 pub use smb::{

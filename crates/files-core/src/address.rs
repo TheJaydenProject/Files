@@ -60,6 +60,12 @@ pub enum AddressError {
     Unsupported,
     #[error("Type a path")]
     Empty,
+    /// `user:password@host`: a password never travels in an address.
+    #[error(
+        "No secret is written into an address. Files asks for the password and keeps it in \
+         Windows Credential Manager."
+    )]
+    SecretInAddress,
 }
 
 impl Address {
@@ -317,15 +323,33 @@ fn authority_and_path(user: &str, host: &str, port: Option<u16>, path: &str) -> 
     } else {
         format!("/{path}")
     };
-    format!("{user}{host}{port}{path}")
+    format!("{user}{host}{port}{}", shown_path(&path))
+}
+
+/// A server path as an address shows it: `%`, `\` and control characters written as
+/// `%xx`, so parsing what's shown gives back the same names ("50%25 off", "a\b.txt").
+fn shown_path(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for c in path.chars() {
+        if c == '%' || c == '\\' || c.is_control() {
+            let mut bytes = [0u8; 4];
+            for byte in c.encode_utf8(&mut bytes).bytes() {
+                out.push_str(&format!("%{byte:02X}"));
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// `[user@]host[:port][/path]` after `https://` or `http://`: always an absolute folder,
 /// `/` when none is given.
 fn parse_dav(tls: bool, rest: &str) -> Result<Address, AddressError> {
     let (user, host, port, path) = parse_authority(rest)?;
-    // `~` means nothing to a web server: every folder is absolute.
-    let path = percent_decode(path).replace('\\', "/");
+    // `~` means nothing to a web server: every folder is absolute. A typed backslash is a
+    // separator; one in a name comes as %5C and is decoded after.
+    let path = percent_decode(&path.replace('\\', "/"));
     Ok(Address::Dav {
         tls,
         user,
@@ -358,6 +382,8 @@ fn parse_authority(rest: &str) -> Result<(String, String, Option<u16>, &str), Ad
         None => (rest, ""),
     };
     let (user, host_port) = match authority.rsplit_once('@') {
+        // user:password@host: refused whole, so the password is never kept anywhere.
+        Some((user, _)) if user.contains(':') => return Err(AddressError::SecretInAddress),
         Some((user, host_port)) => (percent_decode(user), host_port),
         None => (String::new(), authority),
     };
@@ -384,8 +410,9 @@ fn parse_authority(rest: &str) -> Result<(String, String, Option<u16>, &str), Ad
 fn parse_ssh(rest: &str) -> Result<Address, AddressError> {
     let (user, host, port, path) = parse_authority(rest)?;
     // No folder at all is the home folder; `~` and what lies under it stay relative to
-    // it; anything else is absolute, with `.` and `..` resolved.
-    let path = percent_decode(path).replace('\\', "/");
+    // it; anything else is absolute, with `.` and `..` resolved. A typed backslash is a
+    // separator; one in a name comes as %5C and is decoded after.
+    let path = percent_decode(&path.replace('\\', "/"));
     let (is_home, body) = match path.strip_prefix('/') {
         None => (true, ""),
         Some(HOME) => (true, ""),
@@ -691,6 +718,56 @@ mod tests {
             Err(AddressError::Unsupported)
         );
         assert_eq!(Address::parse("https:///x"), Err(AddressError::Unsupported));
+    }
+
+    #[test]
+    fn remote_names_with_percent_or_backslash_survive_display_then_parse() {
+        for name in ["Q3%20report.pdf", r"a\b.txt", "50%25 off", "tab\there"] {
+            let ssh = Address::parse("ssh://me@box.lan/srv").unwrap().join(name);
+            let dav = Address::parse("https://dav.example.com/files")
+                .unwrap()
+                .join(name);
+            for at in [ssh, dav] {
+                let shown = at.display();
+                assert_eq!(Address::parse(&shown), Ok(at.clone()), "{name}: {shown}");
+                assert_eq!(at.file_name().as_deref(), Some(name));
+            }
+        }
+        // Typed or pasted, %20 still reads as a space, and a backslash as a separator.
+        assert_eq!(
+            Address::parse("https://h/My%20Docs")
+                .unwrap()
+                .file_name()
+                .as_deref(),
+            Some("My Docs")
+        );
+        assert_eq!(
+            Address::parse(r"ssh://h/srv\logs").unwrap().display(),
+            "ssh://h/srv/logs"
+        );
+    }
+
+    #[test]
+    fn a_password_written_into_an_address_is_refused() {
+        // Never shown in the address bar, saved with the tab or written to config.toml.
+        for typed in [
+            "https://me:hunter2@dav.example.com/files",
+            "ssh://me:hunter2@box.lan/srv",
+            "http://me:@h/",
+        ] {
+            assert_eq!(
+                Address::parse(typed),
+                Err(AddressError::SecretInAddress),
+                "{typed}"
+            );
+        }
+        assert_eq!(
+            AddressError::SecretInAddress.to_string(),
+            "No secret is written into an address. Files asks for the password and keeps \
+             it in Windows Credential Manager."
+        );
+        // A user alone is fine.
+        assert!(Address::parse("ssh://me@box.lan/srv").is_ok());
     }
 
     #[test]

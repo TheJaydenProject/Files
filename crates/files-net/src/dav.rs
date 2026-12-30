@@ -494,7 +494,9 @@ pub async fn sign_in_dav(
         path: None,
         options: std::collections::BTreeMap::new(),
     };
-    let saved = if user.is_empty() {
+    // A kept password is sent on its own only over https://; plain http:// would show it
+    // to anyone on the way, so there it's asked for each time and never kept.
+    let saved = if user.is_empty() || !tls {
         None
     } else {
         secrets.load(&for_secret(user))?
@@ -549,7 +551,7 @@ pub async fn sign_in_dav(
         let client = DavClient::new(tls, host, port, &who, Some(password.clone()))?;
         match client.stat(path).await {
             Ok(_) => {
-                if save {
+                if save && tls {
                     // A password that can't be kept still signed in; it's asked again later.
                     if let Err(e) = secrets.save(&for_secret(&who), &password) {
                         tracing::warn!(error = %e.message, "a WebDAV password wasn't kept");

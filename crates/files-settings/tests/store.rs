@@ -102,16 +102,77 @@ fn connections_are_written_as_connection_tables_without_blank_fields() {
             options: std::collections::BTreeMap::new(),
         },
     ];
-    let config = settings.set_connections(&list).unwrap();
-    assert_eq!(config.connections, list);
+    for entry in &list {
+        settings.save_connection(entry).unwrap();
+    }
+    assert_eq!(settings.config().connections, list);
     let text = std::fs::read_to_string(d.path().join("config.toml")).unwrap();
     assert!(text.contains("[[connection]]"), "{text}");
     assert!(text.contains("port = 2222"), "{text}");
     // What is blank isn't written.
     assert!(!text.contains("user = \"\""), "{text}");
     assert!(!text.contains("options = {}"), "{text}");
-    let emptied = settings.set_connections(&[]).unwrap();
+    settings.remove_connection("home").unwrap();
+    let emptied = settings.remove_connection("dav").unwrap();
     assert!(emptied.connections.is_empty());
+}
+
+#[test]
+fn one_connection_saves_and_goes_in_place_keeping_the_others_as_written() {
+    let d = tempfile::tempdir().unwrap();
+    file(
+        &d,
+        "# my servers\n\
+         [[connection]]\n\
+         id = \"home\"\n\
+         kind = \"ssh\"\n\
+         name = \"Home\"\n\
+         host = \"box.lan\"\n\
+         # the old NAS, keep\n\
+         x_note = \"by hand\"\n\
+         \n\
+         [[connection]]\n\
+         id = \"work\"\n\
+         kind = \"ssh\"\n\
+         # work's own note\n\
+         name = \"Work\"\n\
+         host = \"work.lan\"\n\
+         my_tag = \"blue\"\n\
+         options = { password = \"hunter2\" }\n",
+    );
+    let settings = Settings::load(DataDir::at(d.path()));
+    // Home's host changes: only its table is edited, and its unknown key stays.
+    let mut home = settings.config().connections[0].clone();
+    home.host = "box2.lan".to_owned();
+    settings.save_connection(&home).unwrap();
+    let text = std::fs::read_to_string(d.path().join("config.toml")).unwrap();
+    assert!(text.contains("host = \"box2.lan\""), "{text}");
+    assert!(text.contains("x_note = \"by hand\""), "{text}");
+    assert!(text.contains("# the old NAS, keep"), "{text}");
+    // Work, untouched, keeps its unknown key; its refused option isn't written anew.
+    assert!(text.contains("my_tag = \"blue\""), "{text}");
+    // A new one goes at the end; removing one takes only that table.
+    let mut nas = home.clone();
+    nas.id = "nas".to_owned();
+    nas.name = "NAS".to_owned();
+    settings.save_connection(&nas).unwrap();
+    settings.remove_connection("home").unwrap();
+    let text = std::fs::read_to_string(d.path().join("config.toml")).unwrap();
+    assert!(!text.contains("id = \"home\""), "{text}");
+    assert!(text.contains("id = \"nas\""), "{text}");
+    // Another entry's comment stays through both edits (a comment written right above an
+    // entry is that entry's, and goes with it).
+    assert!(text.contains("# work's own note"), "{text}");
+    assert!(text.contains("my_tag = \"blue\""), "{text}");
+    assert_eq!(
+        settings
+            .config()
+            .connections
+            .iter()
+            .map(|c| c.id.as_str())
+            .collect::<Vec<_>>(),
+        ["work", "nas"]
+    );
 }
 
 #[test]

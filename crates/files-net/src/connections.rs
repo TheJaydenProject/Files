@@ -58,6 +58,16 @@ const SECRET_WORDS: [&str; 6] = ["passwd", "pwd", "pass", "passphrase", "secret"
 /// The connections that keep the rules, in order, and a problem for each entry or option
 /// left out. A later entry with an id already taken is left out; an option that breaks
 /// the rules is dropped from its connection, which stays.
+///
+/// A host holding `user:password@` is left out whole: a password never sits in config.toml.
+fn has_password_part(host: &str) -> bool {
+    let rest = host.split_once("://").map_or(host, |(_, rest)| rest);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    authority
+        .rsplit_once('@')
+        .is_some_and(|(user, _)| user.contains(':'))
+}
+
 pub fn validate_connections(raw: &[Connection]) -> (Vec<Connection>, Vec<ConnProblem>) {
     let mut kept: Vec<Connection> = Vec::new();
     let mut problems = Vec::new();
@@ -77,6 +87,14 @@ pub fn validate_connections(raw: &[Connection]) -> (Vec<Connection>, Vec<ConnPro
             continue;
         }
         let host = entry.host.trim();
+        if has_password_part(host) {
+            problems.push(left_out(
+                "no secret is written to the config. Files keeps passwords in Windows \
+                 Credential Manager"
+                    .to_owned(),
+            ));
+            continue;
+        }
         if entry.kind == ConnKind::Ssh && (host.is_empty() || host.contains(char::is_whitespace)) {
             problems.push(left_out(
                 "its host must be a name or address with no spaces".to_owned(),
@@ -308,6 +326,23 @@ mod tests {
              https:// or http://."
         );
         assert_eq!(problems[1].id, "b");
+    }
+
+    #[test]
+    fn a_password_written_into_a_host_leaves_the_connection_out() {
+        for (kind, host) in [
+            (ConnKind::Webdav, "https://me:hunter2@dav.example.com/files"),
+            (ConnKind::Ssh, "me:hunter2@box.lan"),
+        ] {
+            let (kept, problems) = validate_connections(&[conn("a", kind, host)]);
+            assert!(kept.is_empty(), "{host}");
+            assert_eq!(
+                problems[0].message,
+                "Connection \"a name\" in config.toml was left out: no secret is written to \
+                 the config. Files keeps passwords in Windows Credential Manager.",
+                "{host}"
+            );
+        }
     }
 
     #[test]

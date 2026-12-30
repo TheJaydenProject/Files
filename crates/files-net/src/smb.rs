@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::sync::Mutex;
+use std::time::Duration;
 
 use files_core::{ErrorCode, IpcError};
 
@@ -21,6 +22,33 @@ pub enum WnetError {
     LetterTaken,
     /// Any other Win32 error, with Windows' words.
     Other(u32, String),
+    /// Windows didn't answer within the time Files waits (DESIGN 10: 15 s).
+    TimedOut,
+}
+
+/// How long Files waits for one of Windows' networking calls (DESIGN 10).
+pub const SMB_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Runs `call` on a thread of its own and stops waiting after `limit`: a switched-off
+/// server can keep Windows' own calls waiting 20 to 45 s. The call goes on by itself and
+/// whatever it ends with is dropped.
+pub fn with_timeout<T: Send + 'static>(
+    limit: Duration,
+    call: impl FnOnce() -> Result<T, WnetError> + Send + 'static,
+) -> Result<T, WnetError> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name("files-smb".into())
+        .spawn(move || {
+            let _ = tx.send(call());
+        });
+    if spawned.is_err() {
+        return Err(WnetError::Other(
+            0,
+            "Files couldn't start a thread.".to_owned(),
+        ));
+    }
+    rx.recv_timeout(limit).unwrap_or(Err(WnetError::TimedOut))
 }
 
 /// Windows' networking calls, behind a seam so the rules can be tested without a share.
@@ -56,17 +84,32 @@ impl Wnet for WindowsWnet {
         user: Option<&str>,
         password: Option<&Secret>,
     ) -> Result<(), WnetError> {
+        // Each call on a thread of its own, waited for 15 s at most (DESIGN 10).
         let local = letter.map(|l| format!("{l}:"));
-        files_win::wnet_add_connection(unc, local.as_deref(), user, password.map(Secret::expose))
+        let (unc, user) = (unc.to_owned(), user.map(str::to_owned));
+        let password = password.cloned();
+        with_timeout(SMB_TIMEOUT, move || {
+            files_win::wnet_add_connection(
+                &unc,
+                local.as_deref(),
+                user.as_deref(),
+                password.as_ref().map(Secret::expose),
+            )
             .map_err(wnet_error)
+        })
     }
 
     fn cancel_connection(&self, letter: char, force: bool) -> Result<(), WnetError> {
-        files_win::wnet_cancel_connection(&format!("{letter}:"), force).map_err(wnet_error)
+        with_timeout(SMB_TIMEOUT, move || {
+            files_win::wnet_cancel_connection(&format!("{letter}:"), force).map_err(wnet_error)
+        })
     }
 
     fn share_names(&self, server: &str) -> Result<Vec<String>, WnetError> {
-        files_win::net_share_names(server).map_err(wnet_error)
+        let server = server.to_owned();
+        with_timeout(SMB_TIMEOUT, move || {
+            files_win::net_share_names(&server).map_err(wnet_error)
+        })
     }
 }
 
@@ -156,6 +199,14 @@ fn error_of(e: WnetError, place: &str) -> IpcError {
             format!("Windows couldn't reach {place}."),
         )
         .with_detail(format!("error {code}: {words}"))
+        .retryable(),
+        WnetError::TimedOut => IpcError::new(
+            ErrorCode::RemoteDown,
+            format!(
+                "{place} didn't answer within {} seconds.",
+                SMB_TIMEOUT.as_secs()
+            ),
+        )
         .retryable(),
     }
 }
@@ -401,6 +452,25 @@ mod tests {
             None,
             "a sign-in maps no letter"
         );
+    }
+
+    #[test]
+    fn a_call_that_hangs_stops_being_waited_for() {
+        let started = std::time::Instant::now();
+        let slow = with_timeout(Duration::from_millis(50), || {
+            std::thread::sleep(Duration::from_millis(600));
+            Ok(())
+        });
+        assert_eq!(slow, Err(WnetError::TimedOut));
+        assert!(started.elapsed() < Duration::from_millis(500));
+        assert_eq!(with_timeout(Duration::from_secs(5), || Ok(7)), Ok(7));
+        let words = error_of(WnetError::TimedOut, r"\\nas\media");
+        assert_eq!(words.code, ErrorCode::RemoteDown);
+        assert_eq!(
+            words.message,
+            r"\\nas\media didn't answer within 15 seconds."
+        );
+        assert!(words.retryable);
     }
 
     #[test]

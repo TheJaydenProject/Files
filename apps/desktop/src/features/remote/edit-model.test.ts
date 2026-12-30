@@ -23,6 +23,15 @@ test("deleting a copy with changes not sent warns that they are lost", () => {
   );
 });
 
+test("a remote row's name keeps its % and \\ through the address", () => {
+  // Rust decodes %xx and reads \ as a separator, so the name goes in encoded.
+  expect(remoteChild("ssh://h/srv", "Q3%20report.pdf")).toBe(
+    "ssh://h/srv/Q3%2520report.pdf",
+  );
+  expect(remoteChild("https://h/", "a\\b.txt")).toBe("https://h/a%5Cb.txt");
+  expect(remoteChild("https://h/x", "50% off")).toBe("https://h/x/50%25 off");
+});
+
 test("a repeated row button names its row for screen readers", () => {
   expect(rowLabel("Upload again", "/srv/a.conf")).toBe(
     "Upload again /srv/a.conf",

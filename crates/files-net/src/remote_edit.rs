@@ -360,13 +360,108 @@ const PROGRAMS: &[&str] = &[
     "exe", "com", "bat", "cmd", "ps1", "lnk", "msi", "scr", "pif",
 ];
 
-/// Whether opening `name` would run a program: a program itself, or a type Windows says
-/// runs code when opened (AssocIsDangerous).
+/// Programs that run the file they're given as code: an "open" command naming one of
+/// these runs the remote file on this PC.
+const INTERPRETERS: &[&str] = &[
+    "python.exe",
+    "pythonw.exe",
+    "py.exe",
+    "pyw.exe",
+    "bash.exe",
+    "sh.exe",
+    "git-bash.exe",
+    "wsl.exe",
+    "wscript.exe",
+    "cscript.exe",
+    "mshta.exe",
+    "powershell.exe",
+    "pwsh.exe",
+    "cmd.exe",
+    "java.exe",
+    "javaw.exe",
+    "perl.exe",
+    "ruby.exe",
+    "rubyw.exe",
+    "node.exe",
+    "php.exe",
+    "php-win.exe",
+    "tclsh.exe",
+    "wish.exe",
+    "lua.exe",
+    "autohotkey.exe",
+    "autohotkey32.exe",
+    "autohotkey64.exe",
+    "autohotkeyu32.exe",
+    "autohotkeyu64.exe",
+    "rundll32.exe",
+    "regsvr32.exe",
+    "msiexec.exe",
+    "regedit.exe",
+    "reg.exe",
+    "hh.exe",
+    "mmc.exe",
+    "control.exe",
+    "installutil.exe",
+];
+
+/// What Windows knows of a file type: whether it's on its unsafe list, and the command
+/// that would "open" it. Tests answer for themselves; no file class is registered.
+pub trait Associations {
+    fn dangerous(&self, ext: &str) -> bool;
+    fn open_command(&self, ext: &str) -> Option<String>;
+}
+
+/// This PC's own associations.
+pub struct WindowsAssociations;
+
+impl Associations for WindowsAssociations {
+    fn dangerous(&self, ext: &str) -> bool {
+        files_win::assoc_is_dangerous(ext)
+    }
+
+    fn open_command(&self, ext: &str) -> Option<String> {
+        files_win::assoc_open_command(ext)
+    }
+}
+
+/// Whether a program is set to open `name` at all; an extension-less or unassociated
+/// file can't open from its copy (Copy to other pane, then Open with, can).
+pub fn has_program_to_open(name: &str, assoc: &dyn Associations) -> bool {
+    name.rsplit_once('.')
+        .is_some_and(|(_, ext)| assoc.open_command(ext).is_some())
+}
+
+/// Whether opening `name` would run a program, by this PC's associations.
 pub fn is_program(name: &str) -> bool {
+    is_program_with(name, &WindowsAssociations)
+}
+
+/// Whether opening `name` would run a program: a program itself, a type Windows lists as
+/// unsafe, a type that runs itself ("%1" as the command), or a type an interpreter opens
+/// (a .sh opened by Git Bash, a .py by the Python launcher).
+pub fn is_program_with(name: &str, assoc: &dyn Associations) -> bool {
     let Some((_, ext)) = name.rsplit_once('.') else {
         return false;
     };
-    PROGRAMS.contains(&ext.to_ascii_lowercase().as_str()) || files_win::assoc_is_dangerous(ext)
+    if PROGRAMS.contains(&ext.to_ascii_lowercase().as_str()) || assoc.dangerous(ext) {
+        return true;
+    }
+    let Some(command) = assoc.open_command(ext) else {
+        return false;
+    };
+    let command = command.trim();
+    // The program the command runs: its first word, quoted or not.
+    let program = match command.strip_prefix('"') {
+        Some(rest) => rest.split('"').next().unwrap_or(rest),
+        None => command.split_whitespace().next().unwrap_or(command),
+    };
+    if program.eq_ignore_ascii_case("%1") || program.eq_ignore_ascii_case("%L") {
+        return true;
+    }
+    let file = program.rsplit(['\\', '/']).next().unwrap_or(program);
+    INTERPRETERS
+        .iter()
+        .any(|known| file.eq_ignore_ascii_case(known))
 }
 
 /// Part II's refusal for a remote file that would run a program when opened.

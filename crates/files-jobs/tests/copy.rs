@@ -492,6 +492,80 @@ fn missing_target_folder_can_be_created() {
 }
 
 #[test]
+fn a_missing_target_inside_the_source_is_refused_before_asking() {
+    let src = tempfile::tempdir().unwrap();
+    write(&src.path().join("a/b.txt"), "beta");
+    // Copying C:\x\a into a not-yet-made C:\x\a\new would copy it into itself.
+    let into = src.path().join("a").join("new");
+    let (last, asked) = finish(
+        CopyJob::new(vec![src.path().join("a")], into.clone(), CopyMode::Copy),
+        Some(Answer::Create),
+    );
+    assert_eq!(last.state, JobState::Failed, "{:?}", last.error);
+    assert!(
+        last.error
+            .as_ref()
+            .is_some_and(|e| e.message.contains("into itself")),
+        "{:?}",
+        last.error
+    );
+    assert!(asked.is_empty(), "{asked:?}");
+    assert!(!into.exists());
+}
+
+#[test]
+fn a_missing_drive_is_said_plainly_instead_of_offering_to_create_it() {
+    // A drive letter this PC doesn't have.
+    let used = files_win::logical_drives();
+    let free = (b'D'..=b'Z')
+        .find(|l| used & (1 << (l - b'A')) == 0)
+        .expect("a free drive letter");
+    let into = PathBuf::from(format!(r"{}:\new", char::from(free)));
+    let src = tempfile::tempdir().unwrap();
+    write(&src.path().join("a.txt"), "alpha");
+    let (last, asked) = finish(
+        CopyJob::new(vec![src.path().join("a.txt")], into, CopyMode::Copy),
+        Some(Answer::Create),
+    );
+    assert!(asked.is_empty(), "{asked:?}");
+    let error = last.error.expect("a plain refusal");
+    assert_eq!(error.code, ErrorCode::NotFound);
+    assert!(
+        error.message.contains(&format!("{}:", char::from(free))),
+        "{}",
+        error.message
+    );
+}
+
+#[test]
+fn a_folder_made_for_a_copy_goes_with_its_undo() {
+    let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    write(&src.path().join("a.txt"), "alpha");
+    let journal = std::sync::Arc::new(files_jobs::Journal::open(&dst.path().join("j.db")).unwrap());
+    let into = dst.path().join("new");
+    let (last, _) = finish(
+        CopyJob::new(vec![src.path().join("a.txt")], into.clone(), CopyMode::Copy)
+            .journal(journal.clone()),
+        Some(Answer::Create),
+    );
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    let (_, step) = journal
+        .newest_undoable()
+        .unwrap()
+        .expect("an undoable step");
+    match step {
+        files_jobs::UndoStep::Copy { created } => assert_eq!(
+            created
+                .iter()
+                .map(|c| files_win::plain(&c.path))
+                .collect::<Vec<_>>(),
+            [into]
+        ),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
 fn a_junction_is_copied_as_a_link_not_followed() {
     let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     write(&src.path().join("tree/a.txt"), "alpha");

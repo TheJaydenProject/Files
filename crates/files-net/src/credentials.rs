@@ -29,6 +29,27 @@ impl fmt::Debug for Secret {
     }
 }
 
+/// Every Credential Manager target a removed connection's password may be kept under:
+/// its entry's own user, and (for SSH) the user it signs in as, from `~/.ssh/config` or
+/// Windows, which is the one connecting saved it under.
+pub fn secret_targets_to_forget(
+    connection: &crate::Connection,
+    config: &crate::SshConfig,
+) -> Vec<String> {
+    let mut targets = vec![secret_target(connection)];
+    if connection.kind == ConnKind::Ssh {
+        let signed_in = crate::Connection {
+            user: crate::ssh::resolved_user(connection, config),
+            ..connection.clone()
+        };
+        let target = secret_target(&signed_in);
+        if !targets.contains(&target) {
+            targets.push(target);
+        }
+    }
+    targets
+}
+
 /// The app id every target starts with (DESIGN 0).
 pub(crate) const APP_ID: &str = "io.github.thejaydenproject.files";
 
@@ -63,13 +84,12 @@ pub(crate) fn secret_target_in(prefix: &str, connection: &crate::Connection) -> 
         },
         // The address's authority: https://dav.example.com:8443/files -> dav.example.com:8443.
         ConnKind::Webdav => {
-            let rest = host.split_once("://").map_or(host, |(_, rest)| rest);
+            let (scheme, rest) = host.split_once("://").unwrap_or(("https", host));
             let authority = rest.split(['/', '?', '#']).next().unwrap_or(rest);
-            // A user written into the address (https://me@host) isn't part of the server.
-            authority
-                .rsplit_once('@')
-                .map_or(authority, |(_, h)| h)
-                .to_owned()
+            // A user written into the address (https://me@host) isn't part of the server;
+            // the scheme is, so a password kept for https:// never goes to http://.
+            let server = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+            format!("{}://{server}", scheme.to_ascii_lowercase())
         }
         // The server of \\server\share\path or smb://server/share.
         ConnKind::Smb => {
@@ -167,13 +187,19 @@ mod tests {
             secret_target(&conn(ConnKind::Ssh, "server.example.com", Some(2222))),
             format!("{prefix}:ssh:me@server.example.com:2222")
         );
+        // The scheme is part of a WebDAV server: a password kept for https:// is never
+        // the one for http:// on the same host.
         assert_eq!(
             secret_target(&conn(
                 ConnKind::Webdav,
                 "https://Dav.Example.com:8443/remote.php/files",
                 None
             )),
-            format!("{prefix}:webdav:me@dav.example.com:8443")
+            format!("{prefix}:webdav:me@https://dav.example.com:8443")
+        );
+        assert_eq!(
+            secret_target(&conn(ConnKind::Webdav, "HTTP://dav.example.com/x", None)),
+            format!("{prefix}:webdav:me@http://dav.example.com")
         );
         assert_eq!(
             secret_target(&conn(ConnKind::Smb, r"\\NAS\media\films", None)),
@@ -182,6 +208,38 @@ mod tests {
         assert_eq!(
             secret_target(&conn(ConnKind::Smb, "smb://nas/media", None)),
             format!("{prefix}:smb:me@nas")
+        );
+    }
+
+    #[test]
+    fn removing_a_connection_forgets_its_password_under_every_name_it_was_kept() {
+        let config = crate::parse_ssh_config("Host box\n  HostName box.lan\n  User deploy\n");
+        let entry = |user: &str| crate::Connection {
+            id: "box".to_owned(),
+            kind: ConnKind::Ssh,
+            name: "box".to_owned(),
+            host: "box".to_owned(),
+            user: user.to_owned(),
+            port: None,
+            path: None,
+            options: std::collections::BTreeMap::new(),
+        };
+        // No user in the entry: connecting signed in (and kept the password) as the
+        // user ~/.ssh/config gives; the entry's own (empty) name is covered too.
+        let targets = secret_targets_to_forget(&entry(""), &config);
+        let prefix = "io.github.thejaydenproject.files";
+        assert!(
+            targets.contains(&format!("{prefix}:ssh:deploy@box")),
+            "{targets:?}"
+        );
+        assert!(
+            targets.contains(&format!("{prefix}:ssh:@box")),
+            "{targets:?}"
+        );
+        // A named user is one target.
+        assert_eq!(
+            secret_targets_to_forget(&entry("me"), &config),
+            [format!("{prefix}:ssh:me@box")]
         );
     }
 

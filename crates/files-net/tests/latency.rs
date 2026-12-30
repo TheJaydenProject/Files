@@ -1,6 +1,8 @@
 //! NFR-11 against the in-process SFTP server (DESIGN: "cached listing shown ≤ 100 ms;
 //! connect and list 1,000 entries ≤ 1.5 s at 50 ms round trip"): the relay adds 25 ms each
-//! way. No real server is used; timing against one is an owner item.
+//! way. No real server is used; timing against one is an owner item. The timing tests run
+//! in release builds only, so a slower debug build on CI can't flake them:
+//! `cargo test -p files-net --release --test latency` (numbers in DESIGN section 12).
 
 mod support;
 
@@ -47,6 +49,10 @@ fn connect_and_list(server: &TestServer) -> (Duration, usize) {
 }
 
 #[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "timing: runs in release builds only (cargo test -p files-net --release --test latency)"
+)]
 fn connect_and_list_1000_entries_within_1_5_s_at_50_ms_round_trip() {
     let (_rt, server) = server_with_1000(Duration::from_millis(25));
     let (took, count) = connect_and_list(&server);
@@ -58,6 +64,10 @@ fn connect_and_list_1000_entries_within_1_5_s_at_50_ms_round_trip() {
 /// The plan's reading, 50 ms each way (a 100 ms round trip): measured for the record,
 /// with no limit of its own.
 #[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "timing: runs in release builds only (cargo test -p files-net --release --test latency)"
+)]
 fn connect_and_list_1000_entries_at_100_ms_round_trip_for_the_record() {
     let (_rt, server) = server_with_1000(Duration::from_millis(50));
     let (took, count) = connect_and_list(&server);
@@ -66,6 +76,10 @@ fn connect_and_list_1000_entries_at_100_ms_round_trip_for_the_record() {
 }
 
 #[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "timing: runs in release builds only (cargo test -p files-net --release --test latency)"
+)]
 fn a_cold_panes_cached_listing_shows_within_100_ms() {
     let dir = tempfile::tempdir().unwrap();
     let cache = NetCache::open(dir.path()).unwrap();

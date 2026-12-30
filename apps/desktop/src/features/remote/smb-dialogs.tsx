@@ -233,6 +233,7 @@ function SignInDialog({ place, onClose }: { place: string; onClose(): void }) {
             type="password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
+            placeholder="the kept one, if any"
             autoComplete="off"
           />
         </label>
