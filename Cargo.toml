@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*", "apps/desktop/src-tauri", "apps/handoff", "tests/fault"]
+members = ["crates/*", "apps/desktop/src-tauri", "apps/handoff", "apps/relay", "tests/fault"]
 
 [workspace.package]
 edition = "2024"

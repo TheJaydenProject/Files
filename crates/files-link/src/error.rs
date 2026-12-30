@@ -13,4 +13,16 @@ pub enum LinkError {
     /// The other side broke the Link protocol.
     #[error("The other PC broke the Link protocol: {0}")]
     Protocol(String),
+    /// The relay can't be reached or went away (DESIGN 10: the tray says so).
+    #[error("Link: relay unreachable")]
+    RelayUnreachable,
+    /// The relay said no, and why.
+    #[error("The relay refused this PC: {0}")]
+    RelayRefused(String),
+    /// The id dialled isn't waiting at the relay.
+    #[error("{0} isn't online at the relay.")]
+    NotOnline(String),
+    /// The other PC couldn't be reached on the network.
+    #[error("Link couldn't reach {0}.")]
+    Unreachable(String),
 }

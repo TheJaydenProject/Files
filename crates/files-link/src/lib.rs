@@ -7,6 +7,7 @@ mod error;
 mod identity;
 mod noise;
 mod peers;
+mod relay_client;
 mod transport;
 
 pub use codec::{InputEvent, MAX_MESSAGE, Message, MouseButton, Screen, Stats};
@@ -16,4 +17,5 @@ pub use identity::{
 };
 pub use noise::{NoiseSession, handshake_initiator, handshake_responder};
 pub use peers::{Allowed, Peer, Peers};
-pub use transport::Frames;
+pub use relay_client::{RelayHost, RelayStatus, dial_relay};
+pub use transport::{Frames, LAN_PORT, LanListener, TlsConfig, dial_lan, lan_url};
