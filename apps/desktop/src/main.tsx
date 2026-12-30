@@ -11,13 +11,21 @@ import { booksControls } from "./features/books/books-actions";
 import { captureControls } from "./features/capture/capture-actions";
 import { compareControls } from "./features/compare/compare-actions";
 import { byteControls } from "./features/editor/active-byte-view";
-import { EDITOR_LABEL, editorControls } from "./features/editor/active-editor";
+import {
+  EDITOR_LABEL,
+  editorControls,
+  markUnsavedAgain,
+} from "./features/editor/active-editor";
 import { jsonTreeControls } from "./features/editor/active-json-tree";
 import { frameControls } from "./features/frame/active-frame";
 import { windowTabControls } from "./features/frame/active-window-tabs";
 import { openNewWindow } from "./features/frame/new-window";
 import { checksumControls } from "./features/index/checksum-actions";
 import { notesControls, notify } from "./features/notifications/notes";
+import {
+  asksWithExitQuestions,
+  ExitQuestions,
+} from "./features/ops/exit-questions";
 import { isLocalFolder, opsControls } from "./features/ops/ops-actions";
 import {
   activePane,
@@ -199,6 +207,15 @@ function windowFor(label: string) {
   return <App />;
 }
 
+const label = getCurrentWindow().label;
 createRoot(root).render(
-  <StrictMode>{windowFor(getCurrentWindow().label)}</StrictMode>,
+  <StrictMode>
+    {windowFor(label)}
+    {/* Left as the last window, or in front as Files exits, it asks Rust's questions. */}
+    {asksWithExitQuestions(label) && (
+      <ExitQuestions
+        onStay={label === EDITOR_LABEL ? markUnsavedAgain : undefined}
+      />
+    )}
+  </StrictMode>,
 );

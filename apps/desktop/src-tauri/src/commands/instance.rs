@@ -226,7 +226,12 @@ pub fn quit(app: &tauri::AppHandle) {
     }
     crate::window::bring_forward(app);
     let asked = crate::commands::app::quit_question(busy);
-    if let Err(e) = asked.emit(app) {
+    // One window asks, the one in front, as exit.ask does: every window can show it.
+    let sent = match crate::window::front_window(app) {
+        Some(front) => asked.emit_to(app, front.label()),
+        None => asked.emit(app),
+    };
+    if let Err(e) = sent {
         tracing::warn!(error = %e, "the windows weren't asked before quitting");
     }
 }
