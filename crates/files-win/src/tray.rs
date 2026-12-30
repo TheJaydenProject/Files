@@ -23,7 +23,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     HICON, MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
     SetForegroundWindow, SetWindowLongPtrW, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
     TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY,
-    WM_HOTKEY, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSEXW,
+    WM_ENDSESSION, WM_HOTKEY, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSEXW,
 };
 use windows::core::{PCWSTR, w};
 
@@ -55,6 +55,11 @@ pub enum TrayPick {
     Hotkey(i32),
     /// `TrayQuitter::wake` was called: run what was queued for this thread.
     Wake,
+    /// Explorer restarted and its new taskbar is up (the icon was put back): keys the
+    /// old Explorer held may be free now.
+    TaskbarCreated,
+    /// Windows is ending the session (signing out, restarting, shutting down).
+    EndSession,
 }
 
 /// Files' icon in the notification area, owned by the thread that made it.
@@ -265,6 +270,12 @@ unsafe extern "system" fn tray_procedure(
             }
             if message == (*live).taskbar_created {
                 let _ = Shell_NotifyIconW(NIM_ADD, &raw const (*live).data);
+                ((*live).on_pick)(TrayPick::TaskbarCreated);
+                return LRESULT(0);
+            }
+            // The session ends once this returns: the helper keeps a recording first.
+            if message == WM_ENDSESSION && wparam.0 != 0 {
+                ((*live).on_pick)(TrayPick::EndSession);
                 return LRESULT(0);
             }
             if message == HOLD_WIN_E {

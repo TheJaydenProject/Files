@@ -33,7 +33,9 @@ use windows::Win32::UI::Shell::{
     SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
     ShellExecuteExW,
 };
-use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOWNORMAL};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetShellWindow, GetWindowThreadProcessId, SW_HIDE, SW_SHOWNORMAL,
+};
 use windows_core::{PCWSTR, PWSTR};
 
 /// STILL_ACTIVE: what GetExitCodeProcess says while a process runs.
@@ -351,6 +353,36 @@ pub fn process_cpu_time() -> io::Result<std::time::Duration> {
     Ok(std::time::Duration::from_nanos(
         (ticks(kernel) + ticks(user)).saturating_mul(100),
     ))
+}
+
+/// When the shell's File Explorer (the one drawing the taskbar) started, as a FILETIME
+/// (100 ns units since 1601); None when there is none or Windows won't say.
+pub fn shell_started() -> Option<u64> {
+    // SAFETY: plain queries; the window handle is only asked about, and the process handle
+    // opened here is closed by `Owned`.
+    unsafe {
+        let shell = GetShellWindow();
+        if shell.0.is_null() {
+            return None;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(shell, Some(&raw mut pid));
+        if pid == 0 {
+            return None;
+        }
+        let process = open_limited(pid).ok()?;
+        let (mut created, mut exited, mut kernel, mut user) = Default::default();
+        GetProcessTimes(
+            process.0,
+            &raw mut created,
+            &raw mut exited,
+            &raw mut kernel,
+            &raw mut user,
+        )
+        .ok()?;
+        let created: windows::Win32::Foundation::FILETIME = created;
+        Some((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
+    }
 }
 
 #[cfg(test)]

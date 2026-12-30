@@ -3,7 +3,7 @@
 
 use std::io;
 
-use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, WIN32_ERROR};
+use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, FILETIME, WIN32_ERROR};
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_EXPAND_SZ, REG_OPTION_NON_VOLATILE,
     REG_SZ, REG_VALUE_TYPE, RRF_NOEXPAND, RRF_RT_ANY, RegCloseKey, RegCreateKeyExW,
@@ -222,6 +222,47 @@ pub fn hkcu_delete_key_if_empty(key: &str) -> io::Result<()> {
         return Ok(());
     }
     checked(deleted)
+}
+
+/// When HKCU\`key` (or a value in it) was last written, as a FILETIME (100 ns units since
+/// 1601); None when it isn't there.
+pub fn hkcu_key_written(key: &str) -> Option<u64> {
+    let key = wide(key);
+    let mut opened = HKEY::default();
+    // SAFETY: `key` is NUL-terminated; a key opened is closed by `Key`.
+    let found = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(key.as_ptr()),
+            None,
+            KEY_READ,
+            &mut opened,
+        )
+    };
+    if found != ERROR_SUCCESS {
+        return None;
+    }
+    let opened = Key(opened);
+    let mut written = FILETIME::default();
+    // SAFETY: the key is open for reading; only the last-write time is written.
+    let asked = unsafe {
+        RegQueryInfoKeyW(
+            opened.0,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(&mut written),
+        )
+    };
+    (asked == ERROR_SUCCESS)
+        .then(|| (u64::from(written.dwHighDateTime) << 32) | u64::from(written.dwLowDateTime))
 }
 
 /// Whether HKCU\`key` is there.

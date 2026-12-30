@@ -15,7 +15,7 @@ use windows::Win32::Devices::Display::{
     DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QDC_ONLY_ACTIVE_PATHS,
     QueryDisplayConfig,
 };
-use windows::Win32::Foundation::{ERROR_SUCCESS, HWND, LPARAM, POINT, RECT};
+use windows::Win32::Foundation::{ERROR_SUCCESS, HMODULE, HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
 use windows::Win32::Graphics::Dwm::{
     DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
@@ -25,16 +25,18 @@ use windows::Win32::Graphics::Gdi::{
     HDC, HMONITOR, MONITORINFO, MONITORINFOEXW,
 };
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+use windows::Win32::System::LibraryLoader::{GET_MODULE_HANDLE_EX_FLAG_PIN, GetModuleHandleExW};
 use windows::Win32::System::WinRT::Direct3D11::IDirect3DDxgiInterfaceAccess;
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetForegroundWindow, GetPhysicalCursorPos, GetSystemMetrics, IsIconic,
-    IsWindowVisible, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    EnumWindows, GetClassNameW, GetForegroundWindow, GetPhysicalCursorPos, GetSystemMetrics,
+    IsIconic, IsWindowVisible, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN,
 };
-use windows::core::{BOOL, Interface, PCWSTR, factory};
+use windows::core::{BOOL, Interface, PCWSTR, factory, w};
 
 use crate::d3d::D3d;
 use crate::window::Rect;
@@ -257,22 +259,39 @@ pub fn window_bounds(hwnd: isize) -> Option<Rect> {
     (rect.width() > 0 && rect.height() > 0).then_some(rect)
 }
 
+/// Whether a window of `class` drawn at `rect` is one a region may snap to: not Program
+/// Manager or WorkerW (the wallpaper and icons, which span every monitor), nor anything
+/// else covering the whole `desktop`, which would offer every monitor for one click.
+pub fn snappable(class: &str, rect: Rect, desktop: Rect) -> bool {
+    let covers_desktop = rect.left <= desktop.left
+        && rect.top <= desktop.top
+        && rect.right >= desktop.right
+        && rect.bottom >= desktop.bottom;
+    !matches!(class, "Progman" | "WorkerW") && !covers_desktop
+}
+
 /// The windows on screen, front first, with where each is drawn: the ones a region can
 /// snap to. Minimised, hidden and cloaked windows (other virtual desktops, suspended
-/// apps) are left out.
+/// apps) are left out, and so are the desktop's own (`snappable`).
 pub fn visible_windows() -> Vec<(isize, Rect)> {
-    let mut found: Vec<(isize, Rect)> = Vec::new();
+    let mut found: Vec<(isize, Rect, String)> = Vec::new();
     // SAFETY: the callback only pushes onto `found`, which outlives the call; lparam
     // carries a pointer to it for the call's length.
     unsafe {
         let _ = EnumWindows(Some(collect_window), LPARAM((&raw mut found) as isize));
     }
+    let desktop = virtual_desktop();
     found
+        .into_iter()
+        .filter(|(_, rect, class)| snappable(class, *rect, desktop))
+        .map(|(hwnd, rect, _)| (hwnd, rect))
+        .collect()
 }
 
 unsafe extern "system" fn collect_window(hwnd: HWND, data: LPARAM) -> BOOL {
     // SAFETY (whole block): plain queries on a window Windows just named; `data` is the
-    // Vec `visible_windows` passed, alive for the whole enumeration.
+    // Vec `visible_windows` passed, alive for the whole enumeration; GetClassNameW writes
+    // at most the buffer's length.
     unsafe {
         if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
             return BOOL(1);
@@ -290,7 +309,10 @@ unsafe extern "system" fn collect_window(hwnd: HWND, data: LPARAM) -> BOOL {
             return BOOL(1);
         }
         if let Some(rect) = window_bounds(hwnd.0 as isize) {
-            (*(data.0 as *mut Vec<(isize, Rect)>)).push((hwnd.0 as isize, rect));
+            let mut class = [0u16; 64];
+            let length = GetClassNameW(hwnd, &mut class);
+            let class = String::from_utf16_lossy(&class[..usize::try_from(length).unwrap_or(0)]);
+            (*(data.0 as *mut Vec<(isize, Rect, String)>)).push((hwnd.0 as isize, rect, class));
         }
     }
     BOOL(1)
@@ -328,6 +350,7 @@ const FIRST_FRAME_WITHIN: Duration = Duration::from_secs(2);
 
 /// One frame of `item`, read back to memory.
 fn grab(item: &GraphicsCaptureItem, cursor: bool) -> io::Result<CapturedFrame> {
+    pin_capture_dll();
     let d3d = D3d::new()?;
     let device = d3d.winrt_device()?;
     let size = item.Size()?;
@@ -379,6 +402,28 @@ fn grab(item: &GraphicsCaptureItem, cursor: bool) -> io::Result<CapturedFrame> {
     })
 }
 
+/// Keeps Windows.Graphics.Capture's DLL loaded for the rest of the process, once a capture
+/// item exists. A capture whose window closes leaves work of the DLL's own pending, and
+/// COM may unload the DLL once Files lets go of every capture object: that work then ran
+/// in unloaded code, an access violation in the next capture (found by the followed-window
+/// test).
+pub(crate) fn pin_capture_dll() {
+    static PINNED: std::sync::Once = std::sync::Once::new();
+    PINNED.call_once(|| {
+        let mut module = HMODULE::default();
+        // SAFETY: the name is a NUL-terminated literal and `module` a local; the PIN flag
+        // keeps the DLL, which a capture item just loaded, until the process ends. When it
+        // isn't loaded the call fails harmlessly.
+        let _ = unsafe {
+            GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_PIN,
+                w!("GraphicsCapture.dll"),
+                &raw mut module,
+            )
+        };
+    });
+}
+
 /// The multithreaded apartment Windows.Graphics.Capture's free-threaded pool works in,
 /// entered for a call when the thread hasn't joined one.
 struct Mta {
@@ -409,6 +454,43 @@ impl Drop for Mta {
 mod tests {
     use super::*;
     use crate::test_window::TestWindow;
+
+    #[test]
+    fn shell_windows_and_desktop_covers_are_never_snapped_to() {
+        // Program Manager and WorkerW span every monitor: snapping to them would offer
+        // the whole desktop for a click on empty wallpaper, and "Follow the clicked
+        // window" would follow the wallpaper (A-9).
+        let desktop = Rect {
+            left: -1920,
+            top: 0,
+            right: 2560,
+            bottom: 1440,
+        };
+        let window = Rect {
+            left: 100,
+            top: 100,
+            right: 900,
+            bottom: 700,
+        };
+        assert!(snappable("Notepad", window, desktop));
+        assert!(!snappable("Progman", desktop, desktop));
+        assert!(!snappable("WorkerW", window, desktop));
+        let cover = Rect {
+            left: -2000,
+            top: -10,
+            right: 2600,
+            bottom: 1500,
+        };
+        assert!(!snappable("SomeOverlay", cover, desktop), "covers it all");
+        // A maximised window on one monitor is a window.
+        let maximised = Rect {
+            left: 0,
+            top: 0,
+            right: 2560,
+            bottom: 1400,
+        };
+        assert!(snappable("Chrome_WidgetWin_1", maximised, desktop));
+    }
 
     // Ignored: it shows a window of its own on the second monitor (never the primary) and
     // captures that window alone, never a screen. Run it on a PC with two monitors with

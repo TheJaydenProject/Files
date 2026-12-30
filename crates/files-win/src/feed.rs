@@ -13,7 +13,7 @@ use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
 use windows::Win32::Foundation::HWND;
-use windows::Win32::Graphics::Direct3D11::{D3D11_BOX, ID3D11Texture2D};
+use windows::Win32::Graphics::Direct3D11::{D3D11_BOX, D3D11_TEXTURE2D_DESC, ID3D11Texture2D};
 use windows::Win32::Graphics::Gdi::HMONITOR;
 use windows::Win32::System::WinRT::Direct3D11::IDirect3DDxgiInterfaceAccess;
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
@@ -103,14 +103,14 @@ impl ScreenFeed {
                 return Ok(false);
             }
         }
-        if self.ticks.is_multiple_of(MONITOR_CHECK_EVERY) && self.region.is_some() {
-            let now = crate::capture::monitors().unwrap_or_default();
-            let moved = self.sessions.iter().any(|s| {
-                s.monitor.is_some_and(|(handle, place)| {
-                    !now.iter().any(|m| m.handle == handle && m.rect == place)
-                })
-            });
-            if moved {
+        if self.ticks.is_multiple_of(MONITOR_CHECK_EVERY)
+            && self.region.is_some()
+            && let Ok(listed) = crate::capture::monitors()
+        {
+            let recorded: Vec<(isize, Rect)> =
+                self.sessions.iter().filter_map(|s| s.monitor).collect();
+            let now: Vec<(isize, Rect)> = listed.iter().map(|m| (m.handle, m.rect)).collect();
+            if monitors_changed(&recorded, &now) {
                 self.ended = true;
                 return Ok(false);
             }
@@ -129,7 +129,7 @@ impl ScreenFeed {
             };
             let content = frame.ContentSize()?;
             if let Some((_, place)) = session.monitor
-                && (content.Width, content.Height) != (place.width(), place.height())
+                && resolution_changed((content.Width, content.Height), place)
             {
                 // The monitor changed resolution: the file ends playable here.
                 self.ended = true;
@@ -140,7 +140,15 @@ impl ScreenFeed {
             // SAFETY: the frame's surface is a texture of the gpu's device, alive while
             // `frame` is.
             let texture: ID3D11Texture2D = unsafe { access.GetInterface() }?;
-            let (width, height) = (content.Width.max(1) as u32, content.Height.max(1) as u32);
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            // SAFETY: fills a local description of the live texture.
+            unsafe { texture.GetDesc(&raw mut desc) };
+            // A window that grew is bigger than the pool's buffers until the pool is made
+            // again: only what this frame's texture holds is copied.
+            let (width, height) = copy_size(
+                (content.Width.max(1) as u32, content.Height.max(1) as u32),
+                (desc.Width, desc.Height),
+            );
             let fits = session
                 .latest
                 .as_ref()
@@ -162,7 +170,8 @@ impl ScreenFeed {
                     back: 1,
                 };
                 // SAFETY: two textures of one device and format; the box is the frame's
-                // content, inside both.
+                // content clamped to the texture it came in (GetDesc above), and `latest`
+                // was made that size, so it lies inside both.
                 unsafe {
                     gpu.d3d.context.CopySubresourceRegion(
                         &latest.texture,
@@ -198,7 +207,28 @@ impl ScreenFeed {
     pub fn has_ended(&self) -> bool {
         self.ended
     }
+}
 
+/// What of a frame's `content` is copied: never more than the `source` texture it came in
+/// holds.
+fn copy_size(content: (u32, u32), source: (u32, u32)) -> (u32, u32) {
+    (content.0.min(source.0), content.1.min(source.1))
+}
+
+/// Whether the monitors a region records changed: one of them is gone, moved or changed
+/// size (a monitor added elsewhere changes nothing).
+fn monitors_changed(recorded: &[(isize, Rect)], now: &[(isize, Rect)]) -> bool {
+    recorded
+        .iter()
+        .any(|(handle, place)| !now.iter().any(|(h, r)| h == handle && r == place))
+}
+
+/// Whether a monitor's frame of `content` size says it changed resolution.
+fn resolution_changed(content: (i32, i32), place: Rect) -> bool {
+    content != (place.width(), place.height())
+}
+
+impl ScreenFeed {
     /// The picture now, put together by `composer` into a new frame; None until the
     /// first frame has come from every source.
     pub fn frame(&self, gpu: &Gpu, composer: &mut FrameComposer) -> io::Result<Option<GpuTexture>> {
@@ -258,6 +288,7 @@ fn open(
     cursor: bool,
     monitor: Option<(isize, Rect)>,
 ) -> io::Result<Session> {
+    crate::capture::pin_capture_dll();
     let size = item.Size()?;
     let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
         device,
@@ -295,6 +326,60 @@ mod tests {
 
     use super::*;
     use crate::media::{Mp4Sink, VideoFormat, can_encode_h264, media_info};
+
+    #[test]
+    fn the_copy_never_reads_past_the_frame_it_came_in() {
+        // A followed window maximised: its content outgrows the pool's buffers until the
+        // pool is made again, and the copy takes only what the frame holds (A-12).
+        assert_eq!(copy_size((3840, 2100), (1280, 720)), (1280, 720));
+        assert_eq!(copy_size((800, 600), (1280, 720)), (800, 600));
+        assert_eq!(copy_size((1280, 900), (1280, 720)), (1280, 720));
+    }
+
+    #[test]
+    fn a_display_change_is_seen_from_the_monitors_and_the_frames() {
+        // The decision that ends a recording when a display changes, checked without one
+        // (A-14, Focus 2).
+        let main = Rect {
+            left: 0,
+            top: 0,
+            right: 2560,
+            bottom: 1440,
+        };
+        let left = Rect {
+            left: -1920,
+            top: 0,
+            right: 0,
+            bottom: 1080,
+        };
+        let recorded = [(1, main), (2, left)];
+        let elsewhere = Rect {
+            left: 2560,
+            top: 0,
+            right: 4480,
+            bottom: 1080,
+        };
+        assert!(
+            !monitors_changed(&recorded, &[(1, main), (2, left), (3, elsewhere)]),
+            "a monitor added elsewhere changes nothing"
+        );
+        assert!(monitors_changed(&recorded, &[(1, main)]), "one unplugged");
+        let smaller = Rect {
+            right: 1920,
+            bottom: 1080,
+            ..main
+        };
+        assert!(
+            monitors_changed(&recorded, &[(1, smaller), (2, left)]),
+            "a resolution changed"
+        );
+        assert!(
+            monitors_changed(&recorded, &[(1, main), (2, elsewhere)]),
+            "one moved"
+        );
+        assert!(!resolution_changed((2560, 1440), main));
+        assert!(resolution_changed((1920, 1080), main));
+    }
 
     unsafe extern "system" fn plain_procedure(
         hwnd: HWND,

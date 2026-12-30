@@ -94,7 +94,7 @@ pub use power::KeepAwake;
 pub use process::{
     Elevated, StartWindow, enforce_redirection_trust, enforces_redirection_trust, image_path,
     is_elevated, process_cpu_time, process_names, process_user_sid, run_elevated, set_attributes,
-    sha256, terminate_process, user_sid,
+    sha256, shell_started, terminate_process, user_sid,
 };
 pub use record_bar::{BarAction, RecordBar};
 pub use region_overlay::{
@@ -102,7 +102,7 @@ pub use region_overlay::{
 };
 pub use registry::{
     RegValue, hkcu_delete_key_if_empty, hkcu_delete_tree, hkcu_delete_value, hkcu_get,
-    hkcu_key_exists, hkcu_set,
+    hkcu_key_exists, hkcu_key_written, hkcu_set,
 };
 pub use seek::{disk_of, seek_penalty};
 pub use shell::{open_with, pictures_folder, shell_open, show_properties};
@@ -111,7 +111,7 @@ pub use shell_menu::{ShellChosen, shell_invoke, shell_menu, shell_verbs};
 pub use shell_new::{ShellNewEntry, ShellNewKind, shell_new_entries};
 pub use shell_thumb::{ShellThumbnail, shell_thumbnail};
 pub use sort::sort_key;
-pub use sound::{SoundCapture, SoundSource};
+pub use sound::{RECORDED, SoundCapture, SoundSource, qpc_now_100ns};
 pub use space::{free_space, same_volume, volume_root};
 #[cfg(any(test, feature = "test-window"))]
 pub use test_window::TestWindow;

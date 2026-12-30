@@ -195,38 +195,158 @@ fn frame_100ns(fps: u32) -> i64 {
 pub struct Mp4Sink {
     writer: IMFSinkWriter,
     video: u32,
-    audio: Vec<(u32, AudioFormat)>,
+    /// Each sound track asked for, by its place in the list: its stream and PCM, or
+    /// None for one the AAC encoder refused (left out, its sound ignored).
+    audio: Vec<Option<(u32, AudioFormat)>>,
+    refused: Vec<(usize, String)>,
+    /// Frames on the GPU are read back to memory: Windows' software encoder took the
+    /// recording because the hardware's refused it.
+    readback: Option<D3d>,
     format: VideoFormat,
     _started: Started,
 }
 
+/// How a sink encodes: on the hardware's encoder (taking frames on the GPU when there is
+/// one), or on Windows' own software encoder (frames on the GPU read back to memory).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Attempt {
+    Hardware { gpu: bool },
+    Software { readback: bool },
+}
+
+/// The encoders a sink tries, in order: the hardware's, then Windows' own, which takes a
+/// size the hardware refuses (a tiny GIF, or a size one vendor's encoder won't take).
+fn attempts(gpu: bool) -> [Attempt; 2] {
+    [
+        Attempt::Hardware { gpu },
+        Attempt::Software { readback: gpu },
+    ]
+}
+
+/// A sink writer made and begun: its video stream, and each sound track's stream by its
+/// place in the list asked for.
+struct Made {
+    writer: IMFSinkWriter,
+    stream: u32,
+    tracks: Vec<(usize, (u32, AudioFormat))>,
+    started: Started,
+}
+
+/// Why making a sink failed: a sound track the AAC encoder refused, or anything else.
+enum Refusal {
+    Sound(usize),
+    Other(io::Error),
+}
+
+impl From<windows::core::Error> for Refusal {
+    fn from(e: windows::core::Error) -> Self {
+        Refusal::Other(e.into())
+    }
+}
+
+impl From<io::Error> for Refusal {
+    fn from(e: io::Error) -> Self {
+        Refusal::Other(e)
+    }
+}
+
+/// Why a sound track was left out, for the recording's note.
+fn refused_words(format: AudioFormat) -> String {
+    let channels = if format.channels == 1 {
+        "1 channel".to_owned()
+    } else {
+        format!("{} channels", format.channels)
+    };
+    format!(
+        "the MP4 encoder doesn't take {} kHz with {channels}",
+        f64::from(format.sample_rate) / 1000.0
+    )
+}
+
 impl Mp4Sink {
     /// Starts `path` with `video` and one AAC track per `audio`; frames go to the GPU's
-    /// encoder through `gpu` when given.
+    /// encoder through `gpu` when given. A size the hardware refuses goes to Windows' own
+    /// encoder; a sound track the AAC encoder refuses is left out (`refused_audio`).
     pub fn create(
         path: &Path,
         video: VideoFormat,
         audio: &[AudioFormat],
         gpu: Option<&Gpu>,
     ) -> io::Result<Mp4Sink> {
-        match Mp4Sink::create_with(path, video, audio, gpu, true) {
-            // A graphics card's encoder refuses pictures below its smallest size (a tiny
-            // GIF): Windows' own software encoder takes them, for frames in memory.
-            Err(e) if gpu.is_none() && e.raw_os_error() == Some(MF_E_INVALIDMEDIATYPE.0) => {
-                let _ = std::fs::remove_file(path);
-                Mp4Sink::create_with(path, video, audio, None, false)
+        let mut refused_size = None;
+        for attempt in attempts(gpu.is_some()) {
+            match Mp4Sink::create_as(path, video, audio, gpu, attempt) {
+                Err(e) if e.raw_os_error() == Some(MF_E_INVALIDMEDIATYPE.0) => {
+                    let _ = std::fs::remove_file(path);
+                    refused_size = Some(e);
+                }
+                made => return made,
             }
-            made => made,
         }
+        Err(refused_size.unwrap_or_else(|| io::Error::other("no encoder took the recording")))
+    }
+
+    /// `create` with one `attempt` only.
+    pub fn create_as(
+        path: &Path,
+        video: VideoFormat,
+        audio: &[AudioFormat],
+        gpu: Option<&Gpu>,
+        attempt: Attempt,
+    ) -> io::Result<Mp4Sink> {
+        let (hardware, device, readback) = match attempt {
+            Attempt::Hardware { gpu: on_gpu } => (true, gpu.filter(|_| on_gpu), None),
+            Attempt::Software { readback } => (
+                false,
+                None,
+                gpu.filter(|_| readback).map(|gpu| gpu.d3d.clone()),
+            ),
+        };
+        let mut kept: Vec<(usize, AudioFormat)> = audio.iter().copied().enumerate().collect();
+        let mut refused = Vec::new();
+        loop {
+            match Mp4Sink::create_with(path, video, &kept, device, hardware) {
+                Ok(made) => {
+                    let mut by_place = vec![None; audio.len()];
+                    for (place, track) in made.tracks {
+                        by_place[place] = Some(track);
+                    }
+                    return Ok(Mp4Sink {
+                        writer: made.writer,
+                        video: made.stream,
+                        audio: by_place,
+                        refused,
+                        readback,
+                        format: video,
+                        _started: made.started,
+                    });
+                }
+                Err(Refusal::Sound(place)) => {
+                    let _ = std::fs::remove_file(path);
+                    kept.retain(|(at, format)| {
+                        if *at == place {
+                            refused.push((place, refused_words(*format)));
+                        }
+                        *at != place
+                    });
+                }
+                Err(Refusal::Other(e)) => return Err(e),
+            }
+        }
+    }
+
+    /// The sound tracks left out, by their place in the list asked for, with why.
+    pub fn refused_audio(&self) -> &[(usize, String)] {
+        &self.refused
     }
 
     fn create_with(
         path: &Path,
         video: VideoFormat,
-        audio: &[AudioFormat],
+        audio: &[(usize, AudioFormat)],
         gpu: Option<&Gpu>,
         hardware: bool,
-    ) -> io::Result<Mp4Sink> {
+    ) -> Result<Made, Refusal> {
         let started = Started::new()?;
         let url = HSTRING::from(path.as_os_str());
         // SAFETY (whole block): standard Media Foundation calls on objects made here;
@@ -270,16 +390,16 @@ impl Mp4Sink {
             encoding.SetUINT32(&CODECAPI_AVEncMPVDefaultBPictureCount, 0)?;
             writer.SetInputMediaType(stream, &input, &encoding)?;
             let mut tracks = Vec::with_capacity(audio.len());
-            for format in audio {
-                tracks.push((add_audio(&writer, *format)?, *format));
+            for &(place, format) in audio {
+                let added = add_audio(&writer, format).map_err(|_| Refusal::Sound(place))?;
+                tracks.push((place, (added, format)));
             }
             writer.BeginWriting()?;
-            Ok(Mp4Sink {
+            Ok(Made {
                 writer,
-                video: stream,
-                audio: tracks,
-                format: video,
-                _started: started,
+                stream,
+                tracks,
+                started,
             })
         }
     }
@@ -311,6 +431,10 @@ impl Mp4Sink {
 
     /// One frame on the GPU (a texture of the sink's `gpu`, the video's size).
     pub fn push_texture(&mut self, texture: &GpuTexture, at_100ns: i64) -> io::Result<()> {
+        if let Some(d3d) = &self.readback {
+            let (_, _, pixels) = d3d.read_bgra(&texture.texture, texture.width, texture.height)?;
+            return self.push_bgra(&pixels, at_100ns);
+        }
         // SAFETY (whole block): wraps a live texture of the sink's device in a buffer; the
         // sample holds its own reference for as long as the encoder needs it.
         let sample = unsafe {
@@ -325,11 +449,15 @@ impl Mp4Sink {
         self.write(self.video, &sample, at_100ns, frame_100ns(self.format.fps))
     }
 
-    /// Sound for track `track`: interleaved 16-bit samples, starting at `at_100ns`.
+    /// Sound for track `track`: interleaved 16-bit samples, starting at `at_100ns`. A track
+    /// the AAC encoder refused takes nothing.
     pub fn push_audio(&mut self, track: usize, samples: &[i16], at_100ns: i64) -> io::Result<()> {
-        let (stream, format) = *self.audio.get(track).ok_or_else(|| {
+        let kept = *self.audio.get(track).ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "There is no such sound track.")
         })?;
+        let Some((stream, format)) = kept else {
+            return Ok(());
+        };
         if samples.is_empty() {
             return Ok(());
         }
@@ -529,6 +657,121 @@ pub fn can_encode_h264() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sound_format_the_aac_encoder_refuses_is_left_out_not_fatal() {
+        // A Bluetooth headset at 16 kHz, a 96 or 192 kHz DAC, a 7.1 headset: the recording
+        // goes on, without that track when the encoder won't take it, and says why (A-6).
+        if !can_encode_h264() {
+            eprintln!("skipped: no H.264 encoder here");
+            return;
+        }
+        let video = VideoFormat {
+            width: 320,
+            height: 240,
+            fps: 10,
+            bitrate: 500_000,
+        };
+        for (sample_rate, channels) in [
+            (16_000, 1),
+            (44_100, 2),
+            (48_000, 2),
+            (96_000, 2),
+            (192_000, 2),
+            (48_000, 1),
+            (48_000, 6),
+            (48_000, 8),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("sound.mp4");
+            let format = AudioFormat {
+                sample_rate,
+                channels,
+            };
+            let named = format!("{sample_rate} Hz x {channels}");
+            let mut sink = Mp4Sink::create(&path, video, &[format], None)
+                .unwrap_or_else(|e| panic!("{named}: {e}"));
+            let refused = sink.refused_audio().to_vec();
+            for n in 0..10i64 {
+                sink.push_bgra(&vec![80u8; 320 * 240 * 4], n * 1_000_000)
+                    .unwrap();
+                let samples = vec![0i16; (sample_rate / 10 * channels) as usize];
+                sink.push_audio(0, &samples, n * 1_000_000).unwrap();
+            }
+            sink.finish().unwrap();
+            let info = media_info(&path).unwrap();
+            assert_eq!(info.frames, 10, "{named}");
+            // What Windows' AAC encoder takes is always kept.
+            let takes = matches!(sample_rate, 44_100 | 48_000) && matches!(channels, 1 | 2 | 6);
+            if takes {
+                assert!(refused.is_empty(), "{named}: {refused:?}");
+            }
+            assert_eq!(info.audio_tracks, u32::from(refused.is_empty()), "{named}");
+            let channel_words = if channels == 1 {
+                "1 channel".to_owned()
+            } else {
+                format!("{channels} channels")
+            };
+            for (track, why) in &refused {
+                assert_eq!(*track, 0);
+                assert_eq!(
+                    why,
+                    &format!(
+                        "the MP4 encoder doesn't take {} kHz with {channel_words}",
+                        f64::from(sample_rate) / 1000.0
+                    ),
+                    "{named}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_gpu_recording_the_hardware_refuses_goes_to_the_software_encoder() {
+        // A size one vendor's encoder refuses failed the whole recording (A-M3): it goes on
+        // with Windows' own encoder, its frames read back from the GPU.
+        assert_eq!(
+            attempts(true),
+            [
+                Attempt::Hardware { gpu: true },
+                Attempt::Software { readback: true }
+            ]
+        );
+        assert_eq!(
+            attempts(false),
+            [
+                Attempt::Hardware { gpu: false },
+                Attempt::Software { readback: false }
+            ]
+        );
+        if !can_encode_h264() {
+            eprintln!("skipped: no H.264 encoder here");
+            return;
+        }
+        let gpu = Gpu::new().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("readback.mp4");
+        let video = VideoFormat {
+            width: 320,
+            height: 240,
+            fps: 10,
+            bitrate: 500_000,
+        };
+        let mut sink = Mp4Sink::create_as(
+            &path,
+            video,
+            &[],
+            Some(&gpu),
+            Attempt::Software { readback: true },
+        )
+        .unwrap();
+        let texture = gpu.upload(320, 240, &vec![120u8; 320 * 240 * 4]).unwrap();
+        for n in 0..5i64 {
+            sink.push_texture(&texture, n * 1_000_000).unwrap();
+        }
+        sink.finish().unwrap();
+        assert_eq!(media_info(&path).unwrap().frames, 5);
+    }
 
     /// A `width` x `height` frame of one colour that changes with `n`.
     fn colour(width: u32, height: u32, n: u32) -> Vec<u8> {

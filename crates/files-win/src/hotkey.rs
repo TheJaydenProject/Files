@@ -13,13 +13,15 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, HOT_KEY_MODIFIERS, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey,
-    VK_CONTROL, VK_LWIN, VK_RWIN, VK_SHIFT,
+    GetAsyncKeyState, HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS,
+    KEYBDINPUT, KEYEVENTF_KEYUP, MOD_NOREPEAT, RegisterHotKey, SendInput, UnregisterHotKey,
+    VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_ALTDOWN, MSG,
-    PostMessageW, PostThreadMessageW, SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx,
-    WH_KEYBOARD_LL, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    CallNextHookEx, DispatchMessageW, GetMessageW, HC_ACTION, KBDLLHOOKSTRUCT, LLKHF_ALTDOWN,
+    LLKHF_INJECTED, MSG, PostMessageW, PostThreadMessageW, SetWindowsHookExW, TranslateMessage,
+    UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN,
+    WM_SYSKEYUP,
 };
 
 /// RegisterHotKey's modifier bits, as the chords carry them.
@@ -64,8 +66,81 @@ pub fn unregister_hotkey(window: isize, id: i32) {
 struct HookState {
     window: isize,
     chords: Vec<HotkeyChord>,
-    /// The key whose press the hook took, so its release goes too.
+    /// The key whose press the hook took, so its repeats and release go too.
     taken: Option<u32>,
+}
+
+/// A key event as the hook sees it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyEvent {
+    Press,
+    Release,
+}
+
+/// What the hook does with a key event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HookAction {
+    /// Not one of its chords: passed on.
+    Pass,
+    /// Taken: the window hears chord `id`. With Alt down, a harmless key goes first, so
+    /// Alt's release alone doesn't open the front window's menu bar.
+    Take { id: i32, mask_alt: bool },
+    /// A taken press's repeats, and its release: kept from everything, nothing posted.
+    Swallow,
+}
+
+impl HookState {
+    /// What the hook does with `vk` pressed or released while `modifiers` (RegisterHotKey's
+    /// bits) are held. Windows repeats a held key's press: the chord fires once.
+    fn decide(&mut self, vk: u32, event: KeyEvent, modifiers: u32) -> HookAction {
+        match event {
+            KeyEvent::Release if self.taken == Some(vk) => {
+                self.taken = None;
+                HookAction::Swallow
+            }
+            KeyEvent::Release => HookAction::Pass,
+            KeyEvent::Press if self.taken == Some(vk) => HookAction::Swallow,
+            KeyEvent::Press => {
+                let Some(chord) = self
+                    .chords
+                    .iter()
+                    .find(|c| c.vk == vk && c.modifiers == modifiers)
+                else {
+                    return HookAction::Pass;
+                };
+                self.taken = Some(vk);
+                HookAction::Take {
+                    id: chord.id,
+                    mask_alt: modifiers & MOD_ALT != 0,
+                }
+            }
+        }
+    }
+}
+
+/// An unassigned virtual key, pressed and let go while Alt is down after the hook kept
+/// Alt+PrtSc's PrtSc: Windows then doesn't read Alt's release as a tap of Alt alone.
+const MASK_KEY: u16 = 0xE8;
+
+fn mask_alt_release() {
+    let key = |flags: KEYBD_EVENT_FLAGS| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 {
+            ki: KEYBDINPUT {
+                wVk: VIRTUAL_KEY(MASK_KEY),
+                wScan: 0,
+                dwFlags: flags,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    };
+    let inputs = [key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)];
+    // SAFETY: two keyboard inputs of our own, each the size SendInput is told; Windows
+    // queues them after the event the hook is handling.
+    unsafe {
+        SendInput(&inputs, size_of::<INPUT>() as i32);
+    }
 }
 
 thread_local! {
@@ -176,46 +251,134 @@ unsafe extern "system" fn hook_procedure(code: i32, wparam: WPARAM, lparam: LPAR
     if code == HC_ACTION as i32 {
         // SAFETY: for HC_ACTION, lparam points at the KBDLLHOOKSTRUCT Windows passes.
         let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
-        let message = wparam.0 as u32;
-        let is_press = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
-        let is_release = message == WM_KEYUP || message == WM_SYSKEYUP;
-        let alt = info.flags.0 & LLKHF_ALTDOWN.0 != 0;
-        let taken = HOOK.with(|hook| {
-            let mut hook = hook.borrow_mut();
-            let state = hook.as_mut()?;
-            if is_release && state.taken == Some(info.vkCode) {
-                state.taken = None;
-                return Some(None);
-            }
-            if !is_press {
-                return None;
-            }
-            let held = modifiers_now(alt);
-            let chord = state
-                .chords
-                .iter()
-                .find(|c| c.vk == info.vkCode && c.modifiers == held)?;
-            state.taken = Some(info.vkCode);
-            Some(Some((state.window, chord.id)))
-        });
-        match taken {
-            Some(Some((window, id))) => {
-                // SAFETY: posting to a window that's gone fails harmlessly.
-                unsafe {
-                    let _ = PostMessageW(
-                        Some(HWND(window as *mut c_void)),
-                        WM_HOTKEY,
-                        WPARAM(id as usize),
-                        LPARAM(0),
-                    );
+        let event = match wparam.0 as u32 {
+            WM_KEYDOWN | WM_SYSKEYDOWN => Some(KeyEvent::Press),
+            WM_KEYUP | WM_SYSKEYUP => Some(KeyEvent::Release),
+            _ => None,
+        };
+        // The key Files sends to mask Alt passes untouched.
+        let is_mask = info.flags.0 & LLKHF_INJECTED.0 != 0 && info.vkCode == u32::from(MASK_KEY);
+        if let Some(event) = event.filter(|_| !is_mask) {
+            let alt = info.flags.0 & LLKHF_ALTDOWN.0 != 0;
+            let decided = HOOK.with(|hook| {
+                let mut hook = hook.borrow_mut();
+                let state = hook.as_mut()?;
+                let modifiers = match event {
+                    KeyEvent::Press => modifiers_now(alt),
+                    KeyEvent::Release => 0,
+                };
+                Some((state.window, state.decide(info.vkCode, event, modifiers)))
+            });
+            match decided {
+                Some((window, HookAction::Take { id, mask_alt })) => {
+                    if mask_alt {
+                        mask_alt_release();
+                    }
+                    // SAFETY: posting to a window that's gone fails harmlessly.
+                    unsafe {
+                        let _ = PostMessageW(
+                            Some(HWND(window as *mut c_void)),
+                            WM_HOTKEY,
+                            WPARAM(id as usize),
+                            LPARAM(0),
+                        );
+                    }
+                    return LRESULT(1);
                 }
-                return LRESULT(1);
+                Some((_, HookAction::Swallow)) => return LRESULT(1),
+                _ => {}
             }
-            // The release of a press the hook took goes too.
-            Some(None) => return LRESULT(1),
-            None => {}
         }
     }
     // SAFETY: passes the event on unchanged, as every hook must when it doesn't take it.
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// VK_SNAPSHOT, the PrtSc key.
+    const PRTSC: u32 = 0x2C;
+
+    /// The hook's state for PrtSc, Alt+PrtSc and Shift+PrtSc; no hook is installed, so no
+    /// key is taken from the PC (privacy rule 2).
+    fn state() -> HookState {
+        HookState {
+            window: 0,
+            chords: vec![
+                HotkeyChord {
+                    id: 100,
+                    modifiers: 0,
+                    vk: PRTSC,
+                },
+                HotkeyChord {
+                    id: 101,
+                    modifiers: MOD_ALT,
+                    vk: PRTSC,
+                },
+                HotkeyChord {
+                    id: 103,
+                    modifiers: MOD_SHIFT,
+                    vk: PRTSC,
+                },
+            ],
+            taken: None,
+        }
+    }
+
+    #[test]
+    fn a_held_chord_fires_once_and_alt_is_never_left_a_lone_tap() {
+        let mut state = state();
+        // Shift+PrtSc held down: Windows repeats the press, and the chord fires once, so
+        // the repeat can't stop the recording it just started (A-M2).
+        assert_eq!(
+            state.decide(PRTSC, KeyEvent::Press, MOD_SHIFT),
+            HookAction::Take {
+                id: 103,
+                mask_alt: false
+            }
+        );
+        assert_eq!(
+            state.decide(PRTSC, KeyEvent::Press, MOD_SHIFT),
+            HookAction::Swallow
+        );
+        assert_eq!(
+            state.decide(PRTSC, KeyEvent::Release, MOD_SHIFT),
+            HookAction::Swallow
+        );
+        // After the release the next press fires again.
+        assert_eq!(
+            state.decide(PRTSC, KeyEvent::Press, 0),
+            HookAction::Take {
+                id: 100,
+                mask_alt: false
+            }
+        );
+        assert_eq!(
+            state.decide(PRTSC, KeyEvent::Release, 0),
+            HookAction::Swallow
+        );
+        // Alt+PrtSc is taken with Alt masked: Alt's release alone would open the front
+        // window's menu bar.
+        assert_eq!(
+            state.decide(PRTSC, KeyEvent::Press, MOD_ALT),
+            HookAction::Take {
+                id: 101,
+                mask_alt: true
+            }
+        );
+        assert_eq!(
+            state.decide(PRTSC, KeyEvent::Release, MOD_ALT),
+            HookAction::Swallow
+        );
+        // Anything else passes, a release the hook didn't take passes, and so does a
+        // PrtSc chord it doesn't hold.
+        assert_eq!(state.decide(0x41, KeyEvent::Press, 0), HookAction::Pass);
+        assert_eq!(state.decide(0x41, KeyEvent::Release, 0), HookAction::Pass);
+        assert_eq!(
+            state.decide(PRTSC, KeyEvent::Press, MOD_CONTROL | MOD_WIN),
+            HookAction::Pass
+        );
+    }
 }

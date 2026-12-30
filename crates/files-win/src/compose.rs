@@ -8,7 +8,8 @@ use std::mem::ManuallyDrop;
 
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_BOX, D3D11_TEX2D_VPIV, D3D11_TEX2D_VPOV, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
+    D3D11_BOX, D3D11_TEX2D_VPIV, D3D11_TEX2D_VPOV, D3D11_VIDEO_COLOR, D3D11_VIDEO_COLOR_0,
+    D3D11_VIDEO_COLOR_RGBA, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
     D3D11_VIDEO_PROCESSOR_CONTENT_DESC, D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC,
     D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0, D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC,
     D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0, D3D11_VIDEO_PROCESSOR_STREAM,
@@ -175,11 +176,38 @@ impl FrameComposer {
             right: part.right.min(size.0 as i32),
             bottom: part.bottom.min(size.1 as i32),
         };
+        // Never scaled up: a picture smaller than the frame (a region under the smallest
+        // side encoders take) sits in its middle, the rest black (A-M4).
+        let (width, height) = picture_size(
+            (
+                (source.right - source.left).max(1) as u32,
+                (source.bottom - source.top).max(1) as u32,
+            ),
+            self.output,
+        );
+        let left = ((self.output.0 - width) / 2) as i32;
+        let top = ((self.output.1 - height) / 2) as i32;
         let target = RECT {
+            left,
+            top,
+            right: left + width as i32,
+            bottom: top + height as i32,
+        };
+        let whole = RECT {
             left: 0,
             top: 0,
             right: self.output.0 as i32,
             bottom: self.output.1 as i32,
+        };
+        let black = D3D11_VIDEO_COLOR {
+            Anonymous: D3D11_VIDEO_COLOR_0 {
+                RGBA: D3D11_VIDEO_COLOR_RGBA {
+                    R: 0.0,
+                    G: 0.0,
+                    B: 0.0,
+                    A: 1.0,
+                },
+            },
         };
         // SAFETY (whole block): views of two live textures of the processor's device; the
         // stream's input view is a reference taken here and released after the blit.
@@ -214,7 +242,12 @@ impl FrameComposer {
             context.VideoProcessorSetOutputTargetRect(
                 &fitter.processor,
                 true,
-                Some(&raw const target),
+                Some(&raw const whole),
+            );
+            context.VideoProcessorSetOutputBackgroundColor(
+                &fitter.processor,
+                false,
+                &raw const black,
             );
             let mut stream = D3D11_VIDEO_PROCESSOR_STREAM {
                 Enable: BOOL(1),
@@ -231,6 +264,26 @@ impl FrameComposer {
             blitted?;
         }
         Ok(())
+    }
+}
+
+/// The size a `part` takes in a frame of `output`: as it is when it fits (never scaled
+/// up), else scaled down to fit with its shape kept. Within two pixels of the frame it
+/// fills it: that is whole-pixel rounding, not a different shape.
+fn picture_size(part: (u32, u32), output: (u32, u32)) -> (u32, u32) {
+    let (pw, ph) = (u64::from(part.0.max(1)), u64::from(part.1.max(1)));
+    let (ow, oh) = (u64::from(output.0), u64::from(output.1));
+    let (w, h) = if pw <= ow && ph <= oh {
+        (pw, ph)
+    } else if pw * oh >= ph * ow {
+        (ow, (ph * ow / pw).max(1))
+    } else {
+        ((pw * oh / ph).max(1), oh)
+    };
+    if ow - w <= 2 && oh - h <= 2 {
+        output
+    } else {
+        (w as u32, h as u32)
     }
 }
 
@@ -321,6 +374,54 @@ mod tests {
         // Away from the seam, where scaling blends nothing.
         assert_eq!(pixel(&frame, 4, 8), RED);
         assert_eq!(pixel(&frame, 60, 8), BLUE);
+    }
+
+    #[test]
+    fn a_region_too_small_for_the_encoder_is_padded_not_stretched() {
+        // 640 x 20 recorded in the encoder's 640 x 48: the picture keeps its 20 rows, in
+        // the middle, with black above and below, never stretched (A-M4).
+        let gpu = Gpu::new().unwrap();
+        let strip = solid(&gpu, 640, 20, RED);
+        let mut composer = FrameComposer::new(&gpu, (640, 20), (640, 48)).unwrap();
+        composer.place(&gpu, &strip, rect(0, 0, 640, 20), (0, 0));
+        let frame = gpu.download(&composer.frame(&gpu).unwrap()).unwrap();
+        assert_eq!((frame.width, frame.height), (640, 48));
+        assert_eq!(pixel(&frame, 320, 24), RED, "the picture, at its own size");
+        assert_eq!(pixel(&frame, 320, 2), [0, 0, 0], "black above it");
+        assert_eq!(pixel(&frame, 320, 46), [0, 0, 0], "black below it");
+    }
+
+    #[test]
+    fn two_wide_monitors_go_through_the_compositor_and_the_sink_to_a_playable_file() {
+        // Focus 3 end to end on synthetic textures (no screen is captured): a 4480 x 1440
+        // region over two monitors is put together, scaled to 4096 x 1316 and encoded on
+        // the GPU into a file that plays (A-14).
+        if !crate::media::can_encode_h264() {
+            eprintln!("skipped: no H.264 encoder here");
+            return;
+        }
+        let gpu = Gpu::new().unwrap();
+        let left = solid(&gpu, 1920, 1080, RED);
+        let right = solid(&gpu, 2560, 1440, BLUE);
+        let mut composer = FrameComposer::new(&gpu, (4480, 1440), (4096, 1316)).unwrap();
+        composer.place(&gpu, &left, rect(0, 0, 1920, 1080), (0, 360));
+        composer.place(&gpu, &right, rect(0, 0, 2560, 1440), (1920, 0));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wide.mp4");
+        let video = crate::media::VideoFormat {
+            width: 4096,
+            height: 1316,
+            fps: 30,
+            bitrate: 16_000_000,
+        };
+        let mut sink = crate::media::Mp4Sink::create(&path, video, &[], Some(&gpu)).unwrap();
+        for n in 0..10i64 {
+            let frame = composer.frame(&gpu).unwrap();
+            sink.push_texture(&frame, n * 333_333).unwrap();
+        }
+        sink.finish().unwrap();
+        let info = crate::media::media_info(&path).unwrap();
+        assert_eq!((info.width, info.height, info.frames), (4096, 1316, 10));
     }
 
     #[test]

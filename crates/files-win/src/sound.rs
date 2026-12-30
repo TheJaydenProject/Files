@@ -9,16 +9,15 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use windows::Win32::Media::Audio::{
-    AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_LOOPBACK,
-    IAudioCaptureClient, IAudioClient, IMMDeviceEnumerator, MMDeviceEnumerator, WAVEFORMATEX,
-    WAVEFORMATEXTENSIBLE, eCapture, eConsole, eRender,
+    AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
+    AUDCLNT_STREAMFLAGS_LOOPBACK, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, IAudioCaptureClient,
+    IAudioClient, IMMDeviceEnumerator, MMDeviceEnumerator, WAVE_FORMAT_PCM, WAVEFORMATEX, eCapture,
+    eConsole, eRender,
 };
-use windows::Win32::Media::KernelStreaming::WAVE_FORMAT_EXTENSIBLE;
-use windows::Win32::Media::Multimedia::{KSDATAFORMAT_SUBTYPE_IEEE_FLOAT, WAVE_FORMAT_IEEE_FLOAT};
 use windows::Win32::System::Com::{
-    CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
-    CoUninitialize,
+    CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
 };
+use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 
 use crate::media::AudioFormat;
 
@@ -35,23 +34,51 @@ pub enum SoundSource {
 pub struct SoundCapture {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
-    /// The PCM it delivers: the device's own rate and channels, 16 bits a sample.
+    /// The PCM it delivers: always RECORDED.
     pub format: AudioFormat,
 }
 
-/// How the device's mix format stores a sample.
-#[derive(Debug, Clone, Copy)]
-enum Sample {
-    Float32,
-    Int16,
-    Int32,
+/// The PCM every recording's sound is taken in: 48 kHz stereo, 16 bits a sample, which
+/// Windows' AAC encoder always takes. Windows' audio engine converts any device to it
+/// (AUTOCONVERTPCM), so a 16 kHz headset, a 192 kHz DAC or a 7.1 headset records (A-6).
+pub const RECORDED: AudioFormat = AudioFormat {
+    sample_rate: 48_000,
+    channels: 2,
+};
+
+/// RECORDED, as the format the audio client is asked for.
+fn recorded_wave() -> WAVEFORMATEX {
+    let channels = RECORDED.channels as u16;
+    let block = channels * 2;
+    WAVEFORMATEX {
+        wFormatTag: WAVE_FORMAT_PCM as u16,
+        nChannels: channels,
+        nSamplesPerSec: RECORDED.sample_rate,
+        nAvgBytesPerSec: RECORDED.sample_rate * u32::from(block),
+        nBlockAlign: block,
+        wBitsPerSample: 16,
+        cbSize: 0,
+    }
+}
+
+/// The audio client's stream flags for `source`: loopback for the PC's sound, and the
+/// audio engine's own conversion to RECORDED for both.
+fn stream_flags(source: SoundSource) -> u32 {
+    let convert = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+    match source {
+        SoundSource::System => AUDCLNT_STREAMFLAGS_LOOPBACK | convert,
+        SoundSource::Microphone => convert,
+    }
 }
 
 impl SoundCapture {
-    /// Starts capturing `source`; `on_samples` gets interleaved 16-bit samples as they come.
+    /// Starts capturing `source`; `on_samples` gets interleaved 16-bit samples as they
+    /// come, with when the first of them was heard (100 ns units on the clock
+    /// `qpc_now_100ns` reads). The capture ends by itself when the device goes away or
+    /// changes: `on_samples` is then dropped.
     pub fn start(
         source: SoundSource,
-        on_samples: impl FnMut(&[i16]) + Send + 'static,
+        on_samples: impl FnMut(&[i16], i64) + Send + 'static,
     ) -> io::Result<SoundCapture> {
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = Arc::clone(&stop);
@@ -83,18 +110,19 @@ impl Drop for SoundCapture {
     }
 }
 
-/// The sound thread: sets the device up, says its format, then delivers until stopped.
+/// The sound thread: sets the device up, says its format, then delivers until stopped,
+/// or until the device goes away or changes (an error from the client), which ends it.
 fn run_capture(
     source: SoundSource,
     stop: &AtomicBool,
-    mut on_samples: impl FnMut(&[i16]),
+    mut on_samples: impl FnMut(&[i16], i64),
     ready: &mpsc::Sender<io::Result<AudioFormat>>,
 ) {
     // SAFETY: paired with CoUninitialize below, on this thread.
     let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
-    let started = (|| -> io::Result<(IAudioClient, IAudioCaptureClient, AudioFormat, Sample)> {
-        // SAFETY (whole block): standard WASAPI calls on objects made here; the mix
-        // format Windows allocates is read, then freed with CoTaskMemFree.
+    let started = (|| -> io::Result<(IAudioClient, IAudioCaptureClient)> {
+        // SAFETY (whole block): standard WASAPI calls on objects made here; the format
+        // asked for is a local that outlives Initialize.
         unsafe {
             let devices: IMMDeviceEnumerator =
                 CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
@@ -104,84 +132,73 @@ fn run_capture(
             };
             let device = devices.GetDefaultAudioEndpoint(flow, eConsole)?;
             let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
-            let mix = client.GetMixFormat()?;
-            let format = AudioFormat {
-                sample_rate: (*mix).nSamplesPerSec,
-                channels: u32::from((*mix).nChannels),
-            };
-            let sample = sample_kind(mix);
-            let flags = match source {
-                SoundSource::System => AUDCLNT_STREAMFLAGS_LOOPBACK,
-                SoundSource::Microphone => 0,
-            };
+            let wave = recorded_wave();
             // 100 ms of buffer, in 100-nanosecond units.
-            let initialized =
-                client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 1_000_000, 0, mix, None);
-            CoTaskMemFree(Some(mix.cast_const().cast()));
-            initialized?;
-            let sample = sample.ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    "This sound device's format can't be recorded.",
-                )
-            })?;
+            client.Initialize(
+                AUDCLNT_SHAREMODE_SHARED,
+                stream_flags(source),
+                1_000_000,
+                0,
+                &raw const wave,
+                None,
+            )?;
             let capture: IAudioCaptureClient = client.GetService()?;
             client.Start()?;
-            Ok((client, capture, format, sample))
+            Ok((client, capture))
         }
     })();
     match started {
         Err(e) => {
             let _ = ready.send(Err(e));
         }
-        Ok((client, capture, format, sample)) => {
-            let _ = ready.send(Ok(format));
+        Ok((client, capture)) => {
+            let _ = ready.send(Ok(RECORDED));
+            let channels = RECORDED.channels as usize;
             let mut chunk: Vec<i16> = Vec::new();
-            while !stop.load(Ordering::SeqCst) {
+            let mut gone = false;
+            while !gone && !stop.load(Ordering::SeqCst) {
                 thread::sleep(Duration::from_millis(10));
                 // SAFETY: each buffer is read between GetBuffer and ReleaseBuffer, within
-                // the frames and channels Windows says it holds.
+                // the frames Windows says it holds, as RECORDED's 16-bit samples.
                 unsafe {
-                    while capture.GetNextPacketSize().unwrap_or(0) > 0 {
+                    loop {
+                        match capture.GetNextPacketSize() {
+                            Ok(0) => break,
+                            Ok(_) => {}
+                            Err(_) => {
+                                gone = true;
+                                break;
+                            }
+                        }
                         let mut data = std::ptr::null_mut();
                         let mut frames = 0u32;
                         let mut flags = 0u32;
+                        let mut heard_at = 0u64;
                         if capture
-                            .GetBuffer(&raw mut data, &raw mut frames, &raw mut flags, None, None)
+                            .GetBuffer(
+                                &raw mut data,
+                                &raw mut frames,
+                                &raw mut flags,
+                                None,
+                                Some(&raw mut heard_at),
+                            )
                             .is_err()
                         {
+                            gone = true;
                             break;
                         }
-                        let count = frames as usize * format.channels as usize;
+                        let count = frames as usize * channels;
                         chunk.clear();
                         if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null() {
                             chunk.resize(count, 0);
                         } else {
-                            match sample {
-                                Sample::Float32 => {
-                                    let values =
-                                        std::slice::from_raw_parts(data.cast::<f32>(), count);
-                                    chunk.extend(
-                                        values
-                                            .iter()
-                                            .map(|v| (v.clamp(-1.0, 1.0) * 32_767.0) as i16),
-                                    );
-                                }
-                                Sample::Int16 => {
-                                    chunk.extend_from_slice(std::slice::from_raw_parts(
-                                        data.cast::<i16>(),
-                                        count,
-                                    ));
-                                }
-                                Sample::Int32 => {
-                                    let values =
-                                        std::slice::from_raw_parts(data.cast::<i32>(), count);
-                                    chunk.extend(values.iter().map(|v| (v >> 16) as i16));
-                                }
-                            }
+                            chunk.extend_from_slice(std::slice::from_raw_parts(
+                                data.cast::<i16>(),
+                                count,
+                            ));
                         }
                         let _ = capture.ReleaseBuffer(frames);
-                        on_samples(&chunk);
+                        on_samples(&chunk, i64::try_from(heard_at).unwrap_or(i64::MAX));
                     }
                 }
             }
@@ -197,28 +214,55 @@ fn run_capture(
     }
 }
 
-/// How `mix` stores a sample, when it's one Files converts.
-///
-/// # Safety
-/// `mix` points at a WAVEFORMATEX (or WAVEFORMATEXTENSIBLE, as its tag says).
-unsafe fn sample_kind(mix: *const WAVEFORMATEX) -> Option<Sample> {
-    // SAFETY: as the function's contract says.
+/// Now on the clock WASAPI stamps captured sound with (QueryPerformanceCounter), in 100 ns
+/// units: a recording reads it at its first frame, to place its sound against it.
+pub fn qpc_now_100ns() -> i64 {
+    let (mut counter, mut frequency) = (0i64, 0i64);
+    // SAFETY: plain queries filling locals.
     unsafe {
-        let tag = u32::from((*mix).wFormatTag);
-        let bits = (*mix).wBitsPerSample;
-        let is_float = if tag == WAVE_FORMAT_EXTENSIBLE {
-            // The struct is packed: its GUID is read unaligned.
-            let extensible = mix.cast::<WAVEFORMATEXTENSIBLE>();
-            std::ptr::read_unaligned(&raw const (*extensible).SubFormat)
-                == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT
-        } else {
-            tag == WAVE_FORMAT_IEEE_FLOAT
-        };
-        match (is_float, bits) {
-            (true, 32) => Some(Sample::Float32),
-            (false, 16) => Some(Sample::Int16),
-            (false, 32) => Some(Sample::Int32),
-            _ => None,
+        let _ = QueryPerformanceCounter(&raw mut counter);
+        let _ = QueryPerformanceFrequency(&raw mut frequency);
+    }
+    if frequency <= 0 {
+        return 0;
+    }
+    i64::try_from(i128::from(counter) * 10_000_000 / i128::from(frequency)).unwrap_or(i64::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sound_is_asked_for_at_48_khz_stereo_whatever_the_device_uses() {
+        // Windows' audio engine converts any device to what the AAC encoder takes, so a
+        // 16 kHz headset, a 192 kHz DAC or a 7.1 headset records (A-6). Only the request
+        // is checked: no sound is captured by a test (privacy rule 1).
+        let wave = recorded_wave();
+        assert_eq!(u32::from(wave.wFormatTag), WAVE_FORMAT_PCM);
+        let (channels, rate, bits) = (wave.nChannels, wave.nSamplesPerSec, wave.wBitsPerSample);
+        assert_eq!((channels, rate, bits), (2, 48_000, 16));
+        let (align, bytes) = (wave.nBlockAlign, wave.nAvgBytesPerSec);
+        assert_eq!((align, bytes), (4, 192_000));
+        assert_eq!(
+            RECORDED,
+            AudioFormat {
+                sample_rate: 48_000,
+                channels: 2
+            }
+        );
+        assert_ne!(
+            stream_flags(SoundSource::System) & AUDCLNT_STREAMFLAGS_LOOPBACK,
+            0
+        );
+        assert_eq!(
+            stream_flags(SoundSource::Microphone) & AUDCLNT_STREAMFLAGS_LOOPBACK,
+            0
+        );
+        for source in [SoundSource::System, SoundSource::Microphone] {
+            let flags = stream_flags(source);
+            assert_ne!(flags & AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, 0);
+            assert_ne!(flags & AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, 0);
         }
     }
 }

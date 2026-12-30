@@ -9,15 +9,15 @@ use std::mem::ManuallyDrop;
 use std::path::Path;
 
 use windows::Win32::Media::MediaFoundation::{
-    IMF2DBuffer, IMFAttributes, IMFMediaType, IMFSample, IMFSourceReader,
+    IMF2DBuffer2, IMFAttributes, IMFMediaType, IMFSample, IMFSourceReader,
     MF_MT_AUDIO_BITS_PER_SAMPLE, MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND,
     MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE,
     MF_MT_MINIMUM_DISPLAY_APERTURE, MF_MT_SUBTYPE, MF_PD_DURATION, MF_SOURCE_READER_ALL_STREAMS,
     MF_SOURCE_READER_ANY_STREAM, MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING,
     MF_SOURCE_READER_MEDIASOURCE, MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED,
     MF_SOURCE_READERF_ENDOFSTREAM, MF_SOURCE_READERF_ERROR, MF_TRANSCODE_CONTAINERTYPE,
-    MFAudioFormat_PCM, MFCreateAttributes, MFCreateMediaType, MFCreateSinkWriterFromURL,
-    MFCreateSourceReaderFromURL, MFMediaType_Audio, MFMediaType_Video,
+    MF2DBuffer_LockFlags_Read, MFAudioFormat_PCM, MFCreateAttributes, MFCreateMediaType,
+    MFCreateSinkWriterFromURL, MFCreateSourceReaderFromURL, MFMediaType_Audio, MFMediaType_Video,
     MFSampleExtension_CleanPoint, MFTranscodeContainerType_MPEG4, MFVideoArea, MFVideoFormat_RGB32,
 };
 use windows::Win32::System::Com::StructuredStorage::{
@@ -45,8 +45,9 @@ pub struct DecodedFrame {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decoded {
     Picture(DecodedFrame),
-    /// Interleaved 16-bit samples of the first sound track.
+    /// Interleaved 16-bit samples of sound track `track` (an index into `sound`).
     Sound {
+        track: usize,
         at_100ns: i64,
         samples: Vec<i16>,
     },
@@ -64,20 +65,23 @@ struct Layout {
     height: u32,
 }
 
-/// An MP4 being decoded: its picture, and its first sound track when asked.
+/// An MP4 being decoded: its picture, and every sound track when asked.
 pub struct MediaReader {
     reader: IMFSourceReader,
     video_index: u32,
-    audio_index: Option<u32>,
+    /// The sound tracks' stream indexes, in the order of `sound`.
+    audio_indexes: Vec<u32>,
     layout: Layout,
     video_done: bool,
-    audio_done: bool,
+    /// Each sound track still going.
+    audio_open: Vec<bool>,
     pub width: u32,
     pub height: u32,
     /// Frames a second, as the file says.
     pub fps: f64,
     pub duration_100ns: i64,
-    pub sound: Option<AudioFormat>,
+    /// Each sound track's PCM, as decoded.
+    pub sound: Vec<AudioFormat>,
     _started: Started,
 }
 
@@ -175,33 +179,68 @@ fn layout_of(media_type: &IMFMediaType) -> io::Result<Layout> {
     }
 }
 
+/// Whether every row `layout` shows lies in a block of `length` bytes holding the
+/// frame's rows `pitch` bytes apart (negative: stored bottom row first): the pitch takes
+/// a whole row, the rows shown are inside the frame, and the frame inside the block.
+fn rows_fit(length: usize, pitch: i32, layout: &Layout) -> bool {
+    let stride = pitch.unsigned_abs() as usize;
+    let row_bytes = (layout.left as usize + layout.width as usize) * 4;
+    stride >= row_bytes
+        && layout.top as usize + layout.height as usize <= layout.frame_height as usize
+        && stride
+            .checked_mul(layout.frame_height as usize)
+            .is_some_and(|needed| needed <= length)
+}
+
+fn too_small() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "A decoded picture is smaller than its size says.",
+    )
+}
+
 /// A decoded picture's visible part, as BGRA top row first.
 fn picture_of(sample: &IMFSample, layout: Layout) -> io::Result<Vec<u8>> {
     let row_bytes = layout.width as usize * 4;
     let mut out = vec![0u8; row_bytes * layout.height as usize];
-    // SAFETY (whole block): the buffer is locked while read; every row read lies inside
-    // the locked picture: Lock2D gives the first row and the real pitch, and Lock's
-    // length is checked against the rows the layout says it holds.
+    // SAFETY (whole block): the buffer is locked while read, and no row is read until
+    // rows_fit has checked every one against the bytes Windows says it locked: Lock2DSize
+    // gives the 2D buffer's first row, real pitch, start and length; Lock gives a
+    // contiguous buffer's start and length.
     unsafe {
         let buffer = sample.ConvertToContiguousBuffer()?;
-        let (first_row, pitch, two_d) = match buffer.cast::<IMF2DBuffer>() {
+        let (first_row, pitch, two_d) = match buffer.cast::<IMF2DBuffer2>() {
             Ok(two_d) => {
                 let mut first = std::ptr::null_mut();
                 let mut pitch = 0i32;
-                two_d.Lock2D(&raw mut first, &raw mut pitch)?;
+                let mut start = std::ptr::null_mut();
+                let mut length = 0u32;
+                two_d.Lock2DSize(
+                    MF2DBuffer_LockFlags_Read,
+                    &raw mut first,
+                    &raw mut pitch,
+                    &raw mut start,
+                    &raw mut length,
+                )?;
+                // The lowest row's start: the first row, or the last one when the rows
+                // go bottom up; the block runs from there to the buffer's end.
+                let into = first.offset_from(start);
+                let rows_up = (layout.frame_height as isize - 1) * pitch as isize;
+                let lowest = into + rows_up.min(0);
+                let block = length as isize - lowest;
+                if lowest < 0 || block < 0 || !rows_fit(block as usize, pitch, &layout) {
+                    let _ = two_d.Unlock2D();
+                    return Err(too_small());
+                }
                 (first, pitch, Some(two_d))
             }
             Err(_) => {
                 let mut data = std::ptr::null_mut();
                 let mut length = 0u32;
                 buffer.Lock(&raw mut data, None, Some(&raw mut length))?;
-                let needed = layout.stride.unsigned_abs() as usize * layout.frame_height as usize;
-                if (length as usize) < needed {
+                if !rows_fit(length as usize, layout.stride, &layout) {
                     let _ = buffer.Unlock();
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "A decoded picture is smaller than its size says.",
-                    ));
+                    return Err(too_small());
                 }
                 let first = if layout.stride < 0 {
                     data.add(
@@ -264,7 +303,7 @@ fn position(at_100ns: i64) -> PROPVARIANT {
 }
 
 impl MediaReader {
-    /// Opens the MP4 at `path` for decoding; its first sound track too when `with_sound`.
+    /// Opens the MP4 at `path` for decoding; every sound track too when `with_sound`.
     pub fn open(path: &Path, with_sound: bool) -> io::Result<MediaReader> {
         let started = Started::new()?;
         let url = HSTRING::from(path.as_os_str());
@@ -287,14 +326,16 @@ impl MediaReader {
                 let (num, den) = ((rate >> 32) as f64, (rate & 0xFFFF_FFFF) as f64);
                 if den > 0.0 { num / den } else { 0.0 }
             });
-            let audio_index = with_sound
-                .then(|| {
-                    streams
-                        .iter()
-                        .find(|(_, t)| major_of(t) == MFMediaType_Audio)
-                })
-                .flatten()
-                .map(|(i, _)| *i);
+            // Every sound track: a trim of a two-track recording keeps both (A-10).
+            let audio_indexes: Vec<u32> = if with_sound {
+                streams
+                    .iter()
+                    .filter(|(_, t)| major_of(t) == MFMediaType_Audio)
+                    .map(|(i, _)| *i)
+                    .collect()
+            } else {
+                Vec::new()
+            };
             reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
             reader.SetStreamSelection(video_index, true)?;
             let rgb = MFCreateMediaType()?;
@@ -302,8 +343,8 @@ impl MediaReader {
             rgb.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
             reader.SetCurrentMediaType(video_index, None, &rgb)?;
             let layout = layout_of(&reader.GetCurrentMediaType(video_index)?)?;
-            let mut sound = None;
-            if let Some(audio) = audio_index {
+            let mut sound = Vec::with_capacity(audio_indexes.len());
+            for &audio in &audio_indexes {
                 reader.SetStreamSelection(audio, true)?;
                 let pcm = MFCreateMediaType()?;
                 pcm.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
@@ -311,19 +352,20 @@ impl MediaReader {
                 pcm.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
                 reader.SetCurrentMediaType(audio, None, &pcm)?;
                 let now = reader.GetCurrentMediaType(audio)?;
-                sound = Some(AudioFormat {
+                sound.push(AudioFormat {
                     sample_rate: now.GetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND)?,
                     channels: now.GetUINT32(&MF_MT_AUDIO_NUM_CHANNELS)?,
                 });
             }
             let duration_100ns = duration_of(&reader);
+            let audio_open = vec![true; audio_indexes.len()];
             Ok(MediaReader {
                 reader,
                 video_index,
-                audio_index,
+                audio_indexes,
                 layout,
                 video_done: false,
-                audio_done: audio_index.is_none(),
+                audio_open,
                 width: layout.width,
                 height: layout.height,
                 fps,
@@ -344,13 +386,13 @@ impl MediaReader {
                 .SetCurrentPosition(&GUID::zeroed(), &raw const at)
         }?;
         self.video_done = false;
-        self.audio_done = self.audio_index.is_none();
+        self.audio_open.fill(true);
         Ok(())
     }
 
     /// The next picture or sound, in the order the file holds them; None at the end.
     pub fn decode_next(&mut self) -> io::Result<Option<Decoded>> {
-        while !(self.video_done && self.audio_done) {
+        while !(self.video_done && self.audio_open.iter().all(|open| !open)) {
             let mut index = 0u32;
             let mut flags = 0u32;
             let mut at = 0i64;
@@ -386,15 +428,16 @@ impl MediaReader {
                 if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
                     self.video_done = true;
                 }
-            } else if Some(index) == self.audio_index {
+            } else if let Some(track) = self.audio_indexes.iter().position(|i| *i == index) {
                 if let Some(sample) = sample {
                     return Ok(Some(Decoded::Sound {
+                        track,
                         at_100ns: at,
                         samples: sound_of(&sample)?,
                     }));
                 }
                 if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
-                    self.audio_done = true;
+                    self.audio_open[track] = false;
                 }
             }
         }
@@ -504,6 +547,36 @@ mod tests {
 
     use super::*;
     use crate::media::{Mp4Sink, VideoFormat, can_encode_h264, media_info};
+
+    #[test]
+    fn a_picture_is_read_only_when_its_rows_fit_the_buffer() {
+        // The 2D buffer's pitch, the layout and the bytes locked must agree, or no row is
+        // read (A-M9: the 2D path read rows at the decoder's word).
+        let layout = Layout {
+            frame_height: 1088,
+            stride: 7680,
+            left: 0,
+            top: 0,
+            width: 1920,
+            height: 1080,
+        };
+        assert!(rows_fit(7680 * 1088, 7680, &layout));
+        assert!(
+            !rows_fit(7680 * 1000, 7680, &layout),
+            "fewer rows than the frame"
+        );
+        assert!(
+            rows_fit(8192 * 1088, 8192, &layout),
+            "a wider pitch, as GPUs align it"
+        );
+        assert!(
+            !rows_fit(4000 * 1088, 4000, &layout),
+            "a pitch narrower than a row"
+        );
+        let past = Layout { top: 10, ..layout };
+        assert!(!rows_fit(7680 * 1088, 7680, &past), "rows past the frame");
+        assert!(rows_fit(7680 * 1088, -7680, &layout), "rows bottom up");
+    }
 
     /// Media Foundation's H.264 encoder isn't on CI's Windows Server image.
     fn encoder_here() -> bool {
@@ -625,10 +698,10 @@ mod tests {
         let mut reader = MediaReader::open(&path, true).unwrap();
         assert_eq!(
             reader.sound,
-            Some(AudioFormat {
+            [AudioFormat {
                 sample_rate: 48_000,
                 channels: 2
-            })
+            }]
         );
         let mut samples = 0usize;
         let mut loudest = 0i16;

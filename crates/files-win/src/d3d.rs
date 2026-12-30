@@ -15,7 +15,8 @@ use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::System::WinRT::Direct3D11::CreateDirect3D11DeviceFromDXGIDevice;
 use windows::core::Interface;
 
-/// A Direct3D 11 device and its immediate context.
+/// A Direct3D 11 device and its immediate context (cloning takes a reference to each).
+#[derive(Clone)]
 pub(crate) struct D3d {
     pub device: ID3D11Device,
     pub context: ID3D11DeviceContext,

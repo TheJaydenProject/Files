@@ -29,9 +29,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetMessageW,
-    GetWindowLongPtrW, IDC_CROSS, LoadCursorW, MSG, RegisterClassExW, SW_SHOW, SetForegroundWindow,
-    SetWindowLongPtrW, ShowWindow, TranslateMessage, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    GetWindowLongPtrW, IDC_CROSS, IsWindow, LoadCursorW, MSG, RegisterClassExW, SW_SHOW,
+    SetForegroundWindow, SetWindowLongPtrW, ShowWindow, TranslateMessage, WM_CLOSE, WM_DESTROY,
+    WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONUP, WNDCLASSEXW,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::w;
 
@@ -234,7 +235,12 @@ pub fn run_region_overlay(
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetForegroundWindow(hwnd);
         let mut message = MSG::default();
-        while !live.view.finished && GetMessageW(&raw mut message, None, 0, 0).as_bool() {
+        // A window gone however it went (closing counts as Esc, but anything else that
+        // destroys it too) ends the loop: no message would come to end it otherwise.
+        while !live.view.finished
+            && IsWindow(Some(hwnd)).as_bool()
+            && GetMessageW(&raw mut message, None, 0, 0).as_bool()
+        {
             let _ = TranslateMessage(&raw const message);
             DispatchMessageW(&raw const message);
         }
@@ -252,6 +258,15 @@ fn point_of(live: &Live<'_>, lparam: LPARAM) -> (i32, i32) {
     (x + live.origin.0, y + live.origin.1)
 }
 
+/// What closing the picker counts as: Esc. Alt+F4 sends WM_CLOSE (after which Windows
+/// would destroy the window), and a window destroyed another way sends WM_DESTROY.
+fn close_event(message: u32) -> Option<OverlayEvent> {
+    matches!(message, WM_CLOSE | WM_DESTROY).then_some(OverlayEvent::Key {
+        key: OverlayKey::Escape,
+        shift: false,
+    })
+}
+
 unsafe extern "system" fn overlay_procedure(
     hwnd: HWND,
     message: u32,
@@ -259,27 +274,40 @@ unsafe extern "system" fn overlay_procedure(
     lparam: LPARAM,
 ) -> LRESULT {
     // SAFETY: GWLP_USERDATA is zero or points at the `Live` run_region_overlay keeps on
-    // its stack while it dispatches, on this thread alone.
+    // its stack while it dispatches, on this thread alone. SetCapture, ReleaseCapture,
+    // BeginPaint and DefWindowProcW can send this procedure a message of their own: they
+    // are called with no `&mut Live` alive, and each `&mut` below lasts one statement, so
+    // a call made again from inside never makes a second one while the first is alive.
     unsafe {
         let live = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut Live<'_>;
         if live.is_null() {
             return DefWindowProcW(hwnd, message, wparam, lparam);
         }
-        let live = &mut *live;
-        let event = match message {
-            WM_MOUSEMOVE => {
-                let at = point_of(live, lparam);
-                live.pointer = at;
-                Some(OverlayEvent::Move(at.0, at.1))
-            }
+        match message {
             WM_LBUTTONDOWN => {
                 let _ = SetCapture(hwnd);
-                let at = point_of(live, lparam);
-                Some(OverlayEvent::Press(at.0, at.1))
             }
             WM_LBUTTONUP => {
                 let _ = ReleaseCapture();
-                let at = point_of(live, lparam);
+            }
+            WM_PAINT => {
+                paint(hwnd, &*live);
+                return LRESULT(0);
+            }
+            _ => {}
+        }
+        let event = match message {
+            WM_MOUSEMOVE => {
+                let at = point_of(&*live, lparam);
+                (*live).pointer = at;
+                Some(OverlayEvent::Move(at.0, at.1))
+            }
+            WM_LBUTTONDOWN => {
+                let at = point_of(&*live, lparam);
+                Some(OverlayEvent::Press(at.0, at.1))
+            }
+            WM_LBUTTONUP => {
+                let at = point_of(&*live, lparam);
                 Some(OverlayEvent::Release(at.0, at.1))
             }
             // A right click cancels, as Esc does.
@@ -300,15 +328,13 @@ unsafe extern "system" fn overlay_procedure(
                 };
                 key.map(|key| OverlayEvent::Key { key, shift })
             }
-            WM_PAINT => {
-                paint(hwnd, live);
-                return LRESULT(0);
-            }
-            _ => None,
+            _ => close_event(message),
         };
         match event {
             Some(event) => {
-                live.view = (live.decide)(event);
+                // `decide` is the caller's picker: plain Rust, it sends no message.
+                let view = ((*live).decide)(event);
+                (*live).view = view;
                 let _ = InvalidateRect(Some(hwnd), None, false);
                 LRESULT(0)
             }
@@ -556,5 +582,24 @@ unsafe fn lens(dc: HDC, bright: HDC, x: i32, y: i32, width: i32, height: i32) {
             FillRect(dc, &raw const edge, brush);
         }
         let _ = DeleteObject(HGDIOBJ(brush.0));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closing_the_picker_any_way_cancels_it() {
+        // Alt+F4 sends WM_CLOSE, and Windows would destroy the window, leaving the loop
+        // waiting for ever and every later capture dropped (A-3): closing is Esc. The
+        // window itself is never shown by a test (privacy rule 3).
+        let cancel = Some(OverlayEvent::Key {
+            key: OverlayKey::Escape,
+            shift: false,
+        });
+        assert_eq!(close_event(WM_CLOSE), cancel);
+        assert_eq!(close_event(WM_DESTROY), cancel);
+        assert_eq!(close_event(WM_MOUSEMOVE), None);
     }
 }
