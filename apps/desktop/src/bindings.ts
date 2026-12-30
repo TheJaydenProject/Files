@@ -218,6 +218,11 @@ export const commands = {
 	duplicatesFound: (request: JobRequest, options?: InvokeOptions) => __TAURI_INVOKE<DuplicateSet[] | null>("duplicates_found", { request }, options),
 	/** Opens `path` for this window's preview: a URL good only in this window. */
 	previewOpen: (request: PreviewOpenRequest, options?: InvokeOptions) => typedError<PreviewFile, IpcError_Serialize>(__TAURI_INVOKE("preview_open", { request }, options)),
+	/**
+	 * Opens a PDF for this window's preview as a picture of its first page, drawn by
+	 * Windows.Data.Pdf (DESIGN D-19).
+	 */
+	previewPdf: (request: PreviewOpenRequest, options?: InvokeOptions) => typedError<PreviewFile, IpcError_Serialize>(__TAURI_INVOKE("preview_pdf", { request }, options)),
 	/** Opens Files' viewer at a picture, beside this window. */
 	viewerOpen: (request: PathRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("viewer_open", { request }, options)),
 	/** What this viewer window shows first: its picture's folder. */

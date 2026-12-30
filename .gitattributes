@@ -1,2 +1,4 @@
 # Biome expects LF; without this, Windows git checks files out as CRLF and lint fails.
 * text=auto eol=lf
+# Test documents are bytes: a line-ending change would break an encrypted stream.
+*.pdf binary

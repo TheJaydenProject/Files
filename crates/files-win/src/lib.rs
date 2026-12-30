@@ -15,6 +15,7 @@ mod fs;
 mod held;
 mod instance;
 mod link;
+mod pdf;
 mod picture;
 mod pipe;
 mod process;
@@ -56,6 +57,7 @@ pub use fs::{file_id, file_identity, plain, replace_file, verbatim};
 pub use held::{Holder, folder_holders, holders};
 pub use instance::{NamedMutex, allow_set_foreground, create_named_mutex};
 pub use link::copy_link;
+pub use pdf::{PdfError, PdfPagePng, pdf_page_png};
 pub use picture::{
     PictureBytes, PictureFormat, encode_picture, picture_as_png, picture_for_clipboard,
 };

@@ -11,6 +11,9 @@ pub enum MediaError {
     /// A decoder read it and failed.
     #[error("This picture couldn't be read. {0}")]
     Unreadable(String),
+    /// A PDF that opens only with its password: its first page can't be drawn.
+    #[error("This PDF opens only with its password.")]
+    Locked,
 }
 
 /// What to install, by kind: the Store's extension Windows offers for it.

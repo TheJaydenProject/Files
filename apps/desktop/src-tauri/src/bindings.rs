@@ -87,6 +87,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             index::duplicates_find,
             index::duplicates_found,
             preview::preview_open,
+            preview::preview_pdf,
             viewer::viewer_open,
             viewer::viewer_first,
             viewer::viewer_folder,

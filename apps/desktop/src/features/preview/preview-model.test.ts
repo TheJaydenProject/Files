@@ -19,6 +19,10 @@ test("text and pictures preview; other kinds say why not", () => {
   expect(previewKind("LICENSE", 1_000)).toBe("text");
 });
 
+test("a PDF previews as its first page", () => {
+  expect(previewKind("manual.PDF", 40 * MB)).toBe("pdf");
+});
+
 test("a big text file shows its first 1 MB, and says so", () => {
   expect(previewKind("server.log", 5 * MB)).toBe("text");
   expect(TEXT_LIMIT).toBe(MB);

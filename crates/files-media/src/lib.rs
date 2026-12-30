@@ -3,10 +3,12 @@
 #![forbid(unsafe_code)]
 
 mod image;
+mod pdf_thumb;
 mod wic;
 
 pub use image::{
     is_cmyk_jpeg, is_picture, needs_transcode, needs_transcode_file, picture_extensions,
     shows_natively,
 };
+pub use pdf_thumb::pdf_first_page_png;
 pub use wic::{MediaError, transcode_to_png};

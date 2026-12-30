@@ -33,14 +33,23 @@ type Shown =
   | { kind: "text"; text: string; note: string | null }
   | { kind: "picture"; url: string };
 
-/** Opens a file for the panel and reads what it shows: a picture's URL, or text. */
-async function load(path: string, kind: "text" | "picture"): Promise<Shown> {
-  const opened = await commands.previewOpen({ path });
+/**
+ * Opens a file for the panel and reads what it shows: a picture's URL (a PDF's is its
+ * first page, drawn by Windows), or text.
+ */
+async function load(
+  path: string,
+  kind: "text" | "picture" | "pdf",
+): Promise<Shown> {
+  const opened =
+    kind === "pdf"
+      ? await commands.previewPdf({ path })
+      : await commands.previewOpen({ path });
   if (opened.status === "error") {
     return { kind: "message", text: opened.error.message };
   }
   const { url, size } = opened.data;
-  if (kind === "picture") return { kind: "picture", url };
+  if (kind !== "text") return { kind: "picture", url };
   try {
     const answer = await fetch(url, {
       headers: { Range: `bytes=0-${TEXT_LIMIT - 1}` },

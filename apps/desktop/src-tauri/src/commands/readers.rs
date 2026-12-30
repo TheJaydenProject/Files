@@ -143,7 +143,12 @@ pub const INK_READ_ONLY: &str = "Ink can't be saved here: this place is read-onl
 /// last one's update. Written beside it and swapped in whole (DESIGN 8.1), the Mark of
 /// the Web kept; refused on a read-only place, and when the file changed since
 /// `modified_ms` (someone else's save). The file's modified time after the save.
-pub fn save_ink(path: &Path, base_size: u64, modified_at: i64, tail: &[u8]) -> Result<i64, IpcError> {
+pub fn save_ink(
+    path: &Path,
+    base_size: u64,
+    modified_at: i64,
+    tail: &[u8],
+) -> Result<i64, IpcError> {
     use std::io::{Read, Write};
     if is_read_only(path) {
         return Err(IpcError::new(ErrorCode::AccessDenied, INK_READ_ONLY));
@@ -282,7 +287,10 @@ mod tests {
         assert_eq!(doc.size, 22);
         assert!(!doc.read_only);
         assert_eq!(doc.modified_ms, modified_ms_of(&path));
-        assert_eq!(doc.url, format!("http://files-file.localhost/{}", doc.token));
+        assert_eq!(
+            doc.url,
+            format!("http://files-file.localhost/{}", doc.token)
+        );
         assert_eq!(tokens.path("pdf-3", &doc.token), Some(path.clone()));
         assert_eq!(tokens.path("main", &doc.token), None);
         let gone = doc_token(&tokens, "pdf-3", &dir.path().join("gone.pdf")).unwrap_err();
@@ -324,7 +332,10 @@ mod tests {
         std::fs::write(&path, b"%PDF-1.7 original").unwrap();
         let base = 17;
         let first = save_ink(&path, base, modified_ms_of(&path), b" stroke one").unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), b"%PDF-1.7 original stroke one");
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            b"%PDF-1.7 original stroke one"
+        );
         assert_eq!(first, modified_ms_of(&path));
         // pdf.js's next update holds every stroke: it replaces the last one, after the
         // same original bytes, never piled on top of it.

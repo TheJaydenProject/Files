@@ -22,7 +22,7 @@ const PICTURES = new Set(
   "png jpg jpeg jfif gif webp bmp ico svg avif".split(" "),
 );
 
-export type PreviewKind = "text" | "picture" | { unsupported: string };
+export type PreviewKind = "text" | "picture" | "pdf" | { unsupported: string };
 
 /** The extension, lower case, without the dot; "" for none (a leading dot isn't one). */
 function extensionOf(name: string): string {
@@ -42,6 +42,8 @@ export function previewKind(name: string, sizeBytes: number): PreviewKind {
       ? { unsupported: "Pictures over 256 MB aren't previewed." }
       : "picture";
   }
+  // Its first page, drawn by Windows: only that page is read, whatever the size.
+  if (extension === "pdf") return "pdf";
   return { unsupported: `No preview for .${extension} files yet.` };
 }
 

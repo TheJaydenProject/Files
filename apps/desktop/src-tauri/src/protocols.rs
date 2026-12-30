@@ -174,32 +174,48 @@ struct FileToken {
     token: String,
     window: String,
     path: PathBuf,
-    /// Served as WIC's PNG of the picture, this many pixels on its longer side at most.
-    png: Option<u32>,
+    serve: Serve,
+}
+
+/// How a token's file is served.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Serve {
+    /// Its own bytes, whole or in ranges.
+    Bytes,
+    /// WIC's PNG of the picture, at most this many pixels on a side.
+    Png(u32),
+    /// The PDF's first page drawn as PNG, this many pixels on its longer side.
+    PdfPage(u32),
 }
 
 impl FileTokens {
     /// A new token for `path` in `window`.
     pub fn mint(&self, window: &str, path: PathBuf) -> String {
-        self.mint_as(window, path, None)
+        self.mint_as(window, path, Serve::Bytes)
     }
 
     /// A new token serving the picture at `path` as PNG, at most `max_px` on a side: a
     /// kind the window can't draw, or a strip's thumbnail.
     pub fn mint_png(&self, window: &str, path: PathBuf, max_px: u32) -> String {
-        self.mint_as(window, path, Some(max_px))
+        self.mint_as(window, path, Serve::Png(max_px))
+    }
+
+    /// A new token serving the PDF at `path` as a picture of its first page, `px` on its
+    /// longer side: the preview panel's.
+    pub fn mint_pdf_page(&self, window: &str, path: PathBuf, px: u32) -> String {
+        self.mint_as(window, path, Serve::PdfPage(px))
     }
 
     /// The file `token` names, and how it's served, when it was made for `window`.
-    pub fn source(&self, window: &str, token: &str) -> Option<(PathBuf, Option<u32>)> {
+    pub fn source(&self, window: &str, token: &str) -> Option<(PathBuf, Serve)> {
         let tokens = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         tokens
             .iter()
             .find(|t| t.token == token && t.window == window)
-            .map(|t| (t.path.clone(), t.png))
+            .map(|t| (t.path.clone(), t.serve))
     }
 
-    fn mint_as(&self, window: &str, path: PathBuf, png: Option<u32>) -> String {
+    fn mint_as(&self, window: &str, path: PathBuf, serve: Serve) -> String {
         let mut bytes = [0u8; 16];
         // The system's random source; if it ever failed, a token of zeros would be
         // guessable, so the time and a counter stand in, as unguessable as can be had.
@@ -221,7 +237,7 @@ impl FileTokens {
             token: token.clone(),
             window: window.to_owned(),
             path,
-            png,
+            serve,
         });
         token
     }
@@ -420,21 +436,30 @@ pub fn serve_file(
     tauri::async_runtime::spawn_blocking(move || {
         let source = app.state::<AppState>().file_tokens.source(&window, &token);
         let answer = match source {
-            Some((path, None)) => file_response(&path, range.as_deref()),
-            // A picture the window can't draw, or a thumbnail: WIC's PNG of it.
-            Some((path, Some(px))) => match files_media::transcode_to_png(&path, px) {
-                Ok(png) => bytes_response(png, "image/png", range.as_deref()),
-                Err(e) => Response::builder()
-                    .status(415)
-                    .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
-                    .header(header::CACHE_CONTROL, "no-store")
-                    .body(e.to_string().into_bytes())
-                    .unwrap_or_default(),
-            },
+            Some((path, serve)) => served(&path, serve, range.as_deref()),
             None => status(404),
         };
         responder.respond(with_origin(answer, origin.as_deref()));
     });
+}
+
+/// A token's file as it's served: its bytes, WIC's PNG of a picture the window can't draw
+/// (or a thumbnail), or a PDF's first page; 415 with the reason when there's no picture.
+fn served(path: &Path, serve: Serve, range: Option<&str>) -> Response<Vec<u8>> {
+    let picture = match serve {
+        Serve::Bytes => return file_response(path, range),
+        Serve::Png(px) => files_media::transcode_to_png(path, px),
+        Serve::PdfPage(px) => files_media::pdf_first_page_png(path, px),
+    };
+    match picture {
+        Ok(png) => bytes_response(png, "image/png", range),
+        Err(e) => Response::builder()
+            .status(415)
+            .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+            .header(header::CACHE_CONTROL, "no-store")
+            .body(e.to_string().into_bytes())
+            .unwrap_or_default(),
+    }
 }
 
 /// An empty answer with this status. The builder fails only on a bad header value, and
@@ -574,17 +599,46 @@ mod tests {
     }
 
     #[test]
+    fn a_pdf_page_token_serves_the_first_page_as_png_or_says_why_not() {
+        let tokens = FileTokens::default();
+        let token = tokens.mint_pdf_page("main", PathBuf::from(r"C:\manual.pdf"), 512);
+        assert_eq!(
+            tokens.source("main", &token),
+            Some((PathBuf::from(r"C:\manual.pdf"), Serve::PdfPage(512)))
+        );
+        let fixtures = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../crates/files-win/tests/fixtures"
+        );
+        let page = served(
+            &PathBuf::from(format!("{fixtures}/letter.pdf")),
+            Serve::PdfPage(64),
+            None,
+        );
+        assert_eq!(page.status(), 200);
+        assert_eq!(page.headers()["content-type"], "image/png");
+        assert_eq!(&page.body()[..4], b"\x89PNG");
+        let locked = served(
+            &PathBuf::from(format!("{fixtures}/locked.pdf")),
+            Serve::PdfPage(64),
+            None,
+        );
+        assert_eq!(locked.status(), 415);
+        assert_eq!(locked.body(), b"This PDF opens only with its password.");
+    }
+
+    #[test]
     fn a_png_token_serves_wics_png_of_the_picture() {
         let tokens = FileTokens::default();
         let token = tokens.mint_png("viewer-1", PathBuf::from(r"C:\scan.tif"), 96);
         assert_eq!(
             tokens.source("viewer-1", &token),
-            Some((PathBuf::from(r"C:\scan.tif"), Some(96)))
+            Some((PathBuf::from(r"C:\scan.tif"), Serve::Png(96)))
         );
         let plain = tokens.mint("viewer-1", PathBuf::from(r"C:\a.png"));
         assert_eq!(
             tokens.source("viewer-1", &plain),
-            Some((PathBuf::from(r"C:\a.png"), None))
+            Some((PathBuf::from(r"C:\a.png"), Serve::Bytes))
         );
         let png = bytes_response(b"\x89PNG....".to_vec(), "image/png", Some("bytes=0-3"));
         assert_eq!(png.status(), 206);
