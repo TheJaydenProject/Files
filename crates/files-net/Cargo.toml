@@ -24,7 +24,7 @@ russh = { version = "0.67", default-features = false, features = [
     "hash-sha1",
 ] }
 russh-sftp = "4.0"
-tokio = { version = "1.55", features = ["rt-multi-thread", "net", "time", "sync", "macros", "io-util"] }
+tokio = { version = "1.55", features = ["rt-multi-thread", "net", "time", "sync", "macros", "io-util", "fs"] }
 # Hashed known_hosts names: HMAC-SHA1 of the host, base64, as OpenSSH writes them.
 data-encoding = "2.12"
 hmac = "0.13"

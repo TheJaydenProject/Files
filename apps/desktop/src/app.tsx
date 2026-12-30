@@ -72,6 +72,7 @@ import { GoToDialog } from "./features/places/goto-dialog";
 import { RecentDialog } from "./features/places/recent-dialog";
 import { ConnectDialog } from "./features/remote/connect-dialog";
 import { ConnectionsView } from "./features/remote/connections-view";
+import { QuestionDialog } from "./features/remote/question-dialog";
 import { renameSourcesNow, runRenames } from "./features/rename/rename-actions";
 import { RenameDialog } from "./features/rename/rename-dialog";
 import {
@@ -639,6 +640,8 @@ export function App() {
       </div>
       {/* Over whatever else is open: an archive's password can be asked for any time. */}
       <PasswordDialog />
+      {/* A remote place's questions (net.dialog's queue): a host key, a password. */}
+      <QuestionDialog />
     </div>
   );
 }

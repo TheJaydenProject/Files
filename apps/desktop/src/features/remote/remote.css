@@ -1,5 +1,26 @@
 /* Connect… and Connections…: rows of labelled fields and plain buttons, in the palette's
    frame. */
+.question-title {
+  margin: 0;
+  padding: 16px 16px 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+/* A host key's fingerprint, read character by character against the server's. */
+.question-print {
+  margin: 0 16px 8px;
+  padding: 8px 12px;
+  overflow-wrap: anywhere;
+  font-family: "Cascadia Mono", Consolas, monospace;
+  font-size: 13px;
+  color: var(--fg);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
 .connect-fields {
   display: flex;
   flex-wrap: wrap;
@@ -124,6 +145,10 @@
   gap: 8px;
   min-height: 40px;
   padding: 0 8px;
+}
+
+.connections-live {
+  grid-template-columns: 64px minmax(80px, 1fr) auto;
 }
 
 .connections-kind {

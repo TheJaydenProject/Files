@@ -3,7 +3,14 @@ import { events, type SavedConnectionDto } from "../../bindings";
 import { useModalDialog } from "../../components/use-modal-dialog";
 import "../palette/palette.css";
 import "./remote.css";
-import { connectSaved, listConnections, removeConnection } from "./net-actions";
+import {
+  connectSaved,
+  disconnect,
+  type LiveConnection,
+  listConnections,
+  liveConnections,
+  removeConnection,
+} from "./net-actions";
 
 interface ConnectionsViewProps {
   onClose(): void;
@@ -19,6 +26,7 @@ export function ConnectionsView({ onClose }: ConnectionsViewProps) {
   const firstRef = useRef<HTMLButtonElement>(null);
   const [saved, setSaved] = useState<SavedConnectionDto[]>([]);
   const [problems, setProblems] = useState<string[]>([]);
+  const [live, setLive] = useState<LiveConnection[]>([]);
   const [error, setError] = useState<string | null>(null);
   useModalDialog(dialogRef, firstRef);
 
@@ -29,6 +37,9 @@ export function ConnectionsView({ onClose }: ConnectionsViewProps) {
         if (isDisposed) return;
         setSaved(list.connections);
         setProblems(list.problems);
+      });
+      void liveConnections().then((now) => {
+        if (!isDisposed) setLive(now);
       });
     };
     load();
@@ -64,6 +75,27 @@ export function ConnectionsView({ onClose }: ConnectionsViewProps) {
         onClose();
       }}
     >
+      {live.length > 0 && (
+        <ul className="connections-list" aria-label="Connected now">
+          {live.map((c) => (
+            <li key={c.server} className="connections-row connections-live">
+              <span className="connections-kind">connected</span>
+              <span className="connections-name">{c.server}</span>
+              <button
+                type="button"
+                className="connect-button"
+                onClick={() =>
+                  void disconnect(c.server).then(() =>
+                    setLive((now) => now.filter((l) => l.server !== c.server)),
+                  )
+                }
+              >
+                Disconnect
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
       {problems.length > 0 && (
         <ul
           className="connections-problems"

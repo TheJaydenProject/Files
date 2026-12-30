@@ -384,6 +384,22 @@ export const commands = {
 	netConnectionSave: (request: ConnectionSaveRequest_Deserialize, options?: InvokeOptions) => typedError<SavedConnectionDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("net_connection_save", { request }, options)),
 	/** Removes a saved connection and the password Credential Manager keeps for it. */
 	netConnectionRemove: (request: ConnectionRemoveRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("net_connection_remove", { request }, options)),
+	/**
+	 * Connect…: connects to an `ssh://` place, asking on `channel` what the server asks
+	 * (a new host key, a password), and says where to open the pane.
+	 */
+	netConnect: (request: NetConnectRequest, channel: Channel<NetEvent>, options?: InvokeOptions) => typedError<NetConnected, IpcError_Serialize>(__TAURI_INVOKE("net_connect", { request, channel }, options)),
+	/** The window's answer to a question a connection waits on; false when none waits. */
+	netAnswer: (request: NetAnswerRequest, options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("net_answer", { request }, options)),
+	/** The connections Files holds now. */
+	netLive: (options?: InvokeOptions) => typedError<LiveConnectionDto[], IpcError_Serialize>(__TAURI_INVOKE("net_live", undefined, options)),
+	/** Ends a live connection; its panes show their cached listings. */
+	netDisconnect: (request: NetDisconnectRequest, options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("net_disconnect", { request }, options)),
+	/**
+	 * Forgets the key pinned for a server, the deliberate step after a changed key: the next
+	 * connection asks about the key as a new one.
+	 */
+	netForgetKey: (request: NetForgetKeyRequest, options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("net_forget_key", { request }, options)),
 };
 
 /** Events */
@@ -1753,6 +1769,13 @@ export type ListingWindowRequest_Serialize = {
 	columns: string[],
 };
 
+export type LiveConnectionDto = {
+	/**  `user@host:port`. */
+	server: string,
+	/**  When it connected, in milliseconds since 1970. */
+	sinceMs: number,
+};
+
 export type LookConfig = LookConfig_Serialize | LookConfig_Deserialize;
 
 export type LookConfig_Deserialize = {
@@ -1796,6 +1819,28 @@ export type NameMap = {
 	underscores: string,
 };
 
+/**  The window's answer. */
+export type NetAnswerDto = { kind: "yes" } | { kind: "no" } | { kind: "text"; text: string; save: boolean } | { kind: "texts"; texts: string[] } | { kind: "choice"; choice: NetClashChoice } | { kind: "cancel" };
+
+export type NetAnswerRequest = {
+	id: number,
+	answer: NetAnswerDto,
+};
+
+export type NetClashChoice = "overwriteTheirs" | "keepBoth" | "downloadTheirsAndCompare";
+
+export type NetConnectRequest = {
+	/**  The place to open, such as `ssh://me@box.lan` (no folder: the home folder). */
+	address: string,
+};
+
+export type NetConnected = {
+	/**  Where to open the pane: the folder the server named, and the user who signed in. */
+	address: string,
+	/**  Things to tell the person that didn't stop the connection. */
+	notes: string[],
+};
+
 export type NetConnectionsDto = NetConnectionsDto_Serialize | NetConnectionsDto_Deserialize;
 
 export type NetConnectionsDto_Deserialize = {
@@ -1809,6 +1854,36 @@ export type NetConnectionsDto_Serialize = {
 	/**  Entries in config.toml that were left out, each saying why. */
 	problems: string[],
 };
+
+export type NetDisconnectRequest = {
+	server: string,
+};
+
+/**  What arrives on a connect's channel: a question, by its id. */
+export type NetEvent = {
+	id: number,
+	question: NetQuestionDto,
+};
+
+export type NetForgetKeyRequest = {
+	host: string,
+	port: number,
+};
+
+export type NetPromptDto = {
+	text: string,
+	/**  False hides what is typed. */
+	echo: boolean,
+};
+
+/**  A question as the window shows it. */
+export type NetQuestionDto = 
+/**  A server whose key Files has never seen. */
+{ kind: "hostKey"; host: string; port: number; keyType: string; fingerprint: string } | { kind: "passphrase"; keyFile: string; wrong: boolean } | { kind: "password"; user: string; host: string; wrong: boolean } | 
+/**  A server's own prompts. */
+{ kind: "prompts"; host: string; name: string; instructions: string; prompts: NetPromptDto[] } | 
+/**  The server's copy changed while you edited yours. */
+{ kind: "uploadClash"; name: string };
 
 /**
  *  A new file: a name of its own (New…), a type from the New submenu or New text file,

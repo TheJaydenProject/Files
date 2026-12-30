@@ -8,6 +8,8 @@ mod connections;
 mod credentials;
 mod host_keys;
 mod questions;
+mod remote;
+mod sftp;
 mod ssh;
 mod ssh_config;
 
@@ -19,7 +21,9 @@ pub use credentials::{
     Secret, credential_target, delete_secret, load_secret, save_secret, secret_target,
 };
 pub use host_keys::{Fingerprint, HostKeyCheck, HostKeys, fingerprint};
-pub use questions::{Answer, ClashChoice, Prompt, Question, Questions};
+pub use questions::{Answer, ClashChoice, Prompt, Question, QuestionQueue, Questions, Tell};
+pub use remote::{LiveServer, Remotes, server_key};
+pub use sftp::{RemoteCaps, RemoteStat, SFTP_CAPS, SftpClient};
 pub use ssh::{
     CONNECT_TIMEOUT, CredentialStore, IDLE_TIMEOUT, KeepPins, SecretStore, SshContext, SshSession,
     connect,

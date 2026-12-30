@@ -30,12 +30,13 @@ test("a second connection of one name is refused in Part II's words", () => {
 });
 
 test("each kind's form becomes the address a pane opens", () => {
+  // No folder: the home folder, which the server names once connected.
   expect(
     connectAddress({ kind: "ssh", host: "server.example.com", user: "me" }),
-  ).toBe("ssh://me@server.example.com/");
+  ).toBe("ssh://me@server.example.com");
   expect(
     connectAddress({ kind: "ssh", host: " 10.0.0.2 ", user: "", port: 2222 }),
-  ).toBe("ssh://10.0.0.2:2222/");
+  ).toBe("ssh://10.0.0.2:2222");
   expect(
     connectAddress({
       kind: "webdav",

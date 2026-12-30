@@ -289,6 +289,9 @@ struct PaneEntry {
     searches: Arc<Searches>,
     /// The archives' passwords given this session.
     passwords: Arc<ArchivePasswords>,
+    /// The live remote connections, for `ssh://` addresses; None when remote places
+    /// couldn't start.
+    remote: Option<Arc<files_net::Remotes>>,
 }
 
 /// Archives' passwords given this session, by the archive's lower-cased path; kept until
@@ -350,6 +353,8 @@ pub struct Panes {
     /// The searches run this session (DESIGN 7.7 `search://<id>`).
     searches: Arc<Searches>,
     passwords: Arc<ArchivePasswords>,
+    /// The live remote connections (DESIGN FR-10), once the app has them.
+    remote: Mutex<Option<Arc<files_net::Remotes>>>,
 }
 
 /// What a row's cells are worked out from, besides the row.
@@ -424,6 +429,7 @@ impl Panes {
                     work_tree: None,
                     searches: Arc::clone(&self.searches),
                     passwords: Arc::clone(&self.passwords),
+                    remote: lock(&self.remote).clone(),
                 };
                 let next = begin_read(&mut entry)?;
                 let shared = Arc::new(Mutex::new(entry));
@@ -456,6 +462,12 @@ impl Panes {
     /// The searches run this session, which `search://` tabs list.
     pub fn searches(&self) -> &Arc<Searches> {
         &self.searches
+    }
+
+    /// The live remote connections, which `ssh://` tabs list from; tabs opened from now on
+    /// use them.
+    pub fn use_remotes(&self, remotes: Option<Arc<files_net::Remotes>>) {
+        *lock(&self.remote) = remotes;
     }
 
     /// The password for the archive at `file`, for what is read from it next.
@@ -1103,6 +1115,14 @@ impl Panes {
                     view: spawn_read(&shared, next)?,
                 });
             }
+            // A file on a server is never handed to the shell as an address: it opens
+            // through a local copy (Edit, Shift+F4), which refuses programs.
+            if matches!(target, Address::Ssh { .. }) {
+                return Err(IpcError::new(
+                    ErrorCode::Unsupported,
+                    "A file on a server opens with Edit (Shift+F4), through a copy on this PC.",
+                ));
+            }
             let password = match &target {
                 Address::Archive { file, .. } => {
                     lock(&entry.passwords).get(&file.to_lowercase()).cloned()
@@ -1276,6 +1296,12 @@ fn begin_read(entry: &mut PaneEntry) -> Result<NextRead, IpcError> {
         Address::Bin => {
             let place: Arc<dyn files_vfs::Place> = Arc::new(crate::commands::bin::BinPlace);
             Some((place, Address::Bin))
+        }
+        // From the live connection, or the words that Files connects only when asked.
+        Address::Ssh { .. } => {
+            let place: Arc<dyn files_vfs::Place> =
+                Arc::new(crate::commands::net::RemotePlace::new(entry.remote.clone()));
+            Some((place, entry.session.address.clone()))
         }
         address => {
             let place = place_for(address).ok_or_else(|| {

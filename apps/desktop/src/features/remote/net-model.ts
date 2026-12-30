@@ -42,14 +42,15 @@ export function duplicateNameMessage(name: string): string {
 
 const HTTP = /^https?:\/\//i;
 
-/** The address a pane opens for the form: ssh://user@host:port/, the WebDAV address as
- * typed, or a share's UNC path. */
+/** The address a pane opens for the form: ssh://user@host:port (no folder: the home
+ * folder, which the server names once connected), the WebDAV address as typed, or a
+ * share's UNC path. */
 export function connectAddress(target: ConnectTarget): string {
   const host = target.host.trim();
   if (target.kind === "ssh") {
     const user = target.user.trim();
     const port = target.port == null ? "" : `:${target.port}`;
-    return `ssh://${user === "" ? "" : `${user}@`}${host}${port}/`;
+    return `ssh://${user === "" ? "" : `${user}@`}${host}${port}`;
   }
   if (target.kind === "smb") {
     const bare = host

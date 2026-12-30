@@ -1,0 +1,192 @@
+//! The connections Files holds (DESIGN 6.1): one small tokio runtime of files-net's own,
+//! and the live servers by `user@host:port`. The app's commands and listing threads are
+//! plain threads; they wait here for work that runs on that runtime.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
+
+use files_core::{ErrorCode, IpcError};
+use files_win::RawEntry;
+
+use crate::{Connection, Questions, SftpClient, SshContext, SshSession};
+
+/// A connected server: its SSH session, its SFTP session and its home folder.
+pub struct LiveServer {
+    pub key: String,
+    pub session: SshSession,
+    pub sftp: SftpClient,
+    pub home: String,
+    /// When it connected, in milliseconds since 1970.
+    pub since_ms: i64,
+}
+
+/// The name a live server is kept under: `user@host:port`, the host in lower case.
+pub fn server_key(user: &str, host: &str, port: u16) -> String {
+    format!("{user}@{}:{port}", host.to_ascii_lowercase())
+}
+
+/// The live connections and the runtime their work runs on.
+pub struct Remotes {
+    runtime: tokio::runtime::Runtime,
+    servers: Mutex<HashMap<String, Arc<LiveServer>>>,
+}
+
+fn stopped() -> IpcError {
+    IpcError::new(
+        ErrorCode::Internal,
+        "Files' network work stopped unexpectedly.",
+    )
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+impl Remotes {
+    pub fn new() -> Result<Remotes, IpcError> {
+        // Two threads carry every connection: the work is waiting on the network.
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("files-net")
+            .enable_all()
+            .build()
+            .map_err(|e| stopped().with_detail(e.to_string()))?;
+        Ok(Remotes {
+            runtime,
+            servers: Mutex::new(HashMap::new()),
+        })
+    }
+
+    /// Runs `work` on files-net's runtime and waits for it on this thread. It never
+    /// calls block_on here, which would panic on a thread of another runtime.
+    pub fn block_on<T: Send + 'static>(
+        &self,
+        work: impl Future<Output = T> + Send + 'static,
+    ) -> Result<T, IpcError> {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        self.runtime.spawn(async move {
+            let _ = tx.send(work.await);
+        });
+        rx.recv().map_err(|_| stopped())
+    }
+
+    /// Connects to `connection`'s server, or hands back the live one already there.
+    pub fn connect_ssh(
+        &self,
+        connection: Connection,
+        ctx: Arc<SshContext>,
+        ask: Arc<dyn Questions>,
+    ) -> Result<Arc<LiveServer>, IpcError> {
+        let port = connection.port.unwrap_or(22);
+        if !connection.user.is_empty() {
+            let key = server_key(&connection.user, &connection.host, port);
+            if let Some(live) = self.get(&key) {
+                return Ok(live);
+            }
+        }
+        let live = self.block_on(async move {
+            let session = crate::connect(&connection, &ctx, ask.as_ref()).await?;
+            let sftp = SftpClient::open(&session).await?;
+            let home = sftp.real_path("~").await?;
+            // Kept under the name the pane's address uses, with the user that signed in.
+            let key = server_key(session.user(), &connection.host, port);
+            Ok::<_, IpcError>(LiveServer {
+                key,
+                session,
+                sftp,
+                home,
+                since_ms: now_ms(),
+            })
+        })??;
+        let live = Arc::new(live);
+        lock(&self.servers).insert(live.key.clone(), live.clone());
+        Ok(live)
+    }
+
+    /// The live server kept as `key`; None when there is none or it dropped.
+    pub fn get(&self, key: &str) -> Option<Arc<LiveServer>> {
+        let mut servers = lock(&self.servers);
+        match servers.get(key) {
+            Some(live) if live.session.is_closed() => {
+                servers.remove(key);
+                None
+            }
+            Some(live) => Some(live.clone()),
+            None => None,
+        }
+    }
+
+    /// Every live server, with when it connected.
+    pub fn live(&self) -> Vec<(String, i64)> {
+        let mut servers = lock(&self.servers);
+        servers.retain(|_, live| !live.session.is_closed());
+        let mut out: Vec<_> = servers
+            .values()
+            .map(|live| (live.key.clone(), live.since_ms))
+            .collect();
+        out.sort();
+        out
+    }
+
+    /// Ends the connection kept as `key`; false when there was none.
+    pub fn disconnect(&self, key: &str) -> bool {
+        let Some(live) = lock(&self.servers).remove(key) else {
+            return false;
+        };
+        // Said goodbye politely; dropping the last reference closes it either way.
+        let _ = self.block_on(async move {
+            let _ = live
+                .session
+                .handle
+                .disconnect(russh::Disconnect::ByApplication, "", "en")
+                .await;
+        });
+        true
+    }
+
+    /// Lists `path` on `server`, handing over each batch, until done or `cancel` is set;
+    /// once it is set nothing more is handed over.
+    pub fn list(
+        &self,
+        server: &Arc<LiveServer>,
+        path: &str,
+        cancel: &AtomicBool,
+        on_batch: &mut dyn FnMut(Vec<RawEntry>),
+    ) -> Result<(), IpcError> {
+        type Message = Result<Option<Vec<RawEntry>>, IpcError>;
+        let (tx, rx) = std::sync::mpsc::channel::<Message>();
+        let server = server.clone();
+        let path = path.to_owned();
+        let task = self.runtime.spawn(async move {
+            let batches = tx.clone();
+            let result = server
+                .sftp
+                .list(&path, &mut |batch| {
+                    let _ = batches.send(Ok(Some(batch)));
+                })
+                .await;
+            let _ = tx.send(result.map(|()| None));
+        });
+        loop {
+            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                task.abort();
+                return Ok(());
+            }
+            match rx.recv_timeout(std::time::Duration::from_millis(50)) {
+                Ok(Ok(Some(batch))) => on_batch(batch),
+                Ok(Ok(None)) => return Ok(()),
+                Ok(Err(e)) => return Err(e),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Err(stopped()),
+            }
+        }
+    }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}

@@ -20,9 +20,21 @@ pub enum Address {
     },
     /// The Recycle Bin (DESIGN 7.7: `bin://Recycle Bin`, B-17).
     Bin,
+    /// A folder on an SSH server, over SFTP (DESIGN 7.7: `ssh://[user@]host[:port]/path`).
+    /// `host` is in lower case; `path` is absolute (`/var/log`) or `~` (the home folder)
+    /// with what lies under it (`~/docs`).
+    Ssh {
+        user: String,
+        host: String,
+        port: Option<u16>,
+        path: String,
+    },
 }
 
 const PC_ADDRESS: &str = "pc://This PC";
+const SSH_SCHEME: &str = "ssh://";
+/// What an SSH address with no folder opens: the home folder.
+const HOME: &str = "~";
 const SEARCH_SCHEME: &str = "search://";
 const ARCHIVE_SCHEME: &str = "zip://";
 const BIN_SCHEME: &str = "bin://";
@@ -69,6 +81,9 @@ impl Address {
                 file,
                 inner: inner_path(inner),
             });
+        }
+        if let Some(rest) = strip_prefix_ignore_case(s, SSH_SCHEME) {
+            return parse_ssh(rest);
         }
         if let Some(name) = strip_prefix_ignore_case(s, BIN_SCHEME) {
             let name = name.trim();
@@ -118,6 +133,31 @@ impl Address {
             Address::Search(id) => format!("{SEARCH_SCHEME}{id}"),
             Address::Archive { file, inner } => format!("{ARCHIVE_SCHEME}{file}|{inner}"),
             Address::Bin => format!("{BIN_SCHEME}{BIN_NAME}"),
+            Address::Ssh {
+                user,
+                host,
+                port,
+                path,
+            } => {
+                let user = if user.is_empty() {
+                    String::new()
+                } else {
+                    format!("{user}@")
+                };
+                // An IPv6 address keeps its colons inside brackets.
+                let host = if host.contains(':') {
+                    format!("[{host}]")
+                } else {
+                    host.clone()
+                };
+                let port = port.map_or(String::new(), |p| format!(":{p}"));
+                let path = if path.starts_with('/') {
+                    path.clone()
+                } else {
+                    format!("/{path}")
+                };
+                format!("{SSH_SCHEME}{user}{host}{port}{path}")
+            }
         }
     }
 
@@ -137,6 +177,18 @@ impl Address {
     /// Above an archive's top is the folder it is in; the Recycle Bin sits under This PC,
     /// as in the folder tree.
     pub fn parent(&self) -> Option<Address> {
+        if let Address::Ssh { path, .. } = self {
+            // Nothing above the root or the home folder.
+            if path == "/" {
+                return None;
+            }
+            let (head, _) = path.rsplit_once('/')?;
+            let parent = match head {
+                "" => "/",
+                head => head,
+            };
+            return Some(self.with_ssh_path(parent));
+        }
         if let Address::Archive { file, inner } = self {
             if inner.is_empty() {
                 return Address::Local(file.clone()).parent();
@@ -165,6 +217,14 @@ impl Address {
 
     /// The place `name` inside this one. In This PC, `name` is a drive (`C:`).
     pub fn join(&self, name: &str) -> Address {
+        if let Address::Ssh { path, .. } = self {
+            let joined = if path.ends_with('/') {
+                format!("{path}{name}")
+            } else {
+                format!("{path}/{name}")
+            };
+            return self.with_ssh_path(&joined);
+        }
         if let Address::Archive { file, inner } = self {
             return Address::Archive {
                 file: file.clone(),
@@ -188,6 +248,13 @@ impl Address {
     /// `None` at a root and at This PC; at an archive's top, the archive's name; "Recycle
     /// Bin" for the bin.
     pub fn file_name(&self) -> Option<String> {
+        if let Address::Ssh { path, .. } = self {
+            return path
+                .rsplit_once('/')
+                .map(|(_, name)| name)
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned);
+        }
         if let Address::Archive { file, inner } = self {
             return match inner.rsplit('\\').next() {
                 Some(name) if !name.is_empty() => Some(name.to_owned()),
@@ -206,6 +273,83 @@ impl Address {
             .filter(|n| !n.is_empty())
             .map(str::to_owned)
     }
+}
+
+impl Address {
+    /// The same server at another folder.
+    fn with_ssh_path(&self, path: &str) -> Address {
+        match self {
+            Address::Ssh {
+                user, host, port, ..
+            } => Address::Ssh {
+                user: user.clone(),
+                host: host.clone(),
+                port: *port,
+                path: path.to_owned(),
+            },
+            other => other.clone(),
+        }
+    }
+}
+
+/// `[user@]host[:port][/path]`, after the scheme.
+fn parse_ssh(rest: &str) -> Result<Address, AddressError> {
+    let (authority, path) = match rest.find('/') {
+        Some(at) => (&rest[..at], &rest[at..]),
+        None => (rest, ""),
+    };
+    let (user, host_port) = match authority.rsplit_once('@') {
+        Some((user, host_port)) => (percent_decode(user), host_port),
+        None => (String::new(), authority),
+    };
+    let (host, port) = if let Some(bracketed) = host_port.strip_prefix('[') {
+        let (host, after) = bracketed.split_once(']').ok_or(AddressError::Unsupported)?;
+        (host, after.strip_prefix(':'))
+    } else {
+        match host_port.split_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (host_port, None),
+        }
+    };
+    if host.is_empty() || host.contains(char::is_whitespace) {
+        return Err(AddressError::Unsupported);
+    }
+    let port = match port {
+        Some(text) => Some(text.parse::<u16>().map_err(|_| AddressError::Unsupported)?),
+        None => None,
+    };
+    // No folder at all is the home folder; `~` and what lies under it stay relative to
+    // it; anything else is absolute, with `.` and `..` resolved.
+    let path = percent_decode(path).replace('\\', "/");
+    let (is_home, body) = match path.strip_prefix('/') {
+        None => (true, ""),
+        Some(HOME) => (true, ""),
+        Some(after) => match after.strip_prefix("~/") {
+            Some(under) => (true, under),
+            None => (false, after),
+        },
+    };
+    let mut parts: Vec<&str> = Vec::new();
+    for part in body.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            name => parts.push(name),
+        }
+    }
+    let path = match (is_home, parts.is_empty()) {
+        (true, true) => HOME.to_owned(),
+        (true, false) => format!("{HOME}/{}", parts.join("/")),
+        (false, _) => format!("/{}", parts.join("/")),
+    };
+    Ok(Address::Ssh {
+        user,
+        host: host.to_ascii_lowercase(),
+        port,
+        path,
+    })
 }
 
 /// Splits a path with backslashes into its root (`C:\` or `\\server\share`) and the
@@ -377,7 +521,72 @@ mod tests {
     fn rejects_relative_and_empty() {
         assert_eq!(Address::parse(r"foo\bar"), Err(AddressError::NotAbsolute));
         assert_eq!(Address::parse("   "), Err(AddressError::Empty));
-        assert_eq!(Address::parse("ssh://h/x"), Err(AddressError::Unsupported));
+        assert_eq!(Address::parse("ftp://h/x"), Err(AddressError::Unsupported));
+    }
+
+    #[test]
+    fn an_ssh_address_names_user_host_port_and_folder() {
+        let ssh = |user: &str, host: &str, port: Option<u16>, path: &str| Address::Ssh {
+            user: user.to_owned(),
+            host: host.to_owned(),
+            port,
+            path: path.to_owned(),
+        };
+        let log = Address::parse("ssh://me@server.example.com:2222/var/log").unwrap();
+        assert_eq!(log, ssh("me", "server.example.com", Some(2222), "/var/log"));
+        assert_eq!(log.display(), "ssh://me@server.example.com:2222/var/log");
+        // No user, no port, a trailing slash, %20, the scheme's and host's case.
+        assert_eq!(
+            Address::parse("SSH://Server.Example.com/srv/my%20files/").unwrap(),
+            ssh("", "server.example.com", None, "/srv/my files")
+        );
+        // The root, and the home folder, which `~` stands for.
+        let root = Address::parse("ssh://me@h/").unwrap();
+        assert_eq!(root, ssh("me", "h", None, "/"));
+        let home = Address::parse("ssh://me@h").unwrap();
+        assert_eq!(home, ssh("me", "h", None, "~"));
+        assert_eq!(home.display(), "ssh://me@h/~");
+        assert_eq!(
+            Address::parse("ssh://me@h/~/docs").unwrap(),
+            home.join("docs")
+        );
+        // An IPv6 address in brackets keeps its colons.
+        assert_eq!(
+            Address::parse("ssh://[::1]:2200/tmp").unwrap(),
+            ssh("", "::1", Some(2200), "/tmp")
+        );
+        assert_eq!(
+            Address::parse("ssh://[::1]:2200/tmp").unwrap().display(),
+            "ssh://[::1]:2200/tmp"
+        );
+        // `..` stays at the root.
+        assert_eq!(
+            Address::parse("ssh://h/a/../../b").unwrap(),
+            ssh("", "h", None, "/b")
+        );
+        // Up, in, names.
+        assert_eq!(
+            log.parent(),
+            Some(ssh("me", "server.example.com", Some(2222), "/var"))
+        );
+        assert_eq!(root.parent(), None);
+        assert_eq!(home.parent(), None);
+        assert_eq!(home.join("docs").parent(), Some(home.clone()));
+        assert_eq!(root.join("etc").display(), "ssh://me@h/etc");
+        assert_eq!(log.file_name().as_deref(), Some("log"));
+        assert_eq!(root.file_name(), None);
+        // No Windows path reaches a server.
+        assert_eq!(log.verbatim(), None);
+        // A host is a name or address with no spaces.
+        assert_eq!(
+            Address::parse("ssh://a b/x"),
+            Err(AddressError::Unsupported)
+        );
+        assert_eq!(Address::parse("ssh:///x"), Err(AddressError::Unsupported));
+        assert_eq!(
+            Address::parse("ssh://h:port/x"),
+            Err(AddressError::Unsupported)
+        );
     }
 
     #[test]

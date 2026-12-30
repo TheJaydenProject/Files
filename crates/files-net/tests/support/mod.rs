@@ -89,7 +89,9 @@ pub struct TestServer {
     /// The relay's address, where clients connect.
     pub addr: SocketAddr,
     /// The folder `/` stands for.
-    pub root: tempfile::TempDir,
+    pub root: PathBuf,
+    /// The temp folder behind `root`, when the server made its own.
+    _temp: Option<tempfile::TempDir>,
     state: Arc<State>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
 }
@@ -103,12 +105,21 @@ impl Drop for TestServer {
 }
 
 impl TestServer {
+    /// A server of a fresh temp folder, on a free port.
     pub async fn start(options: ServerOptions) -> TestServer {
-        let root = tempfile::tempdir().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().to_path_buf();
+        let mut server = TestServer::start_serving(options, root, 0).await;
+        server._temp = Some(temp);
+        server
+    }
+
+    /// A server of `root` on 127.0.0.1:`port` (0: a free one).
+    pub async fn start_serving(options: ServerOptions, root: PathBuf, port: u16) -> TestServer {
         let state = Arc::new(State {
             host_key: Mutex::new(key_from_seed(200)),
             options,
-            root: root.path().to_path_buf(),
+            root: root.clone(),
             file_bytes_sent: AtomicU64::new(0),
             cut_after: Mutex::new(None),
             sent_up: AtomicU64::new(0),
@@ -116,7 +127,7 @@ impl TestServer {
         });
         let inner = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let inner_addr = inner.local_addr().unwrap();
-        let outer = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let outer = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
         let addr = outer.local_addr().unwrap();
         let ssh_state = state.clone();
         let ssh = tokio::spawn(async move {
@@ -147,6 +158,7 @@ impl TestServer {
         TestServer {
             addr,
             root,
+            _temp: None,
             state,
             tasks: vec![ssh, relay],
         }
@@ -206,7 +218,7 @@ impl TestServer {
 
     /// The local path of `/name`.
     pub fn path(&self, name: &str) -> PathBuf {
-        self.root.path().join(name.trim_start_matches('/'))
+        self.root.join(name.trim_start_matches('/'))
     }
 }
 
