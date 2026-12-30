@@ -65,6 +65,16 @@ export interface EditorStore {
   paneWidth: number;
   /** The editor settings (Ctrl+,) are open. */
   settingsOpen: boolean;
+  /** Settings the vimrc and `:set` give, over config.toml's `[editor]`. */
+  vimOverrides: Readonly<Record<string, number | boolean>>;
+  /** The vimrc's lines Files can't do, listed (Review Focus 5). */
+  vimProblems: readonly { line?: number; text: string }[];
+}
+
+/** `[editor]` as it applies: config.toml's, with the vimrc's and `:set`'s on top. */
+export function effectiveConfig(): EditorConfig_Serialize | null {
+  const { config, vimOverrides } = store;
+  return config === null ? null : { ...config, ...vimOverrides };
 }
 
 let store: EditorStore = {
@@ -80,6 +90,8 @@ let store: EditorStore = {
   paneShown: true,
   paneWidth: 260,
   settingsOpen: false,
+  vimOverrides: {},
+  vimProblems: [],
 };
 const listeners = new Set<() => void>();
 

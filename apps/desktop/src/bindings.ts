@@ -319,6 +319,8 @@ export const commands = {
 	editorLineAtByte: (request: EditorByteRequest, options?: InvokeOptions) => typedError<number, IpcError_Serialize>(__TAURI_INVOKE("editor_line_at_byte", { request }, options)),
 	/** The editor window says whether a tab holds unsaved changes. */
 	editorMarkUnsaved: (request: EditorUnsavedRequest, options?: InvokeOptions) => __TAURI_INVOKE<void>("editor_mark_unsaved", { request }, options),
+	/** Reads the vimrc `[editor] vimrc` names; None when it names none. */
+	editorVimrc: (options?: InvokeOptions) => typedError<VimrcText | null, IpcError_Serialize>(__TAURI_INVOKE("editor_vimrc", undefined, options)),
 	/** What the last count in `folder` says of its caps, once: shown under the pane. */
 	sizesNote: (request: SizesNoteRequest, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("sizes_note", { request }, options),
 	/**
@@ -3433,6 +3435,12 @@ export type ViewerShowing_Deserialize = {
  */
 export type ViewerShowing_Serialize = {
 	path: string | null,
+};
+
+/**  The vimrc `[editor] vimrc` names, for vim mode. */
+export type VimrcText = {
+	path: string,
+	text: string,
 };
 
 /**  What Win+E opens. */

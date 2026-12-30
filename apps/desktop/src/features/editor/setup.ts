@@ -34,6 +34,7 @@ import {
 } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 import { showMinimap } from "@replit/codemirror-minimap";
+import { vim } from "@replit/codemirror-vim";
 import type { EditorConfig_Serialize } from "../../bindings";
 
 /** What the extensions need to know of the file in a tab. */
@@ -342,6 +343,9 @@ export function buildExtensions(
     file.indent ??
     (settings.expandtab ? " ".repeat(clamp(settings.shiftwidth, 1, 16)) : "\t");
   return [
+    // First, so vim sees a key before the other keymaps (the window's own keys come
+    // earlier still, from its capture listener).
+    settings.vim ? vim({ status: true }) : [],
     numbersFor(settings),
     settings.cursorline
       ? [highlightActiveLine(), highlightActiveLineGutter()]

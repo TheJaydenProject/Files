@@ -18,6 +18,7 @@ import { fileByteToPosition, parseGoTo, timestamp } from "./editor-model";
 import {
   activeTab,
   type Caret,
+  effectiveConfig,
   getStore,
   setStore,
   type Tab,
@@ -106,7 +107,7 @@ function onUpdate(state: EditorState, docChanged: boolean): void {
 
 /** The extensions of a tab's CodeMirror state, from the settings and its file. */
 function extensionsFor(tab: Tab) {
-  const config = getStore().config;
+  const config = effectiveConfig();
   if (config === null) return [];
   return buildExtensions(config, {
     language: languageOf(tab.name),
@@ -156,7 +157,7 @@ export function find(way: "open" | "next" | "previous"): void {
 
 /** Whether the text shown wraps (Markdown by wrap_prose, the rest by wrap). */
 export function isWrapped(): boolean {
-  const config = getStore().config;
+  const config = effectiveConfig();
   const tab = activeTab();
   return config !== null && tab !== undefined
     ? wrapsFor(config, languageOf(tab.name))

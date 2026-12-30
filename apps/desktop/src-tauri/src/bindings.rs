@@ -121,6 +121,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             editor::editor_lines,
             editor::editor_line_at_byte,
             editor::editor_mark_unsaved,
+            editor::editor_vimrc,
             sizes::sizes_note,
             sizes::usage_open,
             sizes::usage_view,

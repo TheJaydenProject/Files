@@ -344,6 +344,64 @@ pub fn editor_line_at_byte(
     Ok(u32::try_from(line).unwrap_or(u32::MAX))
 }
 
+/// `[editor] vimrc` as a full path: `~\` (or `~/`) is the home folder; None for none,
+/// or for a relative path, which would depend on where Files happened to start.
+fn vimrc_path(setting: &str, home: &Path) -> Option<std::path::PathBuf> {
+    let setting = setting.trim();
+    let rest = setting
+        .strip_prefix("~\\")
+        .or_else(|| setting.strip_prefix("~/"));
+    let path = match rest {
+        Some(rest) => home.join(rest),
+        None => std::path::PathBuf::from(setting),
+    };
+    (!setting.is_empty() && path.is_absolute()).then_some(path)
+}
+
+/// A vimrc bigger than this isn't one (and isn't read whole into the window).
+const VIMRC_LIMIT: u64 = 1 << 20;
+
+/// The vimrc's text, invalid UTF-8 shown as U+FFFD; one over 1 MB is refused.
+fn read_vimrc(path: &Path) -> std::io::Result<String> {
+    if std::fs::metadata(path)?.len() > VIMRC_LIMIT {
+        return Err(std::io::Error::other("it's over 1 MB, too big for a vimrc"));
+    }
+    Ok(String::from_utf8_lossy(&std::fs::read(path)?).into_owned())
+}
+
+/// The vimrc `[editor] vimrc` names, for vim mode.
+#[derive(Debug, Clone, Serialize, specta::Type)]
+pub struct VimrcText {
+    pub path: String,
+    pub text: String,
+}
+
+/// Reads the vimrc `[editor] vimrc` names; None when it names none.
+#[tauri::command(async)]
+pub fn editor_vimrc(state: tauri::State<'_, AppState>) -> Result<Option<VimrcText>, IpcError> {
+    let setting = state.settings.config().editor.vimrc.clone();
+    let home = std::env::var_os("USERPROFILE").map(std::path::PathBuf::from);
+    let Some(path) = vimrc_path(&setting, home.as_deref().unwrap_or(Path::new(""))) else {
+        if setting.trim().is_empty() {
+            return Ok(None);
+        }
+        return Err(IpcError::new(
+            ErrorCode::Invalid,
+            format!("Your vimrc “{setting}” isn't a full path (or one starting at ~\\)."),
+        ));
+    };
+    let text = read_vimrc(&files_win::verbatim(&path)).map_err(|e| {
+        IpcError::new(
+            ErrorCode::NotFound,
+            format!("Your vimrc “{}” couldn't be read: {e}", path.display()),
+        )
+    })?;
+    Ok(Some(VimrcText {
+        path: path.display().to_string(),
+        text,
+    }))
+}
+
 /// A closed editor window's indexes go.
 pub fn forget(app: &tauri::AppHandle) {
     lock(&app.state::<AppState>().editors.indexes).clear();
@@ -352,6 +410,33 @@ pub fn forget(app: &tauri::AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_vimrc_path_may_start_at_the_home_folder() {
+        let home = Path::new(r"C:\Users\someone");
+        assert_eq!(vimrc_path("", home), None);
+        assert_eq!(vimrc_path("  ", home), None);
+        let at_home = Some(std::path::PathBuf::from(r"C:\Users\someone\_vimrc"));
+        assert_eq!(vimrc_path(r"~\_vimrc", home), at_home);
+        assert_eq!(vimrc_path("~/_vimrc", home), at_home);
+        assert_eq!(
+            vimrc_path(r"D:\dots\vimrc", home),
+            Some(std::path::PathBuf::from(r"D:\dots\vimrc"))
+        );
+        assert_eq!(vimrc_path("relative-vimrc", home), None);
+    }
+
+    #[test]
+    fn a_vimrc_is_read_from_the_path_given_and_a_huge_one_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("_vimrc");
+        std::fs::write(&path, "set ts=2\r\nnnoremap ; :\r\n").unwrap();
+        assert_eq!(read_vimrc(&path).unwrap(), "set ts=2\r\nnnoremap ; :\r\n");
+        let file = std::fs::File::create(&path).unwrap();
+        file.set_len(2 << 20).unwrap();
+        drop(file);
+        assert!(read_vimrc(&path).is_err());
+    }
 
     #[test]
     fn unsaved_changes_hold_the_window_until_let_go() {

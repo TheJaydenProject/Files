@@ -19,7 +19,6 @@ import {
   isWrapped,
   newText,
   openPaths,
-  reconfigureAll,
   reload,
   save,
   saveTab,
@@ -41,6 +40,7 @@ import {
 import { keptTabs } from "./editor-tabs";
 import { indentLabel } from "./setup";
 import { languageOf, statusParts } from "./status";
+import { defineExCommands, loadVimrc } from "./vim-mode";
 import "./editor.css";
 
 const CTX = { area: "editor" as const };
@@ -295,7 +295,9 @@ function statusOf(
   tab: Tab,
   store: ReturnType<typeof getStore>,
 ): { left: string; right: string } {
-  const { caret, config } = store;
+  const { caret } = store;
+  const config =
+    store.config === null ? null : { ...store.config, ...store.vimOverrides };
   const eol = tab.eol === "CrLf" ? "CRLF" : tab.eol === "Lf" ? "LF" : "Mixed";
   return statusParts({
     cursorLine: tab.isText ? caret.line : tab.topLine + 1,
@@ -336,7 +338,9 @@ export function EditorWindow() {
         config: settings.data.config.editor,
         keys: settings.data.config.keys,
       });
-      if (getStore().tabs.length > 0) return;
+      defineExCommands();
+      await loadVimrc();
+      if (!isCurrent || getStore().tabs.length > 0) return;
       const session = await commands.editorSession();
       if (!isCurrent) return;
       setStore({
@@ -360,7 +364,8 @@ export function EditorWindow() {
         config: e.payload.settings.config.editor,
         keys: e.payload.settings.config.keys,
       });
-      reconfigureAll();
+      // The vimrc may be another now (or vim off): read again, then every tab follows.
+      void loadVimrc();
     });
     const asked = events.editorCloseAsked.listen(() => {
       setStore({ prompt: { kind: "close-window" } });
@@ -487,6 +492,28 @@ export function EditorWindow() {
             Dismiss
           </button>
         </p>
+      )}
+      {store.vimProblems.length > 0 && (
+        <div className="editor-problem" role="alert">
+          <span>
+            Your vimrc has lines Files can't do (nothing of them applies):{" "}
+            {store.vimProblems
+              .slice(0, 5)
+              .map((p) =>
+                p.line === undefined ? p.text : `line ${p.line}: ${p.text}`,
+              )
+              .join("; ")}
+            {store.vimProblems.length > 5 &&
+              `; and ${store.vimProblems.length - 5} more`}
+          </span>
+          <button
+            type="button"
+            className="button"
+            onClick={() => setStore({ vimProblems: [] })}
+          >
+            Dismiss
+          </button>
+        </div>
       )}
       {tab !== undefined && tab.note !== null && (
         <p className="editor-note">{tab.note}</p>
