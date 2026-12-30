@@ -10,12 +10,14 @@ import { activePane } from "../panes/active-pane";
 import {
   decodeOutput,
   exitNote,
+  type FollowEvent,
+  follow,
+  followStart,
   inputGate,
-  isSamePlace,
   panelHeight,
-  paneTarget,
   sizeAfterWheel,
   TERMINAL_SIZE,
+  terminalSize,
   terminalTarget,
 } from "./terminal-model";
 import {
@@ -78,7 +80,7 @@ export default function TerminalPanel(props: {
     setProblem(null);
     const term = new Terminal({
       fontFamily: '"Cascadia Mono", Consolas, monospace',
-      fontSize: size,
+      fontSize: terminalSize(size),
       cursorBlink: true,
       allowProposedApi: true,
       scrollback: 5000,
@@ -122,36 +124,45 @@ export default function TerminalPanel(props: {
       }
       return true;
     });
-    // What the shell's integration said (DESIGN 7.8): whether it takes Files' chords,
-    // where it is, and whether a go-to is on its way.
+    // What the shell's integration said (DESIGN 7.8): whether it takes Files' chords
+    // now, and following's memory (terminal-model.ts's follow).
     let isIntegrated = false;
     let isIdle = false;
-    let shellFolder: string | null = null;
-    let goingTo: string | null = null;
+    let following = followStart(folder);
     let goTimer: number | undefined;
-    let lastPaneAddress = folder;
-    const notGone = () => {
-      goingTo = null;
+    const canGoTo = () => isIntegrated && isIdle && id !== null;
+    /** The shell goes to `target` (the integration's hidden chord), keeping what is
+     * typed; no answer within 5 s is said. */
+    const sendGoTo = (target: string) => {
+      if (id === null) return;
       window.clearTimeout(goTimer);
-    };
-    /** The shell goes to `target`, keeping what is typed; false when it can't now. */
-    const goTo = (target: string): boolean => {
-      if (!isIntegrated || !isIdle || id === null || goingTo !== null) {
-        return false;
-      }
-      goingTo = target;
       goTimer = window.setTimeout(() => {
-        if (goingTo === null) return;
-        goingTo = null;
+        if (following.goingTo === null) return;
+        following = { ...following, goingTo: null };
         setProblem("the shell did not go to the folder");
       }, 5000);
       void commands.terminalGoTo({ id, folder: target }).then((result) => {
         if (result.status === "error") {
-          notGone();
+          step({ kind: "goErr" });
           setProblem(result.error.message);
         }
       });
-      return true;
+    };
+    /** Following takes a step; its action, if any, happens. */
+    const step = (event: FollowEvent) => {
+      const terminalState = getTerminal();
+      const next = follow(following, event, {
+        followsPane: terminalState.isFollowingPane,
+        paneFollows: terminalState.isPaneFollowing,
+        canGoTo: canGoTo(),
+        paneAddress: activePane()?.address() ?? "",
+      });
+      following = next.state;
+      if (following.goingTo === null) window.clearTimeout(goTimer);
+      if (next.action?.kind === "goTo") sendGoTo(next.action.folder);
+      if (next.action?.kind === "openPane") {
+        activePane()?.openPlace(next.action.folder);
+      }
     };
     const channel = new Channel<TerminalEvent_Serialize>();
     channel.onmessage = (event) => {
@@ -161,7 +172,11 @@ export default function TerminalPanel(props: {
           term.write(decodeOutput(event.data));
           return;
         case "exit":
-          notGone();
+          // Nothing more goes to an ended shell: no go-to, no typing.
+          isIntegrated = false;
+          isIdle = false;
+          id = null;
+          step({ kind: "exit" });
           setTerminal({ hasShell: false });
           if (closesOnExit) setTerminal({ isShown: false });
           else term.write(`\r\n\x1b[2m${exitNote(event.code)}\x1b[0m\r\n`);
@@ -175,51 +190,33 @@ export default function TerminalPanel(props: {
         case "run":
           isIdle = false;
           return;
-        case "where": {
-          if (!event.fs) {
-            shellFolder = null;
-            return;
-          }
-          const before = shellFolder;
-          shellFolder = event.path;
-          // "Pane follows terminal" on a cd in the shell: not its first prompt, and a
-          // folder it wasn't in (a go-to the pane asked for lands where the pane is).
-          const isMove = before !== null && !isSamePlace(before, event.path);
-          const pane = activePane();
-          if (!isMove || pane === null || !getTerminal().isPaneFollowing)
-            return;
-          const target = paneTarget(event.path, pane.address());
-          if (target !== null) pane.openPlace(target);
+        case "where":
+          step({ kind: "where", path: event.path, fs: event.fs });
           return;
-        }
         case "went":
-          notGone();
+          step({ kind: "went", path: event.path });
           setProblem(null);
           return;
         case "goErr":
-          notGone();
+          step({ kind: "goErr" });
           setProblem(`the shell did not go to the folder: ${event.message}`);
           return;
         default:
           return;
       }
     };
-    // "Terminal follows pane": when the pane moves to a folder the shell isn't in.
-    // SIMPLIFICATION: the pane's address is looked at twice a second rather than heard
-    // of; a pane change shows in the shell within half a second.
-    const follow = window.setInterval(() => {
+    // "Terminal follows pane": the pane's place, looked at twice a second.
+    // SIMPLIFICATION: polled rather than heard of; a pane change shows in the shell
+    // within half a second.
+    const watch = window.setInterval(() => {
       const address = activePane()?.address();
-      if (address === undefined || address === lastPaneAddress) return;
-      if (!getTerminal().isFollowingPane || !isIntegrated || !isIdle) return;
-      lastPaneAddress = address;
-      const target = terminalTarget(address, shellFolder);
-      if (target !== null) goTo(target);
+      if (address !== undefined) step({ kind: "pane", address });
     }, 500);
-    const gate = inputGate((shell, data) => {
-      void commands.terminalWrite({ id: shell, data }).then((result) => {
+    const gate = inputGate((shell, data) =>
+      commands.terminalWrite({ id: shell, data }).then((result) => {
         if (result.status === "error") setProblem(result.error.message);
-      });
-    });
+      }),
+    );
     void commands
       .terminalOpen({ cwd: folder, cols: term.cols, rows: term.rows }, channel)
       .then((result) => {
@@ -241,18 +238,16 @@ export default function TerminalPanel(props: {
     const typed = term.onData((data) => gate.type(data));
     // The panel may have mounted after the command that showed it asked for the keyboard.
     if (getTerminal().isShown) term.focus();
-    let size_ = { cols: term.cols, rows: term.rows };
+    // Every new grid (the panel's size, the text size) reaches the pseudo-console.
+    const resized = term.onResize(({ cols, rows }) => {
+      if (id === null) return;
+      void commands.terminalResize({ id, cols, rows }).then((result) => {
+        if (result.status === "error") setProblem(result.error.message);
+      });
+    });
     const observer = new ResizeObserver(() => {
       if (host.clientWidth === 0 || host.clientHeight === 0) return;
       fit.fit();
-      if (term.cols === size_.cols && term.rows === size_.rows) return;
-      size_ = { cols: term.cols, rows: term.rows };
-      if (id === null) return;
-      void commands
-        .terminalResize({ id, cols: term.cols, rows: term.rows })
-        .then((result) => {
-          if (result.status === "error") setProblem(result.error.message);
-        });
     });
     observer.observe(host);
     const onWheel = (e: WheelEvent) => {
@@ -274,27 +269,36 @@ export default function TerminalPanel(props: {
         term.focus();
       },
       hasFocus: () => host.contains(document.activeElement),
-      isIntegrated: () => isIntegrated,
+      isIntegrated: () => isIntegrated && id !== null,
       goTo: (target) => {
-        lastPaneAddress = activePane()?.address() ?? lastPaneAddress;
+        // The pane stays where it is: following starts from its place again.
+        following = {
+          ...following,
+          lastPaneAddress: activePane()?.address() ?? following.lastPaneAddress,
+        };
         // There already, or a place no shell can stand in: nothing to do.
-        const where = terminalTarget(target, shellFolder);
-        if (where !== null && !goTo(where)) {
+        const where = terminalTarget(target, following.shellFolder);
+        if (where === null) return;
+        if (!canGoTo() || following.goingTo !== null) {
           setProblem(
             isIdle
               ? "the shell did not answer"
               : "the shell is not taking what is typed",
           );
+          return;
         }
+        following = { ...following, goingTo: where };
+        sendGoTo(where);
       },
     });
     return () => {
       isCurrent = false;
-      notGone();
-      window.clearInterval(follow);
+      window.clearTimeout(goTimer);
+      window.clearInterval(watch);
       setTerminalPanel(null);
       host.removeEventListener("wheel", onWheel);
       observer.disconnect();
+      resized.dispose();
       typed.dispose();
       if (id !== null) void commands.terminalClose({ id });
       termRef.current = null;
@@ -306,7 +310,8 @@ export default function TerminalPanel(props: {
   useEffect(() => {
     const shown = termRef.current;
     if (shown === null) return;
-    shown.term.options.fontSize = size;
+    shown.term.options.fontSize = terminalSize(size);
+    // A new grid: term.onResize tells the pseudo-console.
     shown.fit.fit();
   }, [size]);
 

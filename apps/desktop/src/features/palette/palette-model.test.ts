@@ -47,8 +47,9 @@ test("a window's palette lists the commands of its key area", () => {
     paletteItems(commands, () => [], area).map((i) => `${i.id} ${i.title}`);
   expect(rows("bytes")).toEqual(["e In bytes", "b Bytes"]);
   expect(rows("editor")).toEqual(["e In editor"]);
-  // The main window's palette lists every command, as it always has.
-  expect(rows()).toEqual(["m Main", "e In main", "b Bytes"]);
+  // The main window's palette lists none of the text editor's commands, which do
+  // nothing there.
+  expect(rows()).toEqual(["m Main"]);
 });
 
 const items: PaletteItem[] = [

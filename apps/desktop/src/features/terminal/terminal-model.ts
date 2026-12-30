@@ -22,23 +22,33 @@ export function exitNote(code: number | null): string {
 }
 
 /**
- * What the terminal sends, held until the shell's id is known: the console asks where
- * the cursor is (ESC [6n) before terminal_open returns, and waits for the answer.
+ * What the terminal sends, in order: held until the shell's id is known (the console
+ * asks where the cursor is, ESC [6n, before terminal_open returns, and waits for the
+ * answer), then one write at a time, what comes meanwhile going together in the next.
  */
-export function inputGate(send: (id: number, data: string) => void): {
+export function inputGate(send: (id: number, data: string) => Promise<void>): {
   type(data: string): void;
   open(id: number): void;
 } {
   let shell: number | null = null;
+  let isSending = false;
   const held: string[] = [];
+  const pump = () => {
+    if (shell === null || isSending || held.length === 0) return;
+    isSending = true;
+    void send(shell, held.splice(0).join("")).finally(() => {
+      isSending = false;
+      pump();
+    });
+  };
   return {
     type: (data) => {
-      if (shell === null) held.push(data);
-      else send(shell, data);
+      held.push(data);
+      pump();
     },
     open: (id) => {
       shell = id;
-      if (held.length > 0) send(id, held.splice(0).join(""));
+      pump();
     },
   };
 }
@@ -76,6 +86,123 @@ export function paneTarget(
   paneAddress: string,
 ): string | null {
   return isSamePlace(shellFolder, paneAddress) ? null : shellFolder;
+}
+
+/** `terminal.size` as used: within 8 to 32 px, 14 when it isn't a number. */
+export function terminalSize(size: number): number {
+  if (!Number.isFinite(size)) return TERMINAL_SIZE.normal;
+  return Math.min(
+    TERMINAL_SIZE.max,
+    Math.max(TERMINAL_SIZE.min, Math.round(size)),
+  );
+}
+
+/** Open terminal here: a shell with the integration goes to the folder; a shell
+ * without it (cmd, or no PSReadLine) can only be ended and started again, which may
+ * end a program running in it, so the person is asked first. */
+export function openPlan(
+  hasShell: boolean,
+  integrated: boolean,
+): "start" | "goTo" | "ask" {
+  if (!hasShell) return "start";
+  return integrated ? "goTo" : "ask";
+}
+
+/** A link printed in the terminal (OSC 8) that may open in the browser: http and https
+ * only; null for anything else (file:, javascript:, ms-settings:...). */
+export function webLink(uri: string): string | null {
+  try {
+    const url = new URL(uri);
+    return url.protocol === "http:" || url.protocol === "https:" ? uri : null;
+  } catch {
+    return null;
+  }
+}
+
+/** What following needs to remember: the shell's folder, a go-to on its way, whether
+ * the next where answers Files' own go-to, and the pane address last acted on. */
+export interface FollowState {
+  shellFolder: string | null;
+  goingTo: string | null;
+  isOwnWhere: boolean;
+  lastPaneAddress: string;
+}
+
+export type FollowEvent =
+  | { kind: "where"; path: string; fs: boolean }
+  | { kind: "went"; path: string }
+  | { kind: "goErr" }
+  | { kind: "pane"; address: string }
+  | { kind: "exit" };
+
+export type FollowAction =
+  | { kind: "goTo"; folder: string }
+  | { kind: "openPane"; folder: string }
+  | null;
+
+export function followStart(paneAddress: string): FollowState {
+  return {
+    shellFolder: null,
+    goingTo: null,
+    isOwnWhere: false,
+    lastPaneAddress: paneAddress,
+  };
+}
+
+/**
+ * "Terminal follows pane" and "Pane follows terminal" (DESIGN Part II "Terminal"), as
+ * a step from what happened. One go-to at a time: a pane that moves on while one is on
+ * its way is followed once the answer is in, and the where that answers Files' own
+ * go-to never moves the pane (so it isn't dragged back to a folder it left).
+ */
+export function follow(
+  state: FollowState,
+  event: FollowEvent,
+  options: {
+    followsPane: boolean;
+    paneFollows: boolean;
+    canGoTo: boolean;
+    paneAddress: string;
+  },
+): { state: FollowState; action: FollowAction } {
+  const none = (next: FollowState) => ({ state: next, action: null });
+  switch (event.kind) {
+    case "pane": {
+      if (event.address === state.lastPaneAddress || state.goingTo !== null) {
+        return none(state);
+      }
+      if (!options.followsPane || !options.canGoTo) return none(state);
+      const target = terminalTarget(event.address, state.shellFolder);
+      const moved = { ...state, lastPaneAddress: event.address };
+      if (target === null) return none(moved);
+      return {
+        state: { ...moved, goingTo: target },
+        action: { kind: "goTo", folder: target },
+      };
+    }
+    case "went":
+      return none({ ...state, goingTo: null, isOwnWhere: true });
+    case "goErr":
+      return none({ ...state, goingTo: null, isOwnWhere: false });
+    case "exit":
+      return none(followStart(state.lastPaneAddress));
+    case "where": {
+      if (!event.fs) {
+        return none({ ...state, shellFolder: null, isOwnWhere: false });
+      }
+      const before = state.shellFolder;
+      const next = { ...state, shellFolder: event.path, isOwnWhere: false };
+      const isCd = before !== null && !isSamePlace(before, event.path);
+      if (state.isOwnWhere || !isCd || !options.paneFollows) return none(next);
+      const target = paneTarget(event.path, options.paneAddress);
+      if (target === null) return none(next);
+      // The pane arriving there is the shell's doing: nothing goes back.
+      return {
+        state: { ...next, lastPaneAddress: target },
+        action: { kind: "openPane", folder: target },
+      };
+    }
+  }
 }
 
 /** The panel's height, keeping at least 160 px of panes above it. */
