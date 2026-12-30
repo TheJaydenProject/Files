@@ -37,6 +37,7 @@ pub fn build_window(
             .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny);
     }
     let window = builder.build()?;
+    handle.state::<crate::AppState>().net.window_opened(label);
     crate::commands::dragdrop::take_drops(&window);
     if let Some(place) = place {
         restore(&window, place);
