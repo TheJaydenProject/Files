@@ -364,6 +364,37 @@ pub struct Panes {
     shelf: Arc<Shelf>,
 }
 
+/// What opens a file from a pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Opener {
+    Viewer,
+    PdfReader,
+    BookReader,
+    /// The program Windows gives it.
+    Windows,
+}
+
+/// What opens the file at `path`: with `[pictures] open_in_viewer` ("Open pictures, PDFs
+/// and books in Files' viewer"), Files' viewer and readers; without it, Windows' program,
+/// books included (final review F30).
+pub(crate) fn opener_of(path: &Path, in_viewer: bool) -> Opener {
+    if !in_viewer {
+        return Opener::Windows;
+    }
+    let extension = path
+        .extension()
+        .map(|ext| ext.to_string_lossy().to_ascii_lowercase());
+    if extension.as_deref().is_some_and(files_media::is_picture) {
+        Opener::Viewer
+    } else if extension.as_deref() == Some("pdf") {
+        Opener::PdfReader
+    } else if crate::commands::readers::book_format(path).is_some() {
+        Opener::BookReader
+    } else {
+        Opener::Windows
+    }
+}
+
 /// The Books shelf (`books://Books`): the folder it shows (`books.folder`, else Files'
 /// own), the reading positions its Progress column reads, and each book's title and
 /// author, read once per version of the file.
@@ -383,9 +414,19 @@ impl Shelf {
         Some((pos.progress.clamp(0.0, 1.0) * 100.0).round() as u32)
     }
 
-    /// The book's title and author, from the book itself.
-    fn meta(&self, path: &Path, facts: &EntryFacts) -> Option<(String, String)> {
-        let key = (path.display().to_string(), facts.size, facts.modified_ms);
+    /// What the shelf sorts a book by (Title, Author, Progress): read as its columns are.
+    pub fn sort_keys(&self, path: &Path, size: u64, modified_ms: i64) -> files_vfs::BookKeys {
+        let (title, author) = self.meta(path, size, modified_ms).unwrap_or_default();
+        files_vfs::BookKeys {
+            title,
+            author,
+            progress: self.progress(path),
+        }
+    }
+
+    /// The book's title and author, from the book itself, read once per version of it.
+    fn meta(&self, path: &Path, size: u64, modified_ms: i64) -> Option<(String, String)> {
+        let key = (path.display().to_string(), size, modified_ms);
         if let Some(known) = lock(&self.meta).get(&key) {
             return known.clone();
         }
@@ -813,18 +854,17 @@ impl Panes {
                 .and_then(|p| self.shelf.progress(p))
                 .map_or(V::None, |percent| V::Percent { percent }),
             "title" | "author" => match (path, facts) {
-                (Some(path), Some(facts)) if !row.is_dir => {
-                    self.shelf
-                        .meta(path, facts)
-                        .map_or(V::None, |(title, author)| {
-                            let text = if id == "title" { title } else { author };
-                            if text.is_empty() {
-                                V::None
-                            } else {
-                                V::Text { text }
-                            }
-                        })
-                }
+                (Some(path), Some(facts)) if !row.is_dir => self
+                    .shelf
+                    .meta(path, facts.size, facts.modified_ms)
+                    .map_or(V::None, |(title, author)| {
+                        let text = if id == "title" { title } else { author };
+                        if text.is_empty() {
+                            V::None
+                        } else {
+                            V::Text { text }
+                        }
+                    }),
                 _ => V::None,
             },
             "dims" if !row.is_dir && files_vfs::is_picture(&row.name) => match (path, facts) {
@@ -878,6 +918,11 @@ impl Panes {
     /// The reading positions the Books shelf's Progress column reads.
     pub fn use_reading(&self, reading: Arc<crate::commands::readers::Reading>) {
         *lock(&self.shelf.reading) = Some(reading);
+    }
+
+    /// The Books shelf, whose keys the listings sort its columns by.
+    pub fn shelf(&self) -> Arc<Shelf> {
+        Arc::clone(&self.shelf)
     }
 
     pub fn use_hashes(&self, store: Arc<HashStore>) {
@@ -1202,21 +1247,15 @@ impl Panes {
             &[PathBuf::from(&path)],
             crate::commands::ops::PROGRAMS_CANT_OPEN,
         )?;
-        let extension = Path::new(&path)
-            .extension()
-            .map(|ext| ext.to_string_lossy().to_ascii_lowercase());
-        let is_picture = extension.as_deref().is_some_and(files_media::is_picture);
-        if pictures_in_viewer && is_picture {
-            return Ok(OpenOutcome::Picture { path });
+        match opener_of(Path::new(&path), pictures_in_viewer) {
+            Opener::Viewer => Ok(OpenOutcome::Picture { path }),
+            Opener::PdfReader => Ok(OpenOutcome::Pdf { path }),
+            Opener::BookReader => Ok(OpenOutcome::Book { path }),
+            Opener::Windows => {
+                files_win::shell_open(Path::new(&path))?;
+                Ok(OpenOutcome::Launched)
+            }
         }
-        if pictures_in_viewer && extension.as_deref() == Some("pdf") {
-            return Ok(OpenOutcome::Pdf { path });
-        }
-        if crate::commands::readers::book_format(Path::new(&path)).is_some() {
-            return Ok(OpenOutcome::Book { path });
-        }
-        files_win::shell_open(Path::new(&path))?;
-        Ok(OpenOutcome::Launched)
     }
 
     /// Where a folder's row leads, without going there; None for a file. Ctrl+Enter and
@@ -2498,10 +2537,8 @@ mod tests {
             "kindle.azw3",
             "tale.fb2",
         ] {
-            // Windows has no reader of its own to send them to, so the viewer setting
-            // doesn't matter (a ruling).
             let opened = panes
-                .entry_open(&tab(1), row_id(&panes, name), generation, false)
+                .entry_open(&tab(1), row_id(&panes, name), generation, true)
                 .unwrap();
             let OpenOutcome::Book { path } = opened else {
                 panic!("{name} opens in Files' books reader");
@@ -2509,6 +2546,24 @@ mod tests {
             assert_eq!(Path::new(&path), d.path().join(name));
         }
         panes.close(&tab(1));
+    }
+
+    #[test]
+    fn books_follow_the_viewer_switch_as_pictures_and_pdfs_do() {
+        // On: Files' viewer and readers. (Off launches Windows' program, which a test
+        // never does: only the choice is checked.)
+        let cases = [
+            ("photo.JPG", Opener::Viewer),
+            ("manual.pdf", Opener::PdfReader),
+            ("novel.epub", Opener::BookReader),
+            ("kindle.azw3", Opener::BookReader),
+            ("notes.txt", Opener::Windows),
+        ];
+        for (name, on) in cases {
+            assert_eq!(opener_of(Path::new(name), true), on, "{name}");
+            // Off, every one of them goes to the program Windows gives it.
+            assert_eq!(opener_of(Path::new(name), false), Opener::Windows, "{name}");
+        }
     }
 
     #[test]

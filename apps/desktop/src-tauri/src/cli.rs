@@ -434,6 +434,13 @@ pub fn opens_just_its_window(action: &LaunchAction, win_e_opens_files: bool) -> 
     }
 }
 
+/// Whether a first launch opens only a reader (`--pdf`, `--book`): last time's windows
+/// stay as they were and come back on the next launch that asks for Files (final review
+/// F39), as a picture app opens just its picture.
+pub fn opens_only_its_reader(action: &LaunchAction) -> bool {
+    matches!(action, LaunchAction::OpenPdf(_) | LaunchAction::OpenBook(_))
+}
+
 /// What `--exit` adds while Files holds Win+E and folder opening (Gotcha 7, for Files and
 /// its handoff stub).
 pub fn exit_warning(takeover_on: bool) -> Option<&'static str> {
@@ -610,6 +617,24 @@ mod tests {
             &LaunchAction::OpenLink("files-app://settings".into()),
             true
         ));
+    }
+
+    #[test]
+    fn a_first_launch_for_a_pdf_or_book_opens_only_its_reader() {
+        assert!(opens_only_its_reader(&LaunchAction::OpenPdf(
+            r"C:\docs\manual.pdf".into()
+        )));
+        assert!(opens_only_its_reader(&LaunchAction::OpenBook(
+            r"C:\books\novel.epub".into()
+        )));
+        // A plain start, a folder or a picture bring Files' windows as they always did.
+        for other in [
+            LaunchAction::Front,
+            LaunchAction::NewWindow(None),
+            LaunchAction::OpenViewer(r"C:\photo.jpg".into()),
+        ] {
+            assert!(!opens_only_its_reader(&other), "{other:?}");
+        }
     }
 
     #[test]

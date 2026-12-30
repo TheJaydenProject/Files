@@ -37,27 +37,29 @@ pub fn serve_icon(
 
 /// The response for an icon URL's path and query. Call it on a shell thread.
 fn icon_response(path: &str, query: Option<&str>) -> Response<Vec<u8>> {
-    // The builder fails only on a bad header value, and these are fixed strings.
-    let empty = |status: u16| {
-        Response::builder()
-            .status(status)
-            .body(Vec::new())
-            .unwrap_or_default()
-    };
     let Some((spec, size)) = files_shell::parse_icon_url(path, query) else {
-        return empty(400);
+        return status(400);
     };
     match files_shell::icon_png(spec, size) {
-        Ok(png) => Response::builder()
+        // The builder fails only on a bad header value, and these are fixed strings.
+        Ok(png) => guarded(Response::builder())
             .header(header::CONTENT_TYPE, "image/png")
             .header(header::CACHE_CONTROL, KEEP_FOR)
             .body(png)
             .unwrap_or_default(),
         Err(e) => {
             tracing::debug!(error = %e, path, "no icon");
-            empty(404)
+            status(404)
         }
     }
+}
+
+/// What every answer of Files' protocols carries, errors included (final review M1): no
+/// script runs in it, even an SVG opened on its own, and nothing guesses its type.
+fn guarded(builder: tauri::http::response::Builder) -> tauri::http::response::Builder {
+    builder
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(header::CONTENT_SECURITY_POLICY, "script-src 'none'")
 }
 
 /// The `files-thumb` protocol (DESIGN 7.2): `/<window>/<tab>/<generation>/<entry>?size=<px>`
@@ -147,17 +149,13 @@ fn parse_thumb_url(path: &str, query: Option<&str>) -> Option<ThumbAsk> {
 
 fn thumb_response(answer: Result<Thumb, ThumbError>) -> Response<Vec<u8>> {
     match answer {
-        Ok(thumb) => Response::builder()
+        Ok(thumb) => guarded(Response::builder())
             .header(header::CONTENT_TYPE, thumb.mime())
             .header(header::CACHE_CONTROL, KEEP_FOR)
             .body(thumb.bytes)
             .unwrap_or_default(),
         // Not kept: a download that finishes later can still show its thumbnail.
-        Err(_) => Response::builder()
-            .status(404)
-            .header(header::CACHE_CONTROL, "no-store")
-            .body(Vec::new())
-            .unwrap_or_default(),
+        Err(_) => status(404),
     }
 }
 
@@ -253,7 +251,7 @@ impl FileTokens {
 }
 
 /// 128 random bits as hex.
-fn random_token() -> String {
+pub(crate) fn random_token() -> String {
     let mut bytes = [0u8; 16];
     // The system's random source; if it ever failed, a token of zeros would be
     // guessable, so the time and a counter stand in, as unguessable as can be had.
@@ -277,11 +275,21 @@ struct ContentToken {
     window: String,
     path: PathBuf,
     index: Arc<files_archive::ArchiveIndex>,
+    /// The book's zip, open for as long as the token lives: one file read at a time, and
+    /// never opened again per request (final review M3).
+    zip: Arc<Mutex<files_archive::OpenZip>>,
 }
 
 impl ContentTokens {
-    /// A new token for the book at `path`, whose files `index` lists, in `window`.
-    pub fn mint(&self, window: &str, path: PathBuf, index: files_archive::ArchiveIndex) -> String {
+    /// A new token for the book at `path`, whose files `index` lists and `zip` reads, in
+    /// `window`.
+    pub fn mint(
+        &self,
+        window: &str,
+        path: PathBuf,
+        index: files_archive::ArchiveIndex,
+        zip: files_archive::OpenZip,
+    ) -> String {
         let token = random_token();
         let mut tokens = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let kept = tokens.iter().filter(|t| t.window == window).count();
@@ -295,6 +303,7 @@ impl ContentTokens {
             window: window.to_owned(),
             path,
             index: Arc::new(index),
+            zip: Arc::new(Mutex::new(zip)),
         });
         token
     }
@@ -304,8 +313,19 @@ impl ContentTokens {
         self.find(window, token, |t| t.path.clone())
     }
 
-    fn index(&self, window: &str, token: &str) -> Option<Arc<files_archive::ArchiveIndex>> {
-        self.find(window, token, |t| Arc::clone(&t.index))
+    /// The book's index and its open zip.
+    #[allow(clippy::type_complexity)]
+    fn book(
+        &self,
+        window: &str,
+        token: &str,
+    ) -> Option<(
+        Arc<files_archive::ArchiveIndex>,
+        Arc<Mutex<files_archive::OpenZip>>,
+    )> {
+        self.find(window, token, |t| {
+            (Arc::clone(&t.index), Arc::clone(&t.zip))
+        })
     }
 
     fn find<T>(&self, window: &str, token: &str, take: impl Fn(&ContentToken) -> T) -> Option<T> {
@@ -364,8 +384,8 @@ fn content_answer(
     let Some((token, inner)) = url_path.trim_start_matches('/').split_once('/') else {
         return status(404);
     };
-    let (Some(index), Some(inner)) = (
-        tokens.index(window, token),
+    let (Some((index, zip)), Some(inner)) = (
+        tokens.book(window, token),
         crate::cli::percent_decoded(inner),
     ) else {
         return status(404);
@@ -401,7 +421,12 @@ fn content_answer(
         out: &mut body,
         left: CONTENT_MAX,
     };
-    match index.extract_entry(&entry.path, None, &mut capped) {
+    // One file of the book at a time: requests side by side each held 64 MiB before.
+    let read = zip
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .extract(&entry.path, &mut capped);
+    match read {
         Ok(_) => bytes_response(body, content_mime(&entry.path), range),
         Err(e) => {
             tracing::debug!(error = %e, name = %entry.path, "a book's file wasn't read");
@@ -545,6 +570,11 @@ fn with_origin(mut response: Response<Vec<u8>>, origin: Option<&str>) -> Respons
         && let Ok(value) = header::HeaderValue::from_str(origin)
     {
         headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, value);
+        // The PDF reader checks where each part starts (an answer holds 16 MB at most).
+        headers.insert(
+            header::ACCESS_CONTROL_EXPOSE_HEADERS,
+            header::HeaderValue::from_static("Content-Range"),
+        );
     }
     response
 }
@@ -565,7 +595,7 @@ fn bytes_response(bytes: Vec<u8>, mime: &str, range: Option<&str>) -> Response<V
 
 /// 416, saying how long the document is.
 fn unsatisfiable(len: u64) -> Response<Vec<u8>> {
-    Response::builder()
+    guarded(Response::builder())
         .status(416)
         .header(header::CONTENT_RANGE, format!("bytes */{len}"))
         .header(header::CACHE_CONTROL, "no-store")
@@ -580,14 +610,11 @@ fn document(
     content_range: Option<String>,
     body: Vec<u8>,
 ) -> Response<Vec<u8>> {
-    let mut response = Response::builder()
+    let mut response = guarded(Response::builder())
         .status(code)
         .header(header::CONTENT_TYPE, mime)
         .header(header::ACCEPT_RANGES, "bytes")
-        .header(header::CACHE_CONTROL, "no-store")
-        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
-        // An SVG opened on its own still runs no script.
-        .header(header::CONTENT_SECURITY_POLICY, "script-src 'none'");
+        .header(header::CACHE_CONTROL, "no-store");
     if let Some(content_range) = content_range {
         response = response.header(header::CONTENT_RANGE, content_range);
     }
@@ -652,7 +679,7 @@ fn served(path: &Path, serve: Serve, range: Option<&str>) -> Response<Vec<u8>> {
     };
     match picture {
         Ok(png) => bytes_response(png, "image/png", range),
-        Err(e) => Response::builder()
+        Err(e) => guarded(Response::builder())
             .status(415)
             .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
             .header(header::CACHE_CONTROL, "no-store")
@@ -661,11 +688,12 @@ fn served(path: &Path, serve: Serve, range: Option<&str>) -> Response<Vec<u8>> {
     }
 }
 
-/// An empty answer with this status. The builder fails only on a bad header value, and
-/// there are none here.
+/// An empty answer with this status, not kept. The builder fails only on a bad header
+/// value, and there are none here.
 fn status(code: u16) -> Response<Vec<u8>> {
-    Response::builder()
+    guarded(Response::builder())
         .status(code)
+        .header(header::CACHE_CONTROL, "no-store")
         .body(Vec::new())
         .unwrap_or_default()
 }
@@ -826,7 +854,8 @@ pub(crate) mod tests {
         );
         let tokens = ContentTokens::default();
         let index = files_archive::ArchiveIndex::open(&epub, None).unwrap();
-        let token = tokens.mint("book-1", epub.clone(), index);
+        let zip = files_archive::OpenZip::open(&epub).unwrap();
+        let token = tokens.mint("book-1", epub.clone(), index, zip);
         assert_eq!(token.len(), 32, "128 bits as hex");
         assert_eq!(tokens.path("book-1", &token), Some(epub.clone()));
         let answer = |window: &str, path: String| content_answer(&tokens, window, &path, None);
@@ -895,6 +924,59 @@ pub(crate) mod tests {
         );
         assert_eq!(locked.status(), 415);
         assert_eq!(locked.body(), b"This PDF opens only with its password.");
+    }
+
+    #[test]
+    fn every_answer_says_no_script_runs_in_it_errors_included() {
+        let d = tempfile::tempdir().unwrap();
+        let text = d.path().join("notes.txt");
+        std::fs::write(&text, "not a picture").unwrap();
+        let answers = [
+            ("404", status(404)),
+            ("413", status(413)),
+            ("500", status(500)),
+            ("416", unsatisfiable(10)),
+            // A file that's no picture, asked for as one: 415 with the reason.
+            ("415", served(&text, Serve::Png(64), None)),
+            (
+                "206",
+                document(206, "image/png", Some("bytes 0-1/2".to_owned()), vec![1, 2]),
+            ),
+        ];
+        for (name, answer) in answers {
+            let headers = answer.headers();
+            assert_eq!(
+                headers.get("content-security-policy").map(|v| v.as_bytes()),
+                Some(b"script-src 'none'".as_slice()),
+                "{name}"
+            );
+            assert_eq!(
+                headers.get("x-content-type-options").map(|v| v.as_bytes()),
+                Some(b"nosniff".as_slice()),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_app_may_read_where_a_part_starts() {
+        let part = document(
+            206,
+            "application/pdf",
+            Some("bytes 0-1/9".to_owned()),
+            vec![1, 2],
+        );
+        let allowed = with_origin(part, Some("http://tauri.localhost"));
+        assert_eq!(
+            allowed.headers()["access-control-expose-headers"],
+            "Content-Range"
+        );
+        let other = with_origin(status(404), Some("https://example.com"));
+        assert!(
+            !other
+                .headers()
+                .contains_key("access-control-expose-headers")
+        );
     }
 
     #[test]

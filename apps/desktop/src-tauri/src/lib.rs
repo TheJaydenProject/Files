@@ -110,6 +110,10 @@ pub struct AppState {
     pub usages: commands::sizes::Usages,
     /// Where each PDF and book was left (reading.toml); the Books shelf reads it too.
     pub reading: Arc<commands::readers::Reading>,
+    /// What reading.toml left out as it loaded, said once by the first window that asks.
+    pub reading_problem: Mutex<Option<String>>,
+    /// The PDF readers asked to close, saving their ink first.
+    pub reader_closes: commands::readers::ReaderCloses,
 }
 
 impl AppState {
@@ -354,9 +358,10 @@ pub fn run(cli: cli::Cli) {
         }
     });
     let (reading_store, reading_problem) = files_settings::ReadingStore::load(settings.dir());
-    if let Some(problem) = reading_problem {
-        tracing::warn!(problem = %problem, "the reading positions start afresh");
+    if let Some(problem) = &reading_problem {
+        tracing::warn!(problem = %problem, "some reading positions were left out");
     }
+    let reading_problem = reading_problem.map(|p| format!("reading.toml: {}", p.message));
     let reading_dir = settings.clone();
     let reading = Arc::new(commands::readers::Reading::new(
         reading_store,
@@ -428,10 +433,17 @@ pub fn run(cli: cli::Cli) {
             size_walks: commands::sizes::SizeWalks::default(),
             usages: commands::sizes::Usages::default(),
             reading,
+            reading_problem: Mutex::new(reading_problem),
+            reader_closes: commands::readers::ReaderCloses::default(),
         })
         .on_window_event(|window, event| match event {
             // Closed by the user; Exit closes windows without asking, and keeps them all.
             tauri::WindowEvent::CloseRequested { api, .. } => {
+                // A PDF reader saves its ink first: its page closes it once saved.
+                if commands::readers::hold_close(window) {
+                    api.prevent_close();
+                    return;
+                }
                 let state = window.state::<AppState>();
                 let is_last = window.app_handle().webview_windows().len() <= 1;
                 // A viewer or a reader just closes: it never hides to the tray, nor keeps
@@ -460,6 +472,7 @@ pub fn run(cli: cli::Cli) {
                 state.panes.close_window(window.label());
                 state.file_tokens.forget_window(window.label());
                 state.content_tokens.forget_window(window.label());
+                state.reader_closes.forget(window.label());
                 commands::viewer::forget(window.app_handle(), window.label());
                 state.max_buttons.forget(window.label());
                 let mut zones = state.drop_zones.lock().unwrap_or_else(PoisonError::into_inner);
@@ -487,8 +500,20 @@ pub fn run(cli: cli::Cli) {
             app.state::<AppState>().panes.use_repos(repos);
             // Sorting by Type follows the names the Type column shows (the shell's).
             files_vfs::use_type_names(files_shell::type_name_of);
+            // The Books shelf sorts by what its Title, Author and Progress columns show.
+            let shelf = app.state::<AppState>().panes.shelf();
+            files_vfs::use_book_keys(move |path, size, modified_ms| {
+                shelf.sort_keys(path, size, modified_ms)
+            });
             commands::admin::tell_windows(app.handle());
             let look = settings.config().look.clone();
+            // A first launch for a PDF or book opens only its reader: last time's windows
+            // stay as they were, for the next launch that asks for Files.
+            let starts = if cli::opens_only_its_reader(&first_launch) {
+                Vec::new()
+            } else {
+                starts
+            };
             // The main window opens last, so it ends up in front with the keys.
             for (label, place) in starts.iter().rev() {
                 let built = window::build_window(app.handle(), label, &look, place.as_ref());
@@ -519,6 +544,7 @@ pub fn run(cli: cli::Cli) {
                         Some("main"),
                     );
                 }
+                // Its reader alone, where Windows puts a new window.
                 cli::LaunchAction::OpenPdf(file) => {
                     let cwd = std::env::current_dir().unwrap_or_default();
                     let file = cli::resolve_folder(file, &cwd);
@@ -526,7 +552,7 @@ pub fn run(cli: cli::Cli) {
                         app.handle(),
                         commands::readers::ReaderKind::Pdf,
                         std::path::Path::new(&file),
-                        Some("main"),
+                        None,
                     );
                 }
                 cli::LaunchAction::OpenBook(file) => {
@@ -536,7 +562,7 @@ pub fn run(cli: cli::Cli) {
                         app.handle(),
                         commands::readers::ReaderKind::Book,
                         std::path::Path::new(&file),
-                        Some("main"),
+                        None,
                     );
                 }
                 // --update with no Files running ended before the app was built.

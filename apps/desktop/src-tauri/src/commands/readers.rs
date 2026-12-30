@@ -1,9 +1,10 @@
 //! The readers (DESIGN FR-12, FR-13): a window of their own per PDF or book opened, its
 //! document read by the page in parts through a `files-file` token.
 
+use std::collections::HashMap;
 use std::io::ErrorKind;
-use std::path::Path;
-use std::sync::{Mutex, PoisonError};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
 use files_core::{ErrorCode, IpcError};
@@ -204,11 +205,33 @@ pub fn doc_token(tokens: &FileTokens, window: &str, path: &Path) -> Result<DocTo
 /// Part II Gotcha 4, in Files' words.
 pub const INK_READ_ONLY: &str = "Ink can't be saved here: this place is read-only.";
 
+/// One ink save at a time per PDF (final review C1): the modified-time check, the write
+/// and the swap all happen under it, so two saves (Esc twice, the same PDF in two
+/// windows) can't both pass the check and write over each other.
+fn save_lock(path: &Path) -> Arc<Mutex<()>> {
+    static LOCKS: LazyLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = LazyLock::new(Mutex::default);
+    let key = path.display().to_string().to_lowercase();
+    let mut locks = LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+    // A lock no save holds goes, so the map stays as small as the saves under way.
+    locks.retain(|_, lock| Arc::strong_count(lock) > 1);
+    Arc::clone(locks.entry(key).or_default())
+}
+
+/// `<name>` plus `suffix`, beside `path`.
+fn beside(path: &Path, suffix: &str) -> PathBuf {
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    path.with_file_name(format!("{name}{suffix}"))
+}
+
 /// Saves ink into the PDF at `path`: its first `base_size` bytes (what pdf.js read), then
 /// `tail`, pdf.js's update holding every stroke there is now, so each save replaces the
-/// last one's update. Written beside it and swapped in whole (DESIGN 8.1), the Mark of
-/// the Web kept; refused on a read-only place, and when the file changed since
-/// `modified_ms` (someone else's save). The file's modified time after the save.
+/// last one's update. Written to a partial of its own beside it and swapped in whole
+/// (DESIGN 8.1), the Mark of the Web kept; refused on a read-only place, and when the
+/// file changed since `modified_ms` (someone else's save). A save that would leave the
+/// file as it is writes nothing (final review I1). The file's modified time after.
 pub fn save_ink(
     path: &Path,
     base_size: u64,
@@ -216,6 +239,8 @@ pub fn save_ink(
     tail: &[u8],
 ) -> Result<i64, IpcError> {
     use std::io::{Read, Write};
+    let lock = save_lock(path);
+    let _saving = lock.lock().unwrap_or_else(PoisonError::into_inner);
     if is_read_only(path) {
         return Err(IpcError::new(ErrorCode::AccessDenied, INK_READ_ONLY));
     }
@@ -226,32 +251,301 @@ pub fn save_ink(
             "The PDF changed since it was opened, so the ink wasn't saved. Open it again to draw on the new copy.",
         ));
     }
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let partial = path.with_file_name(format!("{name}.files-partial"));
-    let backup = path.with_file_name(format!("{name}.files-backup"));
+    // No ink, and none saved before: the file already is what this save would write.
+    if tail.is_empty() && meta.len() == base_size {
+        return Ok(modified_at);
+    }
+    let expected = base_size + tail.len() as u64;
+    let partial = beside(path, &format!(".{}.files-partial", unique_part()));
+    let backup = beside(path, ".files-backup");
     let written = (|| -> std::io::Result<()> {
-        let mut out = std::fs::File::create(&partial)?;
+        // A name no other save uses, made new: nothing else writes into it.
+        let mut out = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&partial)?;
         std::io::copy(&mut std::fs::File::open(path)?.take(base_size), &mut out)?;
         out.write_all(tail)?;
         out.sync_all()?;
-        drop(out);
+        // SIMPLIFICATION: the mark is written by the stream's path, which std can't open
+        // through the partial's handle; the partial is still open, its name is this
+        // save's alone, and its length is checked before the swap. Upgrade: an NT
+        // relative open in files-win.
         if let Some(zone) = files_archive::zone_of(path) {
             files_archive::mark(&partial, &zone)?;
+        }
+        drop(out);
+        if std::fs::metadata(&partial)?.len() != expected {
+            return Err(std::io::Error::other("the copy written isn't whole"));
         }
         files_win::replace_file(&partial, path, &backup)
     })();
     if let Err(e) = written {
-        let _ = std::fs::remove_file(&partial);
+        undo_failed_swap(path, &partial, &backup);
         return Err(IpcError::new(
             ErrorCode::Internal,
             format!("The ink wasn't saved: {e}"),
         ));
     }
+    // The original goes only once the file in its place is whole.
+    let after = std::fs::metadata(path)?;
+    if after.len() != expected {
+        let _ = std::fs::rename(&backup, path);
+        return Err(IpcError::new(
+            ErrorCode::Internal,
+            "The ink wasn't saved: the PDF wasn't whole after the save, so it was put back.",
+        ));
+    }
     let _ = std::fs::remove_file(&backup);
-    Ok(modified_ms(&std::fs::metadata(path)?))
+    Ok(modified_ms(&after))
+}
+
+/// Eight random hex digits: a partial's own name.
+fn unique_part() -> String {
+    crate::protocols::random_token()[..8].to_owned()
+}
+
+/// After a save that failed: the original back in place first when the swap stopped
+/// half way (ReplaceFileW is two renames: antivirus holding the partial, or power lost,
+/// leaves the PDF only as its backup, final review I2), then the partial gone.
+fn undo_failed_swap(path: &Path, partial: &Path, backup: &Path) {
+    if !path.exists()
+        && backup.exists()
+        && let Err(e) = std::fs::rename(backup, path)
+    {
+        tracing::warn!(error = %e, "the PDF couldn't be put back; it opens from its backup next time");
+    }
+    let _ = std::fs::remove_file(partial);
+}
+
+/// What an ink save stopped part way leaves beside a PDF, put right as it opens (final
+/// review I2): the PDF back from its backup when only the backup is there, a backup
+/// whose swap finished gone, and partials no save is writing gone.
+pub fn recover_ink_leftovers(path: &Path) {
+    let lock = save_lock(path);
+    let _saving = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    let backup = beside(path, ".files-backup");
+    if backup.exists() {
+        let fixed = if path.exists() {
+            std::fs::remove_file(&backup)
+        } else {
+            std::fs::rename(&backup, path)
+        };
+        if let Err(e) = fixed {
+            tracing::warn!(error = %e, "an ink save's backup couldn't be put right");
+        }
+    }
+    let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+        return;
+    };
+    let prefix = format!("{}.", name.to_string_lossy()).to_lowercase();
+    let Ok(beside_it) = std::fs::read_dir(folder) else {
+        return;
+    };
+    for entry in beside_it.flatten() {
+        let other = entry.file_name().to_string_lossy().to_lowercase();
+        if other.starts_with(&prefix) && other.ends_with(".files-partial") {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Whether ink can be saved into `path`, asked when ink is first turned on rather than
+/// as the PDF opens (final review M2: opening for writing on every open can raise a
+/// Controlled Folder Access notice): the file opens for writing and its folder takes a
+/// new file, as a save needs. Refused before anything is drawn.
+pub fn ink_check(path: &Path) -> Result<(), IpcError> {
+    let read_only = || IpcError::new(ErrorCode::AccessDenied, INK_READ_ONLY);
+    if is_read_only(path) {
+        return Err(read_only());
+    }
+    let is_refusal = |e: &std::io::Error| {
+        matches!(
+            e.kind(),
+            ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem
+        ) || e.raw_os_error() == Some(ERROR_WRITE_PROTECT)
+    };
+    if let Err(e) = std::fs::OpenOptions::new().write(true).open(path)
+        && is_refusal(&e)
+    {
+        return Err(read_only());
+    }
+    let probe = beside(path, &format!(".{}.files-partial", unique_part()));
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    {
+        Ok(file) => {
+            drop(file);
+            let _ = std::fs::remove_file(&probe);
+            Ok(())
+        }
+        Err(e) if is_refusal(&e) => Err(read_only()),
+        Err(e) => Err(IpcError::new(
+            ErrorCode::AccessDenied,
+            format!("Ink can't be saved here: {e}"),
+        )),
+    }
+}
+
+#[derive(Debug, Deserialize, specta::Type)]
+pub struct InkCheckRequest {
+    pub token: String,
+}
+
+/// Whether ink can be saved into this window's PDF, asked as ink is first turned on.
+#[tauri::command(async)]
+pub fn pdf_ink_check(
+    window: tauri::Window,
+    state: tauri::State<'_, AppState>,
+    request: InkCheckRequest,
+) -> Result<(), IpcError> {
+    let path = state
+        .file_tokens
+        .path(window.label(), &request.token)
+        .ok_or_else(|| IpcError::new(ErrorCode::NotFound, "This PDF isn't open here any more."))?;
+    ink_check(&path)
+}
+
+/// What a close request does to a window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CloseStep {
+    /// It closes now.
+    Close,
+    /// Its page is asked first: a PDF reader saves its ink, then closes itself.
+    AskPage,
+    /// Its page was asked already and is still on it.
+    Wait,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CloseAsk {
+    Asked,
+    Answered,
+    Allowed,
+}
+
+/// The PDF readers asked to close (final review C3: Alt+F4, the taskbar or X closing the
+/// window lost a drawing): the page saves its ink and closes itself; a page that doesn't
+/// answer within `CLOSE_WAIT` (its script stuck) is closed anyway.
+#[derive(Default)]
+pub struct ReaderCloses(Mutex<HashMap<String, CloseAsk>>);
+
+/// How long a reader's page has to answer a close before the window closes anyway.
+pub const CLOSE_WAIT: Duration = Duration::from_secs(3);
+
+impl ReaderCloses {
+    pub fn on_close_requested(&self, label: &str) -> CloseStep {
+        if !(label.starts_with("pdf-") && is_document_window(label)) {
+            return CloseStep::Close;
+        }
+        let mut asks = self.lock();
+        match asks.get(label) {
+            Some(CloseAsk::Allowed) => {
+                asks.remove(label);
+                CloseStep::Close
+            }
+            Some(CloseAsk::Asked | CloseAsk::Answered) => CloseStep::Wait,
+            None => {
+                asks.insert(label.to_owned(), CloseAsk::Asked);
+                CloseStep::AskPage
+            }
+        }
+    }
+
+    /// The page heard the ask and is saving: it closes itself.
+    pub fn answered(&self, label: &str) {
+        if let Some(ask) = self.lock().get_mut(label) {
+            *ask = CloseAsk::Answered;
+        }
+    }
+
+    /// The page is done, or never answered: the next close request closes.
+    pub fn allow(&self, label: &str) {
+        self.lock().insert(label.to_owned(), CloseAsk::Allowed);
+    }
+
+    /// `CLOSE_WAIT` after the ask: true, and allowed, when the page never answered.
+    pub fn unanswered(&self, label: &str) -> bool {
+        let mut asks = self.lock();
+        if asks.get(label) == Some(&CloseAsk::Asked) {
+            asks.insert(label.to_owned(), CloseAsk::Allowed);
+            return true;
+        }
+        false
+    }
+
+    /// The page asked, then kept the window open (a save failed): ask again next time.
+    pub fn kept_open(&self, label: &str) {
+        self.lock().remove(label);
+    }
+
+    pub fn forget(&self, label: &str) {
+        self.lock().remove(label);
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, CloseAsk>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Sent to a PDF reader asked to close: it saves its ink, then closes itself.
+#[derive(Debug, Clone, Serialize, specta::Type, tauri_specta::Event)]
+pub struct ReaderCloseAsked;
+
+/// A PDF reader asked to close (Alt+F4, the taskbar, Windows ending the session): its
+/// page is asked to save first; a page that doesn't answer is closed after `CLOSE_WAIT`.
+/// True when the close waits.
+pub fn hold_close(window: &tauri::Window) -> bool {
+    use tauri_specta::Event;
+    let state = window.state::<AppState>();
+    match state.reader_closes.on_close_requested(window.label()) {
+        CloseStep::Close => false,
+        CloseStep::Wait => true,
+        CloseStep::AskPage => {
+            if let Err(e) = ReaderCloseAsked.emit_to(window, window.label()) {
+                tracing::warn!(error = %e, "the reader wasn't asked to save before closing");
+            }
+            let (app, label) = (window.app_handle().clone(), window.label().to_owned());
+            std::thread::spawn(move || {
+                std::thread::sleep(CLOSE_WAIT);
+                let state = app.state::<AppState>();
+                if state.reader_closes.unanswered(&label)
+                    && let Some(stuck) = app.get_webview_window(&label)
+                {
+                    let _ = stuck.close();
+                }
+            });
+            true
+        }
+    }
+}
+
+/// The reader heard it was asked to close, and saves its ink before closing itself.
+#[tauri::command]
+pub fn reader_close_answer(window: tauri::Window, state: tauri::State<'_, AppState>) {
+    state.reader_closes.answered(window.label());
+}
+
+/// The reader kept its window open after all (the ink didn't save): a later close asks
+/// again.
+#[tauri::command]
+pub fn reader_close_kept(window: tauri::Window, state: tauri::State<'_, AppState>) {
+    state.reader_closes.kept_open(window.label());
+}
+
+/// Closes this window without asking its page again: the reader saved its ink, or was
+/// told to close without saving.
+#[tauri::command]
+pub fn window_close_now(
+    window: tauri::Window,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), IpcError> {
+    state.reader_closes.allow(window.label());
+    window.close().map_err(|e| {
+        IpcError::new(ErrorCode::Internal, "The window didn't close.").with_detail(e.to_string())
+    })
 }
 
 #[derive(Debug, Deserialize, specta::Type)]
@@ -290,6 +584,17 @@ pub fn pdf_save(
     Ok(PdfSaved { modified_ms })
 }
 
+/// What reading.toml left out as it loaded (entries that didn't read, the file kept as
+/// `.broken`), said once: the first window to ask shows it (final review M7).
+#[tauri::command]
+pub fn reading_problem(state: tauri::State<'_, AppState>) -> Option<String> {
+    state
+        .reading_problem
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take()
+}
+
 /// Opens a PDF for this window's page, with where it was left.
 #[tauri::command(async)]
 pub fn pdf_open(
@@ -298,6 +603,7 @@ pub fn pdf_open(
     request: PathRequest,
 ) -> Result<DocToken, IpcError> {
     let path = full_path(&request.path)?;
+    recover_ink_leftovers(&path);
     let mut doc = doc_token(&state.file_tokens, window.label(), &path)?;
     doc.resume = state.reading.pdf(&path);
     Ok(doc)
@@ -495,14 +801,30 @@ pub fn book_token(
             )
         })?
         .len();
-    let index = files_archive::ArchiveIndex::open(path, None).map_err(|e| {
-        let why = match e {
-            files_archive::ArchiveError::Unsupported => {
-                "This book is damaged: it isn't the zip EPUB and comic books are.".to_owned()
-            }
-            other => format!("This book couldn't be opened: it {other}."),
-        };
-        IpcError::new(ErrorCode::Invalid, why)
+    let not_zip = || {
+        IpcError::new(
+            ErrorCode::Invalid,
+            "This book is damaged: it isn't the zip EPUB and comic books are.",
+        )
+    };
+    // Only a zip: a .tar.gz named .epub would be unpacked whole for every page asked
+    // for (final review M3).
+    if !files_archive::is_zip(path) {
+        return Err(not_zip());
+    }
+    let index = files_archive::ArchiveIndex::open(path, None).map_err(|e| match e {
+        files_archive::ArchiveError::Unsupported => not_zip(),
+        other => IpcError::new(
+            ErrorCode::Invalid,
+            format!("This book couldn't be opened: it {other}."),
+        ),
+    })?;
+    // One open archive for every page the window asks for, not one per request.
+    let zip = files_archive::OpenZip::open(path).map_err(|e| {
+        IpcError::new(
+            ErrorCode::Invalid,
+            format!("This book couldn't be opened: it {e}."),
+        )
     })?;
     let parts = index
         .entries
@@ -513,7 +835,7 @@ pub fn book_token(
             size: e.size,
         })
         .collect();
-    let token = contents.mint(window, path.to_path_buf(), index);
+    let token = contents.mint(window, path.to_path_buf(), index, zip);
     Ok(BookToken {
         url: format!("http://files-content.localhost/{token}/"),
         token,
@@ -550,6 +872,22 @@ pub struct BookPositionRequest {
     pub pos: BookPos,
 }
 
+/// The longest place in a book kept: a real one is a few dozen characters, and a book
+/// whose element ids run to megabytes would otherwise send and store them every page
+/// (final review B-14).
+pub const BOOK_POSITION_MAX: usize = 2048;
+
+/// A place in a book as reading.toml keeps it, or why not.
+pub fn checked_book_pos(pos: BookPos) -> Result<BookPos, IpcError> {
+    if pos.cfi.len() > BOOK_POSITION_MAX {
+        return Err(IpcError::new(
+            ErrorCode::Invalid,
+            "This place in the book is too long to keep.",
+        ));
+    }
+    Ok(pos)
+}
+
 /// Keeps where this window's book is now, for the next time it opens.
 #[tauri::command(async)]
 pub fn book_position(
@@ -557,6 +895,7 @@ pub fn book_position(
     state: tauri::State<'_, AppState>,
     request: BookPositionRequest,
 ) -> Result<(), IpcError> {
+    let pos = checked_book_pos(request.pos)?;
     let path = state
         .content_tokens
         .path(window.label(), &request.token)
@@ -564,17 +903,16 @@ pub fn book_position(
         .ok_or_else(|| IpcError::new(ErrorCode::NotFound, "This book isn't open here any more."))?;
     state
         .reading
-        .set_book(&path, request.pos, crate::commands::places::now_ms());
+        .set_book(&path, pos, crate::commands::places::now_ms());
     Ok(())
 }
 
 /// Windows' code for a write-protected disk.
 const ERROR_WRITE_PROTECT: i32 = 19;
 
-/// Whether nothing can be saved into `path` (Part II Gotcha 4): it's gone, marked
-/// read-only, a copy taken out of an archive, or Windows refuses to open it for writing
-/// (its permissions, a read-only disk). A program holding it open isn't read-only: the
-/// save says so when it happens.
+/// Whether nothing can be saved into `path` (Part II Gotcha 4), as far as can be told
+/// without opening it for writing: it's gone, marked read-only, or a copy taken out of an
+/// archive. Its permissions and its disk are asked when ink is turned on (`ink_check`).
 pub fn is_read_only(path: &Path) -> bool {
     if is_archive_copy(path) {
         return true;
@@ -582,18 +920,7 @@ pub fn is_read_only(path: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(path) else {
         return true;
     };
-    if meta.is_dir() || meta.permissions().readonly() {
-        return true;
-    }
-    match std::fs::OpenOptions::new().write(true).open(path) {
-        Ok(_) => false,
-        Err(e) => {
-            matches!(
-                e.kind(),
-                ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem
-            ) || e.raw_os_error() == Some(ERROR_WRITE_PROTECT)
-        }
-    }
+    meta.is_dir() || meta.permissions().readonly()
 }
 
 /// Whether `path` is in the folder files opened from archives are copied to.
@@ -861,5 +1188,188 @@ mod tests {
         }
         assert_eq!(ReaderKind::Pdf.label(7), "pdf-7");
         assert_eq!(ReaderKind::Book.label(7), "book-7");
+    }
+
+    /// The names left beside `path` in its folder, other than its own.
+    fn left_beside(path: &Path) -> Vec<String> {
+        let own = path.file_name().unwrap().to_string_lossy().into_owned();
+        std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| *name != own)
+            .collect()
+    }
+
+    #[test]
+    fn two_saves_at_once_of_one_marked_pdf_never_lose_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("downloaded.pdf");
+        let original = b"%PDF-1.7 the original bytes".to_vec();
+        std::fs::write(&path, &original).unwrap();
+        let zone = b"[ZoneTransfer]\r\nZoneId=3\r\n";
+        std::fs::write(format!("{}:Zone.Identifier", path.display()), zone).unwrap();
+        // Written a day ago, so a save's new time always differs from it.
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(86_400))
+            .unwrap();
+        let opened = modified_ms_of(&path);
+        let base = original.len() as u64;
+        // Esc twice, or the same PDF drawn on in two windows: two saves from one opening.
+        let saves: Vec<_> = [b" stroke from the first".as_slice(), b" second".as_slice()]
+            .into_iter()
+            .map(|tail| {
+                let path = path.clone();
+                std::thread::spawn(move || save_ink(&path, base, opened, tail))
+            })
+            .collect();
+        let results: Vec<_> = saves.into_iter().map(|s| s.join().unwrap()).collect();
+        // One wins; the other finds the file changed under it, and writes nothing.
+        let won = results.iter().filter(|r| r.is_ok()).count();
+        assert_eq!(won, 1, "{results:?}");
+        let refused = results.iter().find_map(|r| r.as_ref().err()).unwrap();
+        assert!(refused.message.contains("changed"), "{}", refused.message);
+        let kept = std::fs::read(&path).unwrap();
+        assert!(kept.starts_with(&original), "never zeroed: {kept:?}");
+        let with = |tail: &[u8]| [original.as_slice(), tail].concat();
+        assert!(
+            kept == with(b" stroke from the first") || kept == with(b" second"),
+            "one whole save: {kept:?}"
+        );
+        let mark = std::fs::read(format!("{}:Zone.Identifier", path.display())).unwrap();
+        assert_eq!(mark, zone);
+        assert_eq!(
+            left_beside(&path),
+            Vec::<String>::new(),
+            "no partial, no backup"
+        );
+    }
+
+    #[test]
+    fn a_save_with_nothing_to_change_writes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("read.pdf");
+        std::fs::write(&path, b"%PDF-1.7 untouched").unwrap();
+        let opened = modified_ms_of(&path);
+        // Opened, read, and closed (or ink turned on and off): no stroke, none before.
+        let after = save_ink(&path, 18, opened, b"").unwrap();
+        assert_eq!(after, opened, "its date stays");
+        assert_eq!(modified_ms_of(&path), opened);
+        assert_eq!(std::fs::read(&path).unwrap(), b"%PDF-1.7 untouched");
+        // Strokes saved, then all undone: the update goes, back to the bytes read.
+        let inked = save_ink(&path, 18, opened, b" stroke").unwrap();
+        save_ink(&path, 18, inked, b"").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"%PDF-1.7 untouched");
+    }
+
+    #[test]
+    fn a_swap_stopped_half_way_puts_the_pdf_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.pdf");
+        let partial = dir.path().join("notes.pdf.1a2b3c4d.files-partial");
+        let backup = dir.path().join("notes.pdf.files-backup");
+        // ReplaceFileW stopped between its renames: the PDF is only its backup.
+        std::fs::write(&backup, b"%PDF the original").unwrap();
+        std::fs::write(&partial, b"%PDF the original and ink").unwrap();
+        undo_failed_swap(&path, &partial, &backup);
+        assert_eq!(std::fs::read(&path).unwrap(), b"%PDF the original");
+        assert_eq!(left_beside(&path), Vec::<String>::new());
+        // Files stopped altogether there: the next opening puts it right.
+        std::fs::rename(&path, &backup).unwrap();
+        std::fs::write(&partial, b"half").unwrap();
+        recover_ink_leftovers(&path);
+        assert_eq!(std::fs::read(&path).unwrap(), b"%PDF the original");
+        assert_eq!(left_beside(&path), Vec::<String>::new());
+        // A swap that finished but whose backup stayed: the backup goes, the PDF stays.
+        std::fs::write(&backup, b"%PDF older").unwrap();
+        recover_ink_leftovers(&path);
+        assert_eq!(std::fs::read(&path).unwrap(), b"%PDF the original");
+        assert_eq!(left_beside(&path), Vec::<String>::new());
+    }
+
+    #[test]
+    fn ink_is_checked_when_it_is_turned_on_not_when_the_pdf_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.pdf");
+        std::fs::write(&path, b"%PDF").unwrap();
+        // The file opens for writing and its folder takes a new file: ink may be drawn,
+        // and the check leaves nothing behind.
+        ink_check(&path).unwrap();
+        assert_eq!(left_beside(&path), Vec::<String>::new());
+        let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&path, permissions.clone()).unwrap();
+        assert_eq!(ink_check(&path).unwrap_err().message, INK_READ_ONLY);
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        std::fs::set_permissions(&path, permissions).unwrap();
+        assert_eq!(
+            ink_check(&dir.path().join("gone.pdf")).unwrap_err().message,
+            INK_READ_ONLY
+        );
+    }
+
+    #[test]
+    fn a_place_in_a_book_is_kept_only_while_it_is_a_sensible_length() {
+        let kept = checked_book_pos(BookPos {
+            cfi: "epubcfi(/6/14!/4/2/1:0)".to_owned(),
+            progress: 0.5,
+        })
+        .unwrap();
+        assert_eq!(kept.cfi, "epubcfi(/6/14!/4/2/1:0)");
+        let hostile = BookPos {
+            cfi: format!("epubcfi(/6/2!/4[{}])", "x".repeat(1 << 20)),
+            progress: 0.1,
+        };
+        assert_eq!(
+            checked_book_pos(hostile).unwrap_err().code,
+            ErrorCode::Invalid
+        );
+    }
+
+    #[test]
+    fn only_a_zip_opens_as_an_epub_or_comic() {
+        use crate::protocols::ContentTokens;
+        let d = tempfile::tempdir().unwrap();
+        // A gzip stream named .epub (its magic bytes, then anything): its pages would be
+        // unpacked whole for every one asked for.
+        let fake = d.path().join("packed.epub");
+        let mut gz = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 255];
+        gz.extend_from_slice(b"compressed pages");
+        std::fs::write(&fake, gz).unwrap();
+        let (files, contents) = (FileTokens::default(), ContentTokens::default());
+        let refused = book_token(&files, &contents, "book-1", &fake).unwrap_err();
+        assert!(
+            refused.message.contains("isn't the zip"),
+            "{}",
+            refused.message
+        );
+    }
+
+    #[test]
+    fn a_pdf_reader_asked_to_close_saves_first_and_a_stuck_one_closes_anyway() {
+        let closes = ReaderCloses::default();
+        // Not a PDF reader: it closes as it always did.
+        assert_eq!(closes.on_close_requested("main"), CloseStep::Close);
+        assert_eq!(closes.on_close_requested("book-2"), CloseStep::Close);
+        // Alt+F4 on a reader: its page is asked once; a second Alt+F4 waits for it.
+        assert_eq!(closes.on_close_requested("pdf-3"), CloseStep::AskPage);
+        assert_eq!(closes.on_close_requested("pdf-3"), CloseStep::Wait);
+        closes.answered("pdf-3");
+        assert!(!closes.unanswered("pdf-3"), "it answered: no forced close");
+        // The ink saved: the page closes for real.
+        closes.allow("pdf-3");
+        assert_eq!(closes.on_close_requested("pdf-3"), CloseStep::Close);
+        // A page that never answers (its script stuck) is closed after the wait.
+        assert_eq!(closes.on_close_requested("pdf-4"), CloseStep::AskPage);
+        assert!(closes.unanswered("pdf-4"));
+        assert_eq!(closes.on_close_requested("pdf-4"), CloseStep::Close);
+        // A save that failed kept the window open: the next close asks again.
+        assert_eq!(closes.on_close_requested("pdf-5"), CloseStep::AskPage);
+        closes.answered("pdf-5");
+        closes.kept_open("pdf-5");
+        assert_eq!(closes.on_close_requested("pdf-5"), CloseStep::AskPage);
     }
 }

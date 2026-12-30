@@ -31,7 +31,7 @@ pub fn helper_pipe(role: &str) -> std::io::Result<String> {
 /// What a tray choice does in main.
 pub fn tray_action(app: &tauri::AppHandle, item: TrayItem) {
     match item {
-        TrayItem::Show => crate::window::bring_forward(app),
+        TrayItem::Show => crate::window::show_files(app),
         TrayItem::NewWindow => crate::commands::instance::open_window_at(app, None),
         TrayItem::WinE => crate::commands::instance::open_win_e_window(app),
         TrayItem::Exit => {

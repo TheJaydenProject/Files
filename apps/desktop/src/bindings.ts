@@ -236,12 +236,12 @@ export const commands = {
 	marksToggle: (request: MarkRequest, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("marks_toggle", { request }, options),
 	/** The pictures marked in a folder this session. */
 	marksList: (request: FolderMarksRequest, options?: InvokeOptions) => __TAURI_INVOKE<string[]>("marks_list", { request }, options),
-	/** Whether Windows is offered Files for pictures ("Open pictures in Files' viewer"). */
+	/** Whether Windows is offered Files for pictures ("Offer Files for pictures"). */
 	viewerDefaultApp: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("viewer_default_app", undefined, options),
 	/**
-	 * "Open pictures in Files' viewer": offers Files to Windows for every kind the viewer
-	 * opens, then opens Default apps at Files, since only you may choose the default; off
-	 * takes the offer back.
+	 * "Offer Files for pictures": offers Files to Windows for every kind the viewer opens,
+	 * then opens Default apps at Files, since only you may choose the default; off takes the
+	 * offer back.
 	 */
 	viewerSetDefaultApp: (on: boolean, options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("viewer_set_default_app", { on }, options)),
 	/** Whether Files is offered for PDFs ("Offer Files for PDFs"). */
@@ -257,8 +257,27 @@ export const commands = {
 	pdfOpen: (request: PathRequest, options?: InvokeOptions) => typedError<DocToken_Serialize, IpcError_Serialize>(__TAURI_INVOKE("pdf_open", { request }, options)),
 	/** Saves the ink drawn in this window's PDF into the file. */
 	pdfSave: (request: PdfSaveRequest, options?: InvokeOptions) => typedError<PdfSaved, IpcError_Serialize>(__TAURI_INVOKE("pdf_save", { request }, options)),
+	/** Whether ink can be saved into this window's PDF, asked as ink is first turned on. */
+	pdfInkCheck: (request: InkCheckRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("pdf_ink_check", { request }, options)),
 	/** Keeps where this window's PDF is now, for the next time it opens. */
 	pdfPosition: (request: PdfPositionRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("pdf_position", { request }, options)),
+	/** The reader heard it was asked to close, and saves its ink before closing itself. */
+	readerCloseAnswer: (options?: InvokeOptions) => __TAURI_INVOKE<void>("reader_close_answer", undefined, options),
+	/**
+	 * The reader kept its window open after all (the ink didn't save): a later close asks
+	 * again.
+	 */
+	readerCloseKept: (options?: InvokeOptions) => __TAURI_INVOKE<void>("reader_close_kept", undefined, options),
+	/**
+	 * Closes this window without asking its page again: the reader saved its ink, or was
+	 * told to close without saving.
+	 */
+	windowCloseNow: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("window_close_now", undefined, options)),
+	/**
+	 * What reading.toml left out as it loaded (entries that didn't read, the file kept as
+	 * `.broken`), said once: the first window to ask shows it (final review M7).
+	 */
+	readingProblem: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("reading_problem", undefined, options),
 	/** Opens a book for this window's page, with where it was left. */
 	bookOpen: (request: PathRequest, options?: InvokeOptions) => typedError<BookToken_Serialize, IpcError_Serialize>(__TAURI_INVOKE("book_open", { request }, options)),
 	/** Keeps where this window's book is now, for the next time it opens. */
@@ -417,6 +436,7 @@ export const events = {
 	jobChanged: makeEvent<JobChanged_Serialize, JobChanged_Deserialize>("job-changed"),
 	linkWaiting: makeEvent<LinkWaiting, LinkWaiting>("link-waiting"),
 	quitAsked: makeEvent<QuitAsked, QuitAsked>("quit-asked"),
+	readerCloseAsked: makeEvent<ReaderCloseAsked, ReaderCloseAsked>("reader-close-asked"),
 	settingsChanged: makeEvent<SettingsChanged_Serialize, SettingsChanged_Deserialize>("settings-changed"),
 	staleCopy: makeEvent<StaleCopy, StaleCopy>("stale-copy"),
 	updateNotice: makeEvent<UpdateNotice, UpdateNotice>("update-notice"),
@@ -1512,6 +1532,10 @@ export type HeldBy = {
 /**  Sent to the windows after main restarted a helper that stopped answering (§10). */
 export type HelperRestarted = null;
 
+export type InkCheckRequest = {
+	token: string,
+};
+
 /**  The one shape every failure takes when it reaches the UI (DESIGN 7.2). */
 export type IpcError = IpcError_Serialize | IpcError_Deserialize;
 
@@ -2425,6 +2449,9 @@ export type ReadWhich =
  */
 "kept";
 
+/**  Sent to a PDF reader asked to close: it saves its ink, then closes itself. */
+export type ReaderCloseAsked = null;
+
 /**  The document a reader window shows. */
 export type ReaderFile = {
 	path: string,
@@ -2949,7 +2976,12 @@ export type SortField = "name" | "size" | "modified" | "created" | "accessed" |
 /**  The type's name, as the Type column shows it. */
 "type" | 
 /**  A search result's folder, ignoring case (the Folder column). */
-"folder";
+"folder" | 
+/**
+ *  The Books shelf's columns (Part II: they sort by header): the title and authors
+ *  the book names, ignoring case, how far it's read, and its server.
+ */
+"title" | "author" | "progress" | "server";
 
 export type SortSpec = {
 	field: SortField,

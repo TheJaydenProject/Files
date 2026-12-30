@@ -1,6 +1,7 @@
-//! "Open pictures in Files' viewer" (DESIGN Part II, Settings > Windows): Files offered to
-//! Windows as a picture app (a ProgID, capabilities, Open with entries), so Default apps
-//! can pick it. Windows lets only you choose the default; Files never sets it.
+//! "Offer Files for pictures" and "Offer Files for PDFs" (DESIGN Part II, Settings >
+//! Windows): Files offered to Windows as a picture app and a PDF app (ProgIDs,
+//! capabilities, Open with entries), so Default apps can pick it. Windows lets only you
+//! choose the default; Files never sets it. Each offer keeps to its own entries.
 
 use std::io;
 use std::path::Path;
@@ -62,16 +63,31 @@ pub fn register_picture_app(root: &RegRoot, exe: &Path, extensions: &[&str]) -> 
     )
 }
 
-/// Takes the offer back: the ProgID, the capabilities, and the Open with entries.
+/// Takes the picture offer back: its ProgID, its Open with entries and its kinds among
+/// the capabilities; the PDF offer, if any, stays (final review I7).
 pub fn unregister_picture_app(root: &RegRoot, extensions: &[&str]) -> io::Result<()> {
-    files_win::hkcu_delete_value(&root.path(REGISTERED), APP_NAME)?;
+    let associations = root.path(&format!(r"{CAPABILITIES}\FileAssociations"));
     for ext in extensions {
         let open_with = root.path(&format!(r"{CLASSES}\.{ext}\OpenWithProgids"));
         files_win::hkcu_delete_value(&open_with, PICTURE_PROGID)?;
         files_win::hkcu_delete_key_if_empty(&open_with)?;
+        files_win::hkcu_delete_value(&associations, &format!(".{ext}"))?;
     }
-    files_win::hkcu_delete_tree(&root.path(CAPABILITIES))?;
-    files_win::hkcu_delete_tree(&root.path(&format!(r"{CLASSES}\{PICTURE_PROGID}")))
+    files_win::hkcu_delete_value(&root.path(CAPABILITIES), "ApplicationDescription")?;
+    files_win::hkcu_delete_tree(&root.path(&format!(r"{CLASSES}\{PICTURE_PROGID}")))?;
+    forget_app_if_unoffered(root)
+}
+
+/// Takes Files out of Default apps once neither offer is left: its capabilities name no
+/// kind any more.
+fn forget_app_if_unoffered(root: &RegRoot) -> io::Result<()> {
+    let associations = root.path(&format!(r"{CAPABILITIES}\FileAssociations"));
+    files_win::hkcu_delete_key_if_empty(&associations)?;
+    if files_win::hkcu_key_exists(&associations) {
+        return Ok(());
+    }
+    files_win::hkcu_delete_value(&root.path(REGISTERED), APP_NAME)?;
+    files_win::hkcu_delete_tree(&root.path(CAPABILITIES))
 }
 
 /// The ProgID Files' PDF offer points at.
@@ -117,7 +133,7 @@ pub fn register_pdf_app(root: &RegRoot, exe: &Path) -> io::Result<()> {
 }
 
 /// Takes the PDF offer back: its ProgID, its Open with entry and its association; the
-/// picture offer, if any, stays.
+/// picture offer, if any, stays, and with neither left Files leaves Default apps.
 pub fn unregister_pdf_app(root: &RegRoot) -> io::Result<()> {
     let open_with = root.path(&format!(r"{CLASSES}\.pdf\OpenWithProgids"));
     files_win::hkcu_delete_value(&open_with, PDF_PROGID)?;
@@ -126,7 +142,8 @@ pub fn unregister_pdf_app(root: &RegRoot) -> io::Result<()> {
         &root.path(&format!(r"{CAPABILITIES}\FileAssociations")),
         ".pdf",
     )?;
-    files_win::hkcu_delete_tree(&root.path(&format!(r"{CLASSES}\{PDF_PROGID}")))
+    files_win::hkcu_delete_tree(&root.path(&format!(r"{CLASSES}\{PDF_PROGID}")))?;
+    forget_app_if_unoffered(root)
 }
 
 /// Whether Files is offered for PDFs now.
@@ -140,13 +157,16 @@ pub fn pdf_app_registered(root: &RegRoot) -> bool {
     .is_some()
 }
 
-/// Whether Windows is offered Files for pictures now.
+/// Whether Windows is offered Files for pictures now: the picture offer's own ProgID,
+/// not the registration both offers share.
 pub fn picture_app_registered(root: &RegRoot) -> bool {
-    files_win::hkcu_get(&root.path(REGISTERED), APP_NAME)
-        .ok()
-        .flatten()
-        .and_then(|v| v.as_text())
-        .is_some_and(|key| key == CAPABILITIES)
+    files_win::hkcu_get(
+        &root.path(&format!(r"{CLASSES}\{PICTURE_PROGID}\shell\open\command")),
+        "",
+    )
+    .ok()
+    .flatten()
+    .is_some()
 }
 
 #[cfg(test)]
@@ -261,5 +281,92 @@ mod tests {
             text(root, r"Software\RegisteredApplications", "Files"),
             None
         );
+    }
+
+    /// Whether Files is listed in Default apps, with any kind to offer.
+    fn listed(root: &RegRoot) -> bool {
+        text(root, r"Software\RegisteredApplications", "Files").is_some()
+            && files_win::hkcu_key_exists(
+                &root.path(r"Software\TheJaydenProject\Files\Capabilities\FileAssociations"),
+            )
+    }
+
+    #[test]
+    fn the_picture_and_pdf_offers_keep_to_their_own_in_every_order() {
+        let exe = Path::new(r"C:\Users\me\AppData\Local\Files\files.exe");
+        let pictures = ["png", "jpg"];
+        type Step = fn(&RegRoot, &Path, &[&str]);
+        let picture_on: Step = |root, exe, exts| register_picture_app(root, exe, exts).unwrap();
+        let picture_off: Step = |root, _, exts| unregister_picture_app(root, exts).unwrap();
+        let pdf_on: Step = |root, exe, _| register_pdf_app(root, exe).unwrap();
+        let pdf_off: Step = |root, _, _| unregister_pdf_app(root).unwrap();
+        // Each order of turning both on and then both off, with the state after each step:
+        // (pictures offered, PDFs offered).
+        let orders: [[(Step, bool, bool); 4]; 4] = [
+            [
+                (picture_on, true, false),
+                (pdf_on, true, true),
+                (picture_off, false, true),
+                (pdf_off, false, false),
+            ],
+            [
+                (picture_on, true, false),
+                (pdf_on, true, true),
+                (pdf_off, true, false),
+                (picture_off, false, false),
+            ],
+            [
+                (pdf_on, false, true),
+                (picture_on, true, true),
+                (picture_off, false, true),
+                (pdf_off, false, false),
+            ],
+            [
+                (pdf_on, false, true),
+                (picture_on, true, true),
+                (pdf_off, true, false),
+                (picture_off, false, false),
+            ],
+        ];
+        for (n, order) in orders.iter().enumerate() {
+            let sandbox = Sandbox(RegRoot::sandbox(&format!(
+                "both-offers-{n}-{}",
+                std::process::id()
+            )));
+            let root = &sandbox.0;
+            for (step, (act, has_pictures, has_pdfs)) in order.iter().enumerate() {
+                act(root, exe, &pictures);
+                assert_eq!(
+                    picture_app_registered(root),
+                    *has_pictures,
+                    "order {n} step {step}"
+                );
+                assert_eq!(pdf_app_registered(root), *has_pdfs, "order {n} step {step}");
+                // Listed in Default apps exactly while an offer is left, and its kinds
+                // are only the offers' own.
+                assert_eq!(
+                    listed(root),
+                    *has_pictures || *has_pdfs,
+                    "order {n} step {step}"
+                );
+                let kind = |ext: &str| {
+                    text(
+                        root,
+                        r"Software\TheJaydenProject\Files\Capabilities\FileAssociations",
+                        ext,
+                    )
+                };
+                assert_eq!(kind(".pdf").is_some(), *has_pdfs, "order {n} step {step}");
+                assert_eq!(
+                    kind(".png").is_some(),
+                    *has_pictures,
+                    "order {n} step {step}"
+                );
+            }
+            assert!(
+                !files_win::hkcu_key_exists(&root.path(CAPABILITIES)),
+                "order {n}: nothing of the offers left"
+            );
+        }
     }
 }

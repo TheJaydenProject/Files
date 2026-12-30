@@ -116,7 +116,7 @@ pub fn perform(app: &tauri::AppHandle, request: &LaunchRequest) {
     let args = std::iter::once("files".to_owned()).chain(request.args.iter().cloned());
     let cli = <Cli as clap::Parser>::try_parse_from(args).unwrap_or_default();
     match launch_action(&cli) {
-        LaunchAction::Front => crate::window::bring_forward(app),
+        LaunchAction::Front => crate::window::show_files(app),
         LaunchAction::NewWindow(folder) => {
             let folder = folder.map(|f| resolve_folder(&f, Path::new(&request.cwd)));
             open_window_at(app, folder.as_deref());

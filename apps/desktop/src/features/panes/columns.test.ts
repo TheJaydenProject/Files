@@ -119,6 +119,15 @@ test("a column's header sorts by its field; columns without an order don't sort"
   ]);
 });
 
+test("the Books shelf sorts by its Title, Author, Progress and Server headers", () => {
+  expect(["title", "author", "progress", "server"].map(sortFieldOf)).toEqual([
+    "title",
+    "author",
+    "progress",
+    "server",
+  ]);
+});
+
 test("a column fits its widest text, between 40 and 600 pixels", () => {
   const measure = (text: string) => text.length * 7;
   expect(fitWidth(["Size", "1.23 MB", "12 KB"], measure)).toBe(7 * 7 + 24);

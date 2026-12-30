@@ -102,7 +102,12 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::commands::readers::reader_first,
             crate::commands::readers::pdf_open,
             crate::commands::readers::pdf_save,
+            crate::commands::readers::pdf_ink_check,
             crate::commands::readers::pdf_position,
+            crate::commands::readers::reader_close_answer,
+            crate::commands::readers::reader_close_kept,
+            crate::commands::readers::window_close_now,
+            crate::commands::readers::reading_problem,
             crate::commands::readers::book_open,
             crate::commands::readers::book_position,
             crate::commands::readers::books_folder_get,
@@ -158,6 +163,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             tray::HelperRestarted,
             links::LinkWaiting,
             viewer::ViewerShowing,
+            crate::commands::readers::ReaderCloseAsked,
             git::GitChanged,
             crate::updates::UpdateNotice
         ])

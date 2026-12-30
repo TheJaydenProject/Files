@@ -8,7 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { commands, type SettingsDto_Serialize } from "../../bindings";
+import { commands, events, type SettingsDto_Serialize } from "../../bindings";
 import { createDispatcher } from "../../commands/dispatcher";
 import { buildKeymap } from "../../commands/keymap";
 import { getCommand, listCommands, titleOf } from "../../commands/registry";
@@ -268,6 +268,8 @@ export function PdfWindow() {
   const inkEditingRef = useRef<InkEditing | null>(null);
   /** Closing is under way: X or Esc again doesn't start a second save. */
   const isClosingRef = useRef(false);
+  /** Rust said the file and its folder can take a save, when ink was first turned on. */
+  const isInkCheckedRef = useRef(false);
   /** Bumped when the layout must be worked out again: pages ready, window resized. */
   const [layoutVersion, setLayoutVersion] = useState(0);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -673,13 +675,27 @@ export function PdfWindow() {
     const saver = saverRef.current;
     void saveThenClose(
       () => (saver === null ? Promise.resolve(null) : saver.save()),
-      () => void commands.windowClose(),
+      () => void commands.windowCloseNow(),
       (why) => {
         isClosingRef.current = false;
+        void commands.readerCloseKept();
         setPrompt({ kind: "unsaved", why });
       },
     );
   };
+
+  // Alt+F4, the taskbar or Windows asking the window to close: the ink is saved first
+  // (Rust waits for this page, and closes it anyway if it never answers).
+  const onCloseAsked = useEffectEvent(() => {
+    void commands.readerCloseAnswer();
+    closeAfterSaving();
+  });
+  useEffect(() => {
+    const asked = events.readerCloseAsked.listen(() => onCloseAsked());
+    return () => {
+      void asked.then((stop) => stop());
+    };
+  }, []);
 
   const closeFind = () => {
     setIsFindShown(false);
@@ -735,6 +751,43 @@ export function PdfWindow() {
   const chooseColumns = (n: Columns) => {
     setColumns(n);
     saveViewer("pdf_columns", n);
+  };
+
+  /** Turns ink on, in the settings' colour and width, or off, saving what was drawn. */
+  const setInk = (next: boolean) => {
+    const shown = shownRef.current;
+    if (shown === null) return;
+    const { viewer, eventBus } = shown;
+    // The drawing under way goes to the document before ink stops.
+    if (!next) commitInk();
+    viewer.annotationEditorMode = {
+      mode: next
+        ? pdfjs.AnnotationEditorType.INK
+        : pdfjs.AnnotationEditorType.NONE,
+    };
+    if (next) {
+      const config = settings?.config.viewer;
+      const params: [number, string | number][] = [
+        [
+          pdfjs.AnnotationEditorParamsType.INK_COLOR,
+          inkHexOf(config?.ink_color ?? ""),
+        ],
+        [
+          pdfjs.AnnotationEditorParamsType.INK_THICKNESS,
+          inkWidthOf(config?.ink_width ?? Number.NaN),
+        ],
+      ];
+      for (const [type, value] of params) {
+        eventBus.dispatch("switchannotationeditorparams", {
+          source: null,
+          type,
+          value,
+        });
+      }
+    } else {
+      void saverRef.current?.save();
+    }
+    setIsInking(next);
   };
 
   const controls: PdfControls = {
@@ -845,40 +898,22 @@ export function PdfWindow() {
     isReadOnly: () => readOnly,
     isInking: () => isInking,
     toggleInk: () => {
-      const shown = shownRef.current;
-      if (shown === null || readOnly) return;
-      const next = !isInking;
-      const { viewer, eventBus } = shown;
-      // The drawing under way goes to the document before ink stops.
-      if (!next) commitInk();
-      viewer.annotationEditorMode = {
-        mode: next
-          ? pdfjs.AnnotationEditorType.INK
-          : pdfjs.AnnotationEditorType.NONE,
-      };
-      if (next) {
-        const config = settings?.config.viewer;
-        const params: [number, string | number][] = [
-          [
-            pdfjs.AnnotationEditorParamsType.INK_COLOR,
-            inkHexOf(config?.ink_color ?? ""),
-          ],
-          [
-            pdfjs.AnnotationEditorParamsType.INK_THICKNESS,
-            inkWidthOf(config?.ink_width ?? Number.NaN),
-          ],
-        ];
-        for (const [type, value] of params) {
-          eventBus.dispatch("switchannotationeditorparams", {
-            source: null,
-            type,
-            value,
-          });
-        }
-      } else {
-        void saverRef.current?.save();
+      if (shownRef.current === null || readOnly) return;
+      if (isInking || isInkCheckedRef.current) {
+        setInk(!isInking);
+        return;
       }
-      setIsInking(next);
+      // The first time: can the file and its folder take a save? Asked now rather than
+      // as the PDF opened, and refused before anything is drawn.
+      void commands.pdfInkCheck({ token: tokenRef.current }).then((result) => {
+        if (result.status === "error") {
+          setReadOnly(true);
+          setNotice(result.error.message);
+          return;
+        }
+        isInkCheckedRef.current = true;
+        setInk(true);
+      });
     },
     deleteInk: () => inkEditingRef.current?.delete(),
     undo: () =>
@@ -1093,7 +1128,7 @@ export function PdfWindow() {
                 className="button"
                 onClick={() => {
                   setPrompt(null);
-                  void commands.windowClose();
+                  void commands.windowCloseNow();
                 }}
               >
                 Close without saving

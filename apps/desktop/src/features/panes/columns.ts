@@ -27,6 +27,11 @@ const SORTS: Readonly<Record<string, SortField>> = {
   // it went where a folder keeps its Created date.
   origin: "folder",
   deleted: "created",
+  // The Books shelf's columns, as Part II has them sort.
+  title: "title",
+  author: "author",
+  progress: "progress",
+  server: "server",
 };
 
 /**

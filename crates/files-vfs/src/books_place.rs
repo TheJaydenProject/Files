@@ -107,4 +107,19 @@ mod tests {
         assert!(!place.caps(&Address::Books).watch);
         assert!(is_book_name("x.AZW3") && !is_book_name("x.pdf") && !is_book_name("epub"));
     }
+
+    #[test]
+    fn a_books_folder_that_is_gone_says_so() {
+        let d = tempfile::tempdir().unwrap();
+        let place = BooksPlace::new(d.path().join("gone"));
+        let mut events = Vec::new();
+        place.list(&Address::Books, &AtomicBool::new(false), &mut |event| {
+            events.push(event);
+        });
+        // No books, and the reason, as any folder that isn't there says it.
+        assert!(matches!(
+            events.as_slice(),
+            [ListingEvent::Failed(e)] if e.code == files_core::ErrorCode::NotFound
+        ));
+    }
 }

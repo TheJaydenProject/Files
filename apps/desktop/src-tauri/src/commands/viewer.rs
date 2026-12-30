@@ -371,15 +371,15 @@ pub fn pdf_app_offer(on: bool) -> Result<bool, IpcError> {
     Ok(pdf_app_offered())
 }
 
-/// Whether Windows is offered Files for pictures ("Open pictures in Files' viewer").
+/// Whether Windows is offered Files for pictures ("Offer Files for pictures").
 #[tauri::command(async)]
 pub fn viewer_default_app() -> bool {
     files_shell::picture_app_registered(&files_shell::RegRoot::user())
 }
 
-/// "Open pictures in Files' viewer": offers Files to Windows for every kind the viewer
-/// opens, then opens Default apps at Files, since only you may choose the default; off
-/// takes the offer back.
+/// "Offer Files for pictures": offers Files to Windows for every kind the viewer opens,
+/// then opens Default apps at Files, since only you may choose the default; off takes the
+/// offer back.
 #[tauri::command(async)]
 pub fn viewer_set_default_app(on: bool) -> Result<bool, IpcError> {
     let root = files_shell::RegRoot::user();

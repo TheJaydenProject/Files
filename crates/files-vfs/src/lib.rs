@@ -19,8 +19,8 @@ pub use archive_place::{
 };
 pub use books_place::{BOOK_EXTENSIONS, BooksPlace, is_book_name};
 pub use columns::{
-    COLUMNS, ColumnDef, ColumnKind, ColumnValue, GitBadge, Places, Subject, attr_letters, column,
-    dims_of, is_picture, picture_dims, type_name, use_type_names,
+    BookKeys, COLUMNS, ColumnDef, ColumnKind, ColumnValue, GitBadge, Places, Subject, attr_letters,
+    column, dims_of, is_picture, picture_dims, type_name, use_book_keys, use_type_names,
 };
 pub use files_core::SortField;
 pub use groups::{GroupBy, GroupFacts, GroupLabel, Tz, git_group, group_of, unread_group};

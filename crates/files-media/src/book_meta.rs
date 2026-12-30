@@ -8,21 +8,22 @@ use std::path::Path;
 
 use crate::MediaError;
 
-/// What the shelf shows of a book.
+/// What the shelf shows of a book. Its cover isn't read: nothing shows one yet (final
+/// review M4), and a view that does reads it when it shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BookMeta {
     pub title: String,
     /// Its authors, joined by ", "; empty when it names none.
     pub author: String,
-    /// Its cover picture, when it names one (an EPUB's).
-    pub cover: Option<Vec<u8>>,
 }
 
 /// The most read of a book's description: an FB2 gives it first, a MOBI in its first
 /// record, an EPUB in its package document.
 const HEAD_MAX: u64 = 1 << 20;
-/// The most a cover picture is read to.
-const COVER_MAX: u64 = 16 << 20;
+/// The most of a tag's text read for its name: names are short.
+const NAME_MAX: usize = 128;
+/// The most elements of one name looked at (titles, creators): a book names a few.
+const ELEMENTS_MAX: usize = 64;
 
 fn unreadable(why: impl std::fmt::Display) -> MediaError {
     MediaError::BookUnreadable(why.to_string())
@@ -45,14 +46,12 @@ pub fn book_metadata(path: &Path) -> Result<BookMeta, MediaError> {
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_default(),
             author: String::new(),
-            cover: None,
         }),
         _ => Err(unreadable("Files doesn't read it as a book.")),
     }
 }
 
-/// An EPUB's: the package document container.xml names, its titles and creators, and
-/// the cover its manifest marks (EPUB 3) or its metadata names (EPUB 2).
+/// An EPUB's: the package document container.xml names, its titles and creators.
 fn epub_meta(path: &Path) -> Result<BookMeta, MediaError> {
     let file = File::open(path).map_err(unreadable)?;
     let mut zip = zip::ZipArchive::new(BufReader::new(file))
@@ -67,80 +66,7 @@ fn epub_meta(path: &Path) -> Result<BookMeta, MediaError> {
         .next()
         .unwrap_or_default();
     let author = element_texts(&opf, "creator").join(", ");
-    let folder = opf_path.rsplit_once('/').map_or("", |(folder, _)| folder);
-    let cover = cover_href(&opf)
-        .map(|href| resolve(folder, &href))
-        .and_then(|name| entry_bytes(&mut zip, &name, COVER_MAX).ok());
-    Ok(BookMeta {
-        title,
-        author,
-        cover,
-    })
-}
-
-/// The cover's href in a package document: the manifest item marked `cover-image`, or
-/// the one a `<meta name="cover">` names.
-fn cover_href(opf: &str) -> Option<String> {
-    let items: Vec<(Option<String>, Option<String>, Option<String>)> = start_tags(opf, "item")
-        .map(|tag| {
-            (
-                attribute(tag, "id"),
-                attribute(tag, "href"),
-                attribute(tag, "properties"),
-            )
-        })
-        .collect();
-    let marked = items.iter().find_map(|(_, href, properties)| {
-        properties
-            .as_deref()
-            .is_some_and(|p| p.split_whitespace().any(|w| w == "cover-image"))
-            .then(|| href.clone())
-            .flatten()
-    });
-    marked.or_else(|| {
-        let id = start_tags(opf, "meta")
-            .filter(|tag| attribute(tag, "name").as_deref() == Some("cover"))
-            .find_map(|tag| attribute(tag, "content"))?;
-        items
-            .iter()
-            .find(|(item_id, _, _)| item_id.as_deref() == Some(id.as_str()))
-            .and_then(|(_, href, _)| href.clone())
-    })
-}
-
-/// `href` (escaped, relative to `folder`) as a name inside the zip.
-fn resolve(folder: &str, href: &str) -> String {
-    let href = percent_decoded(href);
-    let mut parts: Vec<&str> = folder.split('/').filter(|p| !p.is_empty()).collect();
-    for part in href.split('/') {
-        match part {
-            "" | "." => {}
-            ".." => {
-                parts.pop();
-            }
-            name => parts.push(name),
-        }
-    }
-    parts.join("/")
-}
-
-fn percent_decoded(text: &str) -> String {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut at = 0;
-    while at < bytes.len() {
-        if bytes[at] == b'%'
-            && let Some(hex) = text.get(at + 1..at + 3)
-            && let Ok(byte) = u8::from_str_radix(hex, 16)
-        {
-            out.push(byte);
-            at += 3;
-        } else {
-            out.push(bytes[at]);
-            at += 1;
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
+    Ok(BookMeta { title, author })
 }
 
 fn entry_bytes<R: Read + std::io::Seek>(
@@ -202,7 +128,9 @@ fn fb2_meta(path: &Path) -> Result<BookMeta, MediaError> {
         .unwrap_or_default();
     let mut authors = Vec::new();
     let mut rest = info;
-    while let Some((start, end)) = section_bounds(rest, "author") {
+    while authors.len() < ELEMENTS_MAX
+        && let Some((start, end)) = section_bounds(rest, "author")
+    {
         let author = &rest[start..end];
         let names: Vec<String> = ["first-name", "middle-name", "last-name"]
             .iter()
@@ -225,7 +153,6 @@ fn fb2_meta(path: &Path) -> Result<BookMeta, MediaError> {
     Ok(BookMeta {
         title,
         author: authors.join(", "),
-        cover: None,
     })
 }
 
@@ -311,7 +238,6 @@ fn mobi_meta(path: &Path) -> Result<BookMeta, MediaError> {
     Ok(BookMeta {
         title,
         author: authors.join(", "),
-        cover: None,
     })
 }
 
@@ -320,22 +246,65 @@ fn be_u32(bytes: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_be_bytes(four))
 }
 
+/// Each tag opening with `opener` ("<" or "</") in `xml`: where it starts and where its
+/// `>` is. Linear (final review M4): the next `>` is found once and reused by every tag
+/// before it, where searching again from each `<` made a page of `<` with no `>` take
+/// minutes.
+fn tag_spans<'a>(xml: &'a str, opener: &'a str) -> impl Iterator<Item = (usize, usize)> + 'a {
+    let mut next_gt: Option<usize> = None;
+    let mut is_done = false;
+    xml.match_indices(opener).filter_map(move |(at, _)| {
+        if is_done {
+            return None;
+        }
+        if next_gt.is_none_or(|gt| gt <= at) {
+            match xml[at..].find('>') {
+                Some(offset) => next_gt = Some(at + offset),
+                None => {
+                    is_done = true;
+                    return None;
+                }
+            }
+        }
+        next_gt.map(|gt| (at, gt))
+    })
+}
+
+/// A tag's local name (its first word, any prefix dropped), read from its first
+/// `NAME_MAX` bytes only.
+fn tag_name(tag: &str) -> &str {
+    let mut cut = tag.len().min(NAME_MAX);
+    while !tag.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    let head = tag[..cut].trim_start();
+    let name = head
+        .split(|c: char| c.is_whitespace() || c == '/')
+        .next()
+        .unwrap_or("");
+    name.rsplit(':').next().unwrap_or(name)
+}
+
+/// Whether a start tag closes itself (`<meta ... />`), from its last bytes only.
+fn is_self_closing(tag: &str) -> bool {
+    tag.bytes()
+        .rev()
+        .take(NAME_MAX)
+        .find(|b| !b.is_ascii_whitespace())
+        == Some(b'/')
+}
+
 /// Each start tag named `local` (any prefix) in `xml`: where it starts and its text
 /// between `<` and `>`.
 fn start_tag_positions<'a>(xml: &'a str, local: &'a str) -> impl Iterator<Item = (usize, &'a str)> {
-    xml.match_indices('<').filter_map(move |(at, _)| {
-        let rest = &xml[at + 1..];
-        if rest.starts_with(['/', '!', '?']) {
+    tag_spans(xml, "<").filter_map(move |(at, gt)| {
+        let tag = &xml[at + 1..gt];
+        if tag.starts_with(['/', '!', '?']) {
             return None;
         }
-        let end = rest.find('>')?;
-        let tag = &rest[..end];
-        let name = tag
-            .split(|c: char| c.is_whitespace() || c == '/')
-            .next()
-            .unwrap_or("");
-        let name = name.rsplit(':').next().unwrap_or(name);
-        name.eq_ignore_ascii_case(local).then_some((at, tag))
+        tag_name(tag)
+            .eq_ignore_ascii_case(local)
+            .then_some((at, tag))
     })
 }
 
@@ -343,15 +312,18 @@ fn start_tags<'a>(xml: &'a str, local: &'a str) -> impl Iterator<Item = &'a str>
     start_tag_positions(xml, local).map(|(_, tag)| tag)
 }
 
-/// Where `</name>` or `</prefix:name>` starts in `xml`.
-fn find_close(xml: &str, local: &str) -> Option<usize> {
-    xml.match_indices("</").find_map(|(at, _)| {
-        let rest = &xml[at + 2..];
-        let end = rest.find('>')?;
-        let name = rest[..end].trim();
-        let name = name.rsplit(':').next().unwrap_or(name);
-        name.eq_ignore_ascii_case(local).then_some(at)
+/// Where each `</name>` or `</prefix:name>` starts in `xml`, in order.
+fn close_positions<'a>(xml: &'a str, local: &'a str) -> impl Iterator<Item = usize> + 'a {
+    tag_spans(xml, "</").filter_map(move |(at, gt)| {
+        tag_name(&xml[at + 2..gt])
+            .eq_ignore_ascii_case(local)
+            .then_some(at)
     })
+}
+
+/// Where `</name>` or `</prefix:name>` first starts in `xml`.
+fn find_close(xml: &str, local: &str) -> Option<usize> {
+    close_positions(xml, local).next()
 }
 
 /// An attribute's value in a start tag's text, escapes undone.
@@ -376,20 +348,28 @@ fn attribute(tag: &str, name: &str) -> Option<String> {
     None
 }
 
-/// The text of each element named `local`, escapes undone and spaces folded; empty ones
-/// left out.
+/// The text of each element named `local` (the first `ELEMENTS_MAX`), escapes undone and
+/// spaces folded; empty ones left out. Each element's close is the first after it, found
+/// in one pass with the starts.
 fn element_texts(xml: &str, local: &str) -> Vec<String> {
-    start_tag_positions(xml, local)
-        .filter(|(_, tag)| !tag.trim_end().ends_with('/'))
-        .filter_map(|(at, tag)| {
-            let body = at + tag.len() + 2;
-            let close = find_close(&xml[body..], local)?;
-            let raw = &xml[body..body + close];
-            let text = unescape(&strip_tags(raw));
-            let folded = text.split_whitespace().collect::<Vec<_>>().join(" ");
-            (!folded.is_empty()).then_some(folded)
-        })
-        .collect()
+    let mut closes = close_positions(xml, local).peekable();
+    let mut texts = Vec::new();
+    for (at, tag) in start_tag_positions(xml, local).take(ELEMENTS_MAX) {
+        if is_self_closing(tag) {
+            continue;
+        }
+        let body = at + tag.len() + 2;
+        while closes.next_if(|&close| close < body).is_some() {}
+        let Some(&close) = closes.peek() else {
+            break;
+        };
+        let text = unescape(&strip_tags(&xml[body..close]));
+        let folded = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !folded.is_empty() {
+            texts.push(folded);
+        }
+    }
+    texts
 }
 
 fn strip_tags(text: &str) -> String {
@@ -483,7 +463,42 @@ mod tests {
         let meta = book_metadata(&epub).unwrap();
         assert_eq!(meta.title, "Tom & the Quiet Town");
         assert_eq!(meta.author, "A. Writer, B. Helper");
-        assert_eq!(meta.cover.as_deref(), Some(b"cover bytes".as_slice()));
+    }
+
+    #[test]
+    fn hostile_markup_reads_in_one_pass() {
+        let d = tempfile::tempdir().unwrap();
+        let container =
+            br#"<container><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>"#;
+        for (name, opf) in [
+            // A megabyte of `<` with no `>`: every tag's search ran to the end before.
+            ("lt.epub", "<".repeat(1 << 20)),
+            // Titles that never close, and closes that never end.
+            ("titles.epub", "<dc:title>".repeat(100_000)),
+            ("closes.epub", "</".repeat(500_000)),
+            // Titles sharing one far `>` behind a megabyte of spaces.
+            (
+                "spaces.epub",
+                format!("{}{}>", "<dc:title".repeat(10_000), " ".repeat(1 << 20)),
+            ),
+        ] {
+            let epub = zip_in(
+                d.path(),
+                name,
+                &[
+                    ("META-INF/container.xml", container),
+                    ("content.opf", opf.as_bytes()),
+                ],
+            );
+            let started = std::time::Instant::now();
+            let meta = book_metadata(&epub).unwrap();
+            let took = started.elapsed();
+            assert!(
+                took < std::time::Duration::from_secs(5),
+                "{name} took {took:?}"
+            );
+            assert_eq!(meta.title, "", "{name}");
+        }
     }
 
     /// A MOBI 6 book's first bytes: its database header, one record, and that record's

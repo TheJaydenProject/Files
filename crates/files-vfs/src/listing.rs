@@ -186,6 +186,10 @@ pub struct Listing {
     /// extension); empty otherwise, so other sorts never ask for type names.
     types: Vec<Arc<str>>,
     type_by_ext: HashMap<String, Arc<str>>,
+    /// Each record's key while the listing sorts by one of the Books shelf's columns
+    /// (Title, Author, Progress, Server): the text or the percent it sorts by; empty
+    /// otherwise, so other sorts never read a book.
+    book_keys: Vec<BookSortKey>,
     /// What the rows are grouped by, whether groups have header rows, and the moment
     /// and time zone the date groups are counted from.
     group_by: GroupBy,
@@ -213,6 +217,22 @@ pub struct Listing {
     found_index: HashMap<PathBuf, u32>,
     /// What a content search matched in each result, by record; beside `found`.
     found_details: Vec<Option<Box<str>>>,
+}
+
+/// A book's key for the shelf column a listing sorts by: its title or authors in lower
+/// case, or how far it's read (unread first).
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
+struct BookSortKey {
+    text: Box<str>,
+    percent: Option<u32>,
+}
+
+/// Whether `field` is one of the Books shelf's columns.
+fn is_book_field(field: SortField) -> bool {
+    matches!(
+        field,
+        SortField::Title | SortField::Author | SortField::Progress | SortField::Server
+    )
 }
 
 /// A folder search results were found in.
@@ -268,6 +288,7 @@ impl Listing {
             selection: Selection::FollowsCursor,
             types: Vec::new(),
             type_by_ext: HashMap::new(),
+            book_keys: Vec::new(),
             group_by: GroupBy::None,
             group_headers: false,
             group_now: 0,
@@ -428,6 +449,9 @@ impl Listing {
     }
 
     pub fn set_sort(&mut self, sort: SortSpec) {
+        if sort.field != self.sort.field {
+            self.book_keys.clear();
+        }
         self.sort = sort;
         self.note_types();
         self.rebuild_view();
@@ -871,6 +895,7 @@ impl Listing {
             is_sized: false,
         });
         self.note_types();
+        self.note_book_keys();
         self.note_groups();
         self.tally(i, true);
         if let Some(by_name) = &mut self.by_name {
@@ -967,9 +992,12 @@ impl Listing {
         if entry.file_id != 0 {
             r.file_id = entry.file_id;
         }
-        // A new name may be a new type.
+        // A new name may be a new type, and a changed book new keys.
         if !is_same_name && (i as usize) < self.types.len() {
             self.types[i as usize] = self.type_of(i);
+        }
+        if (i as usize) < self.book_keys.len() {
+            self.book_keys[i as usize] = self.book_key_of(i);
         }
         // A new size, date or name may be a new group.
         if (i as usize) < self.record_groups.len() {
@@ -985,6 +1013,44 @@ impl Listing {
         while self.types.len() < self.records.len() {
             let name = self.type_of(index(self.types.len()));
             self.types.push(name);
+        }
+    }
+
+    /// While sorting by a Books shelf column: the keys of records that have none yet.
+    fn note_book_keys(&mut self) {
+        if !is_book_field(self.sort.field) {
+            return;
+        }
+        while self.book_keys.len() < self.records.len() {
+            let key = self.book_key_of(index(self.book_keys.len()));
+            self.book_keys.push(key);
+        }
+    }
+
+    /// Record `i`'s key for the shelf column it's sorted by: a book on the shelf (a found
+    /// entry, with its folder) as the app reads it; anything else sorts as empty.
+    fn book_key_of(&self, i: u32) -> BookSortKey {
+        let Some(folder) = self.found_shown(i) else {
+            return BookSortKey::default();
+        };
+        let r = self.record(i);
+        let path = folder.path.join(self.name_of(i));
+        let keys = crate::columns::book_keys(&path, r.size().unwrap_or(0), r.modified_ms);
+        match self.sort.field {
+            SortField::Title => BookSortKey {
+                text: keys.title.to_lowercase().into(),
+                percent: None,
+            },
+            SortField::Author => BookSortKey {
+                text: keys.author.to_lowercase().into(),
+                percent: None,
+            },
+            SortField::Progress => BookSortKey {
+                text: Box::from(""),
+                percent: keys.progress,
+            },
+            // No books' server yet (Q-4): every book's is empty, and the name decides.
+            _ => BookSortKey::default(),
         }
     }
 
@@ -1121,6 +1187,7 @@ impl Listing {
 
     fn rebuild_view(&mut self) {
         self.note_types();
+        self.note_book_keys();
         self.note_groups();
         let mut view: Vec<u32> = self.live().filter(|&i| self.passes(i)).collect();
         view.sort_unstable_by(|&a, &b| self.compare(a, b));
@@ -1268,6 +1335,10 @@ impl Listing {
                 let key = |i| self.found_shown(i).map_or("", |f| f.key.as_str());
                 key(a).cmp(key(b))
             }
+            SortField::Title | SortField::Author | SortField::Progress | SortField::Server => self
+                .book_keys
+                .get(a as usize)
+                .cmp(&self.book_keys.get(b as usize)),
         };
         let order = by_field
             .then_with(|| self.key_of(ra).cmp(self.key_of(rb)))
@@ -1405,6 +1476,63 @@ mod tests {
         let mut plain = Listing::new(SortSpec::default());
         plain.push_batch(&[raw("q.txt", false, 1, 0)]);
         assert_eq!(plain.found_folder(plain.window(0, 1)[0].id), None);
+    }
+
+    #[test]
+    fn the_shelf_sorts_by_title_author_progress_and_server() {
+        // The app's keys, as the shelf reads them from each book and reading.toml.
+        crate::columns::use_book_keys(|path, _, _| {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            let (title, author, progress) = match name.as_str() {
+                "a.epub" => ("Zebra Days", "Bo Arden", Some(80)),
+                "b.epub" => ("apple tales", "Cy Zeller", None),
+                "c.mobi" => ("Middle March", "al Bright", Some(10)),
+                _ => ("", "", None),
+            };
+            crate::columns::BookKeys {
+                title: title.to_owned(),
+                author: author.to_owned(),
+                progress,
+            }
+        });
+        let book = |name: &str| crate::Found {
+            folder: std::path::PathBuf::from(r"D:\Books"),
+            entry: raw(name, false, 1, 0),
+            detail: None,
+        };
+        let mut l = Listing::new(SortSpec::default());
+        l.push_found(vec![book("a.epub"), book("b.epub"), book("c.mobi")]);
+        let by = |l: &mut Listing, field: SortField, descending: bool| {
+            l.set_sort(SortSpec {
+                field,
+                descending,
+                folders_first: true,
+            });
+            names(l)
+        };
+        // By title and by author, ignoring case.
+        assert_eq!(
+            by(&mut l, SortField::Title, false),
+            ["b.epub", "c.mobi", "a.epub"]
+        );
+        assert_eq!(
+            by(&mut l, SortField::Author, false),
+            ["c.mobi", "a.epub", "b.epub"]
+        );
+        // By how far each is read, never opened first; and the other way.
+        assert_eq!(
+            by(&mut l, SortField::Progress, false),
+            ["b.epub", "c.mobi", "a.epub"]
+        );
+        assert_eq!(
+            by(&mut l, SortField::Progress, true),
+            ["a.epub", "c.mobi", "b.epub"]
+        );
+        // No books' server yet: every book's is empty, and the name decides.
+        assert_eq!(
+            by(&mut l, SortField::Server, false),
+            ["a.epub", "b.epub", "c.mobi"]
+        );
     }
 
     #[test]

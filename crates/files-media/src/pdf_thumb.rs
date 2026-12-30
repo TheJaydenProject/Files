@@ -12,8 +12,12 @@ pub fn pdf_first_page_png(path: &Path, px: u32) -> Result<Vec<u8>, MediaError> {
         .map(|page| page.bytes)
         .map_err(|e| match e {
             files_win::PdfError::Locked => MediaError::Locked,
+            // Windows often gives no words at all for a damaged file.
+            files_win::PdfError::Unreadable(why) if why.trim().is_empty() => {
+                MediaError::PdfUnreadable("It may be damaged.".to_owned())
+            }
             files_win::PdfError::Unreadable(why) => {
-                MediaError::Unreadable(format!("Windows says: {why}"))
+                MediaError::PdfUnreadable(format!("Windows says: {why}"))
             }
         })
 }
@@ -57,5 +61,19 @@ mod tests {
             refused.to_string(),
             "This PDF opens only with its password."
         );
+    }
+
+    #[test]
+    fn a_damaged_pdf_is_called_a_pdf_not_a_picture() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("damaged.pdf");
+        std::fs::write(&path, b"%PDF-1.7 and then nothing a PDF needs").unwrap();
+        let refused = pdf_first_page_png(&path, 128).unwrap_err().to_string();
+        assert!(
+            refused.starts_with("This PDF's first page couldn't be drawn."),
+            "{refused}"
+        );
+        // Windows gives no reason for this one; the sentence still ends as a sentence.
+        assert!(refused.ends_with('.'), "{refused}");
     }
 }

@@ -355,6 +355,11 @@ export function App() {
       setLeftPartials(found);
       setOverlay("partials");
     });
+    // Places in PDFs and books that reading.toml couldn't read, said once (the file as
+    // it was is kept as reading.toml.broken).
+    void commands.readingProblem().then((problem) => {
+      if (problem !== null) notify(problem);
+    });
     const asked = events.quitAsked.listen((e) => {
       void askToConfirm(quitQuestion(e.payload.jobs)).then((isWanted) => {
         if (isWanted) void commands.appQuitAnyway();
