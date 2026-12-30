@@ -14,6 +14,8 @@ import {
   flattenJson,
   type JsonRow,
   jsonProblem,
+  levelsKey,
+  levelsOf,
   moveChange,
   pasteChange,
   removeRows,
@@ -137,11 +139,11 @@ export function JsonTree(props: {
   };
 
   // A big file: the top level and each open container, read from disk when first shown.
-  const wantedLevels = isBig ? ["", ...open].join("\n") : "";
+  const wantedLevels = levelsKey(isBig, open);
   // biome-ignore lint/correctness/useExhaustiveDependencies: readPage only reads the path, which is a dependency.
   useEffect(() => {
-    if (wantedLevels === "" || path === null) return;
-    for (const level of wantedLevels.split("\n")) {
+    if (path === null) return;
+    for (const level of levelsOf(wantedLevels)) {
       if (requested.current.has(level)) continue;
       requested.current.add(level);
       readPage(level, 0);

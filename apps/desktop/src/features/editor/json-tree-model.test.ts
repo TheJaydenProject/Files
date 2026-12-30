@@ -8,6 +8,8 @@ import {
   flattenJson,
   jsonProblem,
   labelOf,
+  levelsKey,
+  levelsOf,
   moveChange,
   pasteChange,
   pathAt,
@@ -194,6 +196,12 @@ test("a big file's tree shows a page of children at a time, saying how many", ()
     bigTreeRows(new Map([["", [node(2)]]]), new Set(), () => false, 7).at(-1)
       ?.preview,
   ).toBe("1 of 7 shown: Enter shows 5000 more");
+});
+
+test("a big file's tree reads its top level even with nothing open", () => {
+  expect(levelsOf(levelsKey(true, new Set()))).toEqual([""]);
+  expect(levelsOf(levelsKey(true, new Set(["12"])))).toEqual(["", "12"]);
+  expect(levelsOf(levelsKey(false, new Set(["12"])))).toEqual([]);
 });
 
 test("adding after or before puts a new member beside the row", () => {

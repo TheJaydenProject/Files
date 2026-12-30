@@ -45,6 +45,24 @@ export interface BigNode {
 /** A big file's tree reads this many children of a container at a time. */
 export const BIG_PAGE = 5000;
 
+/**
+ * A big file's levels to read from disk (the top level, "", and each open container),
+ * as one string an effect can depend on; null for a text held. JSON keeps the top
+ * level's empty name, which a string joined with line breaks would lose when nothing is
+ * open (the tree then never read its top level).
+ */
+export function levelsKey(
+  isBig: boolean,
+  open: ReadonlySet<string>,
+): string | null {
+  return isBig ? JSON.stringify(["", ...open]) : null;
+}
+
+/** The levels levelsKey named. */
+export function levelsOf(key: string | null): string[] {
+  return key === null ? [] : (JSON.parse(key) as string[]);
+}
+
 /** A row of a big file's tree, shaped like one of a text held. */
 function rowOfNode(view: BigNode, depth: number, level: string): JsonRow {
   return {
