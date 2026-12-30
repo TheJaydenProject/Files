@@ -239,7 +239,7 @@ pub fn quit_question(busy: Busy) -> QuitAsked {
 #[tauri::command]
 pub fn app_exit(window: tauri::Window, state: tauri::State<'_, AppState>) -> Result<(), IpcError> {
     // Not Exit Files from the tray: a tray exit asked for earlier, then cancelled, is gone.
-    state.tray_exit.store(false, Ordering::SeqCst);
+    crate::commands::tray::begin_quit(&state.tray_exit, false);
     if ask_if_recording(window.app_handle(), &state, Some(window.label())) {
         return Ok(());
     }

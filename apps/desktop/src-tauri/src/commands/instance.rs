@@ -149,7 +149,10 @@ pub fn perform(app: &tauri::AppHandle, request: &LaunchRequest) {
             );
         }
         LaunchAction::Update => crate::updates::update_now(app),
-        LaunchAction::Quit => quit(app),
+        LaunchAction::Quit => {
+            crate::commands::tray::begin_quit(&app.state::<AppState>().tray_exit, false);
+            quit(app);
+        }
     }
 }
 
@@ -304,6 +307,8 @@ pub fn instance_switch(
     state: tauri::State<'_, AppState>,
     request: SwitchRequest,
 ) -> Result<Option<crate::commands::app::QuitAsked>, IpcError> {
+    // Switch quits this Files, and not from the tray's Exit.
+    crate::commands::tray::begin_quit(&state.tray_exit, false);
     let step = switch_step(
         crate::commands::app::busy(&state),
         crate::commands::app::recording_runs(&state),

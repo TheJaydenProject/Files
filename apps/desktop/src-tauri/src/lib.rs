@@ -496,6 +496,10 @@ pub fn run(cli: cli::Cli) {
                     commands::tray::hide_to_tray(window, &state);
                     return;
                 }
+                // The last window closing quits Files, and not from the tray's Exit.
+                if is_last {
+                    commands::tray::begin_quit(&state.tray_exit, false);
+                }
                 // The last window closing ends Files, and the helper with it unless it stays
                 // resident: a recording would be cut short, so this window asks first (B-C1),
                 // as Exit does.

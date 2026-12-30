@@ -62,6 +62,16 @@ impl Editors {
     fn stop_listening(&self) {
         self.listening.store(false, Ordering::SeqCst);
     }
+
+    /// The editor window is gone, with every tab: its indexes and JSON trees go, files
+    /// wait for the next window, and nothing is unsaved any more, even when it went
+    /// without its own prompt (review H11).
+    fn window_closed(&self) {
+        self.indexes.clear();
+        lock(&self.json).0.clear();
+        self.stop_listening();
+        self.unsaved.store(false, Ordering::SeqCst);
+    }
 }
 
 /// Indexes by file, each built again when its file's size changed, and built once
@@ -902,12 +912,9 @@ pub fn editor_preview_urls(
         .collect()
 }
 
-/// A closed editor window's indexes go.
+/// A closed editor window's indexes go, and its unsaved mark.
 pub fn forget(app: &tauri::AppHandle) {
-    let editors = &app.state::<AppState>().editors;
-    editors.indexes.clear();
-    lock(&editors.json).0.clear();
-    editors.stop_listening();
+    app.state::<AppState>().editors.window_closed();
 }
 
 /// Why a file opened from inside an archive opens read-only: it's a copy in Files'
@@ -1077,6 +1084,16 @@ mod tests {
         editors.unsaved.store(true, Ordering::SeqCst);
         assert!(editors.holds_window());
         editors.unsaved.store(false, Ordering::SeqCst);
+        assert!(!editors.holds_window());
+    }
+
+    #[test]
+    fn a_closed_editor_window_leaves_nothing_unsaved() {
+        // Gone without its own prompt (its page couldn't be asked): no tab is left, so a
+        // later Exit mustn't ask about "the text editor's unsaved changes".
+        let editors = Editors::default();
+        editors.unsaved.store(true, Ordering::SeqCst);
+        editors.window_closed();
         assert!(!editors.holds_window());
     }
 

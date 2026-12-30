@@ -36,12 +36,17 @@ pub fn tray_action(app: &tauri::AppHandle, item: TrayItem) {
         TrayItem::WinE => crate::commands::instance::open_win_e_window(app),
         TrayItem::Exit => {
             // Exit Files ends the helper too, once main has quit.
-            app.state::<AppState>()
-                .tray_exit
-                .store(true, Ordering::SeqCst);
+            begin_quit(&app.state::<AppState>().tray_exit, true);
             crate::commands::instance::quit(app);
         }
     }
+}
+
+/// A quit begins, from Exit Files in the tray (`from_tray`) or anywhere else: only the
+/// tray's Exit ends a resident helper with Files, so one asked about and cancelled doesn't
+/// count for a later quit (review H11).
+pub fn begin_quit(tray_exit: &std::sync::atomic::AtomicBool, from_tray: bool) {
+    tray_exit.store(from_tray, Ordering::SeqCst);
 }
 
 /// Main restarted the helper: the windows say so.
@@ -142,6 +147,27 @@ mod tests {
     fn the_helper_takes_mains_name() {
         assert_eq!(helper_role("main"), "capture");
         assert_eq!(helper_role("main-1a2b3c4d"), "capture-1a2b3c4d");
+    }
+
+    #[test]
+    fn only_the_trays_own_exit_ends_a_resident_helper() {
+        // at_login keeps the helper resident; Exit Files in the tray ends it with Files.
+        let config = Config::default();
+        let tray_exit = std::sync::atomic::AtomicBool::new(false);
+        begin_quit(&tray_exit, true);
+        assert!(helper_exits(
+            tray_exit.load(Ordering::SeqCst),
+            &config,
+            "main"
+        ));
+        // That Exit was asked about and cancelled; later the last window closes: the
+        // resident helper stays (review H11).
+        begin_quit(&tray_exit, false);
+        assert!(!helper_exits(
+            tray_exit.load(Ordering::SeqCst),
+            &config,
+            "main"
+        ));
     }
 
     #[test]
