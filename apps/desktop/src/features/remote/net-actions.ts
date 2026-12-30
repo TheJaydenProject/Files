@@ -17,6 +17,7 @@ import {
   isRemoteAddress,
 } from "./net-model";
 import { dropQuestion, pushQuestion } from "./net-questions";
+import * as smb from "./smb-actions";
 
 const NONE: NetConnectionsDto = { connections: [], problems: [] };
 
@@ -179,4 +180,9 @@ export const remoteControls: RemoteControls = {
     void commands.netCacheCleanup().then((result) => {
       if (result.status === "error") notify(result.error.message);
     }),
+  canMap: (place) => smb.canMap(place),
+  canDisconnect: (place) => smb.canDisconnect(place),
+  mapDrive: (place) => smb.mapDrive(place),
+  disconnectDrive: (place) => void smb.disconnectDrive(place),
+  signIn: () => smb.signIn(),
 };

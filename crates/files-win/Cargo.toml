@@ -16,6 +16,8 @@ windows = { workspace = true, features = [
     "Win32_Globalization",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Imaging",
+    "Win32_NetworkManagement_NetManagement",
+    "Win32_NetworkManagement_WNet",
     "Win32_Security",
     "Win32_System_Pipes",
     "Win32_Security_Cryptography",

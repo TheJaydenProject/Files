@@ -1,10 +1,11 @@
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
-import type { SavedConnectionDto } from "../../bindings";
+import { commands, type SavedConnectionDto } from "../../bindings";
 import { useModalDialog } from "../../components/use-modal-dialog";
 import "../archive/archive.css";
 import "../palette/palette.css";
 import "./remote.css";
 import {
+  connectRemote,
   connectSaved,
   connectTyped,
   listConnections,
@@ -13,10 +14,13 @@ import {
 import {
   type ConnKind,
   checkConnectForm,
+  connectAddress,
   connectButtonText,
   firstFieldLabel,
   firstFieldPlaceholder,
 } from "./net-model";
+import { signIn } from "./smb-actions";
+import { serverOf, shareLine } from "./smb-model";
 
 /** The kinds the dialog offers; Link PCs come with Slice 11. */
 const KINDS: readonly { kind: ConnKind; label: string }[] = [
@@ -46,6 +50,10 @@ export function ConnectDialog({ onClose }: ConnectDialogProps) {
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState<SavedConnectionDto[]>([]);
   const [isBusy, setIsBusy] = useState(false);
+  const [shares, setShares] = useState<{
+    server: string;
+    names: string[];
+  } | null>(null);
   useModalDialog(dialogRef, hostRef);
 
   useEffect(() => {
@@ -84,8 +92,32 @@ export function ConnectDialog({ onClose }: ConnectDialogProps) {
       setError(failure);
       return;
     }
+    // A server without a share: its shares, to pick from here.
+    const address = connectAddress(target);
+    if (kind === "smb" && shareLine(address) === "") {
+      const server = serverOf(address) ?? host.trim();
+      const listed = await commands.smbShares({ server });
+      setIsBusy(false);
+      if (listed.status === "ok") {
+        setShares({ server, names: listed.data });
+        if (listed.data.length === 0) setError(`${server} shares no folders.`);
+        return;
+      }
+      if (listed.error.code === "needs_answer") {
+        onClose();
+        signIn(`\\\\${server}`);
+        return;
+      }
+      setError(listed.error.message);
+      return;
+    }
     onClose();
     await connectTyped(target);
+  };
+
+  const openShare = async (server: string, share: string) => {
+    onClose();
+    await connectRemote(`\\\\${server}\\${share}`);
   };
 
   const pick = async (connection: SavedConnectionDto) => {
@@ -104,6 +136,7 @@ export function ConnectDialog({ onClose }: ConnectDialogProps) {
   const edit = (change: () => void) => {
     change();
     setError(null);
+    setShares(null);
   };
 
   const shown = saved.filter((c) => c.kind === kind);
@@ -209,6 +242,24 @@ export function ConnectDialog({ onClose }: ConnectDialogProps) {
           />
         </label>
       </div>
+      {shares !== null && shares.names.length > 0 && (
+        <ul className="connect-saved" aria-label={`Shares on ${shares.server}`}>
+          {shares.names.map((share) => (
+            <li key={share}>
+              <button
+                type="button"
+                className="connect-saved-item"
+                onClick={() => void openShare(shares.server, share)}
+              >
+                <span>{share}</span>
+                <span className="connect-saved-host">
+                  {`\\\\${shares.server}\\${share}`}
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
       <p id="connect-problem" className="palette-empty" role="alert">
         {error ?? ""}
       </p>

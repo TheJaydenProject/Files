@@ -46,6 +46,8 @@ export type Overlay =
   | "connections"
   /** Cache… (net.cache): the cached copies of remote files and the last cleanup. */
   | "cache"
+  /** smb.map, smb.signin or smb.ask, as an SMB command asked. */
+  | "smb"
   | null;
 
 /** Whether the overlay is the Settings window, whose keys are the "settings" area's. */

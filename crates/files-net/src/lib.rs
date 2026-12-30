@@ -11,6 +11,7 @@ mod host_keys;
 mod questions;
 mod remote;
 mod sftp;
+mod smb;
 mod ssh;
 mod ssh_config;
 
@@ -26,6 +27,10 @@ pub use host_keys::{Fingerprint, HostKeyCheck, HostKeys, fingerprint};
 pub use questions::{Answer, ClashChoice, Prompt, Question, QuestionQueue, Questions, Tell};
 pub use remote::{ListingRules, LiveServer, RemoteEvent, Remotes, server_key};
 pub use sftp::{RemoteCaps, RemoteStat, SFTP_CAPS, SftpClient};
+pub use smb::{
+    DriveMaps, WindowsWnet, Wnet, WnetError, disconnect_drive, free_letters, list_shares,
+    map_drive, server_and_share, sign_in, wnet_error,
+};
 pub use ssh::{
     CONNECT_TIMEOUT, CredentialStore, IDLE_TIMEOUT, KeepPins, SecretStore, SshContext, SshSession,
     connect,

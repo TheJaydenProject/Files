@@ -36,6 +36,7 @@ mod volume;
 mod watch;
 mod window;
 mod window_menu;
+mod wnet;
 
 pub use caption::{ButtonState, MaxButtonSink, SinkKind};
 pub use clipboard::{ClipFormat, clipboard_get, clipboard_has, clipboard_set};
@@ -90,3 +91,4 @@ pub use volume::{DriveInfo, DriveKind, can_be_ejected, drive_info, drive_kind, d
 pub use watch::{WatchEvent, WatchHandle, watch_dir, watch_tree};
 pub use window::{Rect, visible_rect};
 pub use window_menu::show_window_menu;
+pub use wnet::{logical_drives, net_share_names, wnet_add_connection, wnet_cancel_connection};

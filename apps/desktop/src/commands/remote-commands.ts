@@ -19,6 +19,24 @@ export interface RemoteControls {
   refreshFromServer(deep: boolean): void;
   /** Cleans the cache up now, by `[cache]`. */
   cleanUp(): void;
+  /** Whether `place` (the active pane's folder when undefined) is a share's path. */
+  canMap(place: string | undefined): boolean;
+  /** Whether `place`'s drive is one Files mapped. */
+  canDisconnect(place: string | undefined): boolean;
+  /** Map to a drive letter… (smb.map) for `place`, or the active pane's folder. */
+  mapDrive(place: string | undefined): void;
+  /** Disconnect drive for `place`'s drive, or the active pane's. */
+  disconnectDrive(place: string | undefined): void;
+  /** Sign in to the active pane's share or server (smb.signin). */
+  signIn(): void;
+}
+
+/** The place a menu was opened on (a breadcrumb's), if it names one. */
+function placeOf(args: unknown): string | undefined {
+  if (typeof args !== "object" || args === null || !("place" in args))
+    return undefined;
+  const place = (args as { place: unknown }).place;
+  return typeof place === "string" ? place : undefined;
 }
 
 /**
@@ -86,4 +104,37 @@ export function registerRemoteCommands(controls: RemoteControls): void {
       run: () => run(),
     });
   }
+  // Part II's row, tab, breadcrumb and tree menus end with these two.
+  const driveMenus = (order: number) =>
+    (["row", "tab", "crumb", "tree"] as const).map((area) => ({
+      area,
+      group: "drive",
+      order,
+    }));
+  registerCommand({
+    id: "smb.map",
+    on: "tab",
+    areas: ["main"],
+    title: "Map to a drive letter…",
+    menus: driveMenus(190),
+    when: () => controls.canMap(undefined),
+    run: (_ctx, args) => controls.mapDrive(placeOf(args)),
+  });
+  registerCommand({
+    id: "smb.disconnect",
+    on: "tab",
+    areas: ["main"],
+    title: "Disconnect drive",
+    menus: driveMenus(191),
+    when: () => controls.canDisconnect(undefined),
+    run: (_ctx, args) => controls.disconnectDrive(placeOf(args)),
+  });
+  registerCommand({
+    id: "smb.sign-in",
+    on: "tab",
+    areas: ["main"],
+    title: "Sign in to this share…",
+    when: () => controls.canMap(undefined),
+    run: () => controls.signIn(),
+  });
 }

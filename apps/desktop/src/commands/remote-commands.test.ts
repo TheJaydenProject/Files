@@ -16,6 +16,11 @@ const controls: RemoteControls = {
   clearAll: () => ran.push("clearAll"),
   refreshFromServer: (deep) => ran.push(deep ? "refreshDeep" : "refresh"),
   cleanUp: () => ran.push("cleanUp"),
+  canMap: (place) => place?.startsWith("\\\\") ?? true,
+  canDisconnect: () => true,
+  mapDrive: (place) => ran.push(`map ${place ?? "pane"}`),
+  disconnectDrive: (place) => ran.push(`disconnect ${place ?? "pane"}`),
+  signIn: () => ran.push("signIn"),
 };
 
 beforeEach(() => {
@@ -39,6 +44,27 @@ test("Connect… is Ctrl+Shift+S and sits with Connections… and Cache… in th
   await getCommand("net.connections")?.run(CTX);
   await getCommand("net.cache")?.run(CTX);
   expect(ran).toEqual(["connect", "connections", "cache"]);
+});
+
+test("SMB drives map and disconnect from the row, tab, breadcrumb and tree menus", async () => {
+  const titlesIn = (area: "row" | "tab" | "crumb" | "tree") =>
+    menuEntries(listCommands(), area, CTX, () => []).flatMap((e) =>
+      e.kind === "item" ? [e.title] : [],
+    );
+  for (const area of ["row", "tab", "crumb", "tree"] as const) {
+    expect(titlesIn(area)).toEqual([
+      "Map to a drive letter…",
+      "Disconnect drive",
+    ]);
+  }
+  // A breadcrumb's menu acts on its own place.
+  await getCommand("smb.map")?.run(CTX, { tab: 1, place: "\\\\nas\\media" });
+  await getCommand("smb.disconnect")?.run(CTX, { tab: 1, place: "M:\\" });
+  await getCommand("smb.map")?.run(CTX);
+  expect(ran).toEqual(["map \\\\nas\\media", "disconnect M:\\", "map pane"]);
+  // smb.signin opens from its own command.
+  await getCommand("smb.sign-in")?.run(CTX);
+  expect(ran.at(-1)).toBe("signIn");
 });
 
 test("the Cache dialog's commands are in the palette with Part II's titles and no keys", async () => {

@@ -147,6 +147,12 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::commands::net::net_cache_list,
             crate::commands::net::net_cache_clear,
             crate::commands::net::net_cache_cleanup,
+            crate::commands::net::smb_shares,
+            crate::commands::net::smb_sign_in,
+            crate::commands::net::smb_free_letters,
+            crate::commands::net::smb_map,
+            crate::commands::net::smb_disconnect,
+            crate::commands::net::smb_mapped,
         ])
         .events(collect_events![
             settings::SettingsChanged,

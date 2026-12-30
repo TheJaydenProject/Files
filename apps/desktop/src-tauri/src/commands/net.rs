@@ -427,6 +427,10 @@ pub struct Net {
     settings: Arc<files_settings::Settings>,
     /// The last cleanup: when, and what it removed.
     last_cleanup: Mutex<Option<(i64, files_net::CleanupReport)>>,
+    /// Windows' own networking, for SMB shares.
+    wnet: files_net::WindowsWnet,
+    /// The drives Files mapped this run: the only ones it disconnects.
+    drives: files_net::DriveMaps,
 }
 
 impl Net {
@@ -455,6 +459,8 @@ impl Net {
             questions: QuestionQueue::new(),
             settings,
             last_cleanup: Mutex::new(None),
+            wnet: files_net::WindowsWnet,
+            drives: files_net::DriveMaps::default(),
         }
     }
 
@@ -1014,6 +1020,136 @@ pub fn start_cleanups(app: tauri::AppHandle) {
     if let Err(e) = spawned {
         tracing::warn!(error = %e, "the cache's cleanups couldn't start");
     }
+}
+
+#[derive(Debug, Clone, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SmbServerRequest {
+    /// A server name, or `\\server`.
+    pub server: String,
+}
+
+/// A server's disk shares; one that wants a sign-in answers needs_answer with Part II's
+/// words, and the window opens smb.signin.
+#[tauri::command(async)]
+pub fn smb_shares(
+    state: tauri::State<'_, AppState>,
+    request: SmbServerRequest,
+) -> Result<Vec<String>, IpcError> {
+    let server = request.server.trim().trim_start_matches(['\\', '/']);
+    let server = server.split(['\\', '/']).next().unwrap_or(server);
+    files_net::list_shares(&state.net.wnet, server)
+}
+
+#[derive(Debug, Clone, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SmbSignInRequest {
+    /// `\\server\share`, or `\\server` to sign in to the server itself.
+    pub place: String,
+    pub user: String,
+    pub password: String,
+    /// Keep the password in Credential Manager for the next sign-in.
+    pub save: bool,
+}
+
+/// smb.signin: "<place> wants a sign-in".
+#[tauri::command(async)]
+pub fn smb_sign_in(
+    state: tauri::State<'_, AppState>,
+    request: SmbSignInRequest,
+) -> Result<(), IpcError> {
+    let place = request.place.trim().to_owned();
+    // A server alone is signed in to through its IPC$ share, as Windows does.
+    let unc = match files_net::server_and_share(&place) {
+        Some(_) => place.clone(),
+        None => format!(r"\\{}\IPC$", place.trim_start_matches('\\')),
+    };
+    let password = files_net::Secret::new(request.password);
+    files_net::sign_in(&state.net.wnet, &unc, &request.user, &password)?;
+    if request.save {
+        let server = files_net::server_and_share(&unc)
+            .map(|(s, _)| s)
+            .unwrap_or_default();
+        let target = files_net::credential_target(ConnKind::Smb, request.user.trim(), &server);
+        files_net::save_secret(&target, &password)?;
+    }
+    Ok(())
+}
+
+/// The letters a drive could be mapped to now, `Z:` first.
+#[tauri::command(async)]
+pub fn smb_free_letters(state: tauri::State<'_, AppState>) -> Result<Vec<String>, IpcError> {
+    use files_net::Wnet;
+    Ok(files_net::free_letters(state.net.wnet.used_letters())
+        .into_iter()
+        .map(|l| format!("{l}:"))
+        .collect())
+}
+
+#[derive(Debug, Clone, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SmbMapRequest {
+    /// `\\server\share`.
+    pub unc: String,
+    /// `M` or `M:`.
+    pub letter: String,
+    /// Empty: Windows' saved sign-in, or the one you're signed in with.
+    pub user: String,
+    pub password: String,
+}
+
+/// smb.map: maps a share to a free letter.
+#[tauri::command(async)]
+pub fn smb_map(state: tauri::State<'_, AppState>, request: SmbMapRequest) -> Result<(), IpcError> {
+    let letter = request
+        .letter
+        .trim()
+        .chars()
+        .next()
+        .ok_or_else(|| IpcError::new(ErrorCode::Invalid, "Pick a drive letter."))?;
+    let user = (!request.user.trim().is_empty()).then(|| request.user.trim().to_owned());
+    let password = (!request.password.is_empty()).then(|| files_net::Secret::new(request.password));
+    files_net::map_drive(
+        &state.net.wnet,
+        &state.net.drives,
+        request.unc.trim(),
+        letter,
+        user.as_deref(),
+        password.as_ref(),
+    )
+}
+
+#[derive(Debug, Clone, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SmbDisconnectRequest {
+    pub letter: String,
+    /// "Disconnect anyway": with files open.
+    pub force: bool,
+}
+
+/// Disconnect drive: only a drive Files mapped; with open files it answers needs_answer
+/// and the window asks smb.ask's "Disconnect M: anyway?".
+#[tauri::command(async)]
+pub fn smb_disconnect(
+    state: tauri::State<'_, AppState>,
+    request: SmbDisconnectRequest,
+) -> Result<(), IpcError> {
+    let letter = request
+        .letter
+        .trim()
+        .chars()
+        .next()
+        .ok_or_else(|| IpcError::new(ErrorCode::Invalid, "Which drive?"))?;
+    files_net::disconnect_drive(&state.net.wnet, &state.net.drives, letter, request.force)
+}
+
+/// Whether Files mapped `letter` (the Disconnect drive item shows for those only).
+#[tauri::command(async)]
+pub fn smb_mapped(state: tauri::State<'_, AppState>) -> Result<Vec<String>, IpcError> {
+    Ok(('D'..='Z')
+        .filter(|&l| state.net.drives.is_files(l))
+        .map(|l| format!("{l}:"))
+        .collect())
 }
 
 /// Forgets the key pinned for a server, the deliberate step after a changed key: the next

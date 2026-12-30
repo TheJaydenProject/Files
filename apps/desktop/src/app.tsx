@@ -74,6 +74,8 @@ import { CacheDialog } from "./features/remote/cache-dialog";
 import { ConnectDialog } from "./features/remote/connect-dialog";
 import { ConnectionsView } from "./features/remote/connections-view";
 import { QuestionDialog } from "./features/remote/question-dialog";
+import { smbAskNow } from "./features/remote/smb-actions";
+import { SmbDialog } from "./features/remote/smb-dialogs";
 import { renameSourcesNow, runRenames } from "./features/rename/rename-actions";
 import { RenameDialog } from "./features/rename/rename-dialog";
 import {
@@ -198,6 +200,7 @@ export function App() {
   // What Extract to… and Compress to zip or 7z… ask about, kept when they opened.
   const extractToAsk = overlay === "extractTo" ? extractToAskNow() : null;
   const compressAsk = overlay === "compress" ? compressAskNow() : null;
+  const smbAsk = overlay === "smb" ? smbAskNow() : null;
 
   // The palette's last commands, from state.toml.
   useEffect(() => {
@@ -586,6 +589,9 @@ export function App() {
         <ConnectionsView onClose={() => setOverlay(null)} />
       )}
       {overlay === "cache" && <CacheDialog onClose={() => setOverlay(null)} />}
+      {overlay === "smb" && smbAsk !== null && (
+        <SmbDialog ask={smbAsk} onClose={() => setOverlay(null)} />
+      )}
       {menu !== null && (
         <ContextMenu
           key={menu.id}

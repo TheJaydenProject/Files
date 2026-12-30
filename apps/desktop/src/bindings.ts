@@ -413,6 +413,24 @@ export const commands = {
 	netCacheClear: (request: NetCacheClearRequest, options?: InvokeOptions) => typedError<number, IpcError_Serialize>(__TAURI_INVOKE("net_cache_clear", { request }, options)),
 	/** Clean up cache: now, by `[cache]`. */
 	netCacheCleanup: (options?: InvokeOptions) => typedError<NetCacheDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("net_cache_cleanup", undefined, options)),
+	/**
+	 * A server's disk shares; one that wants a sign-in answers needs_answer with Part II's
+	 * words, and the window opens smb.signin.
+	 */
+	smbShares: (request: SmbServerRequest, options?: InvokeOptions) => typedError<string[], IpcError_Serialize>(__TAURI_INVOKE("smb_shares", { request }, options)),
+	/** smb.signin: "<place> wants a sign-in". */
+	smbSignIn: (request: SmbSignInRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("smb_sign_in", { request }, options)),
+	/** The letters a drive could be mapped to now, `Z:` first. */
+	smbFreeLetters: (options?: InvokeOptions) => typedError<string[], IpcError_Serialize>(__TAURI_INVOKE("smb_free_letters", undefined, options)),
+	/** smb.map: maps a share to a free letter. */
+	smbMap: (request: SmbMapRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("smb_map", { request }, options)),
+	/**
+	 * Disconnect drive: only a drive Files mapped; with open files it answers needs_answer
+	 * and the window asks smb.ask's "Disconnect M: anyway?".
+	 */
+	smbDisconnect: (request: SmbDisconnectRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("smb_disconnect", { request }, options)),
+	/** Whether Files mapped `letter` (the Disconnect drive item shows for those only). */
+	smbMapped: (options?: InvokeOptions) => typedError<string[], IpcError_Serialize>(__TAURI_INVOKE("smb_mapped", undefined, options)),
 };
 
 /** Events */
@@ -2964,6 +2982,36 @@ export type SizesRequest_Serialize = {
 	tab: TabId,
 	/**  The folders to count; none counts every folder the tab shows. */
 	items: Items_Serialize | null,
+};
+
+export type SmbDisconnectRequest = {
+	letter: string,
+	/**  "Disconnect anyway": with files open. */
+	force: boolean,
+};
+
+export type SmbMapRequest = {
+	/**  `\\server\share`. */
+	unc: string,
+	/**  `M` or `M:`. */
+	letter: string,
+	/**  Empty: Windows' saved sign-in, or the one you're signed in with. */
+	user: string,
+	password: string,
+};
+
+export type SmbServerRequest = {
+	/**  A server name, or `\\server`. */
+	server: string,
+};
+
+export type SmbSignInRequest = {
+	/**  `\\server\share`, or `\\server` to sign in to the server itself. */
+	place: string,
+	user: string,
+	password: string,
+	/**  Keep the password in Credential Manager for the next sign-in. */
+	save: boolean,
 };
 
 /**
