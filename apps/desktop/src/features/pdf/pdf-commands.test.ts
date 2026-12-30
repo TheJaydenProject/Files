@@ -48,11 +48,18 @@ const controls: PdfControls = {
   copyAllText: record("copy-all"),
   contentsShown: () => false,
   toggleContents: record("contents"),
+  isReadOnly: () => readOnly,
+  isInking: () => false,
+  toggleInk: record("ink"),
+  undo: record("undo"),
+  redo: record("redo"),
 };
+let readOnly = false;
 
 beforeEach(() => {
   resetRegistryForTests();
   calls.length = 0;
+  readOnly = false;
   registerPdfCommands(controls);
 });
 
@@ -100,6 +107,10 @@ test("Part II's PDF keys run the reader's commands", async () => {
     "Ctrl+A",
     "Ctrl+Shift+A",
     "F4",
+    "I",
+    "Ctrl+Z",
+    "Ctrl+Y",
+    "Ctrl+Shift+Z",
   ]) {
     await run(keys);
   }
@@ -140,15 +151,49 @@ test("Part II's PDF keys run the reader's commands", async () => {
     "select-all",
     "copy-all",
     "contents",
+    "ink",
+    "undo",
+    "redo",
+    "redo",
   ]);
   expect(keymap.conflicts).toEqual([]);
 });
 
-test("the toolbar is in Part II's order", () => {
-  const titles = pdfToolbar(listCommands()).map(
-    (c) => c.short ?? titleOf(c, CTX),
+test("F3 and Shift+F3 still find while the find box has the typing", () => {
+  const keymap = buildKeymap(listCommands(), {});
+  expect(keymap.inFields("pdf.find-next")).toBe(true);
+  expect(keymap.inFields("pdf.find-previous")).toBe(true);
+  // Everything else the box keeps for its text, Enter and the letters included.
+  expect(keymap.inFields("pdf.full-screen")).toBe(false);
+  expect(keymap.inFields("pdf.hand")).toBe(false);
+});
+
+test("ink_is_disabled_on_read_only_places", async () => {
+  readOnly = true;
+  const ink = getCommand("pdf.ink");
+  expect(ink?.enabled?.(CTX)).toBe(false);
+  // The button says why before anything is drawn (Part II Gotcha 4).
+  expect(ink === undefined ? "" : titleOf(ink, CTX)).toBe(
+    "Ink can't be saved here: this place is read-only.",
   );
-  expect(titles).toEqual([
+  await ink?.run(CTX);
+  expect(calls).toEqual([]);
+  readOnly = false;
+  expect(ink?.enabled?.(CTX)).toBe(true);
+  expect(ink === undefined ? "" : titleOf(ink, CTX)).toBe("Ink");
+});
+
+test("the toolbar is in Part II's order", () => {
+  const titles = (inking: boolean) =>
+    pdfToolbar(listCommands(), inking).map((c) => c.short ?? titleOf(c, CTX));
+  // While inking, Undo and Redo follow Ink (69.01, 69.02).
+  const inked = titles(true);
+  expect(inked.slice(inked.indexOf("Ink"), inked.indexOf("Ink") + 3)).toEqual([
+    "Ink",
+    "Undo",
+    "Redo",
+  ]);
+  expect(titles(false)).toEqual([
     "Previous page",
     "Next page",
     "Zoom in",
@@ -160,6 +205,7 @@ test("the toolbar is in Part II's order", () => {
     "Copy all text",
     "Contents",
     "Cover alone",
+    "Ink",
     "Full screen",
     "Strip",
     "Keep zoom",
@@ -179,4 +225,7 @@ test("the toolbar is in Part II's order", () => {
       (id) => getCommand(id)?.bar,
     ),
   ).toEqual([62, 64, 65, 65.5, 66]);
+  expect(
+    ["pdf.ink", "pdf.undo", "pdf.redo"].map((id) => getCommand(id)?.bar),
+  ).toEqual([69, 69.01, 69.02]);
 });

@@ -1,7 +1,13 @@
 import "pdfjs-dist/web/pdf_viewer.css";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import type { EventBus, PDFViewer } from "pdfjs-dist/web/pdf_viewer.mjs";
-import { type CSSProperties, useEffect, useRef, useState } from "react";
+import {
+  type CSSProperties,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+} from "react";
 import { commands, type SettingsDto_Serialize } from "../../bindings";
 import { createDispatcher, fieldKeepsKey } from "../../commands/dispatcher";
 import { buildKeymap } from "../../commands/keymap";
@@ -9,7 +15,8 @@ import { getCommand, listCommands, titleOf } from "../../commands/registry";
 import { Titlebar } from "../frame/titlebar";
 import { startJob } from "../ops/jobs";
 import { setActivePdf } from "./active-pdf";
-import { type PdfControls, pdfToolbar } from "./pdf-commands";
+import { inkHexOf, inkTail, inkWidthOf, watchInk } from "./ink";
+import { INK_READ_ONLY, type PdfControls, pdfToolbar } from "./pdf-commands";
 import {
   type Columns,
   columnsOf,
@@ -66,6 +73,9 @@ const GLYPHS: Record<string, string> = {
 
 /** How many recently visited pages show as chips. */
 const CHIPS = 6;
+
+/** Ink is saved this long after the last stroke, so a drawing saves once, not per line. */
+const INK_SAVE_DELAY_MS = 600;
 
 function runCommand(id: string): void {
   const command = getCommand(id);
@@ -151,6 +161,12 @@ export function PdfWindow() {
   /** The password asked for while the document opens: wrong after a miss. */
   const [password, setPassword] = useState<{ wrong: boolean } | null>(null);
   const answerRef = useRef<((password: string | null) => void) | null>(null);
+  const [isInking, setIsInking] = useState(false);
+  /** The window's token for the file, renewed by a rename. */
+  const tokenRef = useRef("");
+  /** What pdf.js read (the saved file starts with it) and the file's time since. */
+  const baseRef = useRef({ size: 0, modifiedMs: 0 });
+  const saveTimerRef = useRef(0);
   /** Bumped when the layout must be worked out again: pages ready, window resized. */
   const [layoutVersion, setLayoutVersion] = useState(0);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -193,6 +209,11 @@ export function PdfWindow() {
         return;
       }
       urlRef.current = result.data.url;
+      tokenRef.current = result.data.token;
+      baseRef.current = {
+        size: result.data.size,
+        modifiedMs: result.data.modifiedMs,
+      };
       setReadOnly(result.data.readOnly);
       opening = openPdf(
         pdfjs,
@@ -404,6 +425,52 @@ export function PdfWindow() {
     });
   };
 
+  /** Saves the ink into the file: pdf.js's update goes to Rust after the bytes it read. */
+  const saveInk = (): Promise<void> => {
+    window.clearTimeout(saveTimerRef.current);
+    if (doc === null || readOnly) return Promise.resolve();
+    const base = baseRef.current;
+    setNotice("Saving the ink…");
+    return inkTail(doc, base.size)
+      .then((tail) =>
+        commands.pdfSave({
+          token: tokenRef.current,
+          baseSize: base.size,
+          modifiedMs: base.modifiedMs,
+          tail: Array.from(tail),
+        }),
+      )
+      .then(
+        (result) => {
+          if (result.status === "error") {
+            setNotice(result.error.message);
+            return;
+          }
+          baseRef.current = { ...base, modifiedMs: result.data.modifiedMs };
+          doc.annotationStorage.resetModified();
+          setNotice("Ink saved.");
+        },
+        (e: unknown) => setNotice(`The ink wasn't saved: ${String(e)}`),
+      );
+  };
+
+  // Strokes save themselves shortly after the last one, so closing the window loses none.
+  const onInkChanged = useEffectEvent(() => {
+    window.clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = window.setTimeout(
+      () => void saveInk(),
+      INK_SAVE_DELAY_MS,
+    );
+  });
+  useEffect(() => {
+    if (doc === null || readOnly) return;
+    const stop = watchInk(doc, onInkChanged);
+    return () => {
+      stop();
+      window.clearTimeout(saveTimerRef.current);
+    };
+  }, [doc, readOnly]);
+
   const closeFind = () => {
     setIsFindShown(false);
     shownRef.current?.eventBus.dispatch("findbarclose", { source: null });
@@ -489,8 +556,9 @@ export function PdfWindow() {
     leave: () => {
       if (isFindShown) closeFind();
       else if (prompt !== null) setPrompt(null);
+      else if (isInking) controls.toggleInk();
       else if (isFullScreen) controls.toggleFullScreen();
-      else void commands.windowClose();
+      else void saveInk().then(() => commands.windowClose());
     },
     stripShown: () => isStripShown,
     toggleStrip: () => setIsStripShown((s) => !s),
@@ -564,6 +632,52 @@ export function PdfWindow() {
       setIsContentsShown(!isContentsShown);
       saveViewer("pdf_toc", !isContentsShown);
     },
+    isReadOnly: () => readOnly,
+    isInking: () => isInking,
+    toggleInk: () => {
+      const shown = shownRef.current;
+      if (shown === null || readOnly) return;
+      const next = !isInking;
+      const { viewer, eventBus } = shown;
+      viewer.annotationEditorMode = {
+        mode: next
+          ? pdfjs.AnnotationEditorType.INK
+          : pdfjs.AnnotationEditorType.NONE,
+      };
+      if (next) {
+        const config = settings?.config.viewer;
+        const params: [number, string | number][] = [
+          [
+            pdfjs.AnnotationEditorParamsType.INK_COLOR,
+            inkHexOf(config?.ink_color ?? ""),
+          ],
+          [
+            pdfjs.AnnotationEditorParamsType.INK_THICKNESS,
+            inkWidthOf(config?.ink_width ?? Number.NaN),
+          ],
+        ];
+        for (const [type, value] of params) {
+          eventBus.dispatch("switchannotationeditorparams", {
+            source: null,
+            type,
+            value,
+          });
+        }
+      } else {
+        void saveInk();
+      }
+      setIsInking(next);
+    },
+    undo: () =>
+      shownRef.current?.eventBus.dispatch("editingaction", {
+        source: null,
+        name: "undo",
+      }),
+    redo: () =>
+      shownRef.current?.eventBus.dispatch("editingaction", {
+        source: null,
+        name: "redo",
+      }),
   };
 
   /** Deletes the document and closes the window; the job's card is the main window's. */
@@ -588,7 +702,10 @@ export function PdfWindow() {
     const next = joinPath(folderOf(path), text);
     // The bytes still to read come from the new name, through a new token.
     const reopened = await commands.pdfOpen({ path: next });
-    if (reopened.status === "ok") urlRef.current = reopened.data.url;
+    if (reopened.status === "ok") {
+      urlRef.current = reopened.data.url;
+      tokenRef.current = reopened.data.token;
+    }
     setPath(next);
     setName(text);
   };
@@ -612,7 +729,11 @@ export function PdfWindow() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [keymap]);
 
-  const toolbar = pdfToolbar(listCommands());
+  const toolbar = pdfToolbar(listCommands(), isInking);
+  /** Buttons that can't act here, and why: from this render's state, as `pressed`. */
+  const why: Record<string, string> = readOnly
+    ? { "pdf.ink": INK_READ_ONLY }
+    : {};
   const pages = doc?.numPages ?? 0;
   const pressed: Record<string, boolean> = {
     "pdf.hand": tool === "hand",
@@ -624,11 +745,13 @@ export function PdfWindow() {
     "pdf.keep-zoom": keepsZoom,
     "pdf.mark": isMarked,
     "pdf.link": isLinked,
+    "pdf.ink": isInking,
   };
   const toolButton = (id: string) => {
     const command = getCommand(id);
     if (command === undefined) return null;
-    const title = titleOf(command, CTX);
+    const refused = why[id];
+    const title = refused ?? (id === "pdf.ink" ? "Ink" : titleOf(command, CTX));
     const lit = pressed[id];
     const glyph = id === "pdf.mark" && isMarked ? "\uE735" : GLYPHS[id];
     return (
@@ -638,11 +761,14 @@ export function PdfWindow() {
         className="viewer-button"
         aria-label={title}
         aria-pressed={typeof lit === "boolean" ? lit : undefined}
+        disabled={refused !== undefined}
         title={title}
         onClick={() => runCommand(id)}
       >
         {glyph === undefined ? (
-          <span className="viewer-button-text">{command.short ?? title}</span>
+          <span className="viewer-button-text">
+            {command.short ?? (refused === undefined ? title : "Ink")}
+          </span>
         ) : (
           <span className="viewer-glyph" aria-hidden="true">
             {glyph}

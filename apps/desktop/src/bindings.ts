@@ -243,6 +243,8 @@ export const commands = {
 	readerFirst: (options?: InvokeOptions) => typedError<ReaderFile, IpcError_Serialize>(__TAURI_INVOKE("reader_first", undefined, options)),
 	/** Opens a PDF for this window's page. */
 	pdfOpen: (request: PathRequest, options?: InvokeOptions) => typedError<DocToken, IpcError_Serialize>(__TAURI_INVOKE("pdf_open", { request }, options)),
+	/** Saves the ink drawn in this window's PDF into the file. */
+	pdfSave: (request: PdfSaveRequest, options?: InvokeOptions) => typedError<PdfSaved, IpcError_Serialize>(__TAURI_INVOKE("pdf_save", { request }, options)),
 	/** The viewer's Full screen, on or off; whether it's full screen now. */
 	windowToggleFullScreen: (options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("window_toggle_full_screen", undefined, options)),
 	/** Where `name` is in the tab's rows: a linked viewer's picture, for the cursor. */
@@ -886,6 +888,11 @@ export type DocToken = {
 	size: number,
 	/**  Ink can't be saved here (Part II Gotcha 4). */
 	readOnly: boolean,
+	/**
+	 *  When the file last changed, in ms since 1970: a save checks no one else changed it.
+	 *  (Typed as the number it is in JavaScript; f64 would let it be null.)
+	 */
+	modifiedMs: number,
 };
 
 /**  A drag of files over the window, told to its page. */
@@ -1965,6 +1972,20 @@ export type PastedPicturesConfig_Serialize = {
 
 export type PathRequest = {
 	path: string,
+};
+
+export type PdfSaveRequest = {
+	token: string,
+	/**  How many bytes pdf.js read: the saved file starts with them. */
+	baseSize: number,
+	/**  The modified time from the open or the last save. */
+	modifiedMs: number,
+	/**  pdf.js's update after those bytes. */
+	tail: number[],
+};
+
+export type PdfSaved = {
+	modifiedMs: number,
 };
 
 export type PictureRequest = PictureRequest_Serialize | PictureRequest_Deserialize;

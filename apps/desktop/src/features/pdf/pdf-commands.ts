@@ -35,7 +35,17 @@ export interface PdfControls {
   copyAllText(): void;
   contentsShown(): boolean;
   toggleContents(): void;
+  /** Nothing can be saved into the file: Ink is off, and says why. */
+  isReadOnly(): boolean;
+  isInking(): boolean;
+  toggleInk(): void;
+  undo(): void;
+  redo(): void;
 }
+
+/** Part II Gotcha 4, in Files' words: shown on the Ink button where it can't save. */
+export const INK_READ_ONLY =
+  "Ink can't be saved here: this place is read-only.";
 
 /**
  * The PDF reader's commands (DESIGN Part II "PDF"), in the reader's own key area. The
@@ -135,16 +145,19 @@ export function registerPdfCommands(controls: PdfControls): void {
     bar: 65,
     run: () => controls.find(),
   });
+  // They work in the find box too, where F3 is what a person presses next.
   add({
     id: "pdf.find-next",
     title: "Next match",
     keys: ["F3"],
+    inFields: true,
     run: () => controls.findAgain(false),
   });
   add({
     id: "pdf.find-previous",
     title: "Previous match",
     keys: ["Shift+F3"],
+    inFields: true,
     run: () => controls.findAgain(true),
   });
   add({
@@ -175,6 +188,31 @@ export function registerPdfCommands(controls: PdfControls): void {
     bar: 68,
     lit: () => controls.isCover(),
     run: () => controls.toggleCover(),
+  });
+  add({
+    id: "pdf.ink",
+    title: () => (controls.isReadOnly() ? INK_READ_ONLY : "Ink"),
+    keys: ["I"],
+    bar: 69,
+    enabled: () => !controls.isReadOnly(),
+    lit: () => controls.isInking(),
+    run: () => {
+      if (!controls.isReadOnly()) controls.toggleInk();
+    },
+  });
+  add({
+    id: "pdf.undo",
+    title: "Undo",
+    keys: ["Ctrl+Z"],
+    bar: 69.01,
+    run: () => controls.undo(),
+  });
+  add({
+    id: "pdf.redo",
+    title: "Redo",
+    keys: ["Ctrl+Y", "Ctrl+Shift+Z"],
+    bar: 69.02,
+    run: () => controls.redo(),
   });
   add({
     id: "pdf.full-screen",
@@ -260,9 +298,23 @@ export function registerPdfCommands(controls: PdfControls): void {
   });
 }
 
-/** The PDF reader's toolbar: its commands with a slot, in slot order. */
-export function pdfToolbar(commands: readonly Command[]): Command[] {
+/** Undo and Redo are ink's: they show on the toolbar only while inking. */
+const INK_ONLY = new Set(["pdf.undo", "pdf.redo"]);
+
+/**
+ * The PDF reader's toolbar: its commands with a slot, in slot order. The window says
+ * whether it's inking: the controls the commands read are set after each render.
+ */
+export function pdfToolbar(
+  commands: readonly Command[],
+  inking: boolean,
+): Command[] {
   return commands
-    .filter((c) => c.bar !== undefined && c.areas.includes("pdf"))
+    .filter(
+      (c) =>
+        c.bar !== undefined &&
+        c.areas.includes("pdf") &&
+        (inking || !INK_ONLY.has(c.id)),
+    )
     .sort((a, b) => (a.bar ?? 0) - (b.bar ?? 0));
 }

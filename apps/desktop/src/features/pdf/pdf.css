@@ -242,6 +242,23 @@
   background: var(--surface-hover);
 }
 
+/* The reader's toolbar is long: its buttons keep their size, and a narrow window
+   scrolls the toolbar sideways rather than piling the labels on each other. */
+.pdf .viewer-toolbar {
+  justify-content: flex-start;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.pdf .viewer-toolbar > * {
+  flex: none;
+}
+
+.pdf .viewer-button:disabled {
+  color: var(--muted);
+  cursor: not-allowed;
+}
+
 .pdf-thumb-canvas {
   max-width: 100%;
   max-height: 100%;

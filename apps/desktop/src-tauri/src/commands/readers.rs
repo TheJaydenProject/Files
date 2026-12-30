@@ -5,7 +5,7 @@ use std::io::ErrorKind;
 use std::path::Path;
 
 use files_core::{ErrorCode, IpcError};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::Manager;
 
 use crate::AppState;
@@ -99,6 +99,18 @@ pub struct DocToken {
     pub size: u64,
     /// Ink can't be saved here (Part II Gotcha 4).
     pub read_only: bool,
+    /// When the file last changed, in ms since 1970: a save checks no one else changed it.
+    /// (Typed as the number it is in JavaScript; f64 would let it be null.)
+    #[specta(type = u32)]
+    pub modified_ms: i64,
+}
+
+/// A file's modified time in ms since 1970 (0 when Windows doesn't say).
+pub fn modified_ms(meta: &std::fs::Metadata) -> i64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
 /// A token for `path` in `window`, with the file's size and whether it's read-only.
@@ -119,7 +131,92 @@ pub fn doc_token(tokens: &FileTokens, window: &str, path: &Path) -> Result<DocTo
         token,
         size: meta.len(),
         read_only: is_read_only(path),
+        modified_ms: modified_ms(&meta),
     })
+}
+
+/// Part II Gotcha 4, in Files' words.
+pub const INK_READ_ONLY: &str = "Ink can't be saved here: this place is read-only.";
+
+/// Saves ink into the PDF at `path`: its first `base_size` bytes (what pdf.js read), then
+/// `tail`, pdf.js's update holding every stroke there is now, so each save replaces the
+/// last one's update. Written beside it and swapped in whole (DESIGN 8.1), the Mark of
+/// the Web kept; refused on a read-only place, and when the file changed since
+/// `modified_ms` (someone else's save). The file's modified time after the save.
+pub fn save_ink(path: &Path, base_size: u64, modified_at: i64, tail: &[u8]) -> Result<i64, IpcError> {
+    use std::io::{Read, Write};
+    if is_read_only(path) {
+        return Err(IpcError::new(ErrorCode::AccessDenied, INK_READ_ONLY));
+    }
+    let meta = std::fs::metadata(path)?;
+    if meta.len() < base_size || modified_ms(&meta) != modified_at {
+        return Err(IpcError::new(
+            ErrorCode::Invalid,
+            "The PDF changed since it was opened, so the ink wasn't saved. Open it again to draw on the new copy.",
+        ));
+    }
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let partial = path.with_file_name(format!("{name}.files-partial"));
+    let backup = path.with_file_name(format!("{name}.files-backup"));
+    let written = (|| -> std::io::Result<()> {
+        let mut out = std::fs::File::create(&partial)?;
+        std::io::copy(&mut std::fs::File::open(path)?.take(base_size), &mut out)?;
+        out.write_all(tail)?;
+        out.sync_all()?;
+        drop(out);
+        if let Some(zone) = files_archive::zone_of(path) {
+            files_archive::mark(&partial, &zone)?;
+        }
+        files_win::replace_file(&partial, path, &backup)
+    })();
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&partial);
+        return Err(IpcError::new(
+            ErrorCode::Internal,
+            format!("The ink wasn't saved: {e}"),
+        ));
+    }
+    let _ = std::fs::remove_file(&backup);
+    Ok(modified_ms(&std::fs::metadata(path)?))
+}
+
+#[derive(Debug, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfSaveRequest {
+    pub token: String,
+    /// How many bytes pdf.js read: the saved file starts with them.
+    #[specta(type = u32)]
+    pub base_size: u64,
+    /// The modified time from the open or the last save.
+    #[specta(type = u32)]
+    pub modified_ms: i64,
+    /// pdf.js's update after those bytes.
+    pub tail: Vec<u8>,
+}
+
+#[derive(Debug, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfSaved {
+    #[specta(type = u32)]
+    pub modified_ms: i64,
+}
+
+/// Saves the ink drawn in this window's PDF into the file.
+#[tauri::command(async)]
+pub fn pdf_save(
+    window: tauri::Window,
+    state: tauri::State<'_, AppState>,
+    request: PdfSaveRequest,
+) -> Result<PdfSaved, IpcError> {
+    let path = state
+        .file_tokens
+        .path(window.label(), &request.token)
+        .ok_or_else(|| IpcError::new(ErrorCode::NotFound, "This PDF isn't open here any more."))?;
+    let modified_ms = save_ink(&path, request.base_size, request.modified_ms, &request.tail)?;
+    Ok(PdfSaved { modified_ms })
 }
 
 /// Opens a PDF for this window's page.
@@ -184,6 +281,7 @@ mod tests {
         let doc = doc_token(&tokens, "pdf-3", &path).unwrap();
         assert_eq!(doc.size, 22);
         assert!(!doc.read_only);
+        assert_eq!(doc.modified_ms, modified_ms_of(&path));
         assert_eq!(doc.url, format!("http://files-file.localhost/{}", doc.token));
         assert_eq!(tokens.path("pdf-3", &doc.token), Some(path.clone()));
         assert_eq!(tokens.path("main", &doc.token), None);
@@ -213,6 +311,76 @@ mod tests {
         std::fs::remove_dir_all(&copies).unwrap();
         // Nothing there: nothing to save into.
         assert!(is_read_only(&PathBuf::from(dir.path().join("gone.pdf"))));
+    }
+
+    fn modified_ms_of(path: &std::path::Path) -> i64 {
+        modified_ms(&std::fs::metadata(path).unwrap())
+    }
+
+    #[test]
+    fn ink_is_saved_as_the_bytes_read_and_the_latest_update() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.pdf");
+        std::fs::write(&path, b"%PDF-1.7 original").unwrap();
+        let base = 17;
+        let first = save_ink(&path, base, modified_ms_of(&path), b" stroke one").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"%PDF-1.7 original stroke one");
+        assert_eq!(first, modified_ms_of(&path));
+        // pdf.js's next update holds every stroke: it replaces the last one, after the
+        // same original bytes, never piled on top of it.
+        save_ink(&path, base, first, b" strokes one and two").unwrap();
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            b"%PDF-1.7 original strokes one and two"
+        );
+        let names: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["notes.pdf"], "nothing left beside it");
+    }
+
+    #[test]
+    fn ink_keeps_the_mark_of_the_web() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("downloaded.pdf");
+        std::fs::write(&path, b"%PDF").unwrap();
+        let zone = b"[ZoneTransfer]\r\nZoneId=3\r\n";
+        std::fs::write(format!("{}:Zone.Identifier", path.display()), zone).unwrap();
+        save_ink(&path, 4, modified_ms_of(&path), b" ink").unwrap();
+        let kept = std::fs::read(format!("{}:Zone.Identifier", path.display())).unwrap();
+        assert_eq!(kept, zone);
+    }
+
+    #[test]
+    fn ink_is_disabled_on_read_only_places() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("locked.pdf");
+        std::fs::write(&path, b"%PDF").unwrap();
+        let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&path, permissions.clone()).unwrap();
+        let refused = save_ink(&path, 4, modified_ms_of(&path), b" ink").unwrap_err();
+        assert_eq!(refused.code, files_core::ErrorCode::AccessDenied);
+        assert_eq!(
+            refused.message,
+            "Ink can't be saved here: this place is read-only."
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"%PDF");
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        std::fs::set_permissions(&path, permissions).unwrap();
+    }
+
+    #[test]
+    fn ink_is_refused_when_the_pdf_changed_since_it_was_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shared.pdf");
+        std::fs::write(&path, b"%PDF-1.7 v1").unwrap();
+        let opened = modified_ms_of(&path) - 5_000;
+        let refused = save_ink(&path, 11, opened, b" ink").unwrap_err();
+        assert!(refused.message.contains("changed"), "{}", refused.message);
+        assert_eq!(std::fs::read(&path).unwrap(), b"%PDF-1.7 v1");
     }
 
     #[test]

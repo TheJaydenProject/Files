@@ -36,4 +36,9 @@ export const pdfControls: PdfControls = {
   copyAllText: () => active?.copyAllText(),
   contentsShown: () => active?.contentsShown() ?? false,
   toggleContents: () => active?.toggleContents(),
+  isReadOnly: () => active?.isReadOnly() ?? false,
+  isInking: () => active?.isInking() ?? false,
+  toggleInk: () => active?.toggleInk(),
+  undo: () => active?.undo(),
+  redo: () => active?.redo(),
 };
