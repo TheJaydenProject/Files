@@ -90,13 +90,14 @@ fn reencode(src: &Path, dst: &Path, start: i64, end: i64) -> Result<(), MediaErr
         fps,
         bitrate: (width * height * fps / 10).max(100_000),
     };
-    let sound: Vec<AudioFormat> = reader.sound.into_iter().collect();
+    // Every sound track, each as one of its own (two-track recordings keep both).
+    let sound: Vec<AudioFormat> = reader.sound.clone();
     let mut sink = Mp4Sink::create(dst, video, &sound, None).map_err(failed)?;
     reader.seek(start).map_err(failed)?;
     let mut pictures_done = false;
-    let mut sound_done = sound.is_empty();
+    let mut sound_done = vec![false; sound.len()];
     let mut pictures = 0u32;
-    while !(pictures_done && sound_done) {
+    while !(pictures_done && sound_done.iter().all(|done| *done)) {
         let Some(decoded) = reader.decode_next().map_err(failed)? else {
             break;
         };
@@ -120,12 +121,19 @@ fn reencode(src: &Path, dst: &Path, start: i64, end: i64) -> Result<(), MediaErr
                     .map_err(failed)?;
                 pictures += 1;
             }
-            Decoded::Sound { at_100ns, samples } => {
-                let Some(format) = sound.first().filter(|_| !sound_done) else {
+            Decoded::Sound {
+                track,
+                at_100ns,
+                samples,
+            } => {
+                let Some(format) = sound
+                    .get(track)
+                    .filter(|_| !sound_done.get(track).copied().unwrap_or(true))
+                else {
                     continue;
                 };
                 if at_100ns >= end {
-                    sound_done = true;
+                    sound_done[track] = true;
                     continue;
                 }
                 let channels = format.channels.max(1) as usize;
@@ -140,7 +148,7 @@ fn reencode(src: &Path, dst: &Path, start: i64, end: i64) -> Result<(), MediaErr
                 let from = to_sample((start - at_100ns).max(0));
                 let until = to_sample((end - at_100ns).min(lasts));
                 if from < until {
-                    sink.push_audio(0, &samples[from..until], (at_100ns - start).max(0))
+                    sink.push_audio(track, &samples[from..until], (at_100ns - start).max(0))
                         .map_err(failed)?;
                 }
             }
@@ -272,6 +280,47 @@ mod tests {
             "Start must be before the end, at least 0.1 s apart, within 0:04.0"
         );
         assert!(!dir.path().join("no.mp4").exists());
+    }
+
+    #[test]
+    fn an_off_keyframe_trim_keeps_every_sound_track() {
+        // "Record sound as two tracks" (the PC and the microphone): a re-encoded trim keeps
+        // both, as a lossless one does (A-10).
+        if !encoder_here() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("two.mp4");
+        let video = VideoFormat {
+            width: 160,
+            height: 120,
+            fps: 10,
+            bitrate: 300_000,
+        };
+        let tone = AudioFormat {
+            sample_rate: 48_000,
+            channels: 2,
+        };
+        let mut sink = Mp4Sink::create(&src, video, &[tone, tone], None).unwrap();
+        for n in 0..30i64 {
+            let shade = shade(n as u32);
+            let pixels: Vec<u8> = (0..160 * 120)
+                .flat_map(|_| [shade[2], shade[1], shade[0], 255])
+                .collect();
+            sink.push_bgra(&pixels, n * 1_000_000).unwrap();
+            for track in 0..2 {
+                sink.push_audio(track, &[0i16; 9_600], n * 1_000_000)
+                    .unwrap();
+            }
+        }
+        sink.finish().unwrap();
+        assert_eq!(files_win::media_info(&src).unwrap().audio_tracks, 2);
+        let dst = dir.path().join("cut.mp4");
+        assert_eq!(
+            trim(&src, &dst, 1_500, 2_500).unwrap(),
+            TrimOutcome::ReEncoded
+        );
+        assert_eq!(files_win::media_info(&dst).unwrap().audio_tracks, 2);
     }
 
     #[test]

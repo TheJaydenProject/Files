@@ -48,7 +48,10 @@ struct Reduced {
 pub struct GifWriter {
     width: u16,
     height: u16,
-    delay: u16,
+    /// Frames a second, 1 to 50.
+    fps: u32,
+    /// Frame slots timed so far: each push or repeat takes the next one's time.
+    slots: u64,
     /// The last frame pushed, held back so a repeat only makes it show longer.
     pending: Option<(Vec<u8>, u16)>,
     next_seq: u64,
@@ -74,9 +77,7 @@ impl GifWriter {
         encoder
             .set_repeat(gif::Repeat::Infinite)
             .map_err(|e| bad(format_args!("{e}")))?;
-        // 100 cs a second, rounded: 15 fps is 7 cs, never 1 (which players stretch).
         let fps = gif_fps(fps);
-        let delay = ((100 + fps / 2) / fps).max(2) as u16;
         let cancelled = Arc::new(AtomicBool::new(false));
         // One core is left for the recording itself.
         let count = std::thread::available_parallelism()
@@ -125,7 +126,8 @@ impl GifWriter {
         Ok(GifWriter {
             width: w,
             height: h,
-            delay,
+            fps,
+            slots: 0,
             pending: None,
             next_seq: 0,
             jobs: Some(jobs),
@@ -135,9 +137,15 @@ impl GifWriter {
         })
     }
 
-    /// Each frame's delay, in centiseconds.
-    pub fn delay_cs(&self) -> u16 {
-        self.delay
+    /// The next frame slot's time, in centiseconds. GIF counts whole ones, so they
+    /// alternate (15 fps: 7, 6, 7, 7, 6, 7, …) and a second of frames lasts a second;
+    /// at most 50 frames a second, none is under the 2 players stretch.
+    fn next_delay(&mut self) -> u16 {
+        let fps = u64::from(self.fps);
+        let at = |slot: u64| (slot * 100 + fps / 2) / fps;
+        let delay = at(self.slots + 1) - at(self.slots);
+        self.slots += 1;
+        u16::try_from(delay.max(2)).unwrap_or(u16::MAX)
     }
 
     /// One frame (BGRA, top row first, the GIF's size); one the same as the last only
@@ -148,21 +156,26 @@ impl GifWriter {
                 "A frame isn't the GIF's size.".to_owned(),
             ));
         }
+        let slot = self.next_delay();
         if let Some((pixels, delay)) = self.pending.as_mut()
             && pixels.as_slice() == bgra
         {
-            *delay = delay.saturating_add(self.delay);
+            *delay = delay.saturating_add(slot);
             return Ok(());
         }
         self.send_pending()?;
-        self.pending = Some((bgra.to_vec(), self.delay));
+        self.pending = Some((bgra.to_vec(), slot));
         Ok(())
     }
 
     /// The last frame shows one frame longer (nothing new came on screen).
     pub fn repeat(&mut self) {
+        if self.pending.is_none() {
+            return;
+        }
+        let slot = self.next_delay();
         if let Some((_, delay)) = self.pending.as_mut() {
-            *delay = delay.saturating_add(self.delay);
+            *delay = delay.saturating_add(slot);
         }
     }
 
@@ -336,10 +349,23 @@ pub fn offers_mp4(bytes: u64, offer_mb: u32) -> bool {
     bytes > u64::from(offer_mb) * 1024 * 1024
 }
 
+/// The largest GIF side "Make an MP4 of the GIF" takes, as the GIF dialog makes at most:
+/// a GIF's header can claim 65535 x 65535 around one tiny frame.
+const LARGEST_GIF_SIDE: usize = 4096;
+
+/// What making an MP4 of a GIF came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GifToMp4 {
+    /// The frames written.
+    pub frames: u32,
+    /// The GIF is damaged after this many frames: the MP4 has the ones before.
+    pub damaged_after: Option<u32>,
+}
+
 /// The GIF at `gif` as an MP4 at `mp4`, frame for frame, each shown as long as it was;
 /// a GIF smaller than encoders take is scaled up, and an odd side loses its last row or
-/// column (D-34). The frames written.
-pub fn gif_to_mp4(gif: &Path, mp4: &Path) -> Result<u32, MediaError> {
+/// column (D-34). A GIF damaged part way keeps the frames before the damage.
+pub fn gif_to_mp4(gif: &Path, mp4: &Path) -> Result<GifToMp4, MediaError> {
     let bad = failed("The GIF couldn't be read:");
     let mut options = gif::DecodeOptions::new();
     options.set_color_output(gif::ColorOutput::RGBA);
@@ -351,11 +377,15 @@ pub fn gif_to_mp4(gif: &Path, mp4: &Path) -> Result<u32, MediaError> {
     if width == 0 || height == 0 {
         return Err(MediaError::Failed("The GIF has no picture.".to_owned()));
     }
+    // Checked before anything of its size is asked for.
+    if width > LARGEST_GIF_SIDE || height > LARGEST_GIF_SIDE {
+        return Err(MediaError::Failed(format!(
+            "The GIF is {width} x {height}; Files makes MP4s of GIFs up to {LARGEST_GIF_SIDE} pixels a side."
+        )));
+    }
     // Scaled up a whole number of times, pixels kept square and sharp.
     let times = (SMALLEST_SIDE as usize).div_ceil(width.min(height)).max(1);
     let (out_w, out_h) = ((width * times) & !1, (height * times) & !1);
-    // The picture as frames build it up: each frame draws over the last.
-    let mut canvas = vec![0u8; width * height * 4];
     // Frames keep their own times in the MP4; the rate only guides the encoder.
     let fps = gif_rate(gif)?;
     let video = files_win::VideoFormat {
@@ -366,14 +396,28 @@ pub fn gif_to_mp4(gif: &Path, mp4: &Path) -> Result<u32, MediaError> {
     };
     let mut sink = files_win::Mp4Sink::create(mp4, video, &[], None)
         .map_err(|e| MediaError::Failed(format!("The MP4 couldn't be started: {e}")))?;
+    // The picture as frames build it up: each frame draws over the last.
+    let mut canvas = Vec::new();
+    canvas
+        .try_reserve_exact(width * height * 4)
+        .map_err(|_| MediaError::Failed("There isn't memory for the GIF's picture.".to_owned()))?;
+    canvas.resize(width * height * 4, 0u8);
     let mut at_100ns = 0i64;
     let mut frames = 0u32;
+    let mut damaged_after = None;
     // What the last frame asked to leave behind it (GIF's disposal).
     let mut dispose: Option<(gif::DisposalMethod, [usize; 4], Option<Vec<u8>>)> = None;
-    while let Some(frame) = decoder
-        .read_next_frame()
-        .map_err(|e| bad(format_args!("{e}")))?
-    {
+    loop {
+        let frame = match decoder.read_next_frame() {
+            Ok(Some(frame)) => frame,
+            Ok(None) => break,
+            // Damage after some frames: the MP4 keeps the frames before it.
+            Err(_) if frames > 0 => {
+                damaged_after = Some(frames);
+                break;
+            }
+            Err(e) => return Err(bad(format_args!("{e}"))),
+        };
         match dispose.take() {
             Some((gif::DisposalMethod::Background, [left, top, w, h], _)) => {
                 for y in top..(top + h).min(height) {
@@ -417,7 +461,40 @@ pub fn gif_to_mp4(gif: &Path, mp4: &Path) -> Result<u32, MediaError> {
     }
     sink.finish()
         .map_err(|e| MediaError::Failed(format!("The MP4 couldn't be finished: {e}")))?;
-    Ok(frames)
+    Ok(GifToMp4 {
+        frames,
+        damaged_after,
+    })
+}
+
+/// Which GIF frames fall due as a recording's pictures come: one every `step` (100 ns
+/// units) from the start, never past `limit`, the recording's stated length, so a
+/// picture timed far ahead (a crafted file) can't add frames for hours.
+struct GifClock {
+    step: i64,
+    limit: i64,
+    due: i64,
+}
+
+impl GifClock {
+    fn new(step: i64, limit: i64) -> GifClock {
+        GifClock {
+            step: step.max(1),
+            limit,
+            due: 0,
+        }
+    }
+
+    /// How many GIF frames fall due before `at`: they show the picture before it.
+    fn due_before(&mut self, at: i64) -> u64 {
+        let until = at.min(self.limit);
+        let mut due = 0;
+        while self.due < until {
+            self.due += self.step;
+            due += 1;
+        }
+        due
+    }
 }
 
 /// The recording at `mp4` as a GIF at `gif`, `width` x `height` at `fps` (clamped to
@@ -434,10 +511,16 @@ pub fn mp4_to_gif(
     let mut out = GifWriter::new(gif, width, height, fps)?;
     let step = 10_000_000 / i64::from(gif_fps(fps));
     let picture_lasts = (10_000_000.0 / reader.fps.max(1.0)) as i64;
+    // Never past the recording's stated length, when Media Foundation can tell it.
+    let limit = if reader.duration_100ns > 0 {
+        reader.duration_100ns
+    } else {
+        i64::MAX
+    };
+    let mut clock = GifClock::new(step, limit);
     // The picture on screen now, and whether the GIF has it yet.
     let mut showing: Option<files_win::DecodedFrame> = None;
     let mut given = false;
-    let mut due = 0i64;
     let mut ends = 0i64;
     let give = |out: &mut GifWriter,
                 showing: &Option<files_win::DecodedFrame>,
@@ -460,20 +543,21 @@ pub fn mp4_to_gif(
         let files_win::Decoded::Picture(frame) = decoded else {
             continue;
         };
-        // Each GIF frame due before this picture shows the one before it.
-        while due < frame.at_100ns {
-            give(&mut out, &showing, &mut given)?;
-            due += step;
+        if frame.at_100ns >= limit {
+            break;
         }
-        ends = frame.at_100ns + picture_lasts;
+        // Each GIF frame due before this picture shows the one before it.
+        for _ in 0..clock.due_before(frame.at_100ns) {
+            give(&mut out, &showing, &mut given)?;
+        }
+        ends = frame.at_100ns.saturating_add(picture_lasts);
         showing = Some(frame);
         given = false;
     }
     // Up to the last picture's end: the file's own length may run on with its sound,
     // which a GIF doesn't keep.
-    while due < ends {
+    for _ in 0..clock.due_before(ends) {
         give(&mut out, &showing, &mut given)?;
-        due += step;
     }
     out.finish()
 }
@@ -492,11 +576,14 @@ fn gif_rate(path: &Path) -> Result<u32, MediaError> {
         .read_info(std::io::BufReader::new(file))
         .map_err(|e| bad(format_args!("{e}")))?;
     let mut step = 0u32;
-    while let Some(frame) = decoder
-        .next_frame_info()
-        .map_err(|e| bad(format_args!("{e}")))?
-    {
-        step = gcd(step, u32::from(shown_cs(frame.delay)));
+    loop {
+        match decoder.next_frame_info() {
+            Ok(Some(frame)) => step = gcd(step, u32::from(shown_cs(frame.delay))),
+            Ok(None) => break,
+            // Damage after some frames: the rate of the frames before it.
+            Err(_) if step > 0 => break,
+            Err(e) => return Err(bad(format_args!("{e}"))),
+        }
     }
     Ok((100 / step.max(2)).clamp(1, GIF_MAX_FPS))
 }
@@ -529,22 +616,124 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn gif_fps_is_clamped_to_50() {
+    /// The delays, in centiseconds, of the GIF at `path`.
+    fn delays_of(path: &Path) -> Vec<u16> {
+        let mut options = gif::DecodeOptions::new();
+        options.set_color_output(gif::ColorOutput::RGBA);
+        let mut decoder = options
+            .read_info(std::fs::File::open(path).unwrap())
+            .unwrap();
+        let mut delays = Vec::new();
+        while let Some(frame) = decoder.read_next_frame().unwrap() {
+            delays.push(frame.delay);
+        }
+        delays
+    }
+
+    /// `frames` different frames at `fps`, written and read back: the delays.
+    fn delays_at(fps: u32, frames: u32) -> Vec<u16> {
         let dir = tempfile::tempdir().unwrap();
-        let fast = GifWriter::new(&dir.path().join("fast.gif"), 8, 8, 120).unwrap();
-        assert_eq!(fast.delay_cs(), 2, "50 frames a second at most");
+        let path = dir.path().join("timed.gif");
+        let mut gif = GifWriter::new(&path, 8, 8, fps).unwrap();
+        for n in 0..frames {
+            gif.push(&colour(8, 8, n as u8)).unwrap();
+        }
+        gif.finish().unwrap();
+        delays_of(&path)
     }
 
     #[test]
-    fn frame_delays_round_to_centiseconds() {
+    fn gif_fps_is_clamped_to_50() {
+        assert!(delays_at(120, 5).iter().all(|&d| d == 2), "50 a second");
+        assert_eq!(delays_at(0, 2), [100, 100], "at least one a second");
+    }
+
+    #[test]
+    fn frame_delays_add_up_to_real_time() {
+        // GIF counts whole centiseconds: delays alternate so a second of frames lasts a
+        // second; 15 frames at 7 cs would play 5% long, 30 at 3 cs 10% short (A-M5).
+        for fps in [10u32, 15, 20, 25, 30, 50] {
+            let delays = delays_at(fps, fps);
+            let total: u32 = delays.iter().map(|&d| u32::from(d)).sum();
+            assert_eq!(total, 100, "{fps} fps: {delays:?}");
+            assert!(delays.iter().all(|&d| d >= 2), "{fps} fps: {delays:?}");
+        }
+        // Two frames at 15 fps last 2/15 s, to the centisecond.
+        assert_eq!(
+            delays_at(15, 2).iter().map(|&d| u32::from(d)).sum::<u32>(),
+            13
+        );
+    }
+
+    #[test]
+    fn a_picture_far_in_the_future_ends_at_the_recording_s_length() {
+        // A crafted MP4 may time a picture years ahead: the GIF's frames stop at the
+        // recording's stated length instead of being added for hours (A-M8).
+        let mut clock = GifClock::new(1_000_000, 20_000_000);
+        assert_eq!(
+            clock.due_before(10_000_000),
+            10,
+            "a second's frames at 10 fps"
+        );
+        assert_eq!(
+            clock.due_before(1_000_000_000_000_000),
+            10,
+            "the rest of 2 s"
+        );
+        assert_eq!(clock.due_before(i64::MAX), 0, "nothing past the end");
+    }
+
+    #[test]
+    fn a_damaged_gif_becomes_an_mp4_of_the_frames_before_the_damage() {
+        // A GIF cut short (a copy or download that stopped): the MP4 keeps the frames
+        // before the damage and says where it stopped, instead of failing outright
+        // (A-M11).
+        if !files_win::can_encode_h264() {
+            eprintln!("skipped: no H.264 encoder here");
+            return;
+        }
         let dir = tempfile::tempdir().unwrap();
-        let fifteen = GifWriter::new(&dir.path().join("a.gif"), 8, 8, 15).unwrap();
-        assert_eq!(fifteen.delay_cs(), 7, "6.67 cs rounds to 7, never 1");
-        let ten = GifWriter::new(&dir.path().join("b.gif"), 8, 8, 10).unwrap();
-        assert_eq!(ten.delay_cs(), 10);
-        let one = GifWriter::new(&dir.path().join("c.gif"), 8, 8, 0).unwrap();
-        assert_eq!(one.delay_cs(), 100, "at least one frame a second");
+        let whole = dir.path().join("whole.gif");
+        let mut gif = GifWriter::new(&whole, 64, 48, 10).unwrap();
+        for n in 0..6 {
+            gif.push(&colour(64, 48, n)).unwrap();
+        }
+        gif.finish().unwrap();
+        let bytes = std::fs::read(&whole).unwrap();
+        let cut = dir.path().join("cut.gif");
+        std::fs::write(&cut, &bytes[..bytes.len() * 3 / 4]).unwrap();
+        let mp4 = dir.path().join("cut.mp4");
+        let made = gif_to_mp4(&cut, &mp4).unwrap();
+        assert!((1..6).contains(&made.frames), "{made:?}");
+        assert_eq!(made.damaged_after, Some(made.frames));
+        assert_eq!(files_win::media_info(&mp4).unwrap().frames, made.frames);
+    }
+
+    #[test]
+    fn a_gif_claiming_a_huge_screen_is_refused_before_anything_is_made() {
+        // A GIF's logical screen may claim 8192 x 8192 (or 65535) around one small frame:
+        // refused at once, before a canvas of its size is asked for (A-7).
+        let dir = tempfile::tempdir().unwrap();
+        let gif_path = dir.path().join("vast.gif");
+        {
+            let file = std::fs::File::create(&gif_path).unwrap();
+            let mut encoder =
+                gif::Encoder::new(file, 8192, 8192, &[0, 0, 0, 255, 255, 255]).unwrap();
+            let frame = gif::Frame {
+                width: 1,
+                height: 1,
+                buffer: Cow::Owned(vec![1]),
+                ..gif::Frame::default()
+            };
+            encoder.write_frame(&frame).unwrap();
+        }
+        let mp4 = dir.path().join("vast.mp4");
+        let err = gif_to_mp4(&gif_path, &mp4).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "The GIF is 8192 x 8192; Files makes MP4s of GIFs up to 4096 pixels a side."
+        );
+        assert!(!mp4.exists(), "no MP4 was started");
     }
 
     #[test]
@@ -717,7 +906,8 @@ mod tests {
         }
         gif.finish().unwrap();
         let mp4 = dir.path().join("clip.mp4");
-        assert_eq!(gif_to_mp4(&gif_path, &mp4).unwrap(), 10);
+        let made = gif_to_mp4(&gif_path, &mp4).unwrap();
+        assert_eq!((made.frames, made.damaged_after), (10, None));
         let info = files_win::media_info(&mp4).unwrap();
         assert_eq!((info.width, info.height, info.frames), (98, 54, 10));
         assert!(

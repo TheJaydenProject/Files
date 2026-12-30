@@ -12,8 +12,14 @@ pub struct SourceSize {
 /// What a recording is encoded at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RecordingPlan {
+    /// The frame encoded.
     pub width: u32,
     pub height: u32,
+    /// The picture in it: the source's own size (even), or scaled down to fit. Smaller
+    /// than the frame only for a region under the smallest side encoders take, which is
+    /// padded, never stretched.
+    pub picture_width: u32,
+    pub picture_height: u32,
     pub fps: u32,
     pub bitrate_bps: u32,
     /// The source was over 4,096 pixels wide or tall and is scaled down to fit; the
@@ -44,8 +50,13 @@ pub fn plan(source: SourceSize, refresh_hz: f64, max_fps: u32) -> RecordingPlan 
         height = height * u64::from(LARGEST_SIDE) / largest;
     }
     // The encoder needs even sides: odd ones lose their last column or row.
-    let even = |side: u64| (u32::try_from(side).unwrap_or(LARGEST_SIDE) & !1).max(SMALLEST_SIDE);
-    let (width, height) = (even(width), even(height));
+    let even = |side: u64| (u32::try_from(side).unwrap_or(LARGEST_SIDE) & !1).max(2);
+    let (picture_width, picture_height) = (even(width), even(height));
+    // A side under what encoders take gets a frame that big, the picture padded in it.
+    let (width, height) = (
+        picture_width.max(SMALLEST_SIDE),
+        picture_height.max(SMALLEST_SIDE),
+    );
     let fps = if refresh_hz.is_finite() && refresh_hz >= 0.5 {
         (refresh_hz.round() as u32).clamp(1, max_fps.max(1))
     } else {
@@ -56,6 +67,8 @@ pub fn plan(source: SourceSize, refresh_hz: f64, max_fps: u32) -> RecordingPlan 
     RecordingPlan {
         width,
         height,
+        picture_width,
+        picture_height,
         fps,
         bitrate_bps: u32::try_from(bitrate.max(MIN_BITRATE)).unwrap_or(u32::MAX),
         scaled_down,
@@ -85,11 +98,29 @@ mod tests {
             RecordingPlan {
                 width: 1920,
                 height: 1080,
+                picture_width: 1920,
+                picture_height: 1080,
                 fps: 60,
                 bitrate_bps: 12_441_600,
                 scaled_down: false
             }
         );
+    }
+
+    #[test]
+    fn a_region_too_small_for_encoders_is_padded_not_stretched() {
+        // 640 x 20: the encoder takes 48 rows, so the picture keeps its 20 and the rest is
+        // padding, not the picture stretched to 48 (A-M4).
+        let thin = plan(sz(640, 20), 60.0, 60);
+        assert_eq!((thin.width, thin.height), (640, 48));
+        assert_eq!((thin.picture_width, thin.picture_height), (640, 20));
+        let tiny = plan(sz(10, 10), 60.0, 60);
+        assert_eq!((tiny.picture_width, tiny.picture_height), (10, 10));
+        // Big ones fill the frame: scaled down whole, or as they are.
+        let wide = plan(sz(4480, 1440), 60.0, 60);
+        assert_eq!((wide.picture_width, wide.picture_height), (4096, 1316));
+        let odd = plan(sz(1921, 1081), 60.0, 60);
+        assert_eq!((odd.picture_width, odd.picture_height), (1920, 1080));
     }
 
     #[test]

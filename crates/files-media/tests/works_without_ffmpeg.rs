@@ -104,7 +104,9 @@ fn every_step_without_ffmpeg() {
     }
     assert!(gif.finish().unwrap() > 0);
     assert_eq!(
-        files_media::gif_to_mp4(&gif_path, &dir.path().join("from-gif.mp4")).unwrap(),
+        files_media::gif_to_mp4(&gif_path, &dir.path().join("from-gif.mp4"))
+            .unwrap()
+            .frames,
         5
     );
 

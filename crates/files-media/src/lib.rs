@@ -15,7 +15,7 @@ mod trim;
 mod wic;
 
 pub use frame::Frame;
-pub use gif_writer::{GifWriter, gif_to_mp4, mp4_to_gif, offers_mp4};
+pub use gif_writer::{GifToMp4, GifWriter, gif_to_mp4, mp4_to_gif, offers_mp4};
 pub use image::{
     is_cmyk_jpeg, is_picture, needs_transcode, needs_transcode_file, picture_extensions,
     shows_natively,

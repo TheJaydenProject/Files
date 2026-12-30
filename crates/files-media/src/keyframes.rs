@@ -15,6 +15,10 @@ use crate::MediaError;
 const MOST_PICTURES: u64 = 10_000_000;
 /// The biggest `moov` box read: the index of the longest recording is a few MB.
 const LARGEST_MOOV: u64 = 256 * 1024 * 1024;
+/// The most pictures an index of one stored size may claim: such a table holds no size
+/// per picture, so a few bytes could claim millions. Real video (H.264) never has one;
+/// raw video this long would be hundreds of GB.
+const MOST_FIXED_SIZE_PICTURES: u64 = 100_000;
 
 /// A key frame: a picture a lossless trim can start at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,7 +108,12 @@ fn read_moov(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
             0 => (8, length - at),
             small => (8, u64::from(small)),
         };
-        if size < head || at + size > length {
+        // A size that runs past the end, or wraps the offset back round, ends the walk:
+        // every step moves forward by at least a header, so it always ends.
+        let Some(end) = at.checked_add(size) else {
+            return Ok(None);
+        };
+        if size < head || end > length {
             return Ok(None);
         }
         if &header[4..8] == b"moov" {
@@ -115,7 +124,7 @@ fn read_moov(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
             file.read_exact(&mut moov)?;
             return Ok(Some(moov));
         }
-        at += size;
+        at = end;
     }
     Ok(None)
 }
@@ -142,7 +151,7 @@ fn track_index(trak: &[u8], mdia: &[u8]) -> Option<Mp4Index> {
     let stbl = child(child(mdia, b"minf")?, b"stbl")?;
     let stsz = child(stbl, b"stsz")?;
     let (fixed, count) = (be32(stsz, 4)?, u64::from(be32(stsz, 8)?));
-    if count > MOST_PICTURES {
+    if count > MOST_PICTURES || (fixed != 0 && count > MOST_FIXED_SIZE_PICTURES) {
         return None;
     }
     let count = count as usize;
@@ -195,23 +204,27 @@ fn track_index(trak: &[u8], mdia: &[u8]) -> Option<Mp4Index> {
         })
         .filter(|t| *t >= 0)
         .unwrap_or(0);
-    let scale = u64::from(timescale);
-    let ms = |units: u64| (units * 1000 + scale / 2) / scale;
+    let scale = u128::from(timescale);
+    // In 128 bits, so a damaged time can't overflow; one that doesn't fit 64 bits of
+    // milliseconds makes the index damaged.
+    let ms = |units: u64| u64::try_from((u128::from(units) * 1000 + scale / 2) / scale).ok();
     let pictures: Vec<IndexedPicture> = decode
         .iter()
         .zip(&offsets)
         .zip(&sizes)
         .enumerate()
-        .map(|(i, ((at, offset), bytes))| IndexedPicture {
-            ts_ms: ms((*at as i64 + offset - skipped).max(0) as u64),
-            bytes: *bytes,
-            key: keys.as_ref().is_none_or(|k| k.contains(&(i as u32 + 1))),
+        .map(|(i, ((at, offset), bytes))| {
+            Some(IndexedPicture {
+                ts_ms: ms((*at as i64 + offset - skipped).max(0) as u64)?,
+                bytes: *bytes,
+                key: keys.as_ref().is_none_or(|k| k.contains(&(i as u32 + 1))),
+            })
         })
-        .collect();
+        .collect::<Option<_>>()?;
     let reorders = pictures.windows(2).any(|w| w[1].ts_ms < w[0].ts_ms);
     Some(Mp4Index {
         pictures,
-        duration_ms: ms(duration),
+        duration_ms: ms(duration)?,
         reorders,
     })
 }
@@ -351,6 +364,85 @@ mod tests {
             keyframes(&path).unwrap(),
             [Keyframe { ts_ms: 0 }, Keyframe { ts_ms: 100 }]
         );
+    }
+
+    /// A file of one video track with `mdhd`, `stts` and `stsz` as given, every picture a
+    /// key frame (no stss).
+    fn one_track(mdhd: Vec<u8>, stts: Vec<u8>, stsz: Vec<u8>) -> Vec<u8> {
+        let hdlr = boxed(
+            b"hdlr",
+            &[full(0, &[0]), b"vide".to_vec(), vec![0; 13]].concat(),
+        );
+        let stbl = boxed(b"stbl", &[stts, stsz].concat());
+        let minf = boxed(b"minf", &stbl);
+        let mdia = boxed(b"mdia", &[mdhd, hdlr, minf].concat());
+        let trak = boxed(b"trak", &mdia);
+        [boxed(b"ftyp", b"isom\0\0\0\0"), boxed(b"moov", &trak)].concat()
+    }
+
+    /// `file` written as `name` in a new folder, and what read_index makes of it.
+    fn index_of(name: &str, file: &[u8]) -> Result<Mp4Index, MediaError> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(name);
+        std::fs::write(&path, file).unwrap();
+        read_index(&path)
+    }
+
+    #[test]
+    fn a_box_size_that_wraps_ends_the_walk() {
+        // A box, then one claiming a 64-bit size that wraps the offset back round: the
+        // walk ends there instead of going round for ever (A-8).
+        let mut file = boxed(b"free", &[0; 8]);
+        file.extend_from_slice(&1u32.to_be_bytes());
+        file.extend_from_slice(b"free");
+        file.extend_from_slice(&0xFFFF_FFFF_FFFF_FFF0u64.to_be_bytes());
+        let err = index_of("wraps.mp4", &file).unwrap_err();
+        assert_eq!(err.to_string(), "wraps.mp4 has no MP4 index.");
+    }
+
+    #[test]
+    fn a_tiny_index_cant_claim_millions_of_pictures() {
+        // A couple of hundred bytes saying 2,000,000 pictures of one stored size: taken as
+        // damaged, not built into hundreds of MB of tables (A-M7).
+        let file = one_track(
+            boxed(b"mdhd", &full(0, &[0, 0, 1_000, 2_000_000])),
+            boxed(b"stts", &full(0, &[1, 2_000_000, 1])),
+            boxed(b"stsz", &full(0, &[100, 2_000_000])),
+        );
+        assert!(file.len() < 300, "{}", file.len());
+        let err = index_of("claims.mp4", &file).unwrap_err();
+        assert_eq!(err.to_string(), "claims.mp4 has no MP4 index.");
+    }
+
+    #[test]
+    fn a_duration_too_long_to_count_is_damage_not_a_crash() {
+        // mdhd version 1: a 64-bit duration at one unit a second, which in milliseconds
+        // doesn't fit 64 bits (A-M7).
+        let mdhd = boxed(
+            b"mdhd",
+            &[
+                vec![1, 0, 0, 0],
+                vec![0; 16],
+                1u32.to_be_bytes().to_vec(),
+                u64::MAX.to_be_bytes().to_vec(),
+            ]
+            .concat(),
+        );
+        let file = one_track(
+            mdhd,
+            boxed(b"stts", &full(0, &[1, 2, 1])),
+            boxed(b"stsz", &full(0, &[0, 2, 10, 10])),
+        );
+        let err = index_of("long.mp4", &file).unwrap_err();
+        assert_eq!(err.to_string(), "long.mp4 has no MP4 index.");
+        // Late but countable times still read, in milliseconds.
+        let late = one_track(
+            boxed(b"mdhd", &full(0, &[0, 0, 1, 10])),
+            boxed(b"stts", &full(0, &[1, 2, u32::MAX])),
+            boxed(b"stsz", &full(0, &[0, 2, 10, 10])),
+        );
+        let index = index_of("late.mp4", &late).unwrap();
+        assert_eq!(index.pictures[1].ts_ms, u64::from(u32::MAX) * 1_000);
     }
 
     #[test]
