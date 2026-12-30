@@ -72,6 +72,26 @@ export function saveRefusal(
 }
 
 /**
+ * Whether a save writes at all: an unchanged text over its own file is never written
+ * again (a rewrite could only change its bytes), unless it's saved in another encoding.
+ */
+export function needsWrite(
+  tab: {
+    path: string | null;
+    isChanged: boolean;
+    encoding: string;
+    bom: boolean;
+  },
+  path: string,
+  as?: { encoding: string; bom: boolean },
+): boolean {
+  const isOwnFile = tab.path?.toLowerCase() === path.toLowerCase();
+  const isNewEncoding =
+    as !== undefined && (as.encoding !== tab.encoding || as.bom !== tab.bom);
+  return !isOwnFile || tab.isChanged || isNewEncoding;
+}
+
+/**
  * Save with encoding…: the encoding a typed name means, and whether the file starts
  * with a byte order mark (UTF-16 files on Windows do). Any other name goes as typed:
  * Rust knows every encoding's labels and says when it knows none.

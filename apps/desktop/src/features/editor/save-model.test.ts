@@ -3,6 +3,7 @@ import { ChangeSet, Text } from "@codemirror/state";
 import {
   afterSave,
   encodingChoice,
+  needsWrite,
   saveChanges,
   saveRefusal,
   serialQueue,
@@ -68,6 +69,31 @@ test("a read-only file isn't saved over itself, nor onto a file another tab hold
   expect(
     saveRefusal({ ...tab, bytesOn: true }, String.raw`C:\a.txt`, tabs),
   ).toBeNull();
+});
+
+test("an unchanged text is never written again over its own file", () => {
+  const tab = {
+    path: String.raw`C:\a.txt`,
+    isChanged: false,
+    encoding: "Shift_JIS",
+    bom: false,
+  };
+  expect(needsWrite(tab, String.raw`c:\A.TXT`)).toBe(false);
+  expect(needsWrite({ ...tab, isChanged: true }, String.raw`C:\a.txt`)).toBe(
+    true,
+  );
+  // Save as writes the new file; a new encoding writes the file in it.
+  expect(needsWrite(tab, String.raw`C:\b.txt`)).toBe(true);
+  expect(
+    needsWrite(tab, String.raw`C:\a.txt`, { encoding: "UTF-8", bom: false }),
+  ).toBe(true);
+  expect(
+    needsWrite(tab, String.raw`C:\a.txt`, {
+      encoding: "Shift_JIS",
+      bom: false,
+    }),
+  ).toBe(false);
+  expect(needsWrite({ ...tab, path: null }, String.raw`C:\a.txt`)).toBe(true);
 });
 
 test("Save with encoding takes the names people write", () => {

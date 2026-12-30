@@ -10,7 +10,8 @@ import {
   textCells,
   typedNibble,
 } from "./byte-model";
-import { setStore } from "./editor-store";
+import { activeTab, getStore, setStore } from "./editor-store";
+import { saveRefusal } from "./save-model";
 
 /** Chromium won't size an element past ~33 million px; long files scroll scaled. */
 const SCROLL_CAP = 8_000_000;
@@ -275,6 +276,14 @@ export function ByteView(props: {
       if (kind === "bytes-compare") {
         setOther(target);
         refresh();
+        return;
+      }
+      // A file another tab holds is saved from that tab, never under it.
+      const tab = activeTab();
+      const refusal =
+        tab === undefined ? null : saveRefusal(tab, target, getStore().tabs);
+      if (refusal !== null) {
+        notice(refusal);
         return;
       }
       const { offset, len: count } = selection();

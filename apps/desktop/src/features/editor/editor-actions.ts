@@ -40,7 +40,13 @@ import {
   unsavedAmong,
 } from "./editor-tabs";
 import { indentEdits, levelWidth, unitOf } from "./indent-model";
-import { afterSave, saveChanges, saveRefusal, serialQueue } from "./save-model";
+import {
+  afterSave,
+  needsWrite,
+  saveChanges,
+  saveRefusal,
+  serialQueue,
+} from "./save-model";
 import { buildExtensions, languageSlot, loadLanguage, wrapsFor } from "./setup";
 import { blankLines, languageOf, nextTextSize, recordsAt } from "./status";
 import { withoutOverride } from "./vimrc";
@@ -555,6 +561,11 @@ async function saveTabNow(
   if (refusal !== null) {
     setStore({ problem: refusal });
     return false;
+  }
+  // Nothing changed: the file stays exactly as it is.
+  if (!needsWrite(found, path, as)) {
+    setStore({ problem: null });
+    return true;
   }
   // A tab in the byte view saves its bytes, never its (older) text over them.
   if (tab.bytesOn) return saveBytes(tab, path);
