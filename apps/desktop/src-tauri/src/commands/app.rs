@@ -164,8 +164,14 @@ mod quit_tests {
     #[test]
     fn quitting_with_jobs_running_asks_first() {
         assert!(asks_before_quitting(true, jobs(2), false));
-        assert!(!asks_before_quitting(true, jobs(2), true), "told to quit anyway");
-        assert!(!asks_before_quitting(true, jobs(0), false), "nothing running");
+        assert!(
+            !asks_before_quitting(true, jobs(2), true),
+            "told to quit anyway"
+        );
+        assert!(
+            !asks_before_quitting(true, jobs(0), false),
+            "nothing running"
+        );
         assert!(
             !asks_before_quitting(false, jobs(2), false),
             "another window stays open"
@@ -182,9 +188,18 @@ mod quit_tests {
             programs: 1,
             ..Busy::default()
         };
-        assert!(asks_before_quitting(true, unsaved, false), "the editor's unsaved text");
-        assert!(asks_before_quitting(true, program, false), "a program in a terminal");
-        assert!(!asks_before_quitting(true, unsaved, true), "told to quit anyway");
+        assert!(
+            asks_before_quitting(true, unsaved, false),
+            "the editor's unsaved text"
+        );
+        assert!(
+            asks_before_quitting(true, program, false),
+            "a program in a terminal"
+        );
+        assert!(
+            !asks_before_quitting(true, unsaved, true),
+            "told to quit anyway"
+        );
         let asked = quit_question(Busy {
             jobs: 1,
             unsaved: true,

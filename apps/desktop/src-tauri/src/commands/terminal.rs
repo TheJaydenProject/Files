@@ -89,7 +89,11 @@ impl<S> Owned<S> {
 
     /// Takes terminal `id` out when `window` opened it.
     fn remove(&mut self, id: u32, window: &str) -> Option<S> {
-        if !self.by_id.get(&id).is_some_and(|(owner, _)| owner == window) {
+        if !self
+            .by_id
+            .get(&id)
+            .is_some_and(|(owner, _)| owner == window)
+        {
             return None;
         }
         self.by_id.remove(&id).map(|(_, session)| session)
@@ -544,10 +548,12 @@ mod tests {
         ] {
             assert_eq!(web_link(bad), None, "{bad:?}");
         }
-        assert!(terminal_open_link(TerminalLinkRequest {
-            url: "file:///C:/Windows/notepad.exe".into()
-        })
-        .is_err());
+        assert!(
+            terminal_open_link(TerminalLinkRequest {
+                url: "file:///C:/Windows/notepad.exe".into()
+            })
+            .is_err()
+        );
     }
 
     #[test]
@@ -556,8 +562,16 @@ mod tests {
         owned.insert(1, "main", "first");
         owned.insert(2, "main-2", "second");
         assert_eq!(owned.get_mut(1, "main").copied(), Some("first"));
-        assert_eq!(owned.get_mut(1, "main-2"), None, "another window's terminal");
-        assert_eq!(owned.remove(2, "main"), None, "nor closed by another window");
+        assert_eq!(
+            owned.get_mut(1, "main-2"),
+            None,
+            "another window's terminal"
+        );
+        assert_eq!(
+            owned.remove(2, "main"),
+            None,
+            "nor closed by another window"
+        );
         // A window closed: its terminals go, the other window's stay.
         assert_eq!(owned.remove_window("main"), ["first"]);
         assert_eq!(owned.get_mut(1, "main"), None);

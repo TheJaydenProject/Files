@@ -151,7 +151,9 @@ fn read_line(
             let found = if unit == 1 {
                 rest.iter().position(|b| *b == b'\n')
             } else {
-                rest[..whole].chunks_exact(unit).position(|one| one == newline)
+                rest[..whole]
+                    .chunks_exact(unit)
+                    .position(|one| one == newline)
             };
             match found {
                 Some(k) => {
@@ -378,7 +380,11 @@ mod tests {
         // The long line arrives cut, saying so; the lines after it still come.
         assert!(lines[0].len() < 64 << 10, "{} bytes", lines[0].len());
         assert!(lines[0].starts_with("xxxx"));
-        assert!(lines[0].ends_with("(line cut: 70.0 MB)"), "{}", &lines[0][lines[0].len() - 40..]);
+        assert!(
+            lines[0].ends_with("(line cut: 70.0 MB)"),
+            "{}",
+            &lines[0][lines[0].len() - 40..]
+        );
         assert_eq!(&lines[1..], ["short", ""]);
         // Many long lines: one reply holds a few megabytes at most, and the rest is
         // asked for next.
@@ -393,7 +399,11 @@ mod tests {
         let index = LineIndex::build(&many).unwrap();
         let reply = index.lines(0, 500).unwrap();
         let bytes: usize = reply.iter().map(String::len).sum();
-        assert!(!reply.is_empty() && reply.len() < 400, "{} lines", reply.len());
+        assert!(
+            !reply.is_empty() && reply.len() < 400,
+            "{} lines",
+            reply.len()
+        );
         assert!(bytes <= 8 << 20, "{bytes} bytes");
     }
 

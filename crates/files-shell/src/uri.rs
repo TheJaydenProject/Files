@@ -177,7 +177,10 @@ mod tests {
             exe
         ));
         // Another copy of Files (a build somewhere else) isn't this one.
-        assert!(!opens_exe(r#""D:\dev\target\debug\files.exe" --uri "%1""#, exe));
+        assert!(!opens_exe(
+            r#""D:\dev\target\debug\files.exe" --uri "%1""#,
+            exe
+        ));
         assert!(!opens_exe("", exe));
     }
 

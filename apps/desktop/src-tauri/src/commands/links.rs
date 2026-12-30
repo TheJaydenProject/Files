@@ -170,7 +170,10 @@ mod tests {
     fn links_switched_on_before_files_text_existed_are_registered_again() {
         use crate::cli::{TEXT_SCHEME, VIEWER_SCHEME};
         let ours = |set: &'static [&'static str]| move |scheme: &str| set.contains(&scheme);
-        assert_eq!(links_to_repair(ours(&[SCHEME, VIEWER_SCHEME])), [TEXT_SCHEME]);
+        assert_eq!(
+            links_to_repair(ours(&[SCHEME, VIEWER_SCHEME])),
+            [TEXT_SCHEME]
+        );
         assert!(links_to_repair(ours(&[SCHEME, VIEWER_SCHEME, TEXT_SCHEME])).is_empty());
         // Switched off, or switched on by another copy of Files: nothing is registered.
         assert!(links_to_repair(ours(&[VIEWER_SCHEME])).is_empty());

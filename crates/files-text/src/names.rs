@@ -202,11 +202,23 @@ mod tests {
     fn files_with_strong_programs_of_their_own_open_in_them() {
         // A page opens in the browser, a table in the spreadsheet, a solution in the IDE
         // (the editor still opens them with Edit, F3).
-        for name in ["page.html", "page.htm", "table.csv", "app.sln", "app.csproj"] {
+        for name in [
+            "page.html",
+            "page.htm",
+            "table.csv",
+            "app.sln",
+            "app.csproj",
+        ] {
             assert!(!is_text_name(name), "{name}");
         }
         // Scripts and registry files stay in the editor: safer to show than to run.
-        for name in ["run.ps1", "setup.bat", "keys.reg", "hotkeys.ahk", "tool.vbs"] {
+        for name in [
+            "run.ps1",
+            "setup.bat",
+            "keys.reg",
+            "hotkeys.ahk",
+            "tool.vbs",
+        ] {
             assert!(is_text_name(name), "{name}");
         }
     }

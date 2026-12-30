@@ -264,9 +264,12 @@ pub fn editor_open(
         tracing::warn!(error = %e, "a stopped save of the file couldn't be undone");
     }
     let bound = u64::from(state.settings.config().editor.bound.clamp(8, 1024)) << 20;
-    let mut opened =
-        files_text::open_text_as(&path, files_text::editing_limit(bound), request.encoding.as_deref())
-            .map_err(|e| about(&path, e))?;
+    let mut opened = files_text::open_text_as(
+        &path,
+        files_text::editing_limit(bound),
+        request.encoding.as_deref(),
+    )
+    .map_err(|e| about(&path, e))?;
     if let Some(note) = archive_copy_note(&path) {
         opened.read_only = true;
         opened.note = Some(note);
@@ -1037,7 +1040,11 @@ mod tests {
     fn files_opened_while_the_editor_loads_wait_for_it() {
         let editors = Editors::default();
         lock(&editors.pending).push("first.txt".into());
-        assert_eq!(editors.deliver(vec!["a.txt".into()]), None, "kept for the window");
+        assert_eq!(
+            editors.deliver(vec!["a.txt".into()]),
+            None,
+            "kept for the window"
+        );
         assert_eq!(editors.listen(), ["first.txt", "a.txt"]);
         assert_eq!(
             editors.deliver(vec!["b.txt".into()]),
@@ -1122,7 +1129,10 @@ mod tests {
         // Overwrite chosen (nothing to compare with): written.
         assert_eq!(save_check(Some(&now), None, true), None);
         // Save as onto a file that's there: Replace it? first.
-        assert_eq!(save_check(Some(&then), None, false), Some(SaveOutcome::Exists));
+        assert_eq!(
+            save_check(Some(&then), None, false),
+            Some(SaveOutcome::Exists)
+        );
     }
 
     #[test]
@@ -1151,7 +1161,10 @@ mod tests {
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "theirs");
         // Save as onto it: asked first too, and nothing written.
-        assert_eq!(editor_save(request(None, false)).unwrap(), SaveOutcome::Exists);
+        assert_eq!(
+            editor_save(request(None, false)).unwrap(),
+            SaveOutcome::Exists
+        );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "theirs");
         // Overwrite or Replace chosen: written.
         let saved = editor_save(request(None, true)).unwrap();
@@ -1238,7 +1251,10 @@ mod tests {
                 .is_symlink(),
             "still a link"
         );
-        assert_eq!(through_links(&link).unwrap(), std::fs::canonicalize(&target).unwrap());
+        assert_eq!(
+            through_links(&link).unwrap(),
+            std::fs::canonicalize(&target).unwrap()
+        );
     }
 
     #[test]

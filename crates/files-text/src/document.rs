@@ -325,10 +325,26 @@ mod tests {
         };
         // Each decodes cleanly, but its encoder writes other bytes for it, or none.
         let cases = [
-            ("Shift_JIS ED 40", SHIFT_JIS, with(SHIFT_JIS, japanese, &[0xED, 0x40])),
-            ("Big5 A2 A4", BIG5, with(BIG5, "繁體中文的文字", &[0xA2, 0xA4])),
-            ("GB18030 A2 E3 read as GBK", GBK, with(GBK, "简体中文的文字", &[0xA2, 0xE3])),
-            ("EUC-JP JIS X 0212", EUC_JP, with(EUC_JP, japanese, &[0x8F, 0xB0, 0xA1])),
+            (
+                "Shift_JIS ED 40",
+                SHIFT_JIS,
+                with(SHIFT_JIS, japanese, &[0xED, 0x40]),
+            ),
+            (
+                "Big5 A2 A4",
+                BIG5,
+                with(BIG5, "繁體中文的文字", &[0xA2, 0xA4]),
+            ),
+            (
+                "GB18030 A2 E3 read as GBK",
+                GBK,
+                with(GBK, "简体中文的文字", &[0xA2, 0xE3]),
+            ),
+            (
+                "EUC-JP JIS X 0212",
+                EUC_JP,
+                with(EUC_JP, japanese, &[0x8F, 0xB0, 0xA1]),
+            ),
             (
                 "GB18030 four bytes read as GBK",
                 GBK,
@@ -342,7 +358,10 @@ mod tests {
             };
             let (text, had_errors) = decode(&bytes, &d);
             assert!(!had_errors, "{name} decodes cleanly");
-            assert!(!saves_back(&bytes, &text, &d, Eol::Lf), "{name} saves back the same");
+            assert!(
+                !saves_back(&bytes, &text, &d, Eol::Lf),
+                "{name} saves back the same"
+            );
         }
         // Ordinary text does save back the same.
         let plain = SHIFT_JIS.encode(japanese).0.into_owned();
