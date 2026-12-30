@@ -112,6 +112,11 @@
   flex: 0 1 96px;
 }
 
+/* A line under a field saying what it is for (the Link relay's). */
+.connect-help {
+  font-size: 12px;
+}
+
 .connect-input {
   padding: 6px 10px;
   font: inherit;

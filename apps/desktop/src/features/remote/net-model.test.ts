@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import {
+  asksUser,
   cacheAge,
   cacheReport,
   checkConnectForm,
@@ -10,6 +11,8 @@ import {
   firstFieldPlaceholder,
   hostKeyChange,
   isRemoteAddress,
+  LINK_RELAY_HELP,
+  LINK_RELAY_PLACEHOLDER,
   sshHostPort,
 } from "./net-model";
 
@@ -111,6 +114,17 @@ test("the button connects, or opens a Link PC, and says when it saves", () => {
   expect(connectButtonText("webdav", true)).toBe("Save and connect");
   expect(connectButtonText("link", false)).toBe("Open");
   expect(connectButtonText("link", true)).toBe("Save and open");
+});
+
+test("a Link PC's relay row says what the relay does, with a wss:// example", () => {
+  // Part II: "... connects PCs of one account. End-to-end encrypted."
+  expect(LINK_RELAY_HELP).toMatch(
+    /connects PCs of one account\. End-to-end encrypted\.$/,
+  );
+  expect(LINK_RELAY_PLACEHOLDER).toBe("wss://relay.example.net");
+  // A Link PC asks for no user.
+  expect(asksUser("link")).toBe(false);
+  expect(asksUser("ssh")).toBe(true);
 });
 
 test("a second connection of one name is refused in Part II's words", () => {

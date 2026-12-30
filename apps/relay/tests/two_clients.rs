@@ -276,6 +276,69 @@ async fn relay_loss_is_reported_and_lan_keeps_working() {
     assert_eq!(near_viewer.recv().await.unwrap(), still);
 }
 
+#[tokio::test]
+async fn a_viewer_whose_relay_goes_says_so() {
+    // Review Focus 4, as the viewer's window words it.
+    let relay = start(RelayConfig::open()).await;
+    let url = url_of(&relay);
+    let host_identity = Arc::new(Identity::from_seed([46; 32]));
+    let mut host = RelayHost::start(url.clone(), Arc::clone(&host_identity), None);
+    let host_id = online(&host).await;
+    let viewer = Identity::from_seed([47; 32]);
+    let target = files_link::Target::Relay {
+        id: host_id.clone(),
+    };
+    let (frames, incoming) = tokio::join!(
+        files_link::dial_target(&target, &viewer, Some((url.as_str(), None))),
+        host.next()
+    );
+    let (_, host_frames) = incoming.unwrap();
+    let serving = tokio::spawn({
+        let host_identity = Arc::clone(&host_identity);
+        async move {
+            let mut session = handshake_responder(host_frames, &host_identity)
+                .await
+                .unwrap();
+            session.recv().await.unwrap();
+            let hello = Message::Hello {
+                name: "office-pc".into(),
+                screens: vec![],
+            };
+            session.send(&hello).await.unwrap();
+            // Held until the relay drops it.
+            let _ = session.recv().await;
+        }
+    });
+    let (_commands, commands) = tokio::sync::mpsc::channel(4);
+    let (connected_tx, mut connected) = tokio::sync::mpsc::unbounded_channel();
+    let viewing = tokio::spawn({
+        let host_id = host_id.clone();
+        async move {
+            files_link::run_viewer(
+                frames.unwrap(),
+                &viewer,
+                "laptop",
+                Some(&host_id),
+                move |event| {
+                    let _ = connected_tx.send(event);
+                },
+                commands,
+            )
+            .await
+        }
+    });
+    assert!(matches!(
+        connected.recv().await,
+        Some(files_link::ViewerEvent::Connected { checked: true, .. })
+    ));
+    relay.shutdown().await;
+    let ended = viewing.await.unwrap();
+    assert_eq!(ended, files_link::CLOSED);
+    let said = files_link::explain_end(ended, &target, Some((url.as_str(), None))).await;
+    assert_eq!(said, "Link: relay unreachable");
+    serving.await.unwrap();
+}
+
 // ring is what Files' TLS uses (see load_tls); rustls marks it deprecated.
 #[allow(deprecated)]
 #[tokio::test]

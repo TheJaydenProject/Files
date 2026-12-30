@@ -94,10 +94,11 @@ impl ReaderKind {
     }
 }
 
-/// The windows that show one document, the picture viewer's and the readers': they
-/// close rather than hide to the tray, and keep no place in state.toml.
+/// The windows that show one document, the picture viewer's and the readers' (and Link's,
+/// each showing another PC): they close rather than hide to the tray, and keep no place
+/// in state.toml.
 pub fn is_document_window(label: &str) -> bool {
-    ["viewer-", "pdf-", "book-"].iter().any(|prefix| {
+    ["viewer-", "pdf-", "book-", "link-"].iter().any(|prefix| {
         label
             .strip_prefix(prefix)
             .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))

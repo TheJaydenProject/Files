@@ -1325,6 +1325,18 @@ keys = "Ctrl+,"
 title = "Alt+Z wrap lines; Alt+M minimap; Ctrl+, editor settings"
 slice = 8
 
+[[key]]
+area = "link"
+keys = "F11"
+title = "full screen"
+slice = 11
+
+[[key]]
+area = "link"
+keys = "Ctrl+Shift+D"
+title = "delay details"
+slice = 11
+
 [[menu]]
 menu = "main"
 item = "Admin mode"

@@ -537,6 +537,8 @@ pub fn run(cli: cli::Cli) {
                 state.content_tokens.forget_window(window.label());
                 state.reader_closes.forget(window.label());
                 commands::viewer::forget(window.app_handle(), window.label());
+                // A Link window's session ends with it.
+                commands::link::forget_window(window.app_handle(), window.label());
                 if window.label() == commands::editor::EDITOR {
                     commands::editor::forget(window.app_handle());
                     state.byte_files.clear();

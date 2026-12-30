@@ -25,4 +25,7 @@ pub enum LinkError {
     /// The other PC couldn't be reached on the network.
     #[error("Link couldn't reach {0}.")]
     Unreachable(String),
+    /// An id was dialled, which only a relay can reach, and none is set.
+    #[error("Set a relay in Settings, Link to reach a PC by its id.")]
+    NoRelay,
 }

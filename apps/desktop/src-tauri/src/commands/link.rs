@@ -145,6 +145,8 @@ pub struct LinkService {
     host: Arc<Mutex<Option<Host>>>,
     problem: Arc<Mutex<Option<String>>>,
     viewed: Arc<Mutex<Option<Viewed>>>,
+    /// The Link windows open, each viewing another PC.
+    windows: ViewerWindows,
 }
 
 impl Default for LinkService {
@@ -159,6 +161,7 @@ impl Default for LinkService {
             host: Arc::default(),
             problem: Arc::default(),
             viewed: Arc::default(),
+            windows: ViewerWindows::default(),
         }
     }
 }
@@ -385,6 +388,478 @@ pub fn link_consent_answer(
 #[tauri::command(async)]
 pub fn link_disconnect(state: tauri::State<'_, AppState>) {
     disconnect(&state);
+}
+
+/// What a Link window hears on its channel.
+#[derive(Debug, Clone, Serialize, specta::Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum LinkEvent {
+    Connecting {
+        target: String,
+    },
+    /// The host said hello; `checked` when its key gave the id dialled.
+    Connected {
+        name: String,
+        fingerprint: String,
+        width: u32,
+        height: u32,
+        checked: bool,
+    },
+    /// One access unit, in base64, at `ts` microseconds. (Typed as the number it is in
+    /// JavaScript, which holds it whole; f64 would let it be null.)
+    Video {
+        #[specta(type = u32)]
+        ts: u64,
+        keyframe: bool,
+        au: String,
+    },
+    Notice {
+        text: String,
+    },
+    /// The host's numbers for the delay details.
+    Stats {
+        #[serde(rename = "rttMs")]
+        rtt_ms: u32,
+        fps: u32,
+        kbps: u32,
+        #[serde(rename = "encodeMs")]
+        encode_ms: f32,
+    },
+    Blank {
+        on: bool,
+    },
+    /// The session is over, and why.
+    Ended {
+        reason: String,
+    },
+}
+
+pub fn link_event(event: files_link::ViewerEvent) -> LinkEvent {
+    use base64::Engine as _;
+    match event {
+        files_link::ViewerEvent::Connected {
+            name,
+            fingerprint,
+            screen,
+            checked,
+        } => LinkEvent::Connected {
+            name,
+            fingerprint,
+            width: screen.map_or(0, |s| s.width),
+            height: screen.map_or(0, |s| s.height),
+            checked,
+        },
+        files_link::ViewerEvent::Video { ts, keyframe, au } => LinkEvent::Video {
+            ts,
+            keyframe,
+            au: base64::engine::general_purpose::STANDARD.encode(au),
+        },
+        files_link::ViewerEvent::Notice { text } => LinkEvent::Notice { text },
+        files_link::ViewerEvent::Stats(stats) => LinkEvent::Stats {
+            rtt_ms: stats.rtt_ms,
+            fps: stats.fps,
+            kbps: stats.kbps,
+            encode_ms: stats.encode_ms,
+        },
+        files_link::ViewerEvent::Blank { on } => LinkEvent::Blank { on },
+    }
+}
+
+/// A mouse button the window sends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, specta::Type)]
+#[serde(rename_all = "lowercase")]
+pub enum ButtonDto {
+    Left,
+    Middle,
+    Right,
+    Back,
+    Forward,
+}
+
+/// The window's keyboard and mouse (DESIGN 7.9: scan codes, 0 to 65535 coordinates).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, specta::Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum InputEventDto {
+    Key {
+        scan: u16,
+        extended: bool,
+        down: bool,
+    },
+    Mouse {
+        x: u16,
+        y: u16,
+        button: Option<ButtonDto>,
+        down: bool,
+    },
+    Wheel {
+        delta: i32,
+        horizontal: bool,
+    },
+}
+
+pub fn input_of(event: InputEventDto) -> files_link::InputEvent {
+    use files_link::{InputEvent, MouseButton};
+    match event {
+        InputEventDto::Key {
+            scan,
+            extended,
+            down,
+        } => InputEvent::Key {
+            scan,
+            extended,
+            down,
+        },
+        InputEventDto::Mouse { x, y, button, down } => InputEvent::Mouse {
+            x,
+            y,
+            button: button.map(|b| match b {
+                ButtonDto::Left => MouseButton::Left,
+                ButtonDto::Middle => MouseButton::Middle,
+                ButtonDto::Right => MouseButton::Right,
+                ButtonDto::Back => MouseButton::Back,
+                ButtonDto::Forward => MouseButton::Forward,
+            }),
+            down,
+        },
+        InputEventDto::Wheel { delta, horizontal } => InputEvent::Wheel { delta, horizontal },
+    }
+}
+
+/// `target` as the Id box takes it, or why not, before any window opens.
+pub fn checked_target(target: &str) -> Result<files_link::Target, IpcError> {
+    files_link::parse_target(target).map_err(|e| IpcError::new(ErrorCode::Invalid, e.to_string()))
+}
+
+/// A Link window: the PC it opens, and where its keyboard and mouse go once connected.
+struct ViewerSlot {
+    target: String,
+    commands: Option<tokio::sync::mpsc::Sender<files_link::ViewerCommand>>,
+}
+
+/// The Link windows open now, by label.
+#[derive(Default)]
+pub struct ViewerWindows {
+    next: AtomicU64,
+    slots: Mutex<std::collections::HashMap<String, ViewerSlot>>,
+}
+
+impl ViewerWindows {
+    fn command(&self, label: &str, command: files_link::ViewerCommand) {
+        let sender = lock(&self.slots)
+            .get(label)
+            .and_then(|slot| slot.commands.clone());
+        if let Some(sender) = sender {
+            // A full queue drops the event: the session is far behind anyway.
+            let _ = sender.try_send(command);
+        }
+    }
+}
+
+/// Opens a Link window for `target` (an id, id@address or an address).
+pub fn open_link_window(app: &tauri::AppHandle, target: &str) -> Result<(), IpcError> {
+    let target = target.trim();
+    let is_demo = cfg!(debug_assertions) && target == demo::TARGET;
+    if !is_demo {
+        checked_target(target)?;
+    }
+    let state = app.state::<AppState>();
+    let label = format!(
+        "link-{}",
+        state.link.windows.next.fetch_add(1, Ordering::SeqCst) + 1
+    );
+    lock(&state.link.windows.slots).insert(
+        label.clone(),
+        ViewerSlot {
+            target: target.to_owned(),
+            commands: None,
+        },
+    );
+    let look = state.settings.config().look.clone();
+    crate::window::build_window(
+        app,
+        &label,
+        &look,
+        crate::window::cascaded_place(app).as_ref(),
+    )
+    .map_err(|e| {
+        lock(&state.link.windows.slots).remove(&label);
+        IpcError::new(
+            ErrorCode::Internal,
+            format!("The Link window didn't open: {e}"),
+        )
+    })
+}
+
+/// A Link window closed: its session ends (the viewer says goodbye).
+pub fn forget_window(app: &tauri::AppHandle, label: &str) {
+    lock(&app.state::<AppState>().link.windows.slots).remove(label);
+}
+
+#[derive(Debug, Clone, Deserialize, specta::Type)]
+pub struct LinkOpenRequest {
+    pub target: String,
+}
+
+/// Opens a Link window for the PC the Connect dialog names.
+#[tauri::command(async)]
+pub fn link_open(app: tauri::AppHandle, request: LinkOpenRequest) -> Result<(), IpcError> {
+    open_link_window(&app, &request.target)
+}
+
+/// The PC this Link window opens, as typed.
+#[tauri::command(async)]
+pub fn link_target(window: tauri::Window, state: tauri::State<'_, AppState>) -> Option<String> {
+    lock(&state.link.windows.slots)
+        .get(window.label())
+        .map(|slot| slot.target.clone())
+}
+
+/// Connects this Link window to its PC; everything it hears comes on `channel`.
+#[tauri::command(async)]
+pub fn link_connect(
+    window: tauri::Window,
+    state: tauri::State<'_, AppState>,
+    channel: tauri::ipc::Channel<LinkEvent>,
+) -> Result<(), IpcError> {
+    let label = window.label().to_owned();
+    let (commands_tx, commands) = tokio::sync::mpsc::channel(256);
+    let target_text = {
+        let mut slots = lock(&state.link.windows.slots);
+        let slot = slots
+            .get_mut(&label)
+            .ok_or_else(|| IpcError::new(ErrorCode::NotFound, "This window has no PC to open."))?;
+        slot.commands = Some(commands_tx);
+        slot.target.clone()
+    };
+    let identity = files_link::Identity::load_or_create(&state.settings.dir().link_key())?;
+    let relay = Some(state.settings.config().link.relay.clone()).filter(|r| !r.is_empty());
+    let name = computer_name();
+    let _ = channel.send(LinkEvent::Connecting {
+        target: target_text.clone(),
+    });
+    let events = channel.clone();
+    let on_event = move |event| {
+        let _ = events.send(link_event(event));
+    };
+    if cfg!(debug_assertions) && target_text == demo::TARGET {
+        tauri::async_runtime::spawn(async move {
+            let reason = demo::run(identity, name, on_event, commands).await;
+            let _ = channel.send(LinkEvent::Ended { reason });
+        });
+        return Ok(());
+    }
+    let target = checked_target(&target_text)?;
+    tauri::async_runtime::spawn(async move {
+        let relay = relay.as_deref().map(|url| (url, None));
+        let reason = match files_link::dial_target(&target, &identity, relay.clone()).await {
+            Err(e) => e.to_string(),
+            Ok(frames) => {
+                let ended = files_link::run_viewer(
+                    frames,
+                    &identity,
+                    &name,
+                    target.expected_id(),
+                    on_event,
+                    commands,
+                )
+                .await;
+                files_link::explain_end(ended, &target, relay).await
+            }
+        };
+        let _ = channel.send(LinkEvent::Ended { reason });
+    });
+    Ok(())
+}
+
+#[derive(Debug, Clone, Deserialize, specta::Type)]
+pub struct LinkInputRequest {
+    pub events: Vec<InputEventDto>,
+}
+
+/// The window's keyboard and mouse, in order, for the remote PC.
+#[tauri::command(async)]
+pub fn link_input(
+    window: tauri::Window,
+    state: tauri::State<'_, AppState>,
+    request: LinkInputRequest,
+) {
+    let events = request.events.into_iter().map(input_of).collect();
+    state
+        .link
+        .windows
+        .command(window.label(), files_link::ViewerCommand::Input(events));
+}
+
+/// Puts this PC's clipboard text on the remote PC's clipboard (it takes it while it lets
+/// the viewer drive), for the window's Ctrl+V that follows.
+#[tauri::command(async)]
+pub fn link_paste(window: tauri::Window, state: tauri::State<'_, AppState>) {
+    let text = files_win::clipboard_get(files_win::ClipFormat::Text)
+        .ok()
+        .flatten()
+        .map(|bytes| crate::commands::editor::clip_to_text(&bytes));
+    if let Some(text) = text.filter(|t| !t.is_empty()) {
+        state
+            .link
+            .windows
+            .command(window.label(), files_link::ViewerCommand::Clipboard(text));
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkDecodedRequest {
+    pub decode_ms: f32,
+    pub fps: u32,
+}
+
+/// The window's decoder numbers, which answer the host's stats.
+#[tauri::command(async)]
+pub fn link_decoded(
+    window: tauri::Window,
+    state: tauri::State<'_, AppState>,
+    request: LinkDecodedRequest,
+) {
+    state.link.windows.command(
+        window.label(),
+        files_link::ViewerCommand::Decoded {
+            decode_ms: request.decode_ms,
+            fps: request.fps,
+        },
+    );
+}
+
+/// A Link window opened with the target "demo" in a debug build streams a synthetic
+/// picture from a host in this very process: the whole viewer path (Noise, the codec,
+/// the window's decoder) runs with no network, no screen captured and no input sent
+/// anywhere, so an in-app check can see it work. Release builds have no such target.
+mod demo {
+    use std::io;
+    use std::sync::Arc;
+
+    use files_link::{
+        ConsentAnswer, EncodedUnit, Frames, HostContext, HostDesk, HostSettings, Identity,
+        InputEvent, InputSink, Pace, Peer, PeerBook, Screen, ScreenSource, Sessions,
+    };
+    use tokio::sync::{mpsc, oneshot, watch};
+
+    pub const TARGET: &str = "demo";
+    const SIZE: (u32, u32) = (640, 360);
+
+    /// Lets the demo viewer in without a question.
+    struct AllowAll;
+    impl PeerBook for AllowAll {
+        fn allows(&self, _: &[u8; 32]) -> bool {
+            true
+        }
+        fn pin(&self, _: Peer) {}
+        fn seen(&self, _: &[u8; 32]) {}
+    }
+
+    /// Input that goes nowhere.
+    struct Nowhere;
+    impl InputSink for Nowhere {
+        fn apply(&mut self, _: &InputEvent) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A moving pattern, encoded as a real host encodes its screen.
+    struct Pattern {
+        encoder: files_win::H264Encoder,
+        frame: u32,
+    }
+
+    impl ScreenSource for Pattern {
+        fn screen(&self) -> Screen {
+            Screen {
+                width: SIZE.0,
+                height: SIZE.1,
+            }
+        }
+
+        fn next_unit(&mut self, keyframe: bool) -> io::Result<Option<EncodedUnit>> {
+            let (w, h) = (SIZE.0 as usize, SIZE.1 as usize);
+            let n = self.frame as usize;
+            let mut bgra = vec![0u8; w * h * 4];
+            for y in 0..h {
+                for x in 0..w {
+                    let at = (y * w + x) * 4;
+                    let band = ((x + n * 4) / 40).is_multiple_of(2);
+                    bgra[at] = if band { 200 } else { 40 };
+                    bgra[at + 1] = ((y * 255) / h) as u8;
+                    bgra[at + 2] = ((x * 255) / w) as u8;
+                    bgra[at + 3] = 255;
+                }
+            }
+            let nv12 = files_link::bgra_to_nv12(SIZE.0, SIZE.1, &bgra);
+            let at = i64::from(self.frame) * 333_333;
+            let au = self
+                .encoder
+                .encode(&nv12, at, keyframe || self.frame == 0)?
+                .concat();
+            self.frame += 1;
+            Ok((!au.is_empty()).then(|| EncodedUnit {
+                keyframe: files_link::nal_kinds(&au).contains(&5),
+                au,
+                ts_us: u64::from(self.frame) * 33_333,
+                encode_ms: 1.0,
+            }))
+        }
+
+        fn set_bitrate(&mut self, bps: u32) {
+            let _ = self.encoder.set_bitrate(bps);
+        }
+    }
+
+    struct PatternDesk;
+    impl HostDesk for PatternDesk {
+        fn open(&self) -> io::Result<(Box<dyn ScreenSource>, Box<dyn InputSink>)> {
+            let encoder = files_win::H264Encoder::new(SIZE.0, SIZE.1, 30, 2_000_000)?;
+            Ok((Box::new(Pattern { encoder, frame: 0 }), Box::new(Nowhere)))
+        }
+        fn set_clipboard(&self, _: &str) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The demo session: a host in this process, joined to the viewer in memory.
+    pub async fn run(
+        me: Identity,
+        name: String,
+        on_event: impl Fn(files_link::ViewerEvent) + Send,
+        commands: mpsc::Receiver<files_link::ViewerCommand>,
+    ) -> String {
+        let (near, far) = Frames::memory_pair();
+        let host = match Identity::generate() {
+            Ok(host) => Arc::new(host),
+            Err(e) => return e.to_string(),
+        };
+        let (_settings, settings) = watch::channel(HostSettings {
+            name: "Files demo".into(),
+            take_over: true,
+        });
+        let context = HostContext {
+            peers: Arc::new(AllowAll),
+            ask: Arc::new(|_| {
+                let (answer, asked) = oneshot::channel();
+                let _ = answer.send(ConsentAnswer::Deny);
+                asked
+            }),
+            settings,
+            events: Arc::new(|_| {}),
+            desk: Arc::new(PatternDesk),
+            pace: Pace::default(),
+        };
+        tokio::spawn(files_link::serve_session(
+            far,
+            host,
+            context,
+            1,
+            Sessions::default(),
+        ));
+        files_link::run_viewer(near, &me, &name, None, on_event, commands).await
+    }
 }
 
 pub fn disconnect(state: &AppState) {
@@ -630,6 +1105,83 @@ mod tests {
             fingerprint: "A".repeat(32),
             public_key: [7; 32],
         }
+    }
+
+    #[test]
+    fn viewer_events_reach_the_window_as_link_events() {
+        let video = link_event(files_link::ViewerEvent::Video {
+            ts: 5_000_000_000,
+            keyframe: true,
+            au: vec![0, 0, 0, 1, 0x67],
+        });
+        let json = serde_json::to_value(&video).unwrap();
+        assert_eq!(json["kind"], "video");
+        assert_eq!(json["au"], "AAAAAWc=", "the access unit in base64");
+        assert_eq!(json["ts"], 5_000_000_000_u64, "past 32 bits, still whole");
+        let stats = link_event(files_link::ViewerEvent::Stats(files_link::Stats {
+            rtt_ms: 12,
+            fps: 30,
+            kbps: 5_000,
+            encode_ms: 4.5,
+            decode_ms: 0.0,
+        }));
+        let json = serde_json::to_value(&stats).unwrap();
+        assert_eq!(json["rttMs"], 12);
+        assert_eq!(json["encodeMs"], 4.5);
+        let connected = link_event(files_link::ViewerEvent::Connected {
+            name: "office-pc".into(),
+            fingerprint: "F".repeat(32),
+            screen: Some(files_link::Screen {
+                width: 1920,
+                height: 1080,
+            }),
+            checked: true,
+        });
+        let json = serde_json::to_value(&connected).unwrap();
+        assert_eq!(
+            (json["width"].as_u64(), json["checked"].as_bool()),
+            (Some(1920), Some(true))
+        );
+    }
+
+    #[test]
+    fn the_window_input_becomes_link_input() {
+        assert_eq!(
+            input_of(InputEventDto::Mouse {
+                x: 10,
+                y: 20,
+                button: Some(ButtonDto::Back),
+                down: true,
+            }),
+            files_link::InputEvent::Mouse {
+                x: 10,
+                y: 20,
+                button: Some(files_link::MouseButton::Back),
+                down: true,
+            }
+        );
+        let json = r#"{"kind":"key","scan":30,"extended":false,"down":true}"#;
+        let key: InputEventDto = serde_json::from_str(json).unwrap();
+        assert_eq!(
+            input_of(key),
+            files_link::InputEvent::Key {
+                scan: 30,
+                extended: false,
+                down: true,
+            }
+        );
+    }
+
+    #[test]
+    fn a_target_that_is_neither_id_nor_address_is_refused_before_a_window_opens() {
+        assert!(checked_target("abcdefghijklmnop").is_ok());
+        assert!(checked_target("192.168.1.20").is_ok());
+        let refused = checked_target("two words").unwrap_err();
+        assert!(
+            refused.message.contains("neither an id nor an address"),
+            "{}",
+            refused.message
+        );
     }
 
     #[test]

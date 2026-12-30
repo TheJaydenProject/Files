@@ -13,6 +13,7 @@ mod relay_client;
 mod screen;
 mod transport;
 mod video;
+mod viewer;
 
 pub use codec::{InputEvent, MAX_MESSAGE, Message, MouseButton, Screen, Stats};
 pub use error::LinkError;
@@ -31,3 +32,6 @@ pub use relay_client::{RelayHost, RelayStatus, dial_relay};
 pub use screen::{WindowsDesk, WindowsScreen};
 pub use transport::{Frames, LAN_PORT, LanListener, TlsConfig, dial_lan, lan_url};
 pub use video::{BitrateControl, ParameterSets, START_BPS, bgra_to_nv12, nal_kinds, stream_size};
+pub use viewer::{
+    CLOSED, Target, ViewerCommand, ViewerEvent, dial_target, explain_end, parse_target, run_viewer,
+};

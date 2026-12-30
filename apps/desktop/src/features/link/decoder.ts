@@ -1,0 +1,119 @@
+// The Link window's video (DESIGN 7.9): the host's H.264 access units (Annex B) decoded
+// by WebCodecs and painted on a canvas as they come, with the decoder's own numbers for
+// the delay details.
+
+/** Where each NAL unit's header byte is, after a 3- or 4-byte start code. */
+function nalStarts(au: Uint8Array): number[] {
+  const starts: number[] = [];
+  for (let at = 0; at + 3 < au.length; at++) {
+    if (au[at] === 0 && au[at + 1] === 0 && au[at + 2] === 1) {
+      starts.push(at + 3);
+      at += 2;
+    }
+  }
+  return starts;
+}
+
+/** The NAL unit types in an access unit, in order (7 SPS, 8 PPS, 5 IDR, 1 slice). */
+export function nalTypes(au: Uint8Array): number[] {
+  return nalStarts(au).map((at) => (au[at] ?? 0) & 0x1f);
+}
+
+const hex = (value: number) => value.toString(16).padStart(2, "0");
+
+/** The codec string WebCodecs takes, from the SPS's profile, constraints and level
+ * (`avc1.PPCCLL`); null when the access unit carries no SPS. */
+export function codecOf(au: Uint8Array): string | null {
+  for (const at of nalStarts(au)) {
+    if (((au[at] ?? 0) & 0x1f) === 7 && at + 3 < au.length) {
+      return `avc1.${hex(au[at + 1] ?? 0)}${hex(au[at + 2] ?? 0)}${hex(au[at + 3] ?? 0)}`;
+    }
+  }
+  return null;
+}
+
+/** Base64 (as the Link events carry access units) back to bytes. */
+export function base64ToBytes(text: string): Uint8Array {
+  const binary = atob(text);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+/** Decodes the host's stream into `canvas`. Until a key frame comes (and with it the
+ * SPS that names the codec), access units wait for nothing: they are dropped. */
+export class StreamDecoder {
+  private decoder: VideoDecoder | null = null;
+  /** When each frame went to the decoder, by its timestamp. */
+  private readonly sent = new Map<number, number>();
+  private shown = 0;
+  private decodeMs = 0;
+  private readonly canvas: HTMLCanvasElement;
+  private readonly onTrouble: (message: string) => void;
+  private readonly onSize: (width: number, height: number) => void;
+
+  constructor(
+    canvas: HTMLCanvasElement,
+    onTrouble: (message: string) => void,
+    onSize: (width: number, height: number) => void,
+  ) {
+    this.canvas = canvas;
+    this.onTrouble = onTrouble;
+    this.onSize = onSize;
+  }
+
+  push(au: Uint8Array, keyframe: boolean, ts: number): void {
+    if (this.decoder === null || this.decoder.state === "closed") {
+      const codec = keyframe ? codecOf(au) : null;
+      if (codec === null) return;
+      this.decoder = new VideoDecoder({
+        output: (frame) => this.paint(frame),
+        error: (e) => {
+          this.onTrouble(`The picture couldn't be decoded: ${e.message}`);
+          this.decoder = null;
+        },
+      });
+      this.decoder.configure({ codec, optimizeForLatency: true });
+    }
+    if (this.sent.size > 120) this.sent.clear();
+    this.sent.set(ts, performance.now());
+    this.decoder.decode(
+      new EncodedVideoChunk({
+        type: keyframe ? "key" : "delta",
+        timestamp: ts,
+        data: au,
+      }),
+    );
+  }
+
+  private paint(frame: VideoFrame): void {
+    const { displayWidth: width, displayHeight: height } = frame;
+    if (this.canvas.width !== width || this.canvas.height !== height) {
+      this.canvas.width = width;
+      this.canvas.height = height;
+      this.onSize(width, height);
+    }
+    this.canvas.getContext("2d")?.drawImage(frame, 0, 0);
+    const began = this.sent.get(frame.timestamp);
+    if (began !== undefined) {
+      this.decodeMs = performance.now() - began;
+      this.sent.delete(frame.timestamp);
+    }
+    this.shown += 1;
+    frame.close();
+  }
+
+  /** Its numbers since the last call `elapsedMs` ago: ms a frame and frames a second. */
+  takeStats(elapsedMs: number): { decodeMs: number; fps: number } {
+    const fps = elapsedMs > 0 ? Math.round((this.shown * 1000) / elapsedMs) : 0;
+    this.shown = 0;
+    return { decodeMs: this.decodeMs, fps };
+  }
+
+  close(): void {
+    if (this.decoder !== null && this.decoder.state !== "closed") {
+      this.decoder.close();
+    }
+    this.decoder = null;
+  }
+}

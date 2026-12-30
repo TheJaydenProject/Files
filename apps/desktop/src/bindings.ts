@@ -603,6 +603,21 @@ export const commands = {
 	linkConsentAnswer: (request: LinkConsentAnswerRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("link_consent_answer", { request }, options)),
 	/** Ends the sessions running now ("Disconnect"); server mode stays on. */
 	linkDisconnect: (options?: InvokeOptions) => __TAURI_INVOKE<void>("link_disconnect", undefined, options),
+	/** Opens a Link window for the PC the Connect dialog names. */
+	linkOpen: (request: LinkOpenRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("link_open", { request }, options)),
+	/** The PC this Link window opens, as typed. */
+	linkTarget: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("link_target", undefined, options),
+	/** Connects this Link window to its PC; everything it hears comes on `channel`. */
+	linkConnect: (channel: Channel<LinkEvent>, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("link_connect", { channel }, options)),
+	/** The window's keyboard and mouse, in order, for the remote PC. */
+	linkInput: (request: LinkInputRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<void>("link_input", { request }, options),
+	/**
+	 * Puts this PC's clipboard text on the remote PC's clipboard (it takes it while it lets
+	 * the viewer drive), for the window's Ctrl+V that follows.
+	 */
+	linkPaste: (options?: InvokeOptions) => __TAURI_INVOKE<void>("link_paste", undefined, options),
+	/** The window's decoder numbers, which answer the host's stats. */
+	linkDecoded: (request: LinkDecodedRequest, options?: InvokeOptions) => __TAURI_INVOKE<void>("link_decoded", { request }, options),
 	/**
 	 * "Restart to update": installs the waiting update once no job or recording runs; Files
 	 * exits and comes back as the new version. True while it waits for them to finish.
@@ -1171,6 +1186,9 @@ export type BooksFolderRequest_Serialize = {
 	/**  None for Files' own. */
 	path: string | null,
 };
+
+/**  A mouse button the window sends. */
+export type ButtonDto = "left" | "middle" | "right" | "back" | "forward";
 
 export type BytesCopyAsRequest = {
 	path: string,
@@ -2653,6 +2671,15 @@ export type InkCheckRequest = {
 	token: string,
 };
 
+/**  The window's keyboard and mouse (DESIGN 7.9: scan codes, 0 to 65535 coordinates). */
+export type InputEventDto = InputEventDto_Serialize | InputEventDto_Deserialize;
+
+/**  The window's keyboard and mouse (DESIGN 7.9: scan codes, 0 to 65535 coordinates). */
+export type InputEventDto_Deserialize = { kind: "key"; scan: number; extended: boolean; down: boolean } | { kind: "mouse"; x: number; y: number; button?: ButtonDto | null; down: boolean } | { kind: "wheel"; delta: number; horizontal: boolean };
+
+/**  The window's keyboard and mouse (DESIGN 7.9: scan codes, 0 to 65535 coordinates). */
+export type InputEventDto_Serialize = { kind: "key"; scan: number; extended: boolean; down: boolean } | { kind: "mouse"; x: number; y: number; button: ButtonDto | null; down: boolean } | { kind: "wheel"; delta: number; horizontal: boolean };
+
 /**  What the inspector found in some bytes. */
 export type Inspection = Inspection_Serialize | Inspection_Deserialize;
 
@@ -2995,6 +3022,25 @@ export type LinkConsentAnswerRequest = {
 /**  A consent question is waiting: the window in front shows it (`link_consent_pending`). */
 export type LinkConsentAsked = null;
 
+export type LinkDecodedRequest = {
+	decodeMs: number | null,
+	fps: number,
+};
+
+/**  What a Link window hears on its channel. */
+export type LinkEvent = { kind: "connecting"; target: string } | 
+/**  The host said hello; `checked` when its key gave the id dialled. */
+{ kind: "connected"; name: string; fingerprint: string; width: number; height: number; checked: boolean } | 
+/**
+ *  One access unit, in base64, at `ts` microseconds. (Typed as the number it is in
+ *  JavaScript, which holds it whole; f64 would let it be null.)
+ */
+{ kind: "video"; ts: number; keyframe: boolean; au: string } | { kind: "notice"; text: string } | 
+/**  The host's numbers for the delay details. */
+{ kind: "stats"; rttMs: number; fps: number; kbps: number; encodeMs: number | null } | { kind: "blank"; on: boolean } | 
+/**  The session is over, and why. */
+{ kind: "ended"; reason: string };
+
 /**  This PC's Link identity, as Settings, Link shows it. */
 export type LinkIdentityDto = {
 	/**  32 base32 characters (DESIGN 7.9). */
@@ -3003,6 +3049,20 @@ export type LinkIdentityDto = {
 	id: string,
 	/**  Where link.key is. */
 	keyPath: string,
+};
+
+export type LinkInputRequest = LinkInputRequest_Serialize | LinkInputRequest_Deserialize;
+
+export type LinkInputRequest_Deserialize = {
+	events: InputEventDto_Deserialize[],
+};
+
+export type LinkInputRequest_Serialize = {
+	events: InputEventDto_Serialize[],
+};
+
+export type LinkOpenRequest = {
+	target: string,
 };
 
 /**  A PC allowed to see and drive this one, as Settings, Link lists it. */
