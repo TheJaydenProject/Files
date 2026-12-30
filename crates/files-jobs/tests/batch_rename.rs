@@ -7,6 +7,7 @@ mod common;
 use std::fs;
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use common::Recorder;
 use files_jobs::{Answer, AnswerDto, BatchRenameJob, JobState, Question, Queue};
@@ -65,24 +66,31 @@ fn a_held_item_is_asked_about_before_anything_moves() {
 #[test]
 fn pausing_a_batch_never_parks_its_items() {
     let d = tempfile::tempdir().unwrap();
-    let renames: Vec<(PathBuf, String)> = (0..2000)
+    let renames: Vec<(PathBuf, String)> = (0..50)
         .map(|i| {
             let path = d.path().join(format!("f{i}.txt"));
             fs::write(&path, "x").unwrap();
             (path, format!("g{i}.txt"))
         })
         .collect();
-    let queue = Queue::new(|_| false);
+    let queue = Arc::new(Queue::new(|_| false));
     let rec = Recorder::new();
-    let id = queue.start(Box::new(BatchRenameJob::new(renames)), rec.sink());
     // A pause would hold the items under temporary names until Go on, or forever if
-    // Files quit meanwhile: the batch doesn't stop for one.
-    queue.pause(id);
+    // Files quit meanwhile: the batch doesn't stop for one. Pressed from the job's own
+    // thread as it starts running, the pause is there before any item moves, however
+    // fast or slow the machine.
+    let pauser = Arc::clone(&queue);
+    let sink = rec.sink_with(move |p| {
+        if p.state == JobState::Running {
+            pauser.pause(p.job);
+        }
+    });
+    let id = queue.start(Box::new(BatchRenameJob::new(renames)), sink);
     let end = rec.wait_end(id);
     assert_eq!(end.state, JobState::Done);
     assert!(!rec.states(id).contains(&JobState::Paused));
     let names = names_in(d.path());
-    assert_eq!(names.len(), 2000);
+    assert_eq!(names.len(), 50);
     assert!(
         names.iter().all(|n| n.starts_with('g')),
         "{:?}",

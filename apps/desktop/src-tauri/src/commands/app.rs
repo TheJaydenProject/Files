@@ -21,7 +21,8 @@ pub fn app_home() -> Result<String, IpcError> {
 }
 
 /// Sent to a window when quitting would stop jobs still running, lose an editor's
-/// unsaved changes or end a program running in a terminal: it asks first.
+/// unsaved changes or a PDF's ink not saved yet, or end a program running in a terminal:
+/// it asks first.
 #[derive(Debug, Clone, serde::Serialize, specta::Type, tauri_specta::Event)]
 #[serde(rename_all = "camelCase")]
 pub struct QuitAsked {
@@ -30,6 +31,8 @@ pub struct QuitAsked {
     pub unsaved: bool,
     /// Terminals running a program now.
     pub programs: u32,
+    /// PDF readers holding ink not saved yet.
+    pub ink: u32,
 }
 
 /// What quitting now would stop or lose.
@@ -38,22 +41,24 @@ pub struct Busy {
     pub jobs: usize,
     pub unsaved: bool,
     pub programs: usize,
+    pub ink: usize,
 }
 
 /// What quitting Files now would stop or lose: running jobs, the editor's unsaved
-/// changes, programs running in terminals.
+/// changes, programs running in terminals, PDF ink not saved yet.
 pub fn busy(state: &AppState) -> Busy {
     Busy {
         jobs: state.running_jobs.list().len(),
         unsaved: state.editors.holds_window(),
         programs: state.terminals.programs_running(),
+        ink: state.reader_ink.count(),
     }
 }
 
 /// Whether a close or an exit asks first (final review I8, A-I14): it `quits` Files
 /// while something is `busy`, and nobody has said to quit anyway.
 pub fn asks_before_quitting(quits: bool, busy: Busy, confirmed: bool) -> bool {
-    quits && (busy.jobs > 0 || busy.unsaved || busy.programs > 0) && !confirmed
+    quits && (busy.jobs > 0 || busy.unsaved || busy.programs > 0 || busy.ink > 0) && !confirmed
 }
 
 /// Tells `window` to ask whether to quit while `busy`.
@@ -87,10 +92,10 @@ pub fn closing_asks(is_last: bool, helper_exits: bool, recording_asks: bool) -> 
     is_last && helper_exits && recording_asks
 }
 
-/// The one window that shows exit.ask (B-6): the one whose Exit `asking`, else the
-/// `front` one.
-pub fn exit_ask_window(asking: Option<&str>, front: Option<String>) -> Option<String> {
-    asking.map(str::to_owned).or(front)
+/// The one window that shows exit.ask (B-6): the one whose Exit `asking`, else the one
+/// `chosen` once (`crate::window::asking_window`, review H3).
+pub fn exit_ask_window(asking: Option<&str>, chosen: Option<String>) -> Option<String> {
+    asking.map(str::to_owned).or(chosen)
 }
 
 /// Whether a helper is connected now.
@@ -124,11 +129,15 @@ pub fn ask_if_recording(app: &tauri::AppHandle, state: &AppState, asking: Option
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .paused;
-    if asking.is_none() {
-        crate::window::bring_forward(app);
+    // Chosen once: the window brought forward is the one asked (review H3).
+    let chosen = asking
+        .is_none()
+        .then(|| crate::window::asking_window(app))
+        .flatten();
+    if let Some(window) = &chosen {
+        crate::window::bring_window_forward(window);
     }
-    let front = crate::window::front_window(app).map(|w| w.label().to_owned());
-    let Some(label) = exit_ask_window(asking, front) else {
+    let Some(label) = exit_ask_window(asking, chosen.map(|w| w.label().to_owned())) else {
         return false;
     };
     if let Err(e) = (ExitDuringRecording { paused }).emit_to(app, label.as_str()) {
@@ -180,6 +189,7 @@ const RECORDING_STOP_WAIT: Duration = Duration::from_secs(15);
 #[tauri::command(async)]
 pub fn app_stop_recording_and_exit(
     app: tauri::AppHandle,
+    window: tauri::Window,
     state: tauri::State<'_, AppState>,
 ) -> Result<(), IpcError> {
     state.exit_cancelled.store(false, Ordering::SeqCst);
@@ -212,7 +222,8 @@ pub fn app_stop_recording_and_exit(
             return Ok(());
         }
     }
-    crate::commands::instance::quit(&app);
+    // Jobs or unsaved work still ask, in the window that showed exit.ask (review H3).
+    crate::commands::instance::quit_from(&app, Some(window.label()));
     Ok(())
 }
 
@@ -229,6 +240,7 @@ pub fn quit_question(busy: Busy) -> QuitAsked {
         jobs: u32::try_from(busy.jobs).unwrap_or(u32::MAX),
         unsaved: busy.unsaved,
         programs: u32::try_from(busy.programs).unwrap_or(u32::MAX),
+        ink: u32::try_from(busy.ink).unwrap_or(u32::MAX),
     }
 }
 
@@ -239,7 +251,7 @@ pub fn quit_question(busy: Busy) -> QuitAsked {
 #[tauri::command]
 pub fn app_exit(window: tauri::Window, state: tauri::State<'_, AppState>) -> Result<(), IpcError> {
     // Not Exit Files from the tray: a tray exit asked for earlier, then cancelled, is gone.
-    state.tray_exit.store(false, Ordering::SeqCst);
+    crate::commands::tray::begin_quit(&state.tray_exit, false);
     if ask_if_recording(window.app_handle(), &state, Some(window.label())) {
         return Ok(());
     }
@@ -267,7 +279,8 @@ pub fn put_back_before_quitting(running: &[RunningJob]) -> Vec<JobId> {
 }
 
 /// Quit anyway: a batch rename stops first and puts its items back under their names
-/// (for at most PUT_BACK_WAIT); the other jobs stop where they are.
+/// (for at most PUT_BACK_WAIT); the other jobs stop where they are. The PDF readers then
+/// save their ink (for at most INK_SAVE_WAIT, review H1).
 #[tauri::command(async)]
 pub fn app_quit_anyway(app: tauri::AppHandle, state: tauri::State<'_, AppState>) {
     state.quit_anyway.store(true, Ordering::SeqCst);
@@ -285,6 +298,7 @@ pub fn app_quit_anyway(app: tauri::AppHandle, state: tauri::State<'_, AppState>)
     {
         std::thread::sleep(Duration::from_millis(50));
     }
+    crate::commands::readers::save_ink_before_quitting(&app);
     tracing::info!("exit requested with jobs running");
     app.exit(0);
 }
@@ -459,7 +473,23 @@ mod quit_tests {
             jobs: 1,
             unsaved: true,
             programs: 2,
+            ink: 0,
         });
         assert_eq!((asked.jobs, asked.unsaved, asked.programs), (1, true, 2));
+    }
+
+    #[test]
+    fn quitting_asks_while_a_pdf_holds_ink_not_saved_yet() {
+        // Review H1: a save refused, or strokes drawn in the last moment.
+        let ink = Busy {
+            ink: 2,
+            ..Busy::default()
+        };
+        assert!(asks_before_quitting(true, ink, false));
+        assert!(
+            !asks_before_quitting(true, ink, true),
+            "Quit anyway saves what it can first"
+        );
+        assert_eq!(quit_question(ink).ink, 2);
     }
 }

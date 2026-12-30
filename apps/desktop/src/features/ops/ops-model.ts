@@ -9,9 +9,11 @@ import type {
   JobProgress_Serialize as JobProgress,
   PropertiesDto_Serialize as PropertiesDto,
   Question_Serialize as Question,
+  QuitAsked,
 } from "../../bindings";
 import { formatDate } from "../../lib/format-date";
 import { formatSize } from "../../lib/format-size";
+import type { Confirmation } from "./confirm";
 
 /** Every answer, in the order Part II lists them, with its button word and key. */
 export const ANSWERS: readonly {
@@ -391,16 +393,14 @@ export function rowPath(folder: string, name: string): string {
 
 /**
  * Quitting while something would stop or be lost (final review I8, A-I14): running jobs,
- * the text editor's unsaved changes, programs running in terminals.
+ * the text editor's unsaved changes, programs running in terminals, a PDF's ink not saved
+ * yet (review H1).
  */
-export function quitQuestion(busy: {
-  jobs: number;
-  unsaved: boolean;
-  programs: number;
-}): {
+export function quitQuestion(busy: QuitAsked): {
   message: string;
   detail: string;
   confirm: string;
+  losesWork: true;
 } {
   const said: string[] = [];
   const details: string[] = [];
@@ -430,12 +430,98 @@ export function quitQuestion(busy: {
         : "The programs end with Files.",
     );
   }
+  if (busy.ink > 0) {
+    said.push(
+      busy.ink === 1
+        ? "a PDF has ink that isn't saved yet"
+        : `${grouped.format(busy.ink)} PDFs have ink that isn't saved yet`,
+    );
+    // Quit anyway asks each reader to save first (Rust's save_ink_before_quitting).
+    details.push("Files saves it first; ink that can't be saved is lost.");
+  }
   const message = `${said.join("; ")}. Quit anyway?`;
   return {
     message: message.charAt(0).toUpperCase() + message.slice(1),
     detail: details.join(" "),
     confirm: "Quit anyway",
+    losesWork: true,
   };
+}
+
+/** Closing a window of panes, not the last, while programs run in its terminals (review
+ * H10): they end with it. Cancel keeps the window. */
+export function closeWindowQuestion(programs: number): Confirmation {
+  const isOne = programs === 1;
+  return {
+    message: isOne
+      ? "A program is running in this window's terminal. Close the window anyway?"
+      : `${grouped.format(programs)} programs are running in this window's terminals. Close the window anyway?`,
+    detail: isOne
+      ? "The program ends with the window."
+      : "The programs end with the window.",
+    confirm: "Close anyway",
+    losesWork: true,
+  };
+}
+
+/** What Switch works through: Rust's instance_switch and instance_keep, the window's
+ * question, its notes. */
+export interface SwitchSteps {
+  /** Switches now, or says why not, or hands back the quit question to ask first. */
+  switchNow(
+    quitAnyway: boolean,
+  ): Promise<
+    | { status: "ok"; data: QuitAsked | null }
+    | { status: "error"; error: { message: string } }
+  >;
+  /** Keep: this Files does what the copy launched asked. */
+  keep(): Promise<void>;
+  confirm(question: Confirmation): Promise<boolean>;
+  notify(message: string): void;
+}
+
+/**
+ * A different copy of Files was launched (B-3): Switch closes this Files and starts that
+ * one, Keep goes on with this one and does here what it was launched for.
+ */
+export async function answerStaleCopy(
+  message: string,
+  steps: SwitchSteps,
+): Promise<void> {
+  const isWanted = await steps.confirm({
+    message,
+    detail:
+      "Switch closes this Files and starts the one you started. Keep goes on with this one.",
+    confirm: "Switch",
+    cancel: "Keep",
+  });
+  if (!isWanted) {
+    await steps.keep();
+    return;
+  }
+  await switchToCopy(steps);
+}
+
+/**
+ * Switch to the copy just launched (B-3): this Files quits and that one starts. When
+ * quitting would lose the editor's unsaved text or end programs in terminals, Exit's quit
+ * question asks first; Rust switches only when called with Quit anyway, so Cancel keeps
+ * everything, and this Files does what the copy was launched for, as Keep does (review
+ * H6). A refused switch (jobs, a recording) says why.
+ */
+export async function switchToCopy(steps: SwitchSteps): Promise<void> {
+  const first = await steps.switchNow(false);
+  if (first.status === "error") {
+    steps.notify(first.error.message);
+    return;
+  }
+  if (first.data === null) return;
+  if (!(await steps.confirm(quitQuestion(first.data)))) {
+    await steps.keep();
+    return;
+  }
+  const again = await steps.switchNow(true);
+  if (again.status === "error") steps.notify(again.error.message);
 }
 
 /** The partial files copies left when Files last stopped first (DESIGN 9.2). */

@@ -126,15 +126,15 @@ mod tests {
 
     use super::*;
 
-    /// A sandbox key of the test's own under Files' vendor key, removed however the test
-    /// ends: the real Print screen setting is never read or written.
+    /// A sandbox key of the test's own, removed however the test ends: the real Print
+    /// screen setting is never read or written.
     struct Sandbox(String);
 
     impl Sandbox {
         fn new(test: &str) -> Sandbox {
             Sandbox(format!(
-                r"Software\TheJaydenProject\Files\Test\capture-{test}-{}\",
-                std::process::id()
+                r"{}\",
+                files_win::test_sandbox(&format!("capture-{test}"))
             ))
         }
 
@@ -150,13 +150,6 @@ mod tests {
     impl Drop for Sandbox {
         fn drop(&mut self) {
             let _ = files_win::hkcu_delete_tree(self.0.trim_end_matches('\\'));
-            for parent in [
-                r"Software\TheJaydenProject\Files\Test",
-                r"Software\TheJaydenProject\Files",
-                r"Software\TheJaydenProject",
-            ] {
-                let _ = files_win::hkcu_delete_key_if_empty(parent);
-            }
         }
     }
 

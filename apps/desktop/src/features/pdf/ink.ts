@@ -129,6 +129,64 @@ export class InkSaver {
 }
 
 /**
+ * Whether a reader holds ink its file doesn't, told to Files each time that changes, so
+ * quitting can ask about it (review H1): from the pen going down until the drawing is
+ * committed (pdf.js gives a drawing's strokes to the document only then), and while the
+ * saver says the document holds strokes no save has written (one waiting, or one
+ * refused).
+ */
+export class InkWatch {
+  readonly #tell: (unsaved: boolean) => void;
+  #saver: { readonly isUnsaved: boolean } | null = null;
+  #isDrawing = false;
+  #told = false;
+
+  constructor(tell: (unsaved: boolean) => void) {
+    this.#tell = tell;
+  }
+
+  /** The document's saver, once one is open and can take ink; null when it's gone. */
+  setSaver(saver: { readonly isUnsaved: boolean } | null): void {
+    this.#saver = saver;
+    this.#update();
+  }
+
+  /** The pen went down while inking. */
+  drawing(): void {
+    this.#isDrawing = true;
+    this.#update();
+  }
+
+  /** The drawing under way was committed into the document, or held nothing. */
+  committed(): void {
+    this.#isDrawing = false;
+    this.#update();
+  }
+
+  /** A save ended, or the document changed: told only if that changed what's unsaved. */
+  checked(): void {
+    this.#update();
+  }
+
+  /** Files asked this reader to save as it quits: it answers even if nothing changed. */
+  report(): void {
+    this.#told = this.#isUnsavedNow();
+    this.#tell(this.#told);
+  }
+
+  #isUnsavedNow(): boolean {
+    return this.#isDrawing || (this.#saver?.isUnsaved ?? false);
+  }
+
+  #update(): void {
+    const unsaved = this.#isUnsavedNow();
+    if (unsaved === this.#told) return;
+    this.#told = unsaved;
+    this.#tell(unsaved);
+  }
+}
+
+/**
  * The window's writer: pdf.js's update after the `baseSize` bytes it read, handed to
  * `send` (which gives it to Rust); a save pdf.js can't make says why.
  */
@@ -160,6 +218,37 @@ export async function saveThenClose(
   const why = await save();
   if (why === null) close();
   else refused(why);
+}
+
+/** What a reader's close does: save the ink, close, or say why it didn't save. */
+export interface ReaderCloseSteps {
+  save(): Promise<string | null>;
+  close(): void;
+  refused(why: string): void;
+}
+
+/**
+ * A reader's close, one at a time: X, Esc, Alt+F4 or Windows asking start it, and it
+ * saves the ink, then closes. A close kept open (a save refused) or held by an exit
+ * question that ended with Files open can start again (review H2: X did nothing after
+ * the quit question's Cancel).
+ */
+export class ReaderClose {
+  private isClosing = false;
+
+  start(steps: ReaderCloseSteps): void {
+    if (this.isClosing) return;
+    this.isClosing = true;
+    void saveThenClose(steps.save, steps.close, (why) => {
+      this.isClosing = false;
+      steps.refused(why);
+    });
+  }
+
+  /** The window closed itself, and an exit question held it there: Files stayed. */
+  held(): void {
+    this.isClosing = false;
+  }
 }
 
 /**

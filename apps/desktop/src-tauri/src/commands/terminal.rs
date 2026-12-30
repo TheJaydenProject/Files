@@ -40,9 +40,14 @@ impl Terminals {
     /// How many terminals run a program now: their integration says a line runs.
     /// SIMPLIFICATION: cmd and shells without the integration can't tell, and don't count.
     pub fn programs_running(&self) -> usize {
+        self.lock().values().filter(|t| t.runs_program()).count()
+    }
+
+    /// How many of `window`'s terminals run a program now, as `programs_running` counts.
+    pub fn programs_running_in(&self, window: &str) -> usize {
         self.lock()
-            .values()
-            .filter(|t| t.shell.is_ready() && !t.shell.is_idle())
+            .in_window(window)
+            .filter(|t| t.runs_program())
             .count()
     }
 
@@ -58,6 +63,50 @@ impl Terminals {
 struct Terminal {
     session: files_terminal::Session,
     shell: Arc<ShellState>,
+}
+
+impl Terminal {
+    fn runs_program(&self) -> bool {
+        self.shell.is_ready() && !self.shell.is_idle()
+    }
+}
+
+/// Whether closing a window asks first because programs run in its terminals: not the
+/// last window, whose closing quits Files and asks the quit question instead.
+pub fn closing_window_asks(is_last: bool, programs_here: usize) -> bool {
+    !is_last && programs_here > 0
+}
+
+/// Sent to a window of panes asked to close while programs run in its terminals: they
+/// would end with it, so it asks first (Close anyway or Cancel).
+#[derive(Debug, Clone, Serialize, specta::Type, tauri_specta::Event)]
+pub struct WindowCloseAsked {
+    /// Its terminals running a program now.
+    pub programs: u32,
+}
+
+/// Asks `window` before it closes on the programs running in its terminals.
+pub fn ask_before_closing(window: &tauri::Window, programs: usize) {
+    use tauri_specta::Event;
+    let asked = WindowCloseAsked {
+        programs: u32::try_from(programs).unwrap_or(u32::MAX),
+    };
+    if let Err(e) = asked.emit_to(window, window.label()) {
+        tracing::warn!(error = %e, "the window wasn't asked before closing on its programs");
+    }
+}
+
+/// Close anyway: this window's terminals end, then it closes, with nothing left to ask
+/// about.
+#[tauri::command]
+pub fn window_close_anyway(
+    window: tauri::Window,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), IpcError> {
+    state.terminals.close_window(window.label());
+    window.close().map_err(|e| {
+        IpcError::new(ErrorCode::Internal, "The window didn't close.").with_detail(e.to_string())
+    })
 }
 
 /// Terminals by id, each kept with the label of the window that opened it: only that
@@ -119,6 +168,14 @@ impl<S> Owned<S> {
 
     fn values(&self) -> impl Iterator<Item = &S> {
         self.by_id.values().map(|(_, session)| session)
+    }
+
+    /// The terminals `window` opened.
+    fn in_window<'a>(&'a self, window: &'a str) -> impl Iterator<Item = &'a S> {
+        self.by_id
+            .values()
+            .filter(move |(owner, _)| owner == window)
+            .map(|(_, session)| session)
     }
 }
 
@@ -579,6 +636,24 @@ mod tests {
         // A shell that ended: its terminal goes, whichever window it was in.
         assert_eq!(owned.ended(2), Some("second"));
         assert_eq!(owned.get_mut(2, "main-2"), None);
+    }
+
+    #[test]
+    fn closing_a_window_asks_about_the_programs_in_its_own_terminals() {
+        // Review H10: closing a window that isn't the last ended its programs unasked.
+        let mut owned = Owned::default();
+        // Whether each terminal runs a program now.
+        owned.insert(1, "main", true);
+        owned.insert(2, "files-2", false);
+        owned.insert(3, "files-2", true);
+        let running_in = |window: &str| owned.in_window(window).filter(|runs| **runs).count();
+        assert_eq!(running_in("files-2"), 1);
+        assert_eq!(running_in("main"), 1);
+        assert_eq!(running_in("files-3"), 0);
+        // Not the last window: it asks. The last one asks the quit question instead.
+        assert!(closing_window_asks(false, 1));
+        assert!(!closing_window_asks(true, 1));
+        assert!(!closing_window_asks(false, 0));
     }
 
     #[test]

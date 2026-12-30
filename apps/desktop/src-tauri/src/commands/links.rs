@@ -160,7 +160,7 @@ mod tests {
     #[test]
     fn registering_files_links_takes_book_links_too_and_removing_them_takes_all() {
         // A registry sandbox of the test's own: nothing Windows reads changes.
-        let root = RegRoot::sandbox(&format!("links-book-{}", std::process::id()));
+        let root = RegRoot::sandbox("links-book");
         let exe = std::path::Path::new(r"C:\Users\me\AppData\Local\Files\files.exe");
         assert!(LINK_SCHEMES.contains(&crate::cli::BOOK_SCHEME));
         register_links(&root, true, exe).unwrap();

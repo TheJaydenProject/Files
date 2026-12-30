@@ -11,6 +11,18 @@ export interface Confirmation {
   cancel?: string;
   /** A problem to read, with its one button, not a question. */
   isNotice?: boolean;
+  /** Yes ends work that isn't saved or finished (the quit question): Cancel has the
+   * focus, and yes takes a deliberate press, never a held key or a click begun before the
+   * question showed (review H9). */
+  losesWork?: boolean;
+}
+
+/** The button a question starts on: its yes (Enter takes it, as ops.confirm says), or
+ * Cancel when yes would lose work. */
+export function firstAnswer(question: Confirmation): "confirm" | "cancel" {
+  return question.losesWork === true && question.isNotice !== true
+    ? "cancel"
+    : "confirm";
 }
 
 let pending: { question: Confirmation; answer(yes: boolean): void } | null =

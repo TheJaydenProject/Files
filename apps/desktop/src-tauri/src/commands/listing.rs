@@ -1528,6 +1528,12 @@ fn begin_read(entry: &mut PaneEntry) -> Result<NextRead, IpcError> {
     })
 }
 
+/// Tabs whose reads tests hold back, by viewer ("window/tab"), and for how long: a test
+/// that waits for its read to end passes however slow the read; one that waits for a
+/// clock fails.
+#[cfg(test)]
+static SLOW_READS: Mutex<Vec<(String, Duration)>> = Mutex::new(Vec::new());
+
 /// Starts the prepared read; called after the tab's lock is released. The thread then
 /// keeps a folder live until the tab moves on or closes (its `cancel` is set).
 fn spawn_read(shared: &Arc<Mutex<PaneEntry>>, next: NextRead) -> Result<PaneView, IpcError> {
@@ -1536,12 +1542,25 @@ fn spawn_read(shared: &Arc<Mutex<PaneEntry>>, next: NextRead) -> Result<PaneView
         cancel,
         view,
     } = next;
+    #[cfg(test)]
+    let held_back = {
+        let viewer = lock(shared).viewer.clone();
+        lock(&SLOW_READS)
+            .iter()
+            .find_map(|(slow, wait)| (*slow == viewer).then_some(*wait))
+    };
     let shared = shared.clone();
     std::thread::Builder::new()
         .name("listing".into())
-        .spawn(move || match place {
-            Some((place, at)) => read_into(&shared, place.as_ref(), &at, &cancel),
-            None => read_pc(&shared, &cancel),
+        .spawn(move || {
+            #[cfg(test)]
+            if let Some(wait) = held_back {
+                std::thread::sleep(wait);
+            }
+            match place {
+                Some((place, at)) => read_into(&shared, place.as_ref(), &at, &cancel),
+                None => read_pc(&shared, &cancel),
+            }
         })?;
     Ok(view)
 }
@@ -2507,8 +2526,21 @@ mod tests {
         assert!(panes.window(&tab(1), 0, 10).is_ok());
     }
 
+    /// How long a test waits for a read or a change to reach the tab: generous, since a
+    /// loaded machine (a CI runner) is slow, and passing tests never wait it out.
+    const WAIT: Duration = Duration::from_secs(30);
+
+    /// The delta that ends the read.
     fn last(rx: &mpsc::Receiver<ListingDelta>) -> ListingDelta {
-        rx.iter().find(|d| d.done).unwrap()
+        let until = Instant::now() + WAIT;
+        loop {
+            let delta = rx
+                .recv_timeout(until.saturating_duration_since(Instant::now()))
+                .expect("the read ends");
+            if delta.done {
+                return delta;
+            }
+        }
     }
 
     /// A zip in `dir` holding docs\pic.png and readme.txt; encrypted with `password` (AES).
@@ -3144,7 +3176,7 @@ mod tests {
             "hidden by default, still counted"
         );
         panes.set_visibility(true, true);
-        let shown = rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        let shown = rx.recv_timeout(WAIT).unwrap();
         assert_eq!(shown.rows_in_view, 2);
         panes.close(&tab(1));
     }
@@ -3158,6 +3190,12 @@ mod tests {
         std::fs::write(d.path().join("sub").join("one.txt"), "x").unwrap();
         std::fs::write(d.path().join("sub").join("two.txt"), "xx").unwrap();
         let panes = Panes::default();
+        // Each read held back a second, as on a loaded machine.
+        let slow = TabKey {
+            window: "slow".into(),
+            tab: TabId(1),
+        };
+        lock(&SLOW_READS).push(("slow/1".into(), Duration::from_secs(1)));
         let (tx, rx) = mpsc::channel();
         let biggest_first = SortSpec {
             field: files_vfs::SortField::Size,
@@ -3166,22 +3204,31 @@ mod tests {
         };
         let address = d.path().display().to_string();
         panes
-            .open(&tab(1), &address, Some(biggest_first), None, move |delta| {
+            .open(&slow, &address, Some(biggest_first), None, move |delta| {
                 let _ = tx.send(delta);
             })
             .unwrap();
         last(&rx);
         let names = |panes: &Panes| -> Vec<String> {
-            let rows = panes.window(&tab(1), 0, 10).unwrap().rows;
+            let rows = panes.window(&slow, 0, 10).unwrap().rows;
             rows.into_iter().map(|r| r.name).collect()
         };
         assert_eq!(names(&panes), ["big.txt", "small.txt", "sub"]);
+        let (tx, rx) = mpsc::channel();
         panes
-            .open(&tab(1), &format!(r"{address}\sub"), None, None, |_| {})
+            .open(
+                &slow,
+                &format!(r"{address}\sub"),
+                None,
+                None,
+                move |delta| {
+                    let _ = tx.send(delta);
+                },
+            )
             .unwrap();
-        std::thread::sleep(Duration::from_millis(300));
+        last(&rx);
         assert_eq!(names(&panes), ["two.txt", "one.txt"]);
-        panes.close(&tab(1));
+        panes.close(&slow);
     }
 
     #[test]
@@ -3191,9 +3238,7 @@ mod tests {
         let rx = open(&panes, &tab(1), &d.path().display().to_string());
         let first = last(&rx);
         std::fs::write(d.path().join("b.txt"), "x").unwrap();
-        let live = rx
-            .recv_timeout(Duration::from_secs(1))
-            .expect("a delta for the new file within a second");
+        let live = rx.recv_timeout(WAIT).expect("a delta for the new file");
         assert_eq!((live.total, live.generation), (2, first.generation));
         let names: Vec<String> = panes
             .window(&tab(1), 0, 10)
@@ -3218,9 +3263,7 @@ mod tests {
         let rows = panes.window(&tab(1), 0, 10).unwrap().rows;
         let c = rows.iter().find(|r| r.name == "c.txt").unwrap().id;
         std::fs::write(d.path().join("a.txt"), "x").unwrap();
-        let live = rx
-            .recv_timeout(Duration::from_secs(1))
-            .expect("a delta for the new file");
+        let live = rx.recv_timeout(WAIT).expect("a delta for the new file");
         assert!(live.live);
         let w = panes.window_with(&tab(1), 0, 10, Some(c), &[]).unwrap();
         assert_eq!(w.follow_row, Some(2), "c.txt moved down a row");
@@ -3329,7 +3372,7 @@ mod tests {
         let (told_tx, told) = mpsc::channel();
         let map = files_index::RepoMap::with_reader(
             move |_| {
-                let _ = lock(&held).recv_timeout(Duration::from_secs(10));
+                let _ = lock(&held).recv_timeout(WAIT);
                 let summary = files_index::RepoSummary {
                     branch: "main".to_owned(),
                     ..files_index::RepoSummary::default()
@@ -3354,9 +3397,9 @@ mod tests {
         let rows = panes.window(&tab(1), 0, 3).unwrap().rows;
         assert!(rows.iter().all(|row| row.git.is_none()));
         release.send(()).unwrap();
-        let work_tree = told.recv_timeout(Duration::from_secs(10)).unwrap();
+        let work_tree = told.recv_timeout(WAIT).unwrap();
         panes.git_read(&work_tree);
-        let read = std::iter::from_fn(|| rx.recv_timeout(Duration::from_secs(10)).ok())
+        let read = std::iter::from_fn(|| rx.recv_timeout(WAIT).ok())
             .find(|delta| delta.git.is_some())
             .expect("a delta with the git line");
         assert_eq!(read.git.unwrap().branch, "main");

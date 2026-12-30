@@ -3,6 +3,7 @@ import { commands, events } from "../../bindings";
 import { createDispatcher, fieldKeepsKey } from "../../commands/dispatcher";
 import { buildKeymap } from "../../commands/keymap";
 import { type Area, getCommand, listCommands } from "../../commands/registry";
+import { isInDialogKeepingKeys } from "../../components/dialog-keys";
 import { formatSize } from "../../lib/format-size";
 import { Titlebar } from "../frame/titlebar";
 import { Palette } from "../palette/palette";
@@ -797,6 +798,8 @@ export function EditorWindow() {
   useEffect(() => {
     const dispatcher = createDispatcher(keymap, runCommand);
     const onKeyDown = (e: KeyboardEvent) => {
+      // A question over the window (Files quitting) has every key, Esc and Enter too.
+      if (isInDialogKeepingKeys(e.target)) return;
       caseVimSearch(e);
       if (dispatcher.handle(e, areaOf(e.target), keepsKey(e))) {
         e.preventDefault();

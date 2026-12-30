@@ -14,14 +14,16 @@ import { createDispatcher } from "../../commands/dispatcher";
 import { buildKeymap } from "../../commands/keymap";
 import { getCommand, listCommands, titleOf } from "../../commands/registry";
 import { Titlebar } from "../frame/titlebar";
+import { onExitQuestionStay } from "../ops/exit-questions";
 import { startJob } from "../ops/jobs";
 import { setActivePdf } from "./active-pdf";
 import {
   InkSaver,
+  InkWatch,
   inkHexOf,
   inkWidthOf,
   pdfInkWriter,
-  saveThenClose,
+  ReaderClose,
   watchInk,
 } from "./ink";
 import {
@@ -267,8 +269,12 @@ export function PdfWindow() {
   const saverRef = useRef<InkSaver | null>(null);
   /** pdf.js's editing manager, once the document shows. */
   const inkEditingRef = useRef<InkEditing | null>(null);
-  /** Closing is under way: X or Esc again doesn't start a second save. */
-  const isClosingRef = useRef(false);
+  /** The window's close: X or Esc again while it's under way doesn't start a second save. */
+  const [readerClose] = useState(() => new ReaderClose());
+  /** Tells Files whether this window holds ink its file doesn't, which quitting asks about. */
+  const [inkWatch] = useState(
+    () => new InkWatch((unsaved) => void commands.readerMarkInk({ unsaved })),
+  );
   /** Rust said the file and its folder can take a save, when ink was first turned on. */
   const isInkCheckedRef = useRef(false);
   /** Bumped when the layout must be worked out again: pages ready, window resized. */
@@ -622,10 +628,12 @@ export function PdfWindow() {
    * only then. */
   const commitInk = useEffectEvent(() => {
     const editing = inkEditingRef.current;
-    if (editing === null || doc === null) return;
-    for (let index = 0; index < doc.numPages; index++) {
-      editing.getLayer(index)?.commitOrRemove();
+    if (editing !== null && doc !== null) {
+      for (let index = 0; index < doc.numPages; index++) {
+        editing.getLayer(index)?.commitOrRemove();
+      }
     }
+    inkWatch.committed();
   });
 
   // Ink saves itself shortly after each change, one save at a time, so closing the window
@@ -636,24 +644,34 @@ export function PdfWindow() {
       pdfInkWriter(doc, baseRef.current.size, sendInk),
     );
     saverRef.current = saver;
+    inkWatch.setSaver(saver);
     let timer = 0;
     const stop = watchInk(doc, () => {
+      inkWatch.checked();
       window.clearTimeout(timer);
-      timer = window.setTimeout(() => void saver.save(), INK_SAVE_DELAY_MS);
+      timer = window.setTimeout(
+        () => void saver.save().then(() => inkWatch.checked()),
+        INK_SAVE_DELAY_MS,
+      );
     });
     return () => {
       stop();
       window.clearTimeout(timer);
       saverRef.current = null;
+      // This document's ink went with it (the file read again, or the window closing).
+      inkWatch.setSaver(null);
     };
-  }, [doc, readOnly]);
+  }, [doc, readOnly, inkWatch]);
 
   // A drawing ends shortly after the pen lifts with no new stroke, so its strokes are
   // saved even if the window is closed by something that can't wait (Alt+F4).
   useEffect(() => {
     if (!isInking) return;
     let timer = 0;
-    const onDown = () => window.clearTimeout(timer);
+    const onDown = () => {
+      window.clearTimeout(timer);
+      inkWatch.drawing();
+    };
     const onUp = () => {
       window.clearTimeout(timer);
       timer = window.setTimeout(commitInk, INK_COMMIT_DELAY_MS);
@@ -665,25 +683,55 @@ export function PdfWindow() {
       window.removeEventListener("pointerup", onUp, true);
       window.clearTimeout(timer);
     };
-  }, [isInking]);
+  }, [isInking, inkWatch]);
 
   /** Closes the window once the ink is in the file; when it can't be, says why and stays
    * open, to keep it or to close without saving. */
   const closeAfterSaving = () => {
-    if (isClosingRef.current) return;
-    isClosingRef.current = true;
-    commitInk();
-    const saver = saverRef.current;
-    void saveThenClose(
-      () => (saver === null ? Promise.resolve(null) : saver.save()),
-      () => void commands.windowCloseNow(),
-      (why) => {
-        isClosingRef.current = false;
+    readerClose.start({
+      save: () => {
+        commitInk();
+        const saver = saverRef.current;
+        return saver === null ? Promise.resolve(null) : saver.save();
+      },
+      close: () => void commands.windowCloseNow(),
+      refused: (why) => {
         void commands.readerCloseKept();
         setPrompt({ kind: "unsaved", why });
       },
-    );
+    });
   };
+
+  // Left as the last window, the reader closed itself and Rust held the close for an exit
+  // question; Files stayed (Cancel), so X, Esc and Alt+F4 close it again (review H2).
+  // Its close let Rust forget the ink: an unsaved drawing it was told to close without
+  // saving still counts while the window stays (review H1).
+  useEffect(
+    () =>
+      onExitQuestionStay(() => {
+        readerClose.held();
+        void commands.readerCloseKept();
+        inkWatch.report();
+      }),
+    [readerClose, inkWatch],
+  );
+
+  // Files quits anyway (review H1): the ink is saved now, and Files told how that went.
+  const onSaveAsked = useEffectEvent(() => {
+    commitInk();
+    const saver = saverRef.current;
+    void (saver === null ? Promise.resolve(null) : saver.save()).then(() =>
+      inkWatch.report(),
+    );
+  });
+  useEffect(() => {
+    const asked = events
+      .readerSaveAsked(getCurrentWindow())
+      .listen(() => onSaveAsked());
+    return () => {
+      void asked.then((stop) => stop());
+    };
+  }, []);
 
   // Alt+F4, the taskbar or Windows asking the window to close: the ink is saved first
   // (Rust waits for this page, and closes it anyway if it never answers).

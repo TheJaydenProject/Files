@@ -153,7 +153,8 @@ export const commands = {
 	partialsDelete: (request: PartialsRequest, options?: InvokeOptions) => typedError<number, IpcError_Serialize>(__TAURI_INVOKE("partials_delete", { request }, options)),
 	/**
 	 * Quit anyway: a batch rename stops first and puts its items back under their names
-	 * (for at most PUT_BACK_WAIT); the other jobs stop where they are.
+	 * (for at most PUT_BACK_WAIT); the other jobs stop where they are. The PDF readers then
+	 * save their ink (for at most INK_SAVE_WAIT, review H1).
 	 */
 	appQuitAnyway: (options?: InvokeOptions) => __TAURI_INVOKE<void>("app_quit_anyway", undefined, options),
 	/**
@@ -289,6 +290,8 @@ export const commands = {
 	 * told to close without saving.
 	 */
 	windowCloseNow: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("window_close_now", undefined, options)),
+	/** The reader says whether it holds ink its file doesn't yet (review H1). */
+	readerMarkInk: (request: ReaderInkRequest, options?: InvokeOptions) => __TAURI_INVOKE<void>("reader_mark_ink", { request }, options),
 	/**
 	 * What reading.toml left out as it loaded (entries that didn't read, the file kept as
 	 * `.broken`), said once: the first window to ask shows it (final review M7).
@@ -511,6 +514,11 @@ export const commands = {
 	 * Files' own question.
 	 */
 	terminalOpenLink: (request: TerminalLinkRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("terminal_open_link", { request }, options)),
+	/**
+	 * Close anyway: this window's terminals end, then it closes, with nothing left to ask
+	 * about.
+	 */
+	windowCloseAnyway: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("window_close_anyway", undefined, options)),
 	/** A folder's entries for the editor's folder pane. */
 	editorFolderList: (request: FolderListRequest, options?: InvokeOptions) => typedError<FolderEntry[], IpcError_Serialize>(__TAURI_INVOKE("editor_folder_list", { request }, options)),
 	/**
@@ -557,9 +565,13 @@ export const commands = {
 	adminRunAs: (request: ItemsRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("admin_run_as", { request }, options)),
 	/**
 	 * Switch: the copy just launched starts once this one has quit. Refused while jobs or a
-	 * recording run, since quitting would stop them.
+	 * recording run, since quitting would stop them. While the editor holds unsaved text, a
+	 * terminal runs a program or a PDF holds ink not saved yet, Exit's quit question comes
+	 * back to be asked, and nothing is switched until Quit anyway calls again (the readers
+	 * save their ink first); Cancel leaves everything as it was. Off the main thread, which
+	 * the readers' answers come through.
 	 */
-	instanceSwitch: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("instance_switch", undefined, options)),
+	instanceSwitch: (request: SwitchRequest, options?: InvokeOptions) => typedError<QuitAsked | null, IpcError_Serialize>(__TAURI_INVOKE("instance_switch", { request }, options)),
 	/** Keep: this Files does what the copy launched asked. */
 	instanceKeep: (options?: InvokeOptions) => __TAURI_INVOKE<void>("instance_keep", undefined, options),
 	/** What Files holds now, read from the registry itself. */
@@ -720,11 +732,13 @@ export const events = {
 	netQuestionEvent: makeEvent<NetQuestionEvent, NetQuestionEvent>("net-question-event"),
 	quitAsked: makeEvent<QuitAsked, QuitAsked>("quit-asked"),
 	readerCloseAsked: makeEvent<ReaderCloseAsked, ReaderCloseAsked>("reader-close-asked"),
+	readerSaveAsked: makeEvent<ReaderSaveAsked, ReaderSaveAsked>("reader-save-asked"),
 	settingsChanged: makeEvent<SettingsChanged_Serialize, SettingsChanged_Deserialize>("settings-changed"),
 	staleCopy: makeEvent<StaleCopy, StaleCopy>("stale-copy"),
 	updateNotice: makeEvent<UpdateNotice, UpdateNotice>("update-notice"),
 	viewerShowing: makeEvent<ViewerShowing_Serialize, ViewerShowing_Deserialize>("viewer-showing"),
 	windowButtonState: makeEvent<WindowButtonState, WindowButtonState>("window-button-state"),
+	windowCloseAsked: makeEvent<WindowCloseAsked, WindowCloseAsked>("window-close-asked"),
 	windowStateChanged: makeEvent<WindowStateChanged, WindowStateChanged>("window-state-changed"),
 };
 
@@ -3862,7 +3876,8 @@ ratio: number } |
 
 /**
  *  Sent to a window when quitting would stop jobs still running, lose an editor's
- *  unsaved changes or end a program running in a terminal: it asks first.
+ *  unsaved changes or a PDF's ink not saved yet, or end a program running in a terminal:
+ *  it asks first.
  */
 export type QuitAsked = {
 	jobs: number,
@@ -3870,6 +3885,8 @@ export type QuitAsked = {
 	unsaved: boolean,
 	/**  Terminals running a program now. */
 	programs: number,
+	/**  PDF readers holding ink not saved yet. */
+	ink: number,
 };
 
 /**  Which files a checksum job reads. */
@@ -3893,6 +3910,16 @@ export type ReaderFile = {
 	path: string,
 	name: string,
 };
+
+export type ReaderInkRequest = {
+	unsaved: boolean,
+};
+
+/**
+ *  Sent to a PDF reader holding ink not saved yet as Files quits anyway: it saves now,
+ *  and says how that went (`reader_mark_ink`).
+ */
+export type ReaderSaveAsked = null;
 
 /**  One recent folder; the window ranks them. */
 export type RecentFolderDto = {
@@ -4532,6 +4559,11 @@ export type StaleCopy = {
 	message: string,
 };
 
+export type SwitchRequest = {
+	/**  Quit anyway was chosen in Exit's question: unsaved text and programs go. */
+	quitAnyway: boolean,
+};
+
 /**  One copy a sync makes. */
 export type SyncAction = SyncAction_Serialize | SyncAction_Deserialize;
 
@@ -5151,6 +5183,15 @@ export type WinEOpens = "explorer" | "files";
 
 export type WindowButtonState = {
 	look: MaxButtonLook,
+};
+
+/**
+ *  Sent to a window of panes asked to close while programs run in its terminals: they
+ *  would end with it, so it asks first (Close anyway or Cancel).
+ */
+export type WindowCloseAsked = {
+	/**  Its terminals running a program now. */
+	programs: number,
 };
 
 /**  `[window]` in config.toml (DESIGN 8.2). */

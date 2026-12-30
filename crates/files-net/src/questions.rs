@@ -98,9 +98,9 @@ pub struct QuestionQueue {
     pending: Mutex<HashMap<u64, Waiting>>,
     next: AtomicU64,
     closed: Mutex<Option<Closed>>,
-    /// The windows that closed. The app never gives a label again in a run, so the label
-    /// names the window itself, and a question asked for one later is cancelled at once
-    /// (review G29). Always locked after `pending`.
+    /// The windows that closed, by label, until a window opens under that label again (the
+    /// editor's always does, and the main window's can): a question asked for one
+    /// meanwhile is cancelled at once (review G29). Always locked after `pending`.
     gone_windows: Mutex<HashSet<String>>,
 }
 
@@ -171,6 +171,12 @@ impl QuestionQueue {
         lock(&self.gone_windows).insert(window.to_owned());
         // Dropping each sender answers its question as Cancel.
         pending.retain(|_, w| w.window.as_deref() != Some(window));
+    }
+
+    /// A window opened under `window`, a label a closed window may have had: questions
+    /// asked for it wait for its answer again.
+    pub fn window_opened(&self, window: &str) {
+        lock(&self.gone_windows).remove(window);
     }
 
     /// Answers every waiting question with Cancel.
@@ -387,6 +393,34 @@ mod tests {
             assert!(queue.pending_for("main").is_empty());
             assert_eq!(ended.lock().unwrap().last(), Some(&id));
         });
+    }
+
+    #[test]
+    fn a_window_opened_again_under_its_label_is_asked_again() {
+        // The editor's window always comes back as "editor", and the main window's label
+        // comes back when Files shows last time's windows again.
+        let queue = QuestionQueue::new();
+        let rt = runtime();
+        queue.cancel_window("editor");
+        let (late, _) = told_to(&queue, Some("editor"));
+        assert_eq!(
+            rt.block_on(late.ask(passphrase())),
+            Answer::Cancel,
+            "asked for the closed window: nobody will answer"
+        );
+        queue.window_opened("editor");
+        let (asker, told) = told_to(&queue, Some("editor"));
+        rt.block_on(async {
+            let waiting = tokio::spawn(async move { asker.ask(passphrase()).await });
+            until_told(&told).await;
+            let id = told.lock().unwrap()[0];
+            assert_eq!(queue.pending_for("editor"), [(id, passphrase())]);
+            assert!(queue.answer_from("editor", id, Answer::Yes));
+            assert_eq!(waiting.await.unwrap(), Answer::Yes);
+        });
+        // Closed once more, it is forgotten once more.
+        queue.cancel_window("editor");
+        assert_eq!(rt.block_on(late.ask(passphrase())), Answer::Cancel);
     }
 
     #[test]

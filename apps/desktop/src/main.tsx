@@ -11,13 +11,20 @@ import { booksControls } from "./features/books/books-actions";
 import { captureControls } from "./features/capture/capture-actions";
 import { compareControls } from "./features/compare/compare-actions";
 import { byteControls } from "./features/editor/active-byte-view";
-import { EDITOR_LABEL, editorControls } from "./features/editor/active-editor";
+import {
+  editorControls,
+  markUnsavedAgain,
+} from "./features/editor/active-editor";
 import { jsonTreeControls } from "./features/editor/active-json-tree";
 import { frameControls } from "./features/frame/active-frame";
 import { windowTabControls } from "./features/frame/active-window-tabs";
 import { openNewWindow } from "./features/frame/new-window";
 import { checksumControls } from "./features/index/checksum-actions";
 import { notesControls, notify } from "./features/notifications/notes";
+import {
+  ExitQuestions,
+  onExitQuestionStay,
+} from "./features/ops/exit-questions";
 import { isLocalFolder, opsControls } from "./features/ops/ops-actions";
 import {
   activePane,
@@ -44,6 +51,7 @@ import { viewerControls } from "./features/viewer/active-viewer";
 import { ViewerWindow } from "./features/viewer/viewer-window";
 import { windowScale } from "./look";
 import { setOverlay } from "./overlay";
+import { asksWithExitQuestions, windowKind } from "./window-kind";
 import "./styles/tokens.css";
 import "./app.css";
 
@@ -170,35 +178,42 @@ const BookWindow = lazy(() =>
 
 /** What a window shows: the viewer, a reader or the editor's tabs of text, else panes. */
 function windowFor(label: string) {
-  if (label.startsWith("viewer-")) return <ViewerWindow />;
-  if (label === EDITOR_LABEL) {
-    return (
-      <Suspense fallback={null}>
-        <EditorWindow />
-      </Suspense>
-    );
+  switch (windowKind(label)) {
+    case "viewer":
+      return <ViewerWindow />;
+    case "editor":
+      return (
+        <Suspense fallback={null}>
+          <EditorWindow />
+        </Suspense>
+      );
+    case "pdf":
+      return (
+        <Suspense fallback={null}>
+          <PdfWindow />
+        </Suspense>
+      );
+    case "book":
+      return (
+        <Suspense fallback={null}>
+          <BookWindow />
+        </Suspense>
+      );
+    case "panes":
+      // Remote edits' saves go back in the background; their questions and words show
+      // in a window of panes, never in the viewer, a reader or the editor.
+      listenToQuestions();
+      listenToEditWatch();
+      return <App />;
   }
-  if (label.startsWith("pdf-")) {
-    return (
-      <Suspense fallback={null}>
-        <PdfWindow />
-      </Suspense>
-    );
-  }
-  if (label.startsWith("book-")) {
-    return (
-      <Suspense fallback={null}>
-        <BookWindow />
-      </Suspense>
-    );
-  }
-  // Remote edits' saves go back in the background; their questions and words show in
-  // a window of panes, never in the viewer, a reader or the editor.
-  listenToQuestions();
-  listenToEditWatch();
-  return <App />;
 }
 
+const label = getCurrentWindow().label;
+if (windowKind(label) === "editor") onExitQuestionStay(markUnsavedAgain);
 createRoot(root).render(
-  <StrictMode>{windowFor(getCurrentWindow().label)}</StrictMode>,
+  <StrictMode>
+    {windowFor(label)}
+    {/* Left as the last window, or in front as Files exits, it asks Rust's questions. */}
+    {asksWithExitQuestions(label) && <ExitQuestions />}
+  </StrictMode>,
 );

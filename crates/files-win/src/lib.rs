@@ -110,6 +110,8 @@ pub use record_bar::{BarAction, RecordBar};
 pub use region_overlay::{
     OverlayEvent, OverlayKey, OverlayPicture, OverlayView, run_region_overlay,
 };
+#[cfg(any(test, feature = "test-support"))]
+pub use registry::test_sandbox;
 pub use registry::{
     RegValue, hkcu_delete_key_if_empty, hkcu_delete_tree, hkcu_delete_value, hkcu_get,
     hkcu_key_exists, hkcu_key_written, hkcu_set,

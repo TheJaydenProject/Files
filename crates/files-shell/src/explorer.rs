@@ -592,7 +592,7 @@ mod tests {
     }
 
     fn sandbox(test: &str) -> (Sandbox, Takeover) {
-        let root = RegRoot::sandbox(&format!("takeover-{test}-{}", std::process::id()));
+        let root = RegRoot::sandbox(&format!("takeover-{test}"));
         (Sandbox(root.clone()), Takeover::new(root))
     }
 

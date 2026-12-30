@@ -12,5 +12,11 @@ blake3.workspace = true
 rusqlite.workspace = true
 thiserror.workspace = true
 
+[features]
+# RegRoot::sandbox for other crates' tests; never in Files itself.
+test-support = ["files-win/test-support"]
+
 [dev-dependencies]
+# RegRoot::sandbox in this crate's own tests.
+files-win = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true

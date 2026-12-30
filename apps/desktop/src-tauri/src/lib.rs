@@ -128,6 +128,8 @@ pub struct AppState {
     pub reading_problem: Mutex<Option<String>>,
     /// The PDF readers asked to close, saving their ink first.
     pub reader_closes: commands::readers::ReaderCloses,
+    /// The PDF readers holding ink not saved yet, which quitting asks about.
+    pub reader_ink: commands::readers::ReaderInk,
 }
 
 impl AppState {
@@ -468,6 +470,7 @@ pub fn run(cli: cli::Cli) {
             reading,
             reading_problem: Mutex::new(reading_problem),
             reader_closes: commands::readers::ReaderCloses::default(),
+            reader_ink: commands::readers::ReaderInk::default(),
         })
         .on_window_event(|window, event| match event {
             // Closed by the user; Exit closes windows without asking, and keeps them all.
@@ -495,6 +498,18 @@ pub fn run(cli: cli::Cli) {
                     api.prevent_close();
                     commands::tray::hide_to_tray(window, &state);
                     return;
+                }
+                // Not the last window: a program running in its terminal would end with it,
+                // so it asks first; Close anyway ends them and closes it again (review H10).
+                let programs_here = state.terminals.programs_running_in(window.label());
+                if commands::terminal::closing_window_asks(is_last, programs_here) {
+                    api.prevent_close();
+                    commands::terminal::ask_before_closing(window, programs_here);
+                    return;
+                }
+                // The last window closing quits Files, and not from the tray's Exit.
+                if is_last {
+                    commands::tray::begin_quit(&state.tray_exit, false);
                 }
                 // The last window closing ends Files, and the helper with it unless it stays
                 // resident: a recording would be cut short, so this window asks first (B-C1),
@@ -533,6 +548,7 @@ pub fn run(cli: cli::Cli) {
                 state.file_tokens.forget_window(window.label());
                 state.content_tokens.forget_window(window.label());
                 state.reader_closes.forget(window.label());
+                state.reader_ink.forget(window.label());
                 commands::viewer::forget(window.app_handle(), window.label());
                 if window.label() == commands::editor::EDITOR {
                     commands::editor::forget(window.app_handle());

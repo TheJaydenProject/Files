@@ -189,7 +189,7 @@ mod tests {
 
     #[test]
     fn files_is_offered_for_pdfs_and_taken_back() {
-        let sandbox = Sandbox(RegRoot::sandbox(&format!("pdf-app-{}", std::process::id())));
+        let sandbox = Sandbox(RegRoot::sandbox("pdf-app"));
         let root = &sandbox.0;
         let exe = Path::new(r"C:\Users\me\AppData\Local\Files\files.exe");
         assert!(!pdf_app_registered(root));
@@ -227,10 +227,7 @@ mod tests {
 
     #[test]
     fn files_is_offered_for_pictures_and_taken_back() {
-        let sandbox = Sandbox(RegRoot::sandbox(&format!(
-            "picture-app-{}",
-            std::process::id()
-        )));
+        let sandbox = Sandbox(RegRoot::sandbox("picture-app"));
         let root = &sandbox.0;
         let exe = Path::new(r"C:\Users\me\AppData\Local\Files\files.exe");
         assert!(!picture_app_registered(root));
@@ -329,10 +326,7 @@ mod tests {
             ],
         ];
         for (n, order) in orders.iter().enumerate() {
-            let sandbox = Sandbox(RegRoot::sandbox(&format!(
-                "both-offers-{n}-{}",
-                std::process::id()
-            )));
+            let sandbox = Sandbox(RegRoot::sandbox(&format!("both-offers-{n}")));
             let root = &sandbox.0;
             for (step, (act, has_pictures, has_pdfs)) in order.iter().enumerate() {
                 act(root, exe, &pictures);

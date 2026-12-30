@@ -514,6 +514,8 @@ pub fn hold_close(window: &tauri::Window) -> bool {
                 if state.reader_closes.unanswered(&label)
                     && let Some(stuck) = app.get_webview_window(&label)
                 {
+                    // A page that can't answer can't answer the quit question either.
+                    state.reader_ink.forget(&label);
                     let _ = stuck.close();
                 }
             });
@@ -535,6 +537,116 @@ pub fn reader_close_kept(window: tauri::Window, state: tauri::State<'_, AppState
     state.reader_closes.kept_open(window.label());
 }
 
+/// The PDF readers holding ink their file doesn't yet (review H1): a drawing not yet
+/// committed, a save not yet made, or one refused. Quitting asks about it, and Quit anyway
+/// asks each reader to save first.
+#[derive(Default)]
+pub struct ReaderInk(Mutex<InkMarks>);
+
+#[derive(Default)]
+struct InkMarks {
+    unsaved: std::collections::BTreeSet<String>,
+    /// Asked to save as Files quits, and not answered yet.
+    asked: std::collections::BTreeSet<String>,
+}
+
+/// How long Quit anyway waits for the PDF readers to save their ink.
+pub const INK_SAVE_WAIT: Duration = Duration::from_secs(5);
+
+impl ReaderInk {
+    /// The reader `label` says whether it holds ink not saved yet; said after an ask to
+    /// save, it is the answer.
+    pub fn mark(&self, label: &str, unsaved: bool) {
+        let mut marks = self.lock();
+        marks.asked.remove(label);
+        if unsaved {
+            marks.unsaved.insert(label.to_owned());
+        } else {
+            marks.unsaved.remove(label);
+        }
+    }
+
+    /// How many readers hold ink not saved yet.
+    pub fn count(&self) -> usize {
+        self.lock().unsaved.len()
+    }
+
+    /// The reader closed: its ink was saved, or let go by Close without saving.
+    pub fn forget(&self, label: &str) {
+        let mut marks = self.lock();
+        marks.unsaved.remove(label);
+        marks.asked.remove(label);
+    }
+
+    /// Quit anyway: each reader holding ink not saved yet is asked to save it now (`ask`),
+    /// then Files waits until each has answered, or `longest` passes. The readers whose ink
+    /// is still not saved then: it is lost, as the quit question said.
+    pub fn save_before_quitting(
+        &self,
+        ask: &dyn Fn(&str),
+        longest: Duration,
+        every: Duration,
+    ) -> Vec<String> {
+        let asked: Vec<String> = {
+            let mut guard = self.lock();
+            let marks = &mut *guard;
+            marks.asked.clone_from(&marks.unsaved);
+            marks.asked.iter().cloned().collect()
+        };
+        for label in &asked {
+            ask(label);
+        }
+        let until = std::time::Instant::now() + longest;
+        while !self.lock().asked.is_empty() && std::time::Instant::now() < until {
+            std::thread::sleep(every);
+        }
+        self.lock().unsaved.iter().cloned().collect()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, InkMarks> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Sent to a PDF reader holding ink not saved yet as Files quits anyway: it saves now,
+/// and says how that went (`reader_mark_ink`).
+#[derive(Debug, Clone, Serialize, specta::Type, tauri_specta::Event)]
+pub struct ReaderSaveAsked;
+
+#[derive(Debug, Deserialize, specta::Type)]
+pub struct ReaderInkRequest {
+    pub unsaved: bool,
+}
+
+/// The reader says whether it holds ink its file doesn't yet (review H1).
+#[tauri::command(async)]
+pub fn reader_mark_ink(
+    window: tauri::Window,
+    state: tauri::State<'_, AppState>,
+    request: ReaderInkRequest,
+) {
+    state.reader_ink.mark(window.label(), request.unsaved);
+}
+
+/// Quit anyway, with readers holding ink not saved yet: each saves now, waited for at
+/// most `INK_SAVE_WAIT`. Call off the main thread: the readers answer through it.
+pub fn save_ink_before_quitting(app: &tauri::AppHandle) {
+    use tauri_specta::Event;
+    let state = app.state::<AppState>();
+    let lost = state.reader_ink.save_before_quitting(
+        &|label| {
+            if let Err(e) = ReaderSaveAsked.emit_to(app, label) {
+                tracing::warn!(error = %e, "a reader wasn't asked to save its ink");
+            }
+        },
+        INK_SAVE_WAIT,
+        Duration::from_millis(50),
+    );
+    if !lost.is_empty() {
+        tracing::warn!(readers = lost.len(), "ink not saved as Files quit");
+    }
+}
+
 /// Closes this window without asking its page again: the reader saved its ink, or was
 /// told to close without saving.
 #[tauri::command]
@@ -542,6 +654,8 @@ pub fn window_close_now(
     window: tauri::Window,
     state: tauri::State<'_, AppState>,
 ) -> Result<(), IpcError> {
+    // Its ink is saved, or let go: an exit question that holds this close doesn't count it.
+    state.reader_ink.forget(window.label());
     state.reader_closes.allow(window.label());
     window.close().map_err(|e| {
         IpcError::new(ErrorCode::Internal, "The window didn't close.").with_detail(e.to_string())
@@ -1371,5 +1485,37 @@ mod tests {
         closes.answered("pdf-5");
         closes.kept_open("pdf-5");
         assert_eq!(closes.on_close_requested("pdf-5"), CloseStep::AskPage);
+    }
+
+    #[test]
+    fn quit_anyway_asks_each_reader_to_save_its_ink_and_waits_for_the_answers() {
+        // Review H1: Exit, the tray's Exit, --exit and Switch lost ink not saved yet.
+        let ink = ReaderInk::default();
+        ink.mark("pdf-1", true);
+        ink.mark("pdf-2", true);
+        ink.mark("pdf-3", true);
+        ink.mark("pdf-3", false);
+        assert_eq!(ink.count(), 2, "pdf-3 saved its ink");
+        // Each reader asked answers at once: pdf-1 saved, pdf-2's save refused.
+        let asked = std::cell::RefCell::new(Vec::new());
+        let left = ink.save_before_quitting(
+            &|label| {
+                asked.borrow_mut().push(label.to_owned());
+                ink.mark(label, label == "pdf-2");
+            },
+            Duration::from_secs(5),
+            Duration::from_millis(1),
+        );
+        assert_eq!(*asked.borrow(), ["pdf-1", "pdf-2"]);
+        assert_eq!(left, ["pdf-2"], "what the quit question said is lost");
+        // A reader that never answers (its page stuck) is waited for so long only.
+        let started = std::time::Instant::now();
+        let left =
+            ink.save_before_quitting(&|_| {}, Duration::from_millis(30), Duration::from_millis(1));
+        assert_eq!(left, ["pdf-2"]);
+        assert!(started.elapsed() >= Duration::from_millis(30));
+        // A reader that closed holds nothing.
+        ink.forget("pdf-2");
+        assert_eq!(ink.count(), 0);
     }
 }
