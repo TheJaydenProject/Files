@@ -293,6 +293,52 @@ fn tab() -> TabKey {
 }
 
 #[test]
+fn a_server_tab_puts_the_cursor_on_a_name_only_the_servers_fresh_rows_hold() {
+    // Found in the second round's in-app check: a server tab shows its cached rows, done,
+    // before the server's own rows replace them, so after F2 or New folder there the
+    // cursor never reached the new name.
+    let served = Served::new(
+        DavOptions::default(),
+        &[("/docs/", ""), ("/docs/a.txt", "a")],
+    );
+    let d = tempfile::tempdir().unwrap();
+    let settings = Arc::new(files_settings::Settings::load(files_settings::DataDir::at(
+        d.path(),
+    )));
+    let cache = Arc::new(files_net::NetCache::open(&d.path().join("cache")).unwrap());
+    let source = Arc::new(crate::commands::net::RemoteSource::new(
+        Some(served.side.remotes.clone()),
+        Some(cache),
+        settings,
+    ));
+    let panes = Panes::default();
+    panes.use_remotes(source.clone());
+    let (tx, rx) = mpsc::channel();
+    let at = format!("http://127.0.0.1:{}/docs", served.server.port);
+    panes
+        .open(&tab(), &at, None, None, move |delta| {
+            let _ = tx.send(delta);
+        })
+        .unwrap();
+    rx.iter().find(|d: &ListingDelta| d.done).unwrap();
+    // A name only the server has, as after a rename there.
+    served.put("/docs/b.txt", "b");
+    source.check_now(&served.side.server, "/docs");
+    panes.refresh(&tab(), Some("b.txt".to_owned())).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let mut chosen = None;
+    while let Ok(delta) =
+        rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+    {
+        if delta.select_row.is_some() {
+            chosen = delta.select_row;
+            break;
+        }
+    }
+    assert_eq!(chosen, Some(1));
+}
+
+#[test]
 fn a_server_tab_names_its_chosen_rows_and_never_a_path_or_a_name_that_isnt_one() {
     // Review G12 and G24: what F7, F8 and Del act on in a server's tab, through Panes;
     // a row a server sent that isn't one name is refused before any join.

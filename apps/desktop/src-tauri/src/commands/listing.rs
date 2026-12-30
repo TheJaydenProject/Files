@@ -1407,6 +1407,7 @@ fn read_into(
     place.list(at, cancel, &mut |event| {
         // A change on disk rather than the read: the UI keeps its cursor on its entry.
         let is_live = matches!(event, ListingEvent::Changes(_) | ListingEvent::Replace(_));
+        let is_replace = matches!(event, ListingEvent::Replace(_));
         let mut entry = lock(shared);
         // A newer read took over while this one waited for the lock.
         if cancel.load(Ordering::Relaxed) {
@@ -1438,6 +1439,8 @@ fn read_into(
             }
             // Already gathered over 50 ms by the watch, so each goes out at once.
             ListingEvent::Changes(changes) => {
+                // A change on disk never moves the cursor to a name the read looked for.
+                entry.select_name = None;
                 // A .git made or removed moves the work tree; nothing else does, so the
                 // folders above aren't looked through again on every change.
                 let moves_work_tree = touches_git(&changes);
@@ -1470,9 +1473,13 @@ fn read_into(
         }
         last_sent = Some(Instant::now());
         // Sent under the tab's lock, so a tab's deltas always arrive in version order.
-        (entry.sink)(delta_of(&entry, is_live));
-        // The final delta carried select_row; later ones must not move the cursor back.
-        if entry.is_done {
+        let delta = delta_of(&entry, is_live);
+        let is_found = delta.select_row.is_some();
+        (entry.sink)(delta);
+        // Once a delta carried select_row, later ones must not move the cursor back. A
+        // server's cached rows are done before its own rows replace them, so a name only
+        // those hold (one renamed or made there) is looked for until they arrive.
+        if entry.is_done && (is_found || is_replace || entry.error.is_some()) {
             entry.select_name = None;
         }
     });
