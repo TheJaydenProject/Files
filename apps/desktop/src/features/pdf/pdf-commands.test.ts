@@ -40,6 +40,14 @@ const controls: PdfControls = {
   copy: record("copy"),
   isLinked: () => false,
   toggleLink: record("link"),
+  tool: () => "select",
+  setTool: record("tool"),
+  find: record("find"),
+  findAgain: record("find-again"),
+  selectAll: record("select-all"),
+  copyAllText: record("copy-all"),
+  contentsShown: () => false,
+  toggleContents: record("contents"),
 };
 
 beforeEach(() => {
@@ -84,6 +92,14 @@ test("Part II's PDF keys run the reader's commands", async () => {
     "Ctrl+Shift+C",
     "Ctrl+C",
     "L",
+    "H",
+    "V",
+    "Ctrl+F",
+    "F3",
+    "Shift+F3",
+    "Ctrl+A",
+    "Ctrl+Shift+A",
+    "F4",
   ]) {
     await run(keys);
   }
@@ -116,6 +132,14 @@ test("Part II's PDF keys run the reader's commands", async () => {
     "copy-path",
     "copy",
     "link",
+    "tool hand",
+    "tool select",
+    "find",
+    "find-again false",
+    "find-again true",
+    "select-all",
+    "copy-all",
+    "contents",
   ]);
   expect(keymap.conflicts).toEqual([]);
 });
@@ -130,6 +154,11 @@ test("the toolbar is in Part II's order", () => {
     "Zoom in",
     "Zoom out",
     "Fit",
+    "Hand",
+    "Select",
+    "Find",
+    "Copy all text",
+    "Contents",
     "Cover alone",
     "Full screen",
     "Strip",
@@ -145,4 +174,9 @@ test("the toolbar is in Part II's order", () => {
   expect(getCommand("pdf.previous")?.bar).toBe(10.5);
   expect(getCommand("pdf.next")?.bar).toBe(20.5);
   expect(getCommand("pdf.cover")?.bar).toBe(68);
+  expect(
+    ["pdf.hand", "pdf.select", "pdf.find", "pdf.copy-all", "pdf.contents"].map(
+      (id) => getCommand(id)?.bar,
+    ),
+  ).toEqual([62, 64, 65, 65.5, 66]);
 });

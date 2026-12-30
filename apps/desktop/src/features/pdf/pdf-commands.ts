@@ -23,6 +23,18 @@ export interface PdfControls {
   copy(): void;
   isLinked(): boolean;
   toggleLink(): void;
+  /** Hand drags the pages; Select picks text. */
+  tool(): "hand" | "select";
+  setTool(tool: "hand" | "select"): void;
+  /** Opens the find box. */
+  find(): void;
+  /** The next match, or the previous one. */
+  findAgain(previous: boolean): void;
+  /** Selects the text of the pages shown. */
+  selectAll(): void;
+  copyAllText(): void;
+  contentsShown(): boolean;
+  toggleContents(): void;
 }
 
 /**
@@ -99,6 +111,62 @@ export function registerPdfCommands(controls: PdfControls): void {
     title: "Actual size",
     keys: ["1"],
     run: () => controls.zoom("actual"),
+  });
+  add({
+    id: "pdf.hand",
+    title: "Hand",
+    keys: ["H"],
+    bar: 62,
+    lit: () => controls.tool() === "hand",
+    run: () => controls.setTool("hand"),
+  });
+  add({
+    id: "pdf.select",
+    title: "Select",
+    keys: ["V"],
+    bar: 64,
+    lit: () => controls.tool() === "select",
+    run: () => controls.setTool("select"),
+  });
+  add({
+    id: "pdf.find",
+    title: "Find",
+    keys: ["Ctrl+F"],
+    bar: 65,
+    run: () => controls.find(),
+  });
+  add({
+    id: "pdf.find-next",
+    title: "Next match",
+    keys: ["F3"],
+    run: () => controls.findAgain(false),
+  });
+  add({
+    id: "pdf.find-previous",
+    title: "Previous match",
+    keys: ["Shift+F3"],
+    run: () => controls.findAgain(true),
+  });
+  add({
+    id: "pdf.select-all",
+    title: "Select all shown text",
+    keys: ["Ctrl+A"],
+    run: () => controls.selectAll(),
+  });
+  add({
+    id: "pdf.copy-all",
+    title: "Copy all text",
+    keys: ["Ctrl+Shift+A"],
+    bar: 65.5,
+    run: () => controls.copyAllText(),
+  });
+  add({
+    id: "pdf.contents",
+    title: "Contents",
+    keys: ["F4"],
+    bar: 66,
+    lit: () => controls.contentsShown(),
+    run: () => controls.toggleContents(),
   });
   add({
     id: "pdf.cover",

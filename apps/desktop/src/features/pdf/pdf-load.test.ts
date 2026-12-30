@@ -3,11 +3,12 @@ import {
   fetchSource,
   openPdf,
   type PdfSource,
+  passwordPrompt,
   RANGE_CHUNK,
   whyNotOpened,
 } from "./pdf-load";
 import { pdfjs, testAssets } from "./test-pdfjs";
-import { makePdf } from "./test-pdfs";
+import { encryptedPdf, makePdf } from "./test-pdfs";
 
 /** A source over bytes in memory that notes every range asked for. */
 function memorySource(bytes: Uint8Array) {
@@ -94,6 +95,46 @@ test("a part is asked for with an HTTP range, and only a part answer is taken", 
   token = "new";
   await renamed.read(0, 3);
   expect(sent.at(-1)?.url).toBe("http://files-file.localhost/new");
+});
+
+test("encrypted_pdf_asks_for_password", async () => {
+  const asked: boolean[] = [];
+  const opening = openPdf(
+    pdfjs,
+    memorySource(encryptedPdf("secret", "Locked text")).source,
+    {
+      assets: testAssets,
+      // A miss first: the second ask says the first was wrong.
+      askPassword: async (wrong) => {
+        asked.push(wrong);
+        return wrong ? "secret" : "guess";
+      },
+    },
+  );
+  const doc = await opening.done;
+  expect(asked).toEqual([false, true]);
+  const page = await doc.getPage(1);
+  const text = await page.getTextContent();
+  expect(text.items.map((i) => ("str" in i ? i.str : ""))).toContain(
+    "Locked text",
+  );
+  // The prompt's words after a miss.
+  expect(passwordPrompt(false)).toBe("This PDF needs a password.");
+  expect(passwordPrompt(true)).toBe("Wrong password");
+  await opening.task.destroy();
+});
+
+test("giving up on the password says the PDF needs it", async () => {
+  const opening = openPdf(
+    pdfjs,
+    memorySource(encryptedPdf("secret", "Locked text")).source,
+    { assets: testAssets, askPassword: async () => null },
+  );
+  const failure = await opening.done.then(
+    () => null,
+    (e: unknown) => e,
+  );
+  expect(whyNotOpened(failure)).toBe("This PDF needs its password to open.");
 });
 
 test("other failures say what went wrong in plain words", () => {

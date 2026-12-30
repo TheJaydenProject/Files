@@ -28,4 +28,12 @@ export const pdfControls: PdfControls = {
   copy: () => active?.copy(),
   isLinked: () => active?.isLinked() ?? false,
   toggleLink: () => active?.toggleLink(),
+  tool: () => active?.tool() ?? "select",
+  setTool: (tool) => active?.setTool(tool),
+  find: () => active?.find(),
+  findAgain: (previous) => active?.findAgain(previous),
+  selectAll: () => active?.selectAll(),
+  copyAllText: () => active?.copyAllText(),
+  contentsShown: () => active?.contentsShown() ?? false,
+  toggleContents: () => active?.toggleContents(),
 };

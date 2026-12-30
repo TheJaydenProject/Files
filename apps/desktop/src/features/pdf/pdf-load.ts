@@ -118,6 +118,11 @@ export function openPdf(
   return { task: loading, done };
 }
 
+/** What the password prompt says: first that one is needed, then "Wrong password". */
+export function passwordPrompt(wrong: boolean): string {
+  return wrong ? "Wrong password" : "This PDF needs a password.";
+}
+
 /** pdf.js's errors that mean the file itself is broken. */
 const DAMAGED = new Set(["InvalidPDFException", "FormatError"]);
 

@@ -22,6 +22,14 @@ import {
 import { loadViewerLib, pdfAssets, pdfjs } from "./pdf-lib";
 import { fetchSource, openPdf, whyNotOpened } from "./pdf-load";
 import { PdfStrip } from "./pdf-strip";
+import {
+  allText,
+  type ContentsNode,
+  contentsOf,
+  findStatus,
+  openPaths,
+} from "./pdf-text";
+import { ContentsPanel, FindBar, PasswordForm } from "./pdf-tools";
 import "../viewer/viewer.css";
 import "./pdf.css";
 
@@ -44,6 +52,8 @@ const GLYPHS: Record<string, string> = {
   "pdf.zoom-in": "\uE8A3",
   "pdf.zoom-out": "\uE71F",
   "pdf.fit": "\uE9A6",
+  "pdf.find": "\uE721",
+  "pdf.contents": "\uE8FD",
   "pdf.full-screen": "\uE740",
   "pdf.strip": "\uE8A9",
   "pdf.mark": "\uE734",
@@ -79,6 +89,26 @@ function selectedText(): string {
   return window.getSelection()?.toString() ?? "";
 }
 
+/** Selects the text of the pages shown in `stage` (Ctrl+A). */
+function selectShownText(stage: HTMLElement): void {
+  const box = stage.getBoundingClientRect();
+  const shown = [
+    ...stage.querySelectorAll<HTMLElement>(".page .textLayer"),
+  ].filter((layer) => {
+    const r = layer.getBoundingClientRect();
+    return r.bottom > box.top && r.top < box.bottom;
+  });
+  const first = shown[0];
+  const last = shown.at(-1);
+  const selection = window.getSelection();
+  if (first === undefined || last === undefined || selection === null) return;
+  const range = document.createRange();
+  range.setStartBefore(first.firstChild ?? first);
+  range.setEndAfter(last.lastChild ?? last);
+  selection.removeAllRanges();
+  selection.addRange(range);
+}
+
 /**
  * The PDF reader (DESIGN FR-12, Part II "PDF"): pages from pdf.js, read from Rust in
  * parts, laid out 1 to 5 to a row, the cover alone when asked, the zoom fitted or set.
@@ -105,6 +135,22 @@ export function PdfWindow() {
   const [isLinked, setIsLinked] = useState(false);
   const [chips, setChips] = useState<readonly number[]>([]);
   const [prompt, setPrompt] = useState<Prompt | null>(null);
+  const [tool, setTool] = useState<"hand" | "select">("select");
+  const [isFindShown, setIsFindShown] = useState(false);
+  const [findQuery, setFindQuery] = useState("");
+  const [findText, setFindText] = useState("");
+  const [contents, setContents] = useState<readonly ContentsNode[] | null>(
+    null,
+  );
+  const [isContentsShown, setIsContentsShown] = useState(false);
+  const [contentsOpen, setContentsOpen] = useState<ReadonlySet<string>>(
+    new Set(),
+  );
+  const [contentsWidth, setContentsWidth] = useState(280);
+  const [notice, setNotice] = useState<string | null>(null);
+  /** The password asked for while the document opens: wrong after a miss. */
+  const [password, setPassword] = useState<{ wrong: boolean } | null>(null);
+  const answerRef = useRef<((password: string | null) => void) | null>(null);
   /** Bumped when the layout must be worked out again: pages ready, window resized. */
   const [layoutVersion, setLayoutVersion] = useState(0);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -121,6 +167,8 @@ export function PdfWindow() {
       setColumns(columnsOf(viewer.pdf_columns));
       setCover(viewer.pdf_cover);
       setKeepsZoom(viewer.keep_zoom);
+      setIsContentsShown(viewer.pdf_toc);
+      setContentsWidth(viewer.pdf_toc_width);
     });
     void commands.readerFirst().then((result) => {
       if (result.status === "ok") {
@@ -149,7 +197,14 @@ export function PdfWindow() {
       opening = openPdf(
         pdfjs,
         fetchSource(() => urlRef.current, result.data.size),
-        { assets: pdfAssets },
+        {
+          assets: pdfAssets,
+          askPassword: (wrong) =>
+            new Promise<string | null>((resolve) => {
+              answerRef.current = resolve;
+              setPassword({ wrong });
+            }),
+        },
       );
       opening.done.then(
         (loaded) => {
@@ -176,16 +231,31 @@ export function PdfWindow() {
       if (!isCurrent) return;
       const eventBus = new lib.EventBus();
       const linkService = new lib.PDFLinkService({ eventBus });
+      const findController = new lib.PDFFindController({
+        linkService,
+        eventBus,
+        updateMatchesCountOnProgress: true,
+      });
       const viewer = new lib.PDFViewer({
         container: stage,
         viewer: pages,
         eventBus,
         linkService,
+        findController,
         removePageBorders: true,
         annotationEditorMode: pdfjs.AnnotationEditorType.NONE,
         enableAutoLinking: true,
       });
       linkService.setViewer(viewer);
+      type Matches = { matchesCount: { current: number; total: number } };
+      eventBus.on("updatefindmatchescount", (e: Matches) =>
+        setFindText(findStatus(e.matchesCount, false)),
+      );
+      eventBus.on("updatefindcontrolstate", (e: Matches & { state: number }) =>
+        setFindText(
+          findStatus(e.matchesCount, e.state === lib.FindState.NOT_FOUND),
+        ),
+      );
       eventBus.on("pagechanging", (e: { pageNumber: number }) => {
         setPage(e.pageNumber);
         setPageText(String(e.pageNumber));
@@ -206,6 +276,7 @@ export function PdfWindow() {
       });
       viewer.setDocument(doc);
       linkService.setDocument(doc);
+      findController.setDocument(doc);
     });
     return () => {
       isCurrent = false;
@@ -267,6 +338,77 @@ export function PdfWindow() {
       setIsMarked(names.includes(name));
     });
   }, [path, name]);
+
+  // The contents, read the first time the sidebar shows: open at the top, or all the
+  // way down with viewer.pdf_toc_full.
+  const full = settings?.config.viewer.pdf_toc_full ?? false;
+  useEffect(() => {
+    if (doc === null || !isContentsShown || contents !== null) return;
+    let isCurrent = true;
+    void contentsOf(doc).then((nodes) => {
+      if (!isCurrent) return;
+      setContents(nodes);
+      setContentsOpen(new Set(openPaths(nodes, full)));
+    });
+    return () => {
+      isCurrent = false;
+    };
+  }, [doc, isContentsShown, contents, full]);
+
+  // The Hand tool drags the pages; the text under it can't be picked meanwhile.
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (stage === null || tool !== "hand") return;
+    const onDown = (e: PointerEvent) => {
+      if (e.button !== 0) return;
+      const start = {
+        x: e.clientX,
+        y: e.clientY,
+        left: stage.scrollLeft,
+        top: stage.scrollTop,
+      };
+      stage.setPointerCapture(e.pointerId);
+      stage.dataset.dragging = "true";
+      const onMove = (m: PointerEvent) => {
+        stage.scrollLeft = start.left - (m.clientX - start.x);
+        stage.scrollTop = start.top - (m.clientY - start.y);
+      };
+      const onUp = () => {
+        delete stage.dataset.dragging;
+        stage.removeEventListener("pointermove", onMove);
+        stage.removeEventListener("pointerup", onUp);
+      };
+      stage.addEventListener("pointermove", onMove);
+      stage.addEventListener("pointerup", onUp);
+      e.preventDefault();
+    };
+    stage.addEventListener("pointerdown", onDown);
+    return () => stage.removeEventListener("pointerdown", onDown);
+  }, [tool]);
+
+  /** Asks pdf.js to find `query`: as typed, or again, forwards or back. */
+  const dispatchFind = (
+    type: "" | "again",
+    query: string,
+    previous: boolean,
+  ) => {
+    shownRef.current?.eventBus.dispatch("find", {
+      source: null,
+      type,
+      query,
+      caseSensitive: false,
+      entireWord: false,
+      highlightAll: true,
+      findPrevious: previous,
+      matchDiacritics: false,
+    });
+  };
+
+  const closeFind = () => {
+    setIsFindShown(false);
+    shownRef.current?.eventBus.dispatch("findbarclose", { source: null });
+    stageRef.current?.focus();
+  };
 
   const saveViewer = (key: string, value: number | boolean) => {
     void commands.settingsSet({
@@ -345,7 +487,8 @@ export function PdfWindow() {
         if (result.status === "ok") setIsFullScreen(result.data);
       }),
     leave: () => {
-      if (prompt !== null) setPrompt(null);
+      if (isFindShown) closeFind();
+      else if (prompt !== null) setPrompt(null);
       else if (isFullScreen) controls.toggleFullScreen();
       else void commands.windowClose();
     },
@@ -387,6 +530,39 @@ export function PdfWindow() {
     toggleLink: () => {
       if (isLinked) void commands.viewerShowing({ path: null });
       setIsLinked((l) => !l);
+    },
+    tool: () => tool,
+    setTool,
+    find: () => setIsFindShown(true),
+    findAgain: (previous) => {
+      if (findQuery === "") setIsFindShown(true);
+      else dispatchFind("again", findQuery, previous);
+    },
+    selectAll: () => {
+      if (stageRef.current !== null) selectShownText(stageRef.current);
+    },
+    copyAllText: () => {
+      if (doc === null) return;
+      const pages = doc.numPages;
+      setNotice("Reading the text…");
+      void allText(doc, (at) =>
+        setNotice(`Reading the text: page ${at} of ${pages}`),
+      )
+        .then((text) => navigator.clipboard.writeText(text))
+        .then(
+          () =>
+            setNotice(
+              pages === 1
+                ? "Copied the page's text."
+                : `Copied the text of ${pages} pages.`,
+            ),
+          (e: unknown) => setNotice(`The text wasn't copied: ${String(e)}`),
+        );
+    },
+    contentsShown: () => isContentsShown,
+    toggleContents: () => {
+      setIsContentsShown(!isContentsShown);
+      saveViewer("pdf_toc", !isContentsShown);
     },
   };
 
@@ -439,6 +615,9 @@ export function PdfWindow() {
   const toolbar = pdfToolbar(listCommands());
   const pages = doc?.numPages ?? 0;
   const pressed: Record<string, boolean> = {
+    "pdf.hand": tool === "hand",
+    "pdf.select": tool === "select",
+    "pdf.contents": isContentsShown,
     "pdf.cover": cover,
     "pdf.full-screen": isFullScreen,
     "pdf.strip": isStripShown,
@@ -481,7 +660,7 @@ export function PdfWindow() {
     <div className="viewer pdf" data-full-screen={isFullScreen}>
       {!isFullScreen && (
         <Titlebar
-          title={isMarked ? `â˜… ${name}` : name || "Files"}
+          title={isMarked ? `★ ${name}` : name || "Files"}
           showsMenu={false}
         >
           <div
@@ -556,7 +735,7 @@ export function PdfWindow() {
           {prompt.kind === "delete" ? (
             <>
               <span>
-                Delete â€œ{name}â€ permanently? It won't go to the recycle bin.
+                Delete “{name}” permanently? It won't go to the recycle bin.
               </span>
               <button
                 type="button"
@@ -591,23 +770,70 @@ export function PdfWindow() {
           </button>
         </form>
       )}
+      {isFindShown && (
+        <FindBar
+          query={findQuery}
+          status={findQuery === "" ? "" : findText}
+          onQuery={(query) => {
+            setFindQuery(query);
+            dispatchFind("", query, false);
+          }}
+          onAgain={(previous) => controls.findAgain(previous)}
+          onClose={closeFind}
+        />
+      )}
       <div className="pdf-body">
-        {problem !== null && (
-          <p className="viewer-problem pdf-problem" role="alert">
-            {problem}
-          </p>
+        {isContentsShown && (
+          <ContentsPanel
+            nodes={contents}
+            open={contentsOpen}
+            current={page}
+            width={contentsWidth}
+            onToggle={(at) =>
+              setContentsOpen((all) => {
+                const next = new Set(all);
+                if (next.has(at)) next.delete(at);
+                else next.add(at);
+                return next;
+              })
+            }
+            onChoose={jump}
+            onResize={(width, done) => {
+              setContentsWidth(width);
+              if (done) saveViewer("pdf_toc_width", width);
+            }}
+          />
         )}
-        {/* pdf.js wants a div to scroll; each page in it is a landmark of its own. */}
-        <div
-          ref={stageRef}
-          className="pdf-stage"
-          data-columns={columns}
-          data-cover={cover && columns > 1}
-          style={{ "--pdf-columns": columns } as CSSProperties}
-          // biome-ignore lint/a11y/noNoninteractiveTabindex: the pages scroll with the keys.
-          tabIndex={0}
-        >
-          <div ref={pagesRef} className="pdfViewer" />
+        <div className="pdf-pages">
+          {problem !== null && (
+            <p className="viewer-problem pdf-problem" role="alert">
+              {problem}
+            </p>
+          )}
+          {password !== null && (
+            <PasswordForm
+              key={String(password.wrong)}
+              wrong={password.wrong}
+              onAnswer={(answer) => {
+                setPassword(null);
+                answerRef.current?.(answer);
+                answerRef.current = null;
+              }}
+            />
+          )}
+          {/* pdf.js wants a div to scroll; each page in it is a landmark of its own. */}
+          <div
+            ref={stageRef}
+            className="pdf-stage"
+            data-columns={columns}
+            data-cover={cover && columns > 1}
+            data-tool={tool}
+            style={{ "--pdf-columns": columns } as CSSProperties}
+            // biome-ignore lint/a11y/noNoninteractiveTabindex: the pages scroll with the keys.
+            tabIndex={0}
+          >
+            <div ref={pagesRef} className="pdfViewer" />
+          </div>
         </div>
       </div>
       {isStripShown && doc !== null && (
@@ -623,6 +849,7 @@ export function PdfWindow() {
         <span>{Math.round(scale * 100)}%</span>
         {readOnly && <span>Read-only</span>}
         {isLinked && <span>Linked to the pane</span>}
+        {notice !== null && <span>{notice}</span>}
       </p>
     </div>
   );
