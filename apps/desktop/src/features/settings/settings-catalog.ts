@@ -117,6 +117,13 @@ export const ROW_WORDS = {
     "tray",
     "sign in",
   ],
+  captureSnip: [
+    "Win+Shift+S snips a region",
+    "captures.snip",
+    "Captures",
+    "Snipping Tool",
+    "Restart File Explorer",
+  ],
   gitShow: ["Show git state", "git.show", "Git", "badges", "branch"],
   gitClean: [
     "Also mark clean files and folders",
@@ -146,7 +153,11 @@ export const SECTION_ROWS = {
   look: [ROW_WORDS.theme, ROW_WORDS.material, ROW_WORDS.scale],
   folders: [ROW_WORDS.hidden, ROW_WORDS.system],
   window: [ROW_WORDS.favourites, ROW_WORDS.treeFollow],
-  captures: [ROW_WORDS.captureKeys, ROW_WORDS.captureAtLogin],
+  captures: [
+    ROW_WORDS.captureKeys,
+    ROW_WORDS.captureAtLogin,
+    ROW_WORDS.captureSnip,
+  ],
   windows: [
     ROW_WORDS.explorerFolders,
     ROW_WORDS.winE,

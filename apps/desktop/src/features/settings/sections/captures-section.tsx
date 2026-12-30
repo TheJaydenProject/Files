@@ -18,8 +18,20 @@ export function CapturesSection({
   saveError,
 }: SectionProps) {
   const [status, setStatus] = useState<CapturesStatus_Serialize | null>(null);
+  const [isRestarting, setIsRestarting] = useState(false);
+  const [restartError, setRestartError] = useState<string | null>(null);
   const keysOn = config.captures.keys;
   const snipOn = config.captures.snip;
+
+  // Explorer reads DisabledHotkeys only as it starts: the snip key changes hands here.
+  const restart = async () => {
+    setIsRestarting(true);
+    setRestartError(null);
+    const result = await commands.explorerRestart();
+    if (result.status === "error") setRestartError(result.error.message);
+    setStatus(await commands.capturesStatus());
+    setIsRestarting(false);
+  };
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: a change to either switch is what reads the status again.
   useEffect(() => {
@@ -55,6 +67,33 @@ export function CapturesSection({
           save={save}
           saveError={saveError}
         />
+      )}
+      {isShown(ROW_WORDS.captureSnip) && (
+        <SwitchRow
+          settingKey="captures.snip"
+          label="Win+Shift+S snips a region"
+          help="Files takes Win+Shift+S from the Snipping Tool once File Explorer restarts. Also turns off Win+S, Windows search."
+          isOn={snipOn}
+          save={save}
+          saveError={saveError}
+        />
+      )}
+      {isShown(ROW_WORDS.captureSnip) && (
+        <div className="settings-row">
+          <button
+            type="button"
+            className="button"
+            disabled={isRestarting}
+            onClick={() => void restart()}
+          >
+            Restart File Explorer (closes its windows)
+          </button>
+          {restartError !== null && (
+            <p className="settings-error" role="alert">
+              {restartError}
+            </p>
+          )}
+        </div>
       )}
       {lines.length > 0 && (
         <div role="status">

@@ -36,6 +36,18 @@ test("a key that failed names who holds it, then how to fix it", () => {
   ]);
 });
 
+test("Win+Shift+S still with File Explorer says to restart it", () => {
+  const lines = describeCaptureKeys({
+    ...RUNNING,
+    failed: [{ chord: "Win+Shift+S", holder: "File Explorer" }],
+  });
+  expect(lines).toEqual([
+    "Held: PrtSc, Alt+PrtSc, Ctrl+PrtSc, Shift+PrtSc, Ctrl+Shift+PrtSc.",
+    "Win+Shift+S is held by File Explorer.",
+    "Restart File Explorer to let Files take Win+Shift+S.",
+  ]);
+});
+
 test("capture mode not running says how to start it (Part II's words)", () => {
   expect(describeCaptureKeys({ ...RUNNING, running: false, held: [] })).toEqual(
     [

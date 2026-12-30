@@ -228,6 +228,28 @@ pub fn capture_ended(app: &tauri::AppHandle, event: &CaptureEvent) {
     }
 }
 
+/// What to do with the snip key: take it (true), give it back (false), or nothing, from
+/// `captures.snip`, whether this Files keeps a data folder of its own (which never
+/// touches Explorer's keys), and whether Files has the S in DisabledHotkeys now.
+pub fn snip_change(wanted: bool, own_folder: bool, taken: bool) -> Option<bool> {
+    (!own_folder && wanted != taken).then_some(wanted)
+}
+
+/// Puts the snip key where `captures.snip` says (Task 9.3): S in DisabledHotkeys, or out
+/// again; Explorer follows when it restarts.
+pub fn sync_snip(state: &AppState) {
+    let takeover = files_shell::Takeover::new(files_shell::RegRoot::user());
+    let wanted = state.settings.config().captures.snip;
+    let changed = match snip_change(wanted, state.role != "main", takeover.snip_key_taken()) {
+        Some(true) => takeover.take_snip_key(),
+        Some(false) => takeover.give_back_snip_key(),
+        None => return,
+    };
+    if let Err(e) = changed {
+        tracing::warn!(error = %e, "the snip key wasn't changed");
+    }
+}
+
 /// The region "Capture the last region again" takes: state.toml's `[captures] last`.
 pub fn last_region(captures: &files_settings::CapturesState) -> Result<[i32; 4], IpcError> {
     match captures.last.as_slice() {
@@ -267,6 +289,18 @@ mod tests {
     use files_capture::{CaptureDone, CaptureKey, CaptureKind};
 
     use super::*;
+
+    #[test]
+    fn only_the_everyday_files_moves_the_snip_key() {
+        // (wanted, data folder of its own, S taken now) -> take (true) or give back (false).
+        assert_eq!(snip_change(true, false, false), Some(true));
+        assert_eq!(snip_change(true, false, true), None, "taken already");
+        assert_eq!(snip_change(false, false, true), Some(false));
+        assert_eq!(snip_change(false, false, false), None);
+        // A copy with a data folder of its own never touches Explorer's keys.
+        assert_eq!(snip_change(true, true, false), None);
+        assert_eq!(snip_change(false, true, true), None);
+    }
 
     #[test]
     fn the_last_region_comes_from_state_toml() {

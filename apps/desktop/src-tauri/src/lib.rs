@@ -631,6 +631,7 @@ fn broadcast(handle: &tauri::AppHandle, settings: &Settings, event: &SettingsEve
                 .admin
                 .set_minutes(config.admin.minutes);
             commands::tray::apply_at_login(&handle.state::<AppState>().role, config);
+            commands::capture::sync_snip(&handle.state::<AppState>());
             commands::capture::push_settings(&handle.state::<AppState>());
         }
         SettingsEvent::Problem(problem) => {

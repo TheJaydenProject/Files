@@ -26,6 +26,10 @@ export function describeCaptureKeys(
   if (status.held.length > 0) lines.push(`Held: ${status.held.join(", ")}.`);
   for (const key of status.failed) {
     lines.push(`${key.chord} is held by ${key.holder ?? "another program"}.`);
+    // Explorer reads DisabledHotkeys only as it starts.
+    if (key.chord === "Win+Shift+S" && key.holder === "File Explorer") {
+      lines.push("Restart File Explorer to let Files take Win+Shift+S.");
+    }
   }
   lines.push(...status.fixes);
   return lines;

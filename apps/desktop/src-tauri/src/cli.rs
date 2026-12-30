@@ -191,10 +191,12 @@ pub fn run_cli(cli: Cli, io: &mut dyn CliIo) -> ExitCode {
 /// `[explorer]` as `--restore-explorer` leaves it, so Settings and the tray agree.
 fn turn_switches_off(dir: DataDir) -> Result<(), files_settings::EditError> {
     let settings = files_settings::Settings::load(dir);
-    let explorer = &settings.config().explorer;
+    let config = settings.config();
+    let explorer = &config.explorer;
     let is_off = !explorer.folders
         && explorer.win_e_opens == files_settings::WinEOpens::Explorer
-        && !explorer.tray_holds_win_e;
+        && !explorer.tray_holds_win_e
+        && !config.captures.snip;
     // Off already: writing would make a config.toml (and a settings folder) for nothing.
     if is_off {
         return Ok(());
@@ -204,6 +206,8 @@ fn turn_switches_off(dir: DataDir) -> Result<(), files_settings::EditError> {
             ("explorer.folders", toml_edit::value(false)),
             ("explorer.win_e_opens", toml_edit::value("explorer")),
             ("explorer.tray_holds_win_e", toml_edit::value(false)),
+            // Win+Shift+S goes back to Explorer with Win+E.
+            ("captures.snip", toml_edit::value(false)),
         ])
         .map(drop)
 }
@@ -239,6 +243,13 @@ fn restore_explorer(io: &mut dyn CliIo) -> ExitCode {
         .and_then(|dir| turn_switches_off(dir).map_err(|e| e.to_string()));
     if let Err(e) = switched_off {
         io.err(&format!("Settings weren't changed: {e}"));
+    }
+    // Win+Shift+S (captures.snip) goes back with Win+E: only the S Files added.
+    let snip = files_shell::Takeover::new(files_shell::RegRoot::user());
+    if snip.snip_key_taken()
+        && let Err(e) = snip.give_back_snip_key()
+    {
+        io.err(&format!("Win+Shift+S wasn't given back: {e}"));
     }
     match crate::commands::explorer::restore_explorer() {
         Ok(report) if report.values > 0 => {
@@ -509,6 +520,16 @@ mod tests {
         let explorer = &settings.config().explorer;
         assert!(!explorer.folders && !explorer.tray_holds_win_e);
         assert_eq!(explorer.win_e_opens, files_settings::WinEOpens::Explorer);
+    }
+
+    #[test]
+    fn restoring_explorer_turns_the_snip_key_off_too() {
+        // Win+Shift+S is Explorer's key as much as Win+E is (DESIGN 7.11, FR-16).
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("config.toml"), "[captures]\nsnip = true\n").unwrap();
+        turn_switches_off(DataDir::at(dir.path().to_path_buf())).unwrap();
+        let settings = files_settings::Settings::load(DataDir::at(dir.path().to_path_buf()));
+        assert!(!settings.config().captures.snip);
     }
 
     #[test]
