@@ -8,6 +8,7 @@ import {
 import {
   commands,
   type DriveDto,
+  events,
   type GroupBy,
   type GroupSpec,
   type IpcError_Serialize,
@@ -46,7 +47,7 @@ import {
   shownColumns,
   valueText,
 } from "./columns";
-import { BIN_ADDRESS, PC_ADDRESS } from "./crumbs";
+import { BIN_ADDRESS, CAPTURES_ADDRESS, PC_ADDRESS } from "./crumbs";
 import type { Renaming } from "./details-row";
 import { applyFilterKey } from "./quick-filter";
 import { selectedCounts } from "./selection-model";
@@ -99,6 +100,13 @@ const RECENT_COMMAND = "places.recent";
 /** How many rows either side of the cursor "Size column to fit" measures. */
 const FIT_ROWS = 200;
 
+/** The Captures place's order, as Rust opens it: the newest first. */
+const NEWEST_FIRST: SortSpec = {
+  field: "modified",
+  descending: true,
+  foldersFirst: true,
+};
+
 /** One folder pane: address, the tab's view and status line (DESIGN Part II). */
 export function Pane({
   tab,
@@ -137,6 +145,26 @@ export function Pane({
   const isSearch = isSearchAddress(state.address);
   // The Recycle Bin (B-17): its rows name where items were, not where they are now.
   const isBin = state.address === BIN_ADDRESS;
+  // The Captures place opens newest first; a column click sorts it otherwise for this
+  // visit, and the tab's own sort stays as it was for its folders.
+  const isCaptures = state.address === CAPTURES_ADDRESS;
+  const [capturesSort, setCapturesSort] = useState<SortSpec>(NEWEST_FIRST);
+  const shownSort = isCaptures ? capturesSort : sort;
+  useEffect(() => {
+    if (isCaptures) setCapturesSort(NEWEST_FIRST);
+  }, [isCaptures]);
+  // A capture landing shows there at once: the place isn't watched.
+  const showView = pane.show;
+  useEffect(() => {
+    if (!isCaptures) return;
+    const stop = events.captureEnded.listen((e) => {
+      if (e.payload.path === null) return;
+      void commands.listingRefresh({ tab }).then((result) => {
+        if (result.status === "ok") showView(result.data);
+      });
+    });
+    return () => void stop.then((unlisten) => unlisten());
+  }, [isCaptures, tab, showView]);
   const searchConfig = useSearchConfig();
   // "Group the results by folder" ([search] by_folder) holds in every results pane; the
   // tab keeps its own grouping for its folders.
@@ -570,10 +598,11 @@ export function Pane({
     fit: (id) => setWidths(fitColumns(id)),
     focusHeader: () =>
       grid()?.querySelector<HTMLButtonElement>(".pane-column-button")?.focus(),
-    sort: () => sort,
+    sort: () => shownSort,
     setSort: (next) => {
       void commands.listingSetSort({ tab, sort: next });
-      onSortChange(next);
+      if (isCaptures) setCapturesSort(next);
+      else onSortChange(next);
     },
     filterKey: (key) => {
       // Esc stops a running size count first (Part II), then clears the filter.
@@ -912,16 +941,16 @@ export function Pane({
             onPageRows={(n) => {
               shape.current = { across: 1, flow: "rows", perPage: n };
             }}
-            sort={sort}
+            sort={shownSort}
             folder={state.address}
             columns={shown}
             widths={widths}
             onSort={(field) =>
               controls.setSort(
                 // The sorted column again turns it round, as in Explorer.
-                field === sort.field
-                  ? { ...sort, descending: !sort.descending }
-                  : { ...sort, field, descending: false },
+                field === shownSort.field
+                  ? { ...shownSort, descending: !shownSort.descending }
+                  : { ...shownSort, field, descending: false },
               )
             }
             onHeaderMenu={(column, x, y) =>

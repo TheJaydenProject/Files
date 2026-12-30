@@ -190,9 +190,12 @@ pub fn open_window_at(app: &tauri::AppHandle, folder: Option<&str>) {
     }
 }
 
-/// Quits as Exit does: while jobs run, the front window asks first.
+/// Quits as Exit does: while a recording or jobs run, the front window asks first.
 pub fn quit(app: &tauri::AppHandle) {
     let state = app.state::<AppState>();
+    if crate::commands::app::ask_if_recording(app, &state) {
+        return;
+    }
     let running = state.running_jobs.list().len();
     let confirmed = state.quit_anyway.load(Ordering::SeqCst);
     if !crate::commands::app::asks_before_quitting(true, running, confirmed) {

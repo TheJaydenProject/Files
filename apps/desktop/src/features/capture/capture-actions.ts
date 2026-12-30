@@ -1,12 +1,113 @@
 // What the capture commands do (DESIGN FR-16): ask the resident helper, which takes the
 // capture and says how it ended (the CaptureEnded event, shown as a note); make MP4s of
 // GIFs, trims and GIFs of recordings here, each with a note while it runs.
-import { commands, type RecordingInfo } from "../../bindings";
+import {
+  commands,
+  type Items_Deserialize as Items,
+  type RecordingInfo,
+} from "../../bindings";
 import type { CaptureControls } from "../../commands/capture-commands";
 import { setOverlay } from "../../overlay";
+import { frameControls } from "../frame/active-frame";
+import { tabTitle } from "../frame/tabs-model";
 import { endNote, notify } from "../notifications/notes";
+import { canMakeIn } from "../ops/ops-actions";
 import { activePane } from "../panes/active-pane";
+import { CAPTURES_ADDRESS } from "../panes/crumbs";
 import type { TrimRange } from "./trim-model";
+
+/** What the file-away dialog files: the chosen captures, how many, and where to start. */
+export interface FileAwayAsk {
+  items: Items;
+  count: number;
+  /** The other pane's folder, when it is one: a likely place to file them. */
+  folder: string;
+}
+
+/** The Captures folder dialog's facts: `captures.folder` now, and Files' own default. */
+export interface FolderAsk {
+  current: string;
+  own: string;
+}
+
+let fileAwayAsk: FileAwayAsk | null = null;
+let folderAsk: FolderAsk | null = null;
+
+export function fileAwayAskNow(): FileAwayAsk | null {
+  return fileAwayAsk;
+}
+
+export function folderAskNow(): FolderAsk | null {
+  return folderAsk;
+}
+
+/** Windows' folder picker over this window, starting at `start`: the folder, or null. */
+export async function chooseFolder(
+  title: string,
+  start: string,
+): Promise<string | null> {
+  const result = await commands.captureChooseFolder(title, start);
+  return result.status === "ok" ? result.data : null;
+}
+
+async function openFileAway(): Promise<void> {
+  const pane = activePane();
+  if (pane === null) return;
+  await pane.whenSelected();
+  const items = pane.chosenItems();
+  if (items === null) return;
+  const chosen = await commands.renameSources({ items });
+  if (chosen.status === "error") {
+    pane.notice(chosen.error.message);
+    return;
+  }
+  const other = frameControls.otherPlace();
+  fileAwayAsk = {
+    items,
+    count: chosen.data.length,
+    folder: other !== null && canMakeIn(other) ? other : "",
+  };
+  setOverlay("captureFileAway");
+}
+
+/** Files `ask`'s captures away as `name` in `folder` (one undo step); the refusal's words. */
+export async function fileAwayNow(
+  ask: FileAwayAsk,
+  name: string,
+  folder: string,
+): Promise<string | null> {
+  const result = await commands.captureFileAway(ask.items, name, folder);
+  if (result.status === "error") return result.error.message;
+  const count = result.data.length;
+  notify(
+    `Filed away ${count === 1 ? "1 capture" : `${count} captures`} in ${tabTitle(folder.trim())}.`,
+  );
+  return null;
+}
+
+async function openCapturesFolder(): Promise<void> {
+  const [own, settings] = await Promise.all([
+    commands.captureOwnFolder(),
+    commands.settingsGet(),
+  ]);
+  if (settings.status === "error") {
+    notify(settings.error.message);
+    return;
+  }
+  folderAsk = { current: settings.data.config.captures.folder, own };
+  setOverlay("captureFolder");
+}
+
+/** Keeps `folder` as `captures.folder` ("" for Files' own); the refusal's words. */
+export async function saveCapturesFolder(
+  folder: string,
+): Promise<string | null> {
+  const result = await commands.settingsSet({
+    key: "captures.folder",
+    value: { kind: "str", value: folder.trim() },
+  });
+  return result.status === "error" ? result.error.message : null;
+}
 
 /** The last GIF recorded since this window opened, for "As MP4 instead". */
 let lastGif: string | null = null;
@@ -159,4 +260,10 @@ export const captureControls: CaptureControls = {
   isMp4Here: () => fileHere(isMp4Name) !== null,
   trim: () => void openOn("captureTrim"),
   makeGif: () => void openOn("captureGif"),
+  goToCaptures: () => activePane()?.openPlace(CAPTURES_ADDRESS),
+  isInCaptures: () =>
+    activePane()?.address() === CAPTURES_ADDRESS &&
+    fileHere(() => true) !== null,
+  fileAway: () => void openFileAway(),
+  chooseFolder: () => void openCapturesFolder(),
 };

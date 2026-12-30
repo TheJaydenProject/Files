@@ -78,6 +78,11 @@ export function clickRange(
   };
 }
 
+/** captures.fileAway's title: "File away 3 captures". */
+export function fileAwayTitle(count: number): string {
+  return `File away ${count} capture${count === 1 ? "" : "s"}`;
+}
+
 /** The GIF's height for `width`, keeping the recording's shape. */
 export function gifHeightFor(
   sourceWidth: number,

@@ -29,10 +29,15 @@ import { CompressDialog } from "./features/archive/compress-dialog";
 import { ExtractToDialog } from "./features/archive/extract-to-dialog";
 import { PasswordDialog } from "./features/archive/password-dialog";
 import {
+  fileAwayAskNow,
+  folderAskNow,
   gifAskNow,
   rememberCapture,
   trimAskNow,
 } from "./features/capture/capture-actions";
+import { CapturesFolderDialog } from "./features/capture/captures-folder-dialog";
+import { ExitAskDialog } from "./features/capture/exit-ask-dialog";
+import { FileAwayDialog } from "./features/capture/file-away-dialog";
 import { GifDialog } from "./features/capture/gif-dialog";
 import { TrimDialog } from "./features/capture/trim-dialog";
 import { CompareOverlay } from "./features/compare/compare-view";
@@ -204,6 +209,8 @@ export function App() {
   // The recording the trim or GIF dialog is about, kept when it opened.
   const trimAsk = overlay === "captureTrim" ? trimAskNow() : null;
   const gifAsk = overlay === "captureGif" ? gifAskNow() : null;
+  const fileAwayAsk = overlay === "captureFileAway" ? fileAwayAskNow() : null;
+  const folderAsk = overlay === "captureFolder" ? folderAskNow() : null;
 
   // The palette's last commands, from state.toml.
   useEffect(() => {
@@ -390,6 +397,10 @@ export function App() {
       rememberCapture(e.payload.path);
       notify(e.payload.message);
     });
+    // Exiting would cut a recording short: ask first (exit.ask).
+    const recordingAsked = events.exitDuringRecording.listen(() => {
+      setOverlay("exitAsk");
+    });
     // A files-app:// link (B-11), taken as this window starts (Files may have been
     // started by the link) and whenever Files says one is waiting for this window.
     const takeLink = () => {
@@ -431,6 +442,7 @@ export function App() {
       void stale.then((stop) => stop());
       void restarted.then((stop) => stop());
       void captured.then((stop) => stop());
+      void recordingAsked.then((stop) => stop());
       void linked.then((stop) => stop());
       void updated.then((stop) => stop());
     };
@@ -552,6 +564,18 @@ export function App() {
           fps={settings?.config.captures.gif_fps ?? 15}
           onClose={() => setOverlay(null)}
         />
+      )}
+      {overlay === "captureFileAway" && fileAwayAsk !== null && (
+        <FileAwayDialog ask={fileAwayAsk} onClose={() => setOverlay(null)} />
+      )}
+      {overlay === "captureFolder" && folderAsk !== null && (
+        <CapturesFolderDialog
+          ask={folderAsk}
+          onClose={() => setOverlay(null)}
+        />
+      )}
+      {overlay === "exitAsk" && (
+        <ExitAskDialog onClose={() => setOverlay(null)} />
       )}
       {overlay === "notes" && <NotesList onClose={() => setOverlay(null)} />}
       {overlay === "diagnostics" && (

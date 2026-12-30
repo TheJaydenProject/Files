@@ -314,6 +314,7 @@ pub fn run(cli: cli::Cli) {
     let panes = commands::listing::Panes::default();
     let folders = settings.config().folders.clone();
     panes.set_visibility(folders.hidden, folders.system);
+    panes.set_captures_folder(commands::capture::capture_settings(&settings.config()).folder);
     let git = &settings.config().git;
     panes.set_git(git.show, git.clean);
     let specta = bindings::specta_builder();

@@ -10,7 +10,10 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 export const commands = {
 	settingsGet: (options?: InvokeOptions) => typedError<SettingsDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("settings_get", undefined, options)),
 	settingsSet: (request: SettingsSetRequest, options?: InvokeOptions) => typedError<SettingsDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("settings_set", { request }, options)),
-	/** Quits Files (`app.exit`); with jobs still running, the window asks first. */
+	/**
+	 * Quits Files (`app.exit`); with jobs still running, or a recording, the window asks
+	 * first.
+	 */
 	appExit: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("app_exit", undefined, options)),
 	/** The folder a new pane starts in: your profile folder, as in Explorer. */
 	appHome: (options?: InvokeOptions) => typedError<string, IpcError_Serialize>(__TAURI_INVOKE("app_home", undefined, options)),
@@ -151,6 +154,12 @@ export const commands = {
 	 * (for at most PUT_BACK_WAIT); the other jobs stop where they are.
 	 */
 	appQuitAnyway: (options?: InvokeOptions) => __TAURI_INVOKE<void>("app_quit_anyway", undefined, options),
+	/**
+	 * "Stop it and exit" (exit.ask): the recording stops and is kept, then Files quits as
+	 * Exit does (running jobs still ask). A refusal is the dialog's second face: "Files did
+	 * not exit" and why.
+	 */
+	appStopRecordingAndExit: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("app_stop_recording_and_exit", undefined, options)),
 	/** Ctrl+C and Ctrl+X: the items as files on the clipboard, copied or moved where pasted. */
 	clipboardCopy: (request: ClipboardCopyRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("clipboard_copy", { request }, options)),
 	/** Copy path (Ctrl+Shift+C) and Copy folder path: the paths as text, one per line. */
@@ -329,6 +338,22 @@ export const commands = {
 	 * decodes and encodes.
 	 */
 	captureMakeGif: (path: string, width: number, height: number, fps: number, options?: InvokeOptions) => typedError<string, IpcError_Serialize>(__TAURI_INVOKE("capture_make_gif", { path, width, height, fps }, options)),
+	/**
+	 * "Rename and file away…": the chosen captures, renamed and moved into `folder`, as
+	 * one undo step; where each went.
+	 */
+	captureFileAway: (items: Items_Deserialize, name: string, folder: string, options?: InvokeOptions) => typedError<string[], IpcError_Serialize>(__TAURI_INVOKE("capture_file_away", { items, name, folder }, options)),
+	/**
+	 * The captures folder Files picks when `captures.folder` is empty: Captures in your
+	 * Pictures folder ("Files' own: <path>" in `captures.folder`).
+	 */
+	captureOwnFolder: (options?: InvokeOptions) => __TAURI_INVOKE<string>("capture_own_folder", undefined, options),
+	/**
+	 * "Choose…" in the file-away and captures-folder dialogs: Windows' folder picker over
+	 * `window`, starting at `start`; None when cancelled. Off the window's thread: it waits
+	 * for the person.
+	 */
+	captureChooseFolder: (title: string, start: string, options?: InvokeOptions) => typedError<string | null, IpcError_Serialize>(__TAURI_INVOKE("capture_choose_folder", { title, start }, options)),
 	/** What the last count in `folder` says of its caps, once: shown under the pane. */
 	sizesNote: (request: SizesNoteRequest, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("sizes_note", { request }, options),
 	/**
@@ -417,6 +442,7 @@ export const events = {
 	adminChanged: makeEvent<AdminChanged_Serialize, AdminChanged_Deserialize>("admin-changed"),
 	captureEnded: makeEvent<CaptureEnded_Serialize, CaptureEnded_Deserialize>("capture-ended"),
 	dragOverWindow: makeEvent<DragOverWindow, DragOverWindow>("drag-over-window"),
+	exitDuringRecording: makeEvent<ExitDuringRecording, ExitDuringRecording>("exit-during-recording"),
 	gitChanged: makeEvent<GitChanged, GitChanged>("git-changed"),
 	helperRestarted: makeEvent<HelperRestarted, HelperRestarted>("helper-restarted"),
 	jobChanged: makeEvent<JobChanged_Serialize, JobChanged_Deserialize>("job-changed"),
@@ -1115,6 +1141,14 @@ export type EntryOpenRequest = {
 export type ErrorCode = "not_found" | "access_denied" | "in_use" | "busy" | "cancelled" | "invalid" | "too_big" | "remote_down" | "needs_answer" | 
 /**  An encrypted archive: the password dialog asks for it (`archive.password`). */
 "needs_password" | "unsupported" | "internal";
+
+/**
+ *  Sent to the windows when exiting would cut a recording short: the front one asks
+ *  first (DESIGN Part II `exit.ask`).
+ */
+export type ExitDuringRecording = {
+	paused: boolean,
+};
 
 /**  `[explorer]`: Explorer takeover (DESIGN 8.2, FR-1, B-4). */
 export type ExplorerConfig = ExplorerConfig_Serialize | ExplorerConfig_Deserialize;

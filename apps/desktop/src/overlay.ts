@@ -44,6 +44,12 @@ export type Overlay =
   | "captureTrim"
   /** Make a GIF of the recording… (captures.gif): its size and frame rate. */
   | "captureGif"
+  /** Rename and file away… (captures.fileAway): the name, and the folder. */
+  | "captureFileAway"
+  /** Captures folder… (captures.folder): where captures go. */
+  | "captureFolder"
+  /** A recording is running. Stop it and exit? (exit.ask) */
+  | "exitAsk"
   | null;
 
 /** Whether the overlay is the Settings window, whose keys are the "settings" area's. */

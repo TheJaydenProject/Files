@@ -163,6 +163,8 @@ MENU_WORDING: dict[tuple[str, str], str] = {
     ): "Always show folder sizes on local disks",
     # Part II's line names the pane's size items by their Stop.
     ("pane", "size items including Stop calculating folder sizes"): "Stop calculating folder sizes",
+    # Part II counts the capture group; the first of its 13 stands for them.
+    ("pane", "all 13 capture commands"): "Capture the whole screen",
 }
 
 # Dialog groups and the slice each comes in, then the dialogs that differ.
@@ -198,6 +200,12 @@ DIALOG_COMMANDS: dict[str, str] = {
     "ops.details": "ops.details",
     "ops.finished": "ops.finished",
     "sizes.ask": "sizes.calculate-all",
+    "captures.trim": "capture.trim",
+    "captures.gif": "capture.makeGif",
+    "captures.fileAway": "capture.fileAway",
+    "captures.folder": "capture.folder",
+    # Exit asks it while a recording runs.
+    "exit.ask": "app.exit",
 }
 
 MODIFIERS = {"Ctrl", "Alt", "Shift", "Win"}

@@ -15,6 +15,7 @@ mod dragdrop;
 mod everything;
 mod feed;
 mod file_op;
+mod folder_picker;
 mod fs;
 mod held;
 mod hotkey;
@@ -71,6 +72,7 @@ pub use dragdrop::{
 pub use everything::{EverythingHit, everything_is_loaded, everything_query};
 pub use feed::{FeedSource, ScreenFeed};
 pub use file_op::{BinItem, Recycled, recycle};
+pub use folder_picker::pick_folder;
 pub use fs::{file_id, file_identity, plain, replace_file, verbatim};
 pub use held::{Holder, folder_holders, holders};
 pub use hotkey::{HotkeyChord, KeyHook, register_hotkey, unregister_hotkey};

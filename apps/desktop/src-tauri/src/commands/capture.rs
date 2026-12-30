@@ -49,9 +49,11 @@ pub fn capture_settings(config: &Config) -> CaptureSettings {
     }
 }
 
-/// Tells the helper the capture settings as they stand now.
+/// Tells the helper the capture settings as they stand now, and the Captures place its
+/// folder.
 pub fn push_settings(state: &AppState) {
     let settings = capture_settings(&state.settings.config());
+    state.panes.set_captures_folder(settings.folder.clone());
     if let Some(helper) = state
         .helper
         .lock()
@@ -357,6 +359,146 @@ pub fn mp4_beside(gif: &Path) -> Result<PathBuf, IpcError> {
         ));
     }
     make_beside(gif, "", "mp4", |mp4| files_media::gif_to_mp4(gif, mp4)).map(|(mp4, _)| mp4)
+}
+
+/// "Rename and file away…" (Part II `captures.fileAway`): each capture renamed for
+/// `name` ("<name>.png" for one; "<name> 1.png", "<name> 2.mp4" … for several, oldest
+/// first, each keeping its ending) and moved into `folder`, never over a file there.
+/// Within the captures' own drive, so undo puts each back under its own name; a capture
+/// that fails to move puts back those already moved. What moved, for one undo step.
+pub fn file_away(
+    captures: &[PathBuf],
+    name: &str,
+    folder: &Path,
+) -> Result<Vec<files_jobs::Moved>, IpcError> {
+    let invalid = |message: String| IpcError::new(ErrorCode::Invalid, message);
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(invalid("Give a name.".to_owned()));
+    }
+    if let Some(problem) = files_core::name_problem(name) {
+        return Err(invalid(problem.explain(name)));
+    }
+    if !folder.is_dir() {
+        return Err(invalid("Choose the folder to file them in.".to_owned()));
+    }
+    let modified = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let mut files: Vec<&PathBuf> = captures.iter().filter(|p| p.is_file()).collect();
+    if files.is_empty() {
+        return Err(invalid("No capture is picked.".to_owned()));
+    }
+    files.sort_by_key(|p| (modified(p), name_of(p)));
+    if let Some(away) = files.iter().find(|p| !files_win::same_volume(p, folder)) {
+        let drive = away
+            .ancestors()
+            .last()
+            .map(|root| root.display().to_string())
+            .unwrap_or_default();
+        return Err(IpcError::new(
+            ErrorCode::Unsupported,
+            format!(
+                "Filing away moves captures within their own drive: choose a folder on {drive}, or use Move (F8)."
+            ),
+        ));
+    }
+    let numbered = files.len() > 1;
+    let mut moved: Vec<files_jobs::Moved> = Vec::with_capacity(files.len());
+    for (n, from) in files.iter().enumerate() {
+        let ending = from
+            .extension()
+            .map(|e| format!(".{}", e.to_string_lossy()))
+            .unwrap_or_default();
+        let wanted = if numbered {
+            format!("{name} {}{ending}", n + 1)
+        } else {
+            format!("{name}{ending}")
+        };
+        let taken = |candidate: &str| folder.join(candidate).exists();
+        let free = if taken(&wanted) {
+            files_jobs::keep_both_name(&wanted, &taken)
+        } else {
+            wanted
+        };
+        let to = folder.join(free);
+        if let Err(e) = files_win::move_path(from, &to) {
+            for back in moved.iter().rev() {
+                let _ = files_win::move_path(&back.to, &back.from);
+            }
+            return Err(IpcError::new(
+                ErrorCode::Internal,
+                format!("“{}” couldn't be filed away: {e}", name_of(from)),
+            ));
+        }
+        moved.push(files_jobs::Moved {
+            from: (*from).clone(),
+            to,
+        });
+    }
+    Ok(moved)
+}
+
+/// "Rename and file away…": the chosen captures, renamed and moved into `folder`, as
+/// one undo step; where each went.
+#[tauri::command(async)]
+pub fn capture_file_away(
+    window: tauri::Window,
+    state: tauri::State<'_, AppState>,
+    items: crate::commands::ops::Items,
+    name: String,
+    folder: String,
+) -> Result<Vec<String>, IpcError> {
+    if folder.trim().is_empty() {
+        return Err(IpcError::new(
+            ErrorCode::Invalid,
+            "Choose the folder to file them in.",
+        ));
+    }
+    let captures = crate::commands::ops::resolve(items, &window, &state)?;
+    let folder = crate::commands::ops::full_path(folder.trim())?;
+    let moved = file_away(&captures, &name, &folder)?;
+    crate::commands::ops::record_now(
+        &state.journal,
+        "move",
+        files_jobs::UndoStep::Move {
+            moved: moved.clone(),
+        },
+        name.trim(),
+    );
+    Ok(moved
+        .into_iter()
+        .map(|m| m.to.display().to_string())
+        .collect())
+}
+
+/// "Choose…" in the file-away and captures-folder dialogs: Windows' folder picker over
+/// `window`, starting at `start`; None when cancelled. Off the window's thread: it waits
+/// for the person.
+#[tauri::command(async)]
+pub fn capture_choose_folder(
+    window: tauri::Window,
+    title: String,
+    start: String,
+) -> Result<Option<String>, IpcError> {
+    let owner = window
+        .hwnd()
+        .map_err(|e| IpcError::new(ErrorCode::Internal, e.to_string()))?;
+    let start = PathBuf::from(start.trim());
+    let start = start.is_dir().then_some(start);
+    files_win::pick_folder(owner.0 as isize, &title, start.as_deref())
+        .map(|chosen| chosen.map(|p| p.display().to_string()))
+        .map_err(|e| IpcError::new(ErrorCode::Internal, e.to_string()))
+}
+
+/// The captures folder Files picks when `captures.folder` is empty: Captures in your
+/// Pictures folder ("Files' own: <path>" in `captures.folder`).
+#[tauri::command(async)]
+pub fn capture_own_folder() -> String {
+    let home = std::env::var_os("USERPROFILE")
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    captures_folder("", files_win::pictures_folder().ok(), &home)
+        .display()
+        .to_string()
 }
 
 /// A trim, as the window hears of it.
@@ -814,6 +956,71 @@ mod tests {
         assert_eq!(&std::fs::read(&gif).unwrap()[..6], b"GIF89a");
         let too_big = gif_beside(&src, 9_000, 60, 5).unwrap_err();
         assert_eq!(too_big.message, "A GIF is at most 4096 pixels a side.");
+    }
+
+    #[test]
+    fn file_away_renames_and_moves_as_one_undo_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let month = dir.path().join("Captures").join("2026-12");
+        std::fs::create_dir_all(&month).unwrap();
+        let older = month.join("2026-12-30 10-00-00.png");
+        let newer = month.join("2026-12-30 10-05-00.mp4");
+        std::fs::write(&older, b"older").unwrap();
+        std::fs::write(&newer, b"newer").unwrap();
+        let earlier = std::time::SystemTime::now() - std::time::Duration::from_secs(300);
+        std::fs::File::options()
+            .write(true)
+            .open(&older)
+            .unwrap()
+            .set_modified(earlier)
+            .unwrap();
+        let holiday = dir.path().join("Holiday");
+        std::fs::create_dir(&holiday).unwrap();
+        std::fs::write(holiday.join("Beach 1.png"), b"already there").unwrap();
+        // Chosen newest first, as the Captures place lists them; numbered oldest first,
+        // each keeping its own ending, and never over a file already there.
+        let moved = file_away(&[newer.clone(), older.clone()], " Beach ", &holiday).unwrap();
+        assert_eq!(
+            moved.iter().map(|m| m.to.clone()).collect::<Vec<_>>(),
+            [holiday.join("Beach 1 (2).png"), holiday.join("Beach 2.mp4")]
+        );
+        assert_eq!(
+            std::fs::read(holiday.join("Beach 1.png")).unwrap(),
+            b"already there"
+        );
+        assert!(!older.exists() && !newer.exists());
+        // One undo step puts both back where they were, under their own names.
+        let journal = files_jobs::Journal::in_memory().unwrap();
+        crate::commands::ops::record_now(
+            &journal,
+            "move",
+            files_jobs::UndoStep::Move {
+                moved: moved.clone(),
+            },
+            "Beach",
+        );
+        let (_, step) = journal.newest_undoable().unwrap().unwrap();
+        assert_eq!(files_jobs::undo(&step).unwrap(), files_jobs::UndoPlan::Done);
+        assert_eq!(std::fs::read(&older).unwrap(), b"older");
+        assert_eq!(std::fs::read(&newer).unwrap(), b"newer");
+        // One capture takes the name alone.
+        let one = file_away(std::slice::from_ref(&older), "Sunset", &holiday).unwrap();
+        assert_eq!(one[0].to, holiday.join("Sunset.png"));
+        // The dialog's own words for what is missing.
+        let refused = |name: &str, folder: &Path| {
+            file_away(std::slice::from_ref(&newer), name, folder)
+                .unwrap_err()
+                .message
+        };
+        assert_eq!(refused("  ", &holiday), "Give a name.");
+        assert_eq!(
+            refused("Beach", &dir.path().join("nowhere")),
+            "Choose the folder to file them in."
+        );
+        assert_eq!(
+            refused("a:b", &holiday),
+            files_core::NameProblem::ForbiddenCharacter(':').explain("a:b")
+        );
     }
 
     #[test]

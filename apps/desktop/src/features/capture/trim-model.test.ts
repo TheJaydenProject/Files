@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import {
   clickRange,
   clockText,
+  fileAwayTitle,
   gifHeader,
   gifHeightFor,
   keyframeWarning,
@@ -59,6 +60,11 @@ test("click picks the start, Shift+click the end of that stretch", () => {
     startMs: 0,
     endMs: 4_000,
   });
+});
+
+test("the file-away dialog counts its captures", () => {
+  expect(fileAwayTitle(1)).toBe("File away 1 capture");
+  expect(fileAwayTitle(3)).toBe("File away 3 captures");
 });
 
 test("the GIF keeps the recording's shape", () => {

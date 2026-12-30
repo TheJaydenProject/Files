@@ -21,6 +21,14 @@ export interface CaptureControls {
   trim(): void;
   /** "Make a GIF of the recording…": the GIF dialog (captures.gif) for the MP4 here. */
   makeGif(): void;
+  /** "Go to Captures": the active pane shows every capture, newest first. */
+  goToCaptures(): void;
+  /** The active pane shows the Captures place, with a capture under its cursor. */
+  isInCaptures(): boolean;
+  /** "Rename and file away…": the file-away dialog (captures.fileAway). */
+  fileAway(): void;
+  /** "Captures folder…": where captures go (captures.folder). */
+  chooseFolder(): void;
 }
 
 /**
@@ -111,5 +119,33 @@ export function registerCaptureCommands(controls: CaptureControls): void {
         : "Make a GIF of the recording…",
     when: () => controls.isMp4Here() || controls.isGifHere(),
     run: () => (controls.isGifHere() ? controls.makeMp4() : controls.makeGif()),
+  });
+  registerCommand({
+    id: "capture.folder",
+    on: "window",
+    areas: ["main"],
+    title: "Captures folder…",
+    menus: [{ area: "pane", group: "capture", order: 12 }],
+    run: () => controls.chooseFolder(),
+  });
+  // Part II's "Go to Books / Go to Captures" (Ctrl+B / Ctrl+I), a key and a palette
+  // command; Part II's main menu has neither. Books is another slice's.
+  registerCommand({
+    id: "capture.goTo",
+    on: "tab",
+    areas: ["main"],
+    title: "Go to Captures",
+    keys: ["Ctrl+I"],
+    run: () => controls.goToCaptures(),
+  });
+  registerCommand({
+    id: "capture.fileAway",
+    on: "tab",
+    areas: ["main"],
+    title: "Rename and file away…",
+    keys: ["Shift+F2"],
+    menus: [{ area: "row", group: "capture", order: 2 }],
+    when: () => controls.isInCaptures(),
+    run: () => controls.fileAway(),
   });
 }

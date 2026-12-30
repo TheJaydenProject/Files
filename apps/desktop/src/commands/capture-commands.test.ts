@@ -10,7 +10,12 @@ import { getCommand, listCommands, resetRegistryForTests } from "./registry";
 const CTX = { area: "main" as const };
 const started: CaptureStart[] = [];
 const done: string[] = [];
-const here = { isGif: false, isMp4: false, hasRecordedGif: false };
+const here = {
+  isGif: false,
+  isMp4: false,
+  hasRecordedGif: false,
+  isInCaptures: false,
+};
 const controls: CaptureControls = {
   start: (kind) => started.push(kind),
   isGifHere: () => here.isGif,
@@ -20,6 +25,10 @@ const controls: CaptureControls = {
   isMp4Here: () => here.isMp4,
   trim: () => done.push("trim"),
   makeGif: () => done.push("makeGif"),
+  goToCaptures: () => done.push("goToCaptures"),
+  isInCaptures: () => here.isInCaptures,
+  fileAway: () => done.push("fileAway"),
+  chooseFolder: () => done.push("chooseFolder"),
 };
 
 beforeEach(() => {
@@ -29,7 +38,26 @@ beforeEach(() => {
   here.isGif = false;
   here.isMp4 = false;
   here.hasRecordedGif = false;
+  here.isInCaptures = false;
   registerCaptureCommands(controls);
+});
+
+test("Ctrl+I goes to the Captures", async () => {
+  const command = getCommand("capture.goTo");
+  expect(command?.title).toBe("Go to Captures");
+  expect(command?.keys).toEqual(["Ctrl+I"]);
+  await command?.run(CTX);
+  expect(done).toEqual(["goToCaptures"]);
+});
+
+test("Rename and file away… is the Captures place's, on Shift+F2", async () => {
+  const command = getCommand("capture.fileAway");
+  expect(command?.keys).toEqual(["Shift+F2"]);
+  expect(rowItems()).not.toContain("Rename and file away…");
+  here.isInCaptures = true;
+  expect(rowItems()).toContain("Rename and file away…");
+  await command?.run(CTX);
+  expect(done).toEqual(["fileAway"]);
 });
 
 const paneItems = () =>
@@ -74,7 +102,15 @@ test("the captures are in the pane menu, in Part II's words and order", () => {
     "Record the last region again (GIF)",
     "Record 1280x720 here",
     "As MP4 instead",
+    "Captures folder…",
   ]);
+});
+
+test("all 13 capture commands are in the pane menu's capture group", () => {
+  const capture = listCommands().filter((c) =>
+    c.menus?.some((m) => m.area === "pane" && m.group === "capture"),
+  );
+  expect(capture.length).toBe(13);
 });
 
 test("Make an MP4 of the GIF shows with a GIF under the cursor", async () => {
