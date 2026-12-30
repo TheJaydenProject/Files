@@ -1,3 +1,4 @@
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import {
   lazy,
   Suspense,
@@ -318,9 +319,11 @@ export function App() {
   useEffect(() => listenForDrags(), []);
 
   // A viewer linked to this window ("Link to pane", L): the pane follows its picture,
-  // marked lent while the link lasts.
+  // marked lent while the link lasts. Heard through this window, as the events Rust
+  // sends one window are below: a plain listen hears every window's.
   useEffect(() => {
-    const unlisten = events.viewerShowing.listen((event) => {
+    const here = getCurrentWebviewWindow();
+    const unlisten = events.viewerShowing(here).listen((event) => {
       const pane = activePane();
       if (pane === null) return;
       const path = event.payload.path;
@@ -400,7 +403,10 @@ export function App() {
     void commands.readingProblem().then((problem) => {
       if (problem !== null) notify(problem);
     });
-    const asked = events.quitAsked.listen((e) => {
+    // Rust sends the exit questions and a waiting link to one window; a plain listen
+    // would have every window ask, or take the link first.
+    const here = getCurrentWebviewWindow();
+    const asked = events.quitAsked(here).listen((e) => {
       void askToConfirm(quitQuestion(e.payload)).then((isWanted) => {
         if (isWanted) void commands.appQuitAnyway();
       });
@@ -435,7 +441,7 @@ export function App() {
       notify(e.payload.message);
     });
     // Exiting would cut a recording short: ask first (exit.ask).
-    const recordingAsked = events.exitDuringRecording.listen(() => {
+    const recordingAsked = events.exitDuringRecording(here).listen(() => {
       setOverlay("exitAsk");
     });
     // A files-app:// link (B-11), taken as this window starts (Files may have been
@@ -448,7 +454,7 @@ export function App() {
       });
     };
     takeLink();
-    const linked = events.linkWaiting.listen(takeLink);
+    const linked = events.linkWaiting(here).listen(takeLink);
     // DESIGN D-32: an update is ready ("restart to update"), or didn't install.
     const updated = events.updateNotice.listen((e) => {
       notify(e.payload.message);

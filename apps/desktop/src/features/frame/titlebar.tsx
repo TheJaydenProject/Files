@@ -5,10 +5,11 @@ import {
   useRef,
   useState,
 } from "react";
-import { commands, events, type MaxButtonLook } from "../../bindings";
+import { commands, type MaxButtonLook } from "../../bindings";
 import { openMenu } from "../../menu";
 import { NotesBell } from "../notifications/notes-view";
 import "./titlebar.css";
+import { listenToWindowState } from "./window-state";
 
 /** Segoe Fluent Icons' window-button glyphs, the ones Windows 11 draws itself. */
 const GLYPHS = {
@@ -65,13 +66,9 @@ export function Titlebar(props: {
     place();
     const observer = new ResizeObserver(place);
     observer.observe(document.documentElement);
-    const unlisten = events.windowButtonState.listen((event) =>
-      setMaxLook(event.payload.look),
-    );
     return () => {
       cancelAnimationFrame(frame);
       observer.disconnect();
-      void unlisten.then((stop) => stop());
     };
   }, []);
 
@@ -80,12 +77,13 @@ export function Titlebar(props: {
     void commands.windowIsMaximized().then((result) => {
       if (!isDisposed && result.status === "ok") setIsMaximized(result.data);
     });
-    const unlisten = events.windowStateChanged.listen((event) =>
-      setIsMaximized(event.payload.maximized),
-    );
+    const stop = listenToWindowState({
+      look: setMaxLook,
+      maximized: setIsMaximized,
+    });
     return () => {
       isDisposed = true;
-      void unlisten.then((stop) => stop());
+      stop();
     };
   }, []);
 
