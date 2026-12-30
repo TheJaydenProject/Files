@@ -8,6 +8,7 @@ mod copy;
 mod crash;
 mod delete;
 mod dir;
+mod dll;
 mod dragdrop;
 mod everything;
 mod file_op;
@@ -47,6 +48,7 @@ pub use dir::{
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM, RawEntry,
     read_dir_batches, stat_entry,
 };
+pub use dll::restrict_dll_search;
 pub use dragdrop::{
     DragKeys, DropEffect, DropHandler, DropRegistration, Effects, drag_out, make_shortcut,
     register_drop_target, shortcut_target,
