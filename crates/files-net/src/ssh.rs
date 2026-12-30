@@ -1,0 +1,662 @@
+//! SSH connections (DESIGN D-23, 10, 11): the server's key checked against known_hosts and
+//! the pinned keys, then sign-in through the Windows OpenSSH agent, key files (asking for
+//! a passphrase when one is encrypted), then a password or the server's own prompts
+//! (Credential Manager first, then asking, with Save offered).
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use files_core::{ErrorCode, IpcError};
+use russh::MethodKind;
+use russh::client::{self, AuthResult, KeyboardInteractiveAuthResponse};
+use russh::keys::{HashAlg, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate};
+
+use crate::credentials::{APP_ID, secret_target_in};
+use crate::{Answer, Connection, HostKeyCheck, HostKeys, Question, Questions, Secret, SshConfig};
+
+/// How long connecting may take, up to the server's key (DESIGN 10).
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a request may go unanswered once connected (DESIGN 10).
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Where passwords are kept and found.
+pub trait SecretStore: Send + Sync {
+    fn load(&self, connection: &Connection) -> Result<Option<Secret>, IpcError>;
+    fn save(&self, connection: &Connection, secret: &Secret) -> Result<(), IpcError>;
+}
+
+/// Windows Credential Manager, under the app id (tests use a prefix of their own).
+#[derive(Debug, Clone)]
+pub struct CredentialStore {
+    prefix: String,
+}
+
+impl Default for CredentialStore {
+    fn default() -> Self {
+        CredentialStore::with_prefix(APP_ID)
+    }
+}
+
+impl CredentialStore {
+    pub fn with_prefix(prefix: impl Into<String>) -> CredentialStore {
+        CredentialStore {
+            prefix: prefix.into(),
+        }
+    }
+
+    /// The target `connection`'s password is kept under.
+    pub fn target(&self, connection: &Connection) -> String {
+        secret_target_in(&self.prefix, connection)
+    }
+}
+
+impl SecretStore for CredentialStore {
+    fn load(&self, connection: &Connection) -> Result<Option<Secret>, IpcError> {
+        crate::load_secret(&self.target(connection))
+    }
+
+    fn save(&self, connection: &Connection, secret: &Secret) -> Result<(), IpcError> {
+        crate::save_secret(&self.target(connection), secret)
+    }
+}
+
+/// Keeps the `[ssh_keys]` table in state.toml after a key is pinned.
+pub type KeepPins = Arc<dyn Fn(&BTreeMap<String, String>) + Send + Sync>;
+
+/// What connecting reads and writes besides the connection itself.
+pub struct SshContext {
+    /// `~/.ssh/config`, parsed.
+    pub config: SshConfig,
+    /// The folder `~` stands for; the default key files are in its `.ssh`.
+    pub home: Option<PathBuf>,
+    pub host_keys: Arc<Mutex<HostKeys>>,
+    /// Called with `[ssh_keys]` after a key is pinned, to keep it in state.toml.
+    pub on_pin: Option<KeepPins>,
+    pub secrets: Arc<dyn SecretStore>,
+    /// The agent's named pipe (`\\.\pipe\openssh-ssh-agent`); None asks no agent.
+    pub agent: Option<String>,
+    pub connect_timeout: Duration,
+}
+
+impl SshContext {
+    /// No config, no home, no agent, nothing pinned: what a test starts from.
+    pub fn new(secrets: Arc<dyn SecretStore>) -> SshContext {
+        SshContext {
+            config: SshConfig::default(),
+            home: None,
+            host_keys: Arc::new(Mutex::new(HostKeys::default())),
+            on_pin: None,
+            secrets,
+            agent: None,
+            connect_timeout: CONNECT_TIMEOUT,
+        }
+    }
+}
+
+/// A signed-in connection to one server.
+pub struct SshSession {
+    pub(crate) handle: client::Handle<Client>,
+    host: String,
+    port: u16,
+    user: String,
+    notes: Vec<String>,
+}
+
+impl SshSession {
+    pub fn host(&self) -> &str {
+        &self.host
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    pub fn user(&self) -> &str {
+        &self.user
+    }
+
+    /// Things to tell the person that didn't stop the connection ("The password wasn't
+    /// saved: …").
+    pub fn notes(&self) -> &[String] {
+        &self.notes
+    }
+
+    /// The connection is gone (the server closed it, or the network dropped).
+    pub fn is_closed(&self) -> bool {
+        self.handle.is_closed()
+    }
+}
+
+/// Where and as whom to connect, after `~/.ssh/config` filled in what the connection
+/// leaves out.
+struct Target {
+    host: String,
+    port: u16,
+    user: String,
+    identity_files: Vec<PathBuf>,
+    identities_only: bool,
+}
+
+impl Target {
+    fn of(connection: &Connection, ctx: &SshContext) -> Target {
+        let settings = ctx.config.resolve(connection.host.trim());
+        let host = settings
+            .host_name
+            .clone()
+            .unwrap_or_else(|| connection.host.trim().to_owned());
+        let port = connection.port.or(settings.port).unwrap_or(22);
+        let user = [
+            Some(connection.user.trim().to_owned()),
+            settings.user.clone(),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|u| !u.is_empty())
+        // OpenSSH's default: the name you signed in to Windows with.
+        .unwrap_or_else(|| std::env::var("USERNAME").unwrap_or_default());
+        let written: Vec<String> = if settings.identity_files.is_empty() {
+            ["id_ed25519", "id_ecdsa", "id_rsa"]
+                .iter()
+                .map(|name| format!("~/.ssh/{name}"))
+                .collect()
+        } else {
+            settings.identity_files.clone()
+        };
+        let identity_files = written
+            .iter()
+            .filter_map(|file| expand(file, ctx.home.as_deref(), &host, &user))
+            .collect();
+        Target {
+            host,
+            port,
+            user,
+            identity_files,
+            identities_only: settings.identities_only,
+        }
+    }
+
+    /// `host` or `host:port`, as messages name the server.
+    fn label(&self) -> String {
+        if self.port == 22 {
+            self.host.clone()
+        } else {
+            format!("{}:{}", self.host, self.port)
+        }
+    }
+}
+
+/// A config file path with `~`, `%d`, `%h`, `%r`, `%u` and `%%` expanded; None when it
+/// needs a home there is none of.
+fn expand(file: &str, home: Option<&std::path::Path>, host: &str, user: &str) -> Option<PathBuf> {
+    let home_text = home.map(|h| h.display().to_string());
+    let mut text = String::new();
+    let mut chars = file.chars().peekable();
+    if file.starts_with('~') {
+        text.push_str(home_text.as_deref()?);
+        chars.next();
+    }
+    while let Some(c) = chars.next() {
+        if c != '%' {
+            text.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('d') => text.push_str(home_text.as_deref()?),
+            Some('h') => text.push_str(host),
+            Some('r' | 'u') => text.push_str(user),
+            Some('%') => text.push('%'),
+            Some(other) => {
+                text.push('%');
+                text.push(other);
+            }
+            None => text.push('%'),
+        }
+    }
+    Some(PathBuf::from(text))
+}
+
+/// The SSH client's side of the handshake: the server's key is checked against the keys
+/// Files trusts, and only a known one goes on. What was seen is kept for `connect`.
+pub(crate) struct Client {
+    host: String,
+    port: u16,
+    host_keys: Arc<Mutex<HostKeys>>,
+    seen: Arc<Mutex<Option<(PublicKey, HostKeyCheck)>>>,
+}
+
+impl client::Handler for Client {
+    type Error = russh::Error;
+
+    async fn check_server_key(
+        &mut self,
+        presented: &PublicKeyOrCertificate,
+    ) -> Result<bool, Self::Error> {
+        let key = match presented {
+            PublicKeyOrCertificate::PublicKey { key, .. } => key.clone(),
+            // A host certificate is judged by the key it certifies: no certificate
+            // authority is trusted on its own.
+            PublicKeyOrCertificate::Certificate(cert) => {
+                PublicKey::new(cert.public_key().clone(), "")
+            }
+        };
+        let check = lock(&self.host_keys).check(&self.host, self.port, &key);
+        let is_known = check == HostKeyCheck::Known;
+        *lock(&self.seen) = Some((key, check));
+        Ok(is_known)
+    }
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// How a handshake ended short of a connection.
+enum Refused {
+    /// A key never seen: the person decides.
+    NewKey(Box<PublicKey>, crate::Fingerprint),
+    /// Another key than the one recorded: blocked.
+    Changed(crate::Fingerprint, crate::Fingerprint),
+    Failed(IpcError),
+}
+
+fn client_config() -> client::Config {
+    let mut config = client::Config::default();
+    config.nodelay = true;
+    // Asked every 15 s while idle; three missed answers end the connection.
+    config.keepalive_interval = Some(Duration::from_secs(15));
+    config.keepalive_max = 3;
+    config
+}
+
+/// Connects and exchanges keys within the connect timeout, stopping at a key that isn't
+/// known; the person is asked about a new key afterwards, never while the clock runs.
+async fn handshake(target: &Target, ctx: &SshContext) -> Result<client::Handle<Client>, Refused> {
+    let seen = Arc::new(Mutex::new(None));
+    let handler = Client {
+        host: target.host.clone(),
+        port: target.port,
+        host_keys: ctx.host_keys.clone(),
+        seen: seen.clone(),
+    };
+    let attempt = async {
+        let stream = tokio::net::TcpStream::connect((target.host.as_str(), target.port))
+            .await
+            .map_err(|e| unreachable(target, &e))?;
+        client::connect_stream(Arc::new(client_config()), stream, handler)
+            .await
+            .map_err(|e| lost(target, &e))
+    };
+    let result = match tokio::time::timeout(ctx.connect_timeout, attempt).await {
+        Ok(result) => result,
+        Err(_) => {
+            return Err(Refused::Failed(
+                IpcError::new(
+                    ErrorCode::RemoteDown,
+                    format!(
+                        "{} didn't answer within {} seconds.",
+                        target.label(),
+                        ctx.connect_timeout.as_secs()
+                    ),
+                )
+                .retryable(),
+            ));
+        }
+    };
+    result.map_err(|failed| match lock(&seen).take() {
+        Some((key, HostKeyCheck::New(print))) => Refused::NewKey(Box::new(key), print),
+        Some((_, HostKeyCheck::Changed { old, new })) => Refused::Changed(old, new),
+        _ => Refused::Failed(failed),
+    })
+}
+
+fn unreachable(target: &Target, e: &std::io::Error) -> IpcError {
+    let message = match e.kind() {
+        std::io::ErrorKind::ConnectionRefused => {
+            format!("{} refused the connection.", target.label())
+        }
+        std::io::ErrorKind::TimedOut => format!("{} didn't answer.", target.label()),
+        // Windows' "No such host is known" (WSAHOST_NOT_FOUND).
+        _ if e.raw_os_error() == Some(11001) => format!("Files couldn't find {}.", target.host),
+        _ => format!("Files couldn't reach {}.", target.label()),
+    };
+    IpcError::new(ErrorCode::RemoteDown, message)
+        .with_detail(e.to_string())
+        .retryable()
+}
+
+fn lost(target: &Target, e: &russh::Error) -> IpcError {
+    IpcError::new(
+        ErrorCode::RemoteDown,
+        format!("The connection to {} was lost.", target.label()),
+    )
+    .with_detail(e.to_string())
+    .retryable()
+}
+
+fn changed(target: &Target, old: &crate::Fingerprint, new: &crate::Fingerprint) -> IpcError {
+    IpcError::new(
+        ErrorCode::AccessDenied,
+        format!(
+            "The host key of {} changed, so Files didn't connect. If you know the server was \
+             rebuilt, forget its old key in Connections (or remove its line from known_hosts) \
+             and connect again.",
+            target.label()
+        ),
+    )
+    .with_detail(format!("Old key: {old}. New key: {new}."))
+}
+
+fn cancelled(target: &Target) -> IpcError {
+    IpcError::new(
+        ErrorCode::Cancelled,
+        format!("Files didn't connect to {}.", target.label()),
+    )
+}
+
+/// Connects to `connection`'s server and signs in, asking `ask` what it must: a new
+/// host key first, then passphrases, passwords or the server's prompts. A changed key
+/// blocks without asking.
+pub async fn connect(
+    connection: &Connection,
+    ctx: &SshContext,
+    ask: &dyn Questions,
+) -> Result<SshSession, IpcError> {
+    let target = Target::of(connection, ctx);
+    let handle = match handshake(&target, ctx).await {
+        Ok(handle) => handle,
+        Err(Refused::NewKey(key, print)) => {
+            let question = Question::HostKey {
+                host: target.host.clone(),
+                port: target.port,
+                key_type: key.algorithm().to_string(),
+                fingerprint: print.0,
+            };
+            if ask.ask(question).await != Answer::Yes {
+                return Err(cancelled(&target));
+            }
+            let pinned = {
+                let mut keys = lock(&ctx.host_keys);
+                keys.pin(&target.host, target.port, &key);
+                keys.pinned().clone()
+            };
+            if let Some(keep) = &ctx.on_pin {
+                keep(&pinned);
+            }
+            // Again with the key now known; any other key this time is refused.
+            match handshake(&target, ctx).await {
+                Ok(handle) => handle,
+                Err(Refused::NewKey(_, print)) => {
+                    return Err(changed(&target, &crate::fingerprint(&key), &print));
+                }
+                Err(Refused::Changed(old, new)) => return Err(changed(&target, &old, &new)),
+                Err(Refused::Failed(e)) => return Err(e),
+            }
+        }
+        Err(Refused::Changed(old, new)) => return Err(changed(&target, &old, &new)),
+        Err(Refused::Failed(e)) => return Err(e),
+    };
+    // The password is kept under the connection's own name for the server, with the user
+    // the config may have supplied.
+    let for_secret = Connection {
+        user: target.user.clone(),
+        ..connection.clone()
+    };
+    let mut session = SshSession {
+        handle,
+        host: target.host.clone(),
+        port: target.port,
+        user: target.user.clone(),
+        notes: Vec::new(),
+    };
+    if sign_in(&mut session, &target, &for_secret, ctx, ask).await? {
+        Ok(session)
+    } else {
+        Err(IpcError::new(
+            ErrorCode::AccessDenied,
+            format!("{} didn't let {} sign in.", target.label(), target.user),
+        ))
+    }
+}
+
+/// Tries each way in, in order; false when none worked.
+async fn sign_in(
+    session: &mut SshSession,
+    target: &Target,
+    for_secret: &Connection,
+    ctx: &SshContext,
+    ask: &dyn Questions,
+) -> Result<bool, IpcError> {
+    let user = target.user.clone();
+    // The "none" probe tells which methods the server takes.
+    let offered = match session
+        .handle
+        .authenticate_none(&user)
+        .await
+        .map_err(|e| lost(target, &e))?
+    {
+        AuthResult::Success => return Ok(true),
+        AuthResult::Failure {
+            remaining_methods, ..
+        } => remaining_methods,
+    };
+    let offers = |method: MethodKind| offered.contains(&method);
+    if offers(MethodKind::PublicKey) {
+        if !target.identities_only
+            && let Some(pipe) = &ctx.agent
+            && by_agent(session, target, pipe).await?
+        {
+            return Ok(true);
+        }
+        for file in &target.identity_files {
+            if by_key_file(session, target, file, ask).await? {
+                return Ok(true);
+            }
+        }
+    }
+    if offers(MethodKind::Password) && by_password(session, target, for_secret, ctx, ask).await? {
+        return Ok(true);
+    }
+    if offers(MethodKind::KeyboardInteractive) && by_prompts(session, target, ask).await? {
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// The Windows OpenSSH agent's keys; an agent that isn't running is no failure.
+async fn by_agent(session: &mut SshSession, target: &Target, pipe: &str) -> Result<bool, IpcError> {
+    let Ok(mut agent) = russh::keys::agent::client::AgentClient::connect_named_pipe(pipe).await
+    else {
+        return Ok(false);
+    };
+    let Ok(identities) = agent.request_identities().await else {
+        return Ok(false);
+    };
+    for identity in identities {
+        let key = identity.public_key().into_owned();
+        let hash = rsa_hash(session, &key).await;
+        match session
+            .handle
+            .authenticate_publickey_with(&target.user, key, hash, &mut agent)
+            .await
+        {
+            Ok(result) if result.success() => return Ok(true),
+            Ok(_) => {}
+            // A key the agent wouldn't sign with: try the next.
+            Err(_) => {}
+        }
+    }
+    Ok(false)
+}
+
+/// The hash an RSA key signs with on this server; None for other keys.
+async fn rsa_hash(session: &SshSession, key: &PublicKey) -> Option<HashAlg> {
+    if key.algorithm().is_rsa() {
+        session
+            .handle
+            .best_supported_rsa_hash()
+            .await
+            .ok()
+            .flatten()
+            .flatten()
+    } else {
+        None
+    }
+}
+
+/// One key file: read (asking for its passphrase when it is encrypted, up to three
+/// times) and offered. A missing or unreadable file, or one the person won't unlock, is
+/// skipped.
+async fn by_key_file(
+    session: &mut SshSession,
+    target: &Target,
+    file: &std::path::Path,
+    ask: &dyn Questions,
+) -> Result<bool, IpcError> {
+    if !file.is_file() {
+        return Ok(false);
+    }
+    let key = match russh::keys::load_secret_key(file, None) {
+        Ok(key) => key,
+        Err(russh::keys::Error::KeyIsEncrypted) => {
+            let mut wrong = false;
+            let mut unlocked = None;
+            for _ in 0..3 {
+                let question = Question::Passphrase {
+                    key_file: file.display().to_string(),
+                    wrong,
+                };
+                let Answer::Text { text, .. } = ask.ask(question).await else {
+                    return Ok(false);
+                };
+                match russh::keys::load_secret_key(file, Some(text.expose())) {
+                    Ok(key) => {
+                        unlocked = Some(key);
+                        break;
+                    }
+                    Err(_) => wrong = true,
+                }
+            }
+            match unlocked {
+                Some(key) => key,
+                None => return Ok(false),
+            }
+        }
+        Err(_) => return Ok(false),
+    };
+    let hash = rsa_hash(session, key.public_key()).await;
+    let result = session
+        .handle
+        .authenticate_publickey(
+            &target.user,
+            PrivateKeyWithHashAlg::new(Arc::new(key), hash),
+        )
+        .await
+        .map_err(|e| lost(target, &e))?;
+    Ok(result.success())
+}
+
+/// The password Credential Manager keeps, then asking (up to three times, saying when
+/// the last one was refused); a typed password is kept only when the person asked and
+/// the server took it.
+async fn by_password(
+    session: &mut SshSession,
+    target: &Target,
+    for_secret: &Connection,
+    ctx: &SshContext,
+    ask: &dyn Questions,
+) -> Result<bool, IpcError> {
+    let mut wrong = false;
+    if let Some(saved) = ctx.secrets.load(for_secret)? {
+        let result = session
+            .handle
+            .authenticate_password(&target.user, saved.expose())
+            .await
+            .map_err(|e| lost(target, &e))?;
+        if result.success() {
+            return Ok(true);
+        }
+        wrong = true;
+    }
+    for _ in 0..3 {
+        let question = Question::Password {
+            user: target.user.clone(),
+            host: target.label(),
+            wrong,
+        };
+        let Answer::Text { text, save } = ask.ask(question).await else {
+            return Err(cancelled(target));
+        };
+        let result = session
+            .handle
+            .authenticate_password(&target.user, text.expose())
+            .await
+            .map_err(|e| lost(target, &e))?;
+        if result.success() {
+            if save && let Err(e) = ctx.secrets.save(for_secret, &text) {
+                session
+                    .notes
+                    .push(format!("The password wasn't saved: {}", e.message));
+            }
+            return Ok(true);
+        }
+        wrong = true;
+    }
+    Ok(false)
+}
+
+/// The server's own prompts (keyboard-interactive), each round asked as one question.
+async fn by_prompts(
+    session: &mut SshSession,
+    target: &Target,
+    ask: &dyn Questions,
+) -> Result<bool, IpcError> {
+    let mut reply = session
+        .handle
+        .authenticate_keyboard_interactive_start(&target.user, None)
+        .await
+        .map_err(|e| lost(target, &e))?;
+    // A server asks a few rounds at most; this many is a server that never stops.
+    for _ in 0..8 {
+        match reply {
+            KeyboardInteractiveAuthResponse::Success => return Ok(true),
+            KeyboardInteractiveAuthResponse::Failure { .. } => return Ok(false),
+            KeyboardInteractiveAuthResponse::InfoRequest {
+                name,
+                instructions,
+                prompts,
+            } => {
+                let answers = if prompts.is_empty() {
+                    Vec::new()
+                } else {
+                    let question = Question::Prompts {
+                        host: target.label(),
+                        name,
+                        instructions,
+                        prompts: prompts
+                            .into_iter()
+                            .map(|p| crate::Prompt {
+                                text: p.prompt,
+                                echo: p.echo,
+                            })
+                            .collect(),
+                    };
+                    match ask.ask(question).await {
+                        Answer::Texts(texts) => {
+                            texts.iter().map(|t| t.expose().to_owned()).collect()
+                        }
+                        Answer::Text { text, .. } => vec![text.expose().to_owned()],
+                        _ => return Err(cancelled(target)),
+                    }
+                };
+                reply = session
+                    .handle
+                    .authenticate_keyboard_interactive_respond(answers)
+                    .await
+                    .map_err(|e| lost(target, &e))?;
+            }
+        }
+    }
+    Ok(false)
+}

@@ -24,6 +24,10 @@ pub struct State {
     #[specta(skip)]
     pub palette: PaletteState,
     pub flags: Flags,
+    /// `[ssh_keys]`: host keys pinned after you confirmed their fingerprints, by
+    /// `host:port` (DESIGN 8.3, 11).
+    #[specta(skip)]
+    pub ssh_keys: std::collections::BTreeMap<String, String>,
 }
 
 /// One window: where it was, which window tab it showed and its window tabs.
@@ -79,6 +83,7 @@ impl Default for State {
             recent: RecentState::default(),
             palette: PaletteState::default(),
             flags: Flags::default(),
+            ssh_keys: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -113,6 +118,7 @@ impl State {
             recent: section(&table, "recent", &mut bad),
             palette: section(&table, "palette", &mut bad),
             flags: section(&table, "flags", &mut bad),
+            ssh_keys: section(&table, "ssh_keys", &mut bad),
         };
         let problem = (!bad.is_empty()).then(|| {
             SettingsProblem::whole_file(
@@ -322,6 +328,18 @@ pub fn save_palette(dir: &DataDir, palette: &PaletteState) -> Result<(), EditErr
         palette: &'a PaletteState,
     }
     save_keys(dir, &Palette { palette }, &["palette"])
+}
+
+/// Saves `[ssh_keys]`, the pinned host keys, and keeps the rest of `state.toml`.
+pub fn save_ssh_keys(
+    dir: &DataDir,
+    keys: &std::collections::BTreeMap<String, String>,
+) -> Result<(), EditError> {
+    #[derive(Serialize)]
+    struct Keys<'a> {
+        ssh_keys: &'a std::collections::BTreeMap<String, String>,
+    }
+    save_keys(dir, &Keys { ssh_keys: keys }, &["ssh_keys"])
 }
 
 /// Saves `[flags]` and keeps the rest of `state.toml`.

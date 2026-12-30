@@ -30,13 +30,18 @@ impl fmt::Debug for Secret {
 }
 
 /// The app id every target starts with (DESIGN 0).
-const APP_ID: &str = "io.github.thejaydenproject.files";
+pub(crate) const APP_ID: &str = "io.github.thejaydenproject.files";
 
 /// The Credential Manager target for `user` on `host`. Host names don't care about case,
 /// so the host is kept in lower case; a user name on a server may, so it stays as given.
 pub fn credential_target(kind: ConnKind, user: &str, host: &str) -> String {
+    credential_target_in(APP_ID, kind, user, host)
+}
+
+/// As `credential_target`, under another prefix (tests keep theirs apart from real ones).
+pub(crate) fn credential_target_in(prefix: &str, kind: ConnKind, user: &str, host: &str) -> String {
     format!(
-        "{APP_ID}:{}:{user}@{}",
+        "{prefix}:{}:{user}@{}",
         kind.as_str(),
         host.to_ascii_lowercase()
     )
@@ -45,6 +50,11 @@ pub fn credential_target(kind: ConnKind, user: &str, host: &str) -> String {
 /// Where `connection`'s password is kept: under its server (with a port that isn't the
 /// usual one), not its whole address, so every folder on the server shares it.
 pub fn secret_target(connection: &crate::Connection) -> String {
+    secret_target_in(APP_ID, connection)
+}
+
+/// As `secret_target`, under another prefix.
+pub(crate) fn secret_target_in(prefix: &str, connection: &crate::Connection) -> String {
     let host = connection.host.trim();
     let server = match connection.kind {
         ConnKind::Ssh | ConnKind::Link => match connection.port {
@@ -74,7 +84,7 @@ pub fn secret_target(connection: &crate::Connection) -> String {
                 .to_owned()
         }
     };
-    credential_target(connection.kind, &connection.user, &server)
+    credential_target_in(prefix, connection.kind, &connection.user, &server)
 }
 
 /// What the Credential Manager calls the user: the part of the target before the `@`.

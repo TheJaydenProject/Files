@@ -9,8 +9,31 @@ rust-version.workspace = true
 [dependencies]
 files-core.workspace = true
 files-win.workspace = true
+# SSH and SFTP in pure Rust (DESIGN D-23). ring, not aws-lc-rs: aws-lc-sys carries the
+# OpenSSL licence, which deny.toml doesn't allow.
+russh = { version = "0.67", default-features = false, features = [
+    "ring",
+    "flate2",
+    "cipher-aes-ctr",
+    "cipher-aes-gcm",
+    "kex-dh",
+    "kex-ecdh",
+    "key-ecdsa",
+    "key-rsa",
+    "key-encryption",
+    "hash-sha1",
+] }
+russh-sftp = "4.0"
+tokio = { version = "1.55", features = ["rt-multi-thread", "net", "time", "sync", "macros", "io-util"] }
+# Hashed known_hosts names: HMAC-SHA1 of the host, base64, as OpenSSH writes them.
+data-encoding = "2.12"
+hmac = "0.13"
+sha1 = "0.11"
 # Secrets are wiped from memory when dropped (DESIGN 11 "Secrets").
 zeroize = "1.9"
 
 [dev-dependencies]
+# Encrypted test keys, made at test time (no key file is committed).
+rand = "0.10"
 tempfile.workspace = true
+tokio = { version = "1.55", features = ["test-util"] }

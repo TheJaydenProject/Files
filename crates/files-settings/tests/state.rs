@@ -123,6 +123,33 @@ fn saving_windows_replaces_the_old_layout_keys() {
 }
 
 #[test]
+fn pinned_host_keys_save_under_ssh_keys_and_keep_the_rest() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = DataDir::at(d.path());
+    let palette = PaletteState {
+        commands: vec!["net.connect".into()],
+    };
+    save_palette(&dir, &palette).unwrap();
+    let mut keys = std::collections::BTreeMap::new();
+    keys.insert(
+        "server.example.com:22".to_owned(),
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKey SHA256:abc".to_owned(),
+    );
+    files_settings::save_ssh_keys(&dir, &keys).unwrap();
+    let text = std::fs::read_to_string(dir.state()).unwrap();
+    // The name has a colon and dots: a quoted key in [ssh_keys], as DESIGN 8.3 shows.
+    assert!(text.contains("[ssh_keys]"), "{text}");
+    assert!(text.contains("\"server.example.com:22\" = "), "{text}");
+    let (state, problem) = State::load(&dir);
+    assert_eq!(problem, None);
+    assert_eq!(state.ssh_keys, keys);
+    assert_eq!(state.palette, palette, "other sections stay");
+    // Forgetting the last one empties the table.
+    files_settings::save_ssh_keys(&dir, &std::collections::BTreeMap::new()).unwrap();
+    assert!(State::load(&dir).0.ssh_keys.is_empty());
+}
+
+#[test]
 fn flags_save_and_keep_the_rest_of_state_toml() {
     let d = tempfile::tempdir().unwrap();
     let dir = DataDir::at(d.path());
