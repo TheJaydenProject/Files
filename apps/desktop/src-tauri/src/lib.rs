@@ -496,6 +496,14 @@ pub fn run(cli: cli::Cli) {
                     commands::tray::hide_to_tray(window, &state);
                     return;
                 }
+                // Not the last window: a program running in its terminal would end with it,
+                // so it asks first; Close anyway ends them and closes it again (review H10).
+                let programs_here = state.terminals.programs_running_in(window.label());
+                if commands::terminal::closing_window_asks(is_last, programs_here) {
+                    api.prevent_close();
+                    commands::terminal::ask_before_closing(window, programs_here);
+                    return;
+                }
                 // The last window closing quits Files, and not from the tray's Exit.
                 if is_last {
                     commands::tray::begin_quit(&state.tray_exit, false);

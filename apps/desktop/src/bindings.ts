@@ -511,6 +511,11 @@ export const commands = {
 	 * Files' own question.
 	 */
 	terminalOpenLink: (request: TerminalLinkRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("terminal_open_link", { request }, options)),
+	/**
+	 * Close anyway: this window's terminals end, then it closes, with nothing left to ask
+	 * about.
+	 */
+	windowCloseAnyway: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("window_close_anyway", undefined, options)),
 	/** A folder's entries for the editor's folder pane. */
 	editorFolderList: (request: FolderListRequest, options?: InvokeOptions) => typedError<FolderEntry[], IpcError_Serialize>(__TAURI_INVOKE("editor_folder_list", { request }, options)),
 	/**
@@ -727,6 +732,7 @@ export const events = {
 	updateNotice: makeEvent<UpdateNotice, UpdateNotice>("update-notice"),
 	viewerShowing: makeEvent<ViewerShowing_Serialize, ViewerShowing_Deserialize>("viewer-showing"),
 	windowButtonState: makeEvent<WindowButtonState, WindowButtonState>("window-button-state"),
+	windowCloseAsked: makeEvent<WindowCloseAsked, WindowCloseAsked>("window-close-asked"),
 	windowStateChanged: makeEvent<WindowStateChanged, WindowStateChanged>("window-state-changed"),
 };
 
@@ -5158,6 +5164,15 @@ export type WinEOpens = "explorer" | "files";
 
 export type WindowButtonState = {
 	look: MaxButtonLook,
+};
+
+/**
+ *  Sent to a window of panes asked to close while programs run in its terminals: they
+ *  would end with it, so it asks first (Close anyway or Cancel).
+ */
+export type WindowCloseAsked = {
+	/**  Its terminals running a program now. */
+	programs: number,
 };
 
 /**  `[window]` in config.toml (DESIGN 8.2). */

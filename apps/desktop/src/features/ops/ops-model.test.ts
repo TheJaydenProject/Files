@@ -10,6 +10,7 @@ import {
   answersFor,
   bigUnpackWords,
   clashKey,
+  closeWindowQuestion,
   defaultAnswer,
   deleteQuestion,
   describeSide,
@@ -530,6 +531,22 @@ test("quitting says what else would be lost: unsaved text, terminal programs", (
   );
   expect(all.detail).toContain("Its changes are lost.");
   expect(all.detail).toContain("The program ends with Files.");
+});
+
+test("closing a window with programs in its terminals says they end with it", () => {
+  // Review H10: Cancel keeps the window, and has the focus.
+  expect(closeWindowQuestion(1)).toEqual({
+    message:
+      "A program is running in this window's terminal. Close the window anyway?",
+    detail: "The program ends with the window.",
+    confirm: "Close anyway",
+    losesWork: true,
+  });
+  const two = closeWindowQuestion(2);
+  expect(two.message).toBe(
+    "2 programs are running in this window's terminals. Close the window anyway?",
+  );
+  expect(two.detail).toBe("The programs end with the window.");
 });
 
 /** Steps that record what Switch did; `answers` answer its questions in turn. */

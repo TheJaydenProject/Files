@@ -441,6 +441,22 @@ export function quitQuestion(busy: {
   };
 }
 
+/** Closing a window of panes, not the last, while programs run in its terminals (review
+ * H10): they end with it. Cancel keeps the window. */
+export function closeWindowQuestion(programs: number): Confirmation {
+  const isOne = programs === 1;
+  return {
+    message: isOne
+      ? "A program is running in this window's terminal. Close the window anyway?"
+      : `${grouped.format(programs)} programs are running in this window's terminals. Close the window anyway?`,
+    detail: isOne
+      ? "The program ends with the window."
+      : "The programs end with the window.",
+    confirm: "Close anyway",
+    losesWork: true,
+  };
+}
+
 /** What Switch works through: Rust's instance_switch and instance_keep, the window's
  * question, its notes. */
 export interface SwitchSteps {

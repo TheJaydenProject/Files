@@ -76,7 +76,11 @@ import {
   setConfirmsDeletes,
   targetModeNow,
 } from "./features/ops/ops-actions";
-import { answerStaleCopy, quitQuestion } from "./features/ops/ops-model";
+import {
+  answerStaleCopy,
+  closeWindowQuestion,
+  quitQuestion,
+} from "./features/ops/ops-model";
 import { PartialsDialog } from "./features/ops/partials-dialog";
 import { PropertiesDialog } from "./features/ops/properties-dialog";
 import { TargetDialog } from "./features/ops/target-dialog";
@@ -435,6 +439,14 @@ export function App() {
     const recordingAsked = events.exitDuringRecording(here).listen(() => {
       setOverlay("exitAsk");
     });
+    // Closing this window would end programs in its terminals: Close anyway or Cancel.
+    const closeAsked = events.windowCloseAsked(here).listen((e) => {
+      void askToConfirm(closeWindowQuestion(e.payload.programs)).then(
+        (isWanted) => {
+          if (isWanted) void commands.windowCloseAnyway();
+        },
+      );
+    });
     // A files-app:// link (B-11), taken as this window starts (Files may have been
     // started by the link) and whenever Files says one is waiting for this window.
     const takeLink = () => {
@@ -477,6 +489,7 @@ export function App() {
       void restarted.then((stop) => stop());
       void captured.then((stop) => stop());
       void recordingAsked.then((stop) => stop());
+      void closeAsked.then((stop) => stop());
       void linked.then((stop) => stop());
       void updated.then((stop) => stop());
     };
