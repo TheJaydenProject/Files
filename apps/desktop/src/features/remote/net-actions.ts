@@ -70,6 +70,14 @@ export async function connectRemote(address: string): Promise<void> {
   openRemote(result.data.address);
 }
 
+/** Reconnect: the pane's server is disconnected, then connected again, asking anew. */
+async function reconnectPane(): Promise<void> {
+  const address = activePane()?.address() ?? "";
+  if (!isRemoteAddress(address)) return;
+  await commands.netDisconnect({ server: address });
+  await connectRemote(address);
+}
+
 /** Connects to a typed place and opens it in the active pane. */
 export async function connectTyped(target: ConnectTarget): Promise<void> {
   await connectRemote(connectAddress(target));
@@ -181,4 +189,8 @@ export const remoteControls: RemoteControls = {
   signIn: () => smb.signIn(),
   canEdit: () => edit.canEditHere(),
   edit: () => void edit.editAtCursor(),
+  isRemotePane: () => edit.isRemotePane(),
+  reconnect: () => void reconnectPane(),
+  canCopyToOther: () => edit.canCopyToOther(),
+  copyToOther: () => void edit.copyToOther(),
 };

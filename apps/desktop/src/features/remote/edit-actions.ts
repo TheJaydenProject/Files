@@ -2,7 +2,9 @@
 // save goes back through the edit watch in Rust, whose questions and words arrive here as
 // events; the Cache dialog lists the copies with Upload again and Delete here.
 import { commands, events, type RemoteEditDto } from "../../bindings";
+import { frameControls } from "../frame/active-frame";
 import { notify } from "../notifications/notes";
+import { isLocalFolder } from "../ops/ops-actions";
 import { activePane } from "../panes/active-pane";
 import { remoteChild } from "./edit-model";
 import { isRemoteAddress } from "./net-model";
@@ -28,6 +30,32 @@ export async function editAtCursor(): Promise<void> {
   if (pane === null || name === null) return;
   const problem = await editRemote(remoteChild(pane.address(), name));
   if (problem !== null) notify(problem);
+}
+
+export function isRemotePane(): boolean {
+  return isRemoteAddress(activePane()?.address() ?? "");
+}
+
+export function canCopyToOther(): boolean {
+  const other = frameControls.otherPlace();
+  return canEditHere() && other !== null && isLocalFolder(other);
+}
+
+/** Copy to other pane: the cursor's remote file downloaded into the other pane. */
+export async function copyToOther(): Promise<void> {
+  const pane = activePane();
+  const name = pane?.cursorName() ?? null;
+  const folder = frameControls.otherPlace();
+  if (pane === null || name === null || folder === null) return;
+  const result = await commands.netDownload({
+    address: remoteChild(pane.address(), name),
+    folder,
+  });
+  notify(
+    result.status === "ok"
+      ? `Copied ${name} to ${folder}`
+      : result.error.message,
+  );
 }
 
 export async function listEdits(): Promise<RemoteEditDto[]> {

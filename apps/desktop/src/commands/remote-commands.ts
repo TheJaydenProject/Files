@@ -33,6 +33,14 @@ export interface RemoteControls {
   canEdit(): boolean;
   /** Edit (Shift+F4): the cursor's remote file through a copy on this PC. */
   edit(): void;
+  /** Whether the active pane shows a place on a server. */
+  isRemotePane(): boolean;
+  /** Reconnect: the active pane's server, disconnected and connected again. */
+  reconnect(): void;
+  /** Whether the cursor's remote file can go to the other pane (a folder on this PC). */
+  canCopyToOther(): boolean;
+  /** Copy to other pane: the cursor's remote file downloaded there. */
+  copyToOther(): void;
 }
 
 /** The place a menu was opened on (a breadcrumb's), if it names one. */
@@ -115,6 +123,7 @@ export function registerRemoteCommands(controls: RemoteControls): void {
     areas: ["main"],
     title: "Edit",
     keys: ["Shift+F4"],
+    menus: [{ area: "pane", group: "remote", order: 10 }],
     when: () => controls.canEdit(),
     run: () => controls.edit(),
   });
@@ -123,9 +132,31 @@ export function registerRemoteCommands(controls: RemoteControls): void {
     on: "tab",
     areas: ["main"],
     title: "Edit and upload",
-    menus: [{ area: "row", group: "edit", order: 10 }],
+    menus: [
+      { area: "row", group: "edit", order: 10 },
+      { area: "pane", group: "remote", order: 11 },
+    ],
     when: () => controls.canEdit(),
     run: () => controls.edit(),
+  });
+  // Part II's pane menu for a remote place: Copy to other pane, Reconnect.
+  registerCommand({
+    id: "net.copy-to-other-pane",
+    on: "tab",
+    areas: ["main"],
+    title: "Copy to other pane",
+    menus: [{ area: "pane", group: "remote", order: 12 }],
+    when: () => controls.canCopyToOther(),
+    run: () => controls.copyToOther(),
+  });
+  registerCommand({
+    id: "net.reconnect",
+    on: "tab",
+    areas: ["main"],
+    title: "Reconnect",
+    menus: [{ area: "pane", group: "remote", order: 13 }],
+    when: () => controls.isRemotePane(),
+    run: () => controls.reconnect(),
   });
   // Part II's row, tab, breadcrumb and tree menus end with these two.
   const driveMenus = (order: number) =>

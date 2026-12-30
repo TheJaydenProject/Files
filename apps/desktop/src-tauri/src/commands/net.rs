@@ -864,6 +864,7 @@ pub fn net_live(state: tauri::State<'_, AppState>) -> Result<Vec<LiveConnectionD
 #[derive(Debug, Clone, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct NetDisconnectRequest {
+    /// The server's key as Connections lists it, or a remote place's address (Reconnect).
     pub server: String,
 }
 
@@ -873,10 +874,11 @@ pub fn net_disconnect(
     state: tauri::State<'_, AppState>,
     request: NetDisconnectRequest,
 ) -> Result<bool, IpcError> {
-    Ok(state
-        .net
-        .remotes()
-        .is_some_and(|r| r.disconnect(&request.server)))
+    let key = Address::parse(&request.server)
+        .ok()
+        .and_then(|at| server_and_path(&at))
+        .map_or(request.server, |(key, _)| key);
+    Ok(state.net.remotes().is_some_and(|r| r.disconnect(&key)))
 }
 
 #[derive(Debug, Clone, Deserialize, specta::Type)]
@@ -1269,6 +1271,72 @@ pub fn net_edit_discard(
     files_net::discard_edit(&store, &request.server, &request.path)?;
     lock(&state.net.seen).remove(&(request.server, request.path));
     Ok(())
+}
+
+/// Where a download of `name` into `folder` lands, and the partial name it is written
+/// under first; a name already there is refused, never replaced.
+fn download_target(folder: &std::path::Path, name: &str) -> Result<(PathBuf, PathBuf), IpcError> {
+    if !files_win::verbatim(folder).is_dir() {
+        return Err(IpcError::new(
+            ErrorCode::NotFound,
+            format!("There's no folder at “{}”.", folder.display()),
+        ));
+    }
+    let to = folder.join(name);
+    if std::fs::symlink_metadata(files_win::verbatim(&to)).is_ok() {
+        return Err(IpcError::new(
+            ErrorCode::Invalid,
+            format!("“{name}” is already there."),
+        ));
+    }
+    Ok((to, folder.join(format!("{name}.files-partial"))))
+}
+
+#[derive(Debug, Clone, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct NetDownloadRequest {
+    /// The remote file.
+    pub address: String,
+    /// A folder on this PC (the other pane's).
+    pub folder: String,
+}
+
+/// Copy to other pane: a remote file downloaded into a folder on this PC, through a
+/// partial name; where it landed.
+#[tauri::command(async)]
+pub fn net_download(
+    state: tauri::State<'_, AppState>,
+    request: NetDownloadRequest,
+) -> Result<String, IpcError> {
+    use files_net::RemoteFiles;
+    let address = Address::parse(&request.address)
+        .map_err(|e| IpcError::new(ErrorCode::Invalid, e.to_string()))?;
+    let (server, path) = server_and_path(&address).ok_or_else(|| {
+        IpcError::new(
+            ErrorCode::Unsupported,
+            "Copy to other pane here copies a file from a server.",
+        )
+    })?;
+    let name = address
+        .file_name()
+        .ok_or_else(|| IpcError::new(ErrorCode::Invalid, "Pick a file to copy."))?;
+    let (to, partial) = download_target(std::path::Path::new(request.folder.trim()), &name)?;
+    let remotes = state.net.running()?;
+    let link = remotes
+        .link(&server)
+        .ok_or_else(|| not_connected(&address))?;
+    let landing = partial.clone();
+    remotes.block_on(async move {
+        if link.stat(&path).await?.is_dir {
+            return Err(IpcError::new(
+                ErrorCode::Unsupported,
+                "Copy to other pane copies files; open the folder to copy what it holds.",
+            ));
+        }
+        link.download_to(&path, &landing).await
+    })??;
+    std::fs::rename(&partial, &to).map_err(IpcError::from)?;
+    Ok(to.display().to_string())
 }
 
 /// A question from the edit watch, which no command's channel carries.
@@ -1785,6 +1853,19 @@ mod tests {
         assert!(changed_copies(&edits, &mut seen, &|_| Some(t1)).is_empty());
         // A copy that's gone is skipped.
         assert!(changed_copies(&edits, &mut seen, &|_| None).is_empty());
+    }
+
+    #[test]
+    fn a_download_lands_through_a_partial_name_and_never_replaces() {
+        let d = tempfile::tempdir().unwrap();
+        let (to, partial) = download_target(d.path(), "a.txt").unwrap();
+        assert_eq!(to, d.path().join("a.txt"));
+        assert_eq!(partial, d.path().join("a.txt.files-partial"));
+        std::fs::write(&to, "mine").unwrap();
+        let taken = download_target(d.path(), "a.txt").unwrap_err();
+        assert_eq!(taken.message, "“a.txt” is already there.");
+        let nowhere = download_target(&d.path().join("gone"), "a.txt").unwrap_err();
+        assert_eq!(nowhere.code, ErrorCode::NotFound);
     }
 
     #[test]

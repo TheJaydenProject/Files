@@ -23,6 +23,10 @@ const controls: RemoteControls = {
   signIn: () => ran.push("signIn"),
   canEdit: () => true,
   edit: () => ran.push("edit"),
+  isRemotePane: () => true,
+  reconnect: () => ran.push("reconnect"),
+  canCopyToOther: () => true,
+  copyToOther: () => ran.push("copyToOther"),
 };
 
 beforeEach(() => {
@@ -55,6 +59,23 @@ test("Edit is Shift+F4 and the row menu's Edit and upload, both on a remote file
   await edit?.run(CTX);
   await getCommand("net.edit-and-upload")?.run(CTX);
   expect(ran.slice(-2)).toEqual(["edit", "edit"]);
+});
+
+test("a remote pane's menu has Edit, Edit and upload, Copy to other pane and Reconnect", async () => {
+  const titles = menuEntries(listCommands(), "pane", CTX, () => []).flatMap(
+    (e) => (e.kind === "item" ? [e.title] : []),
+  );
+  for (const title of [
+    "Edit",
+    "Edit and upload",
+    "Copy to other pane",
+    "Reconnect",
+  ]) {
+    expect(titles).toContain(title);
+  }
+  await getCommand("net.copy-to-other-pane")?.run(CTX);
+  await getCommand("net.reconnect")?.run(CTX);
+  expect(ran.slice(-2)).toEqual(["copyToOther", "reconnect"]);
 });
 
 test("SMB drives map and disconnect from the row, tab, breadcrumb and tree menus", async () => {

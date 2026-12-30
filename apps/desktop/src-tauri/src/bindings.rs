@@ -157,6 +157,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::commands::net::net_edits,
             crate::commands::net::net_edit_upload,
             crate::commands::net::net_edit_discard,
+            crate::commands::net::net_download,
         ])
         .events(collect_events![
             settings::SettingsChanged,

@@ -446,6 +446,11 @@ export const commands = {
 	 * when the copy held changes not sent).
 	 */
 	netEditDiscard: (request: NetEditRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("net_edit_discard", { request }, options)),
+	/**
+	 * Copy to other pane: a remote file downloaded into a folder on this PC, through a
+	 * partial name; where it landed.
+	 */
+	netDownload: (request: NetDownloadRequest, options?: InvokeOptions) => typedError<string, IpcError_Serialize>(__TAURI_INVOKE("net_download", { request }, options)),
 };
 
 /** Events */
@@ -2053,7 +2058,15 @@ export type NetConnectionsDto_Serialize = {
 };
 
 export type NetDisconnectRequest = {
+	/**  The server's key as Connections lists it, or a remote place's address (Reconnect). */
 	server: string,
+};
+
+export type NetDownloadRequest = {
+	/**  The remote file. */
+	address: string,
+	/**  A folder on this PC (the other pane's). */
+	folder: string,
 };
 
 export type NetEditRequest = {
