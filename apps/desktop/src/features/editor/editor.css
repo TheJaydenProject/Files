@@ -470,6 +470,55 @@
   word-break: break-all;
 }
 
+.editor-inspector {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  width: 300px;
+  overflow: auto;
+  border-left: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.editor-inspector-head {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 4px 4px 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.editor-inspector-note {
+  margin: 8px 12px;
+  color: var(--muted);
+}
+
+.editor-inspector-rows {
+  margin: 0 12px;
+}
+
+.editor-inspector-rows dt {
+  margin-top: 10px;
+  font-weight: 600;
+}
+
+.editor-inspector-rows dd {
+  margin: 2px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.editor-inspector-rows pre {
+  margin: 0;
+  font-family: "Cascadia Mono", Consolas, monospace;
+  white-space: pre-wrap;
+}
+
+.editor-inspector-problems {
+  margin: 10px 12px;
+  padding-left: 16px;
+  color: var(--error);
+}
+
 .editor-bytes-panel {
   display: flex;
   flex: 1;

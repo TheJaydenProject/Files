@@ -338,6 +338,8 @@ export const commands = {
 	editorJsonValue: (request: JsonNodeRequest, options?: InvokeOptions) => typedError<string, IpcError_Serialize>(__TAURI_INVOKE("editor_json_value", { request }, options)),
 	/** The picture a JSON string holds (base64 or a data: URL), if it holds one. */
 	editorFindPicture: (request: FindPictureRequest, options?: InvokeOptions) => __TAURI_INVOKE<JsonPicture | null>("editor_find_picture", { request }, options),
+	/** The inspector's look at a file (Alt+I). */
+	editorInspect: (request: EditorPathRequest, options?: InvokeOptions) => typedError<Inspection_Serialize, IpcError_Serialize>(__TAURI_INVOKE("editor_inspect", { request }, options)),
 	/** Opens a file in the byte view (or tells how it stands there). */
 	bytesOpen: (request: BytesPathRequest, options?: InvokeOptions) => typedError<BytesInfo, IpcError_Serialize>(__TAURI_INVOKE("bytes_open", { request }, options)),
 	/** Some bytes, as base64 (a window of rows; at most 1 MB). */
@@ -1669,6 +1671,29 @@ export type HeldBy = {
 
 /**  Sent to the windows after main restarted a helper that stopped answering (§10). */
 export type HelperRestarted = null;
+
+/**  What the inspector found in some bytes. */
+export type Inspection = Inspection_Serialize | Inspection_Deserialize;
+
+/**  What the inspector found in some bytes. */
+export type Inspection_Deserialize = {
+	format?: string | null,
+	encodings: ([string, number | null])[],
+	topWords: ([string, number])[],
+	pgpArmor: boolean,
+	protobuf?: string | null,
+	problems: string[],
+};
+
+/**  What the inspector found in some bytes. */
+export type Inspection_Serialize = {
+	format: string | null,
+	encodings: ([string, number | null])[],
+	topWords: ([string, number])[],
+	pgpArmor: boolean,
+	protobuf: string | null,
+	problems: string[],
+};
 
 /**  The one shape every failure takes when it reaches the UI (DESIGN 7.2). */
 export type IpcError = IpcError_Serialize | IpcError_Deserialize;

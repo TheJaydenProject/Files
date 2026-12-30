@@ -345,9 +345,10 @@ pub fn editor_line_at_byte(
     Ok(u32::try_from(line).unwrap_or(u32::MAX))
 }
 
-/// `[editor] vimrc` as a full path: `~\` (or `~/`) is the home folder; None for none,
-/// or for a relative path, which would depend on where Files happened to start.
-fn vimrc_path(setting: &str, home: &Path) -> Option<std::path::PathBuf> {
+/// A path setting (`[editor] vimrc`, each of `protobuf_descriptors`) as a full path: `~\`
+/// (or `~/`) is the home folder; None for none, or for a relative path, which would
+/// depend on where Files happened to start.
+fn setting_path(setting: &str, home: &Path) -> Option<std::path::PathBuf> {
     let setting = setting.trim();
     let rest = setting
         .strip_prefix("~\\")
@@ -382,7 +383,7 @@ pub struct VimrcText {
 pub fn editor_vimrc(state: tauri::State<'_, AppState>) -> Result<Option<VimrcText>, IpcError> {
     let setting = state.settings.config().editor.vimrc.clone();
     let home = std::env::var_os("USERPROFILE").map(std::path::PathBuf::from);
-    let Some(path) = vimrc_path(&setting, home.as_deref().unwrap_or(Path::new(""))) else {
+    let Some(path) = setting_path(&setting, home.as_deref().unwrap_or(Path::new(""))) else {
         if setting.trim().is_empty() {
             return Ok(None);
         }
@@ -401,6 +402,57 @@ pub fn editor_vimrc(state: tauri::State<'_, AppState>) -> Result<Option<VimrcTex
         path: path.display().to_string(),
         text,
     }))
+}
+
+/// The inspector reads this much of a file's start.
+const INSPECT_LIMIT: u64 = 1 << 20;
+
+/// Alt+I's look at the file at `path` (its first 1 MB), with `descriptors` (`[editor]
+/// protobuf_descriptors`: `;`-separated, each a full path or one starting at `~\`) to
+/// decode protobuf with. A descriptor it can't use is one of the problems it lists.
+fn inspect_file(
+    path: &Path,
+    descriptors: &str,
+    home: &Path,
+) -> Result<files_text::Inspection, IpcError> {
+    use std::io::Read as _;
+    let mut head = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(INSPECT_LIMIT).read_to_end(&mut head))
+        .map_err(|e| about(path, e))?;
+    let mut problems = Vec::new();
+    let mut paths = Vec::new();
+    for named in descriptors
+        .split(';')
+        .map(str::trim)
+        .filter(|n| !n.is_empty())
+    {
+        match setting_path(named, home) {
+            Some(full) => paths.push(full),
+            None => problems.push(format!(
+                "“{named}” (protobuf_descriptors) isn't a full path, or one starting at ~\\."
+            )),
+        }
+    }
+    let mut found = files_text::inspect(&head, &paths);
+    problems.append(&mut found.problems);
+    found.problems = problems;
+    Ok(found)
+}
+
+/// The inspector's look at a file (Alt+I).
+#[tauri::command(async)]
+pub fn editor_inspect(
+    state: tauri::State<'_, AppState>,
+    request: EditorPathRequest,
+) -> Result<files_text::Inspection, IpcError> {
+    let descriptors = state.settings.config().editor.protobuf_descriptors.clone();
+    let home = std::env::var_os("USERPROFILE").map(std::path::PathBuf::from);
+    inspect_file(
+        &disk_path(&request.path)?,
+        &descriptors,
+        home.as_deref().unwrap_or(Path::new("")),
+    )
 }
 
 /// Text as the clipboard keeps it (CF_UNICODETEXT): UTF-16, ending in a NUL.
@@ -642,16 +694,16 @@ mod tests {
     #[test]
     fn the_vimrc_path_may_start_at_the_home_folder() {
         let home = Path::new(r"C:\Users\someone");
-        assert_eq!(vimrc_path("", home), None);
-        assert_eq!(vimrc_path("  ", home), None);
+        assert_eq!(setting_path("", home), None);
+        assert_eq!(setting_path("  ", home), None);
         let at_home = Some(std::path::PathBuf::from(r"C:\Users\someone\_vimrc"));
-        assert_eq!(vimrc_path(r"~\_vimrc", home), at_home);
-        assert_eq!(vimrc_path("~/_vimrc", home), at_home);
+        assert_eq!(setting_path(r"~\_vimrc", home), at_home);
+        assert_eq!(setting_path("~/_vimrc", home), at_home);
         assert_eq!(
-            vimrc_path(r"D:\dots\vimrc", home),
+            setting_path(r"D:\dots\vimrc", home),
             Some(std::path::PathBuf::from(r"D:\dots\vimrc"))
         );
-        assert_eq!(vimrc_path("relative-vimrc", home), None);
+        assert_eq!(setting_path("relative-vimrc", home), None);
     }
 
     #[test]
@@ -664,6 +716,25 @@ mod tests {
         file.set_len(2 << 20).unwrap();
         drop(file);
         assert!(read_vimrc(&path).is_err());
+    }
+
+    #[test]
+    fn the_inspector_reads_the_files_start_and_tells_of_descriptors_it_cant_use() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("note.asc");
+        let mut text =
+            b"-----BEGIN PGP MESSAGE-----\n\nhQEMA\n-----END PGP MESSAGE-----\n".to_vec();
+        // Past the first 1 MB nothing is read: these words aren't counted.
+        text.resize(1 << 20, b' ');
+        text.extend(b" later later later later");
+        std::fs::write(&file, &text).unwrap();
+        let found = inspect_file(&file, r" relative.desc ;; ~\gone.desc", d.path()).unwrap();
+        assert!(found.pgp_armor);
+        assert!(found.top_words.iter().all(|(word, _)| word != "later"));
+        assert_eq!(found.problems.len(), 2, "{:?}", found.problems);
+        assert!(found.problems[0].contains("relative.desc"));
+        assert!(found.problems[1].contains("gone.desc"));
+        assert!(inspect_file(&d.path().join("none.bin"), "", d.path()).is_err());
     }
 
     #[test]

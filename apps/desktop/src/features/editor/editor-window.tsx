@@ -48,6 +48,7 @@ import {
 import { keptTabs } from "./editor-tabs";
 import { FileFinder, FolderSearch } from "./finder";
 import { FolderPane, folderOf } from "./folder-pane";
+import { Inspector } from "./inspector";
 import { JsonTree } from "./json-tree";
 import { pathAt } from "./json-tree-model";
 import { MarkdownPreview } from "./markdown-preview";
@@ -923,6 +924,17 @@ export function EditorWindow() {
           <p className="editor-empty">
             Open a file with Ctrl+O, or press Alt+N for a new text.
           </p>
+        )}
+        {store.inspectorShown && tab !== undefined && (
+          <Inspector
+            path={tab.path}
+            savedAt={tab.stamp}
+            hasDescriptors={(applied?.protobuf_descriptors ?? "").trim() !== ""}
+            onClose={() => {
+              setStore({ inspectorShown: false });
+              focusText();
+            }}
+          />
         )}
       </div>
       <p className="editor-status" role="status">

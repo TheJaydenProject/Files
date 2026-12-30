@@ -12,6 +12,10 @@ base64 = "0.23"
 # Text in every encoding the web knows (DESIGN FR-14), and a guess for text with no BOM.
 chardetng = "0.1"
 encoding_rs = "0.8"
+# The format-recognition table (Part II "Text editor"); tauri already builds it.
+infer = "0.22"
+# The inspector decodes protobuf with the descriptor sets protobuf_descriptors names.
+prost-reflect = { version = "0.16", features = ["text-format"] }
 serde.workspace = true
 serde_json.workspace = true
 specta.workspace = true
