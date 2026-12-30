@@ -13,7 +13,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use common::{Recorder, ended};
 use files_core::ErrorCode;
 use files_jobs::{
-    Answer, AnswerDto, CopyEnv, CopyJob, CopyMode, JobProgress, JobState, Question, Queue,
+    Answer, AnswerDto, CopyEnv, CopyJob, CopyMode, JobProgress, JobState, LinksMode, Question,
+    Queue,
 };
 
 fn write(path: &Path, text: &str) {
@@ -364,6 +365,240 @@ fn long_paths_copy() {
     let (last, _) = finish(job, None);
     assert_eq!(last.state, JobState::Done, "{:?}", last.error);
     assert_eq!(fs::read_to_string(into.join("a.txt")).unwrap(), "alpha");
+}
+
+fn is_link(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+}
+
+/// A tree holding a junction to a folder outside it.
+fn tree_with_a_link() -> (tempfile::TempDir, tempfile::TempDir) {
+    let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    write(&src.path().join("tree/a.txt"), "alpha");
+    write(&src.path().join("elsewhere/b.txt"), "beta");
+    junction(
+        &src.path().join("tree/linked"),
+        &src.path().join("elsewhere"),
+    );
+    (src, dst)
+}
+
+fn copy_tree(src: &Path, dst: &Path, links: LinksMode) -> CopyJob {
+    CopyJob::new(vec![src.join("tree")], dst.to_path_buf(), CopyMode::Copy).links(links)
+}
+
+#[test]
+fn links_setting_controls_symlink_copies() {
+    // make ("Make links"): a link, as it was.
+    let (src, dst) = tree_with_a_link();
+    let (last, asked) = finish(copy_tree(src.path(), dst.path(), LinksMode::Make), None);
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    assert!(asked.is_empty());
+    assert!(is_link(&dst.path().join("tree/linked")));
+
+    // copy ("Copy targets"): what it points at, copied in its place.
+    let (src, dst) = tree_with_a_link();
+    let (last, _) = finish(
+        copy_tree(src.path(), dst.path(), LinksMode::CopyTargets),
+        None,
+    );
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    assert!(!is_link(&dst.path().join("tree/linked")));
+    assert_eq!(
+        fs::read_to_string(dst.path().join("tree/linked/b.txt")).unwrap(),
+        "beta"
+    );
+
+    // skip: left out, and counted.
+    let (src, dst) = tree_with_a_link();
+    let (last, _) = finish(copy_tree(src.path(), dst.path(), LinksMode::Skip), None);
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    assert!(fs::symlink_metadata(dst.path().join("tree/linked")).is_err());
+    assert_eq!(
+        fs::read_to_string(dst.path().join("tree/a.txt")).unwrap(),
+        "alpha"
+    );
+    assert_eq!(last.summary.unwrap().items_skipped, 1);
+
+    // ask (the default): one question naming the links, before anything moves.
+    let (src, dst) = tree_with_a_link();
+    let (last, asked) = finish(
+        copy_tree(src.path(), dst.path(), LinksMode::Ask),
+        Some(Answer::CopyTargets),
+    );
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    assert_eq!(
+        asked,
+        [Question::Links {
+            links: vec![r"tree\linked".to_owned()],
+            more: 0
+        }]
+    );
+    assert!(!is_link(&dst.path().join("tree/linked")));
+}
+
+#[test]
+fn a_link_into_what_is_copied_stays_a_link_when_targets_are_copied() {
+    let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    write(&src.path().join("tree/a.txt"), "alpha");
+    // A loop: following it would never end.
+    junction(&src.path().join("tree/loop"), &src.path().join("tree"));
+    let (last, _) = finish(
+        copy_tree(src.path(), dst.path(), LinksMode::CopyTargets),
+        None,
+    );
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    assert!(is_link(&dst.path().join("tree/loop")));
+}
+
+#[test]
+fn missing_target_folder_can_be_created() {
+    let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let from = src.path().join("a.txt");
+    write(&from, "alpha");
+
+    // Create: made first, then copied into.
+    let into = dst.path().join("new/deeper");
+    let (last, asked) = finish(
+        CopyJob::new(vec![from.clone()], into.clone(), CopyMode::Copy),
+        Some(Answer::Create),
+    );
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    assert!(matches!(
+        asked.as_slice(),
+        [Question::MissingTarget { long: false, .. }]
+    ));
+    assert_eq!(fs::read_to_string(into.join("a.txt")).unwrap(), "alpha");
+
+    // Not made: the job stops with nothing copied.
+    let other = dst.path().join("other");
+    let (last, _) = finish(
+        CopyJob::new(vec![from.clone()], other.clone(), CopyMode::Copy),
+        Some(Answer::Skip),
+    );
+    assert_ne!(last.state, JobState::Done);
+    assert!(!other.exists());
+
+    // A path longer than Windows takes says so.
+    let long = dst.path().join("x".repeat(250));
+    let (_, asked) = finish(
+        CopyJob::new(vec![from], long, CopyMode::Copy),
+        Some(Answer::Skip),
+    );
+    assert!(matches!(
+        asked.as_slice(),
+        [Question::MissingTarget { long: true, .. }]
+    ));
+}
+
+#[test]
+fn a_missing_target_inside_the_source_is_refused_before_asking() {
+    let src = tempfile::tempdir().unwrap();
+    write(&src.path().join("a/b.txt"), "beta");
+    // Copying C:\x\a into a not-yet-made C:\x\a\new would copy it into itself.
+    let into = src.path().join("a").join("new");
+    let (last, asked) = finish(
+        CopyJob::new(vec![src.path().join("a")], into.clone(), CopyMode::Copy),
+        Some(Answer::Create),
+    );
+    assert_eq!(last.state, JobState::Failed, "{:?}", last.error);
+    assert!(
+        last.error
+            .as_ref()
+            .is_some_and(|e| e.message.contains("into itself")),
+        "{:?}",
+        last.error
+    );
+    assert!(asked.is_empty(), "{asked:?}");
+    assert!(!into.exists());
+}
+
+#[test]
+fn a_missing_drive_is_said_plainly_instead_of_offering_to_create_it() {
+    // A drive letter this PC doesn't have.
+    let used = files_win::logical_drives();
+    let free = (b'D'..=b'Z')
+        .find(|l| used & (1 << (l - b'A')) == 0)
+        .expect("a free drive letter");
+    let into = PathBuf::from(format!(r"{}:\new", char::from(free)));
+    let src = tempfile::tempdir().unwrap();
+    write(&src.path().join("a.txt"), "alpha");
+    let (last, asked) = finish(
+        CopyJob::new(vec![src.path().join("a.txt")], into, CopyMode::Copy),
+        Some(Answer::Create),
+    );
+    assert!(asked.is_empty(), "{asked:?}");
+    let error = last.error.expect("a plain refusal");
+    assert_eq!(error.code, ErrorCode::NotFound);
+    assert!(
+        error.message.contains(&format!("{}:", char::from(free))),
+        "{}",
+        error.message
+    );
+}
+
+#[test]
+fn a_folder_made_for_a_copy_goes_with_its_undo() {
+    let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    write(&src.path().join("a.txt"), "alpha");
+    let journal = std::sync::Arc::new(files_jobs::Journal::open(&dst.path().join("j.db")).unwrap());
+    let into = dst.path().join("new");
+    let (last, _) = finish(
+        CopyJob::new(vec![src.path().join("a.txt")], into.clone(), CopyMode::Copy)
+            .journal(journal.clone()),
+        Some(Answer::Create),
+    );
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    let (_, step) = journal
+        .newest_undoable()
+        .unwrap()
+        .expect("an undoable step");
+    match step {
+        files_jobs::UndoStep::Copy { created } => assert_eq!(
+            created
+                .iter()
+                .map(|c| files_win::plain(&c.path))
+                .collect::<Vec<_>>(),
+            [into]
+        ),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn the_folders_made_for_a_move_go_once_the_move_is_undone() {
+    let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    write(&src.path().join("a.txt"), "alpha");
+    let journal = std::sync::Arc::new(files_jobs::Journal::open(&dst.path().join("j.db")).unwrap());
+    let outer = dst.path().join("new");
+    let into = outer.join("sub");
+    let (last, _) = finish(
+        CopyJob::new(vec![src.path().join("a.txt")], into.clone(), CopyMode::Move)
+            .journal(journal.clone()),
+        Some(Answer::Create),
+    );
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    // Ctrl+Z puts the file back first...
+    let (id, step) = journal.newest_undoable().unwrap().expect("the move");
+    assert!(
+        matches!(step, files_jobs::UndoStep::Move { .. }),
+        "{step:?}"
+    );
+    assert_eq!(files_jobs::undo(&step).unwrap(), files_jobs::UndoPlan::Done);
+    journal.mark_undone(id).unwrap();
+    assert!(src.path().join("a.txt").exists());
+    // ...then each folder made for it goes while empty, the innermost first.
+    for made in [&into, &outer] {
+        let (id, step) = journal.newest_undoable().unwrap().expect("a made folder");
+        assert_eq!(
+            files_jobs::undo(&step).unwrap(),
+            files_jobs::UndoPlan::ToBin(vec![made.clone()])
+        );
+        // The bin job's part, done by hand here.
+        std::fs::remove_dir(made).unwrap();
+        journal.mark_undone(id).unwrap();
+    }
+    assert_eq!(journal.newest_undoable().unwrap(), None);
 }
 
 #[test]

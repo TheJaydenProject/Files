@@ -32,6 +32,9 @@ import { gitControls } from "./features/panes/git-state";
 import { scaleStep } from "./features/panes/zoom";
 import { pdfControls } from "./features/pdf/active-pdf";
 import { placesControls } from "./features/places/favourites";
+import { listenToEditWatch } from "./features/remote/edit-actions";
+import { remoteControls } from "./features/remote/net-actions";
+import { listenToQuestions } from "./features/remote/net-questions";
 import { renameControls } from "./features/rename/rename-actions";
 import { searchControls } from "./features/search/search-actions";
 import { terminalControls } from "./features/terminal/terminal-store";
@@ -132,6 +135,7 @@ registerAllCommands({
   rename: renameControls,
   bin: binControls,
   compare: compareControls,
+  remote: remoteControls,
   editor: editorControls,
   jsonTree: jsonTreeControls,
   bytes: byteControls,
@@ -186,6 +190,10 @@ function windowFor(label: string) {
       </Suspense>
     );
   }
+  // Remote edits' saves go back in the background; their questions and words show in
+  // a window of panes, never in the viewer, a reader or the editor.
+  listenToQuestions();
+  listenToEditWatch();
   return <App />;
 }
 

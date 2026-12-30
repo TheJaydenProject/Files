@@ -545,6 +545,97 @@ export const commands = {
 	 * time. Copy diagnostics?"); later calls, and other windows, get none.
 	 */
 	diagnosticsCrashedLastTime: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("diagnostics_crashed_last_time", undefined, options),
+	/** The saved connections, and what config.toml holds that Files left out. */
+	netConnectionsList: (options?: InvokeOptions) => typedError<NetConnectionsDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("net_connections_list", undefined, options)),
+	/** "Save and connect": keeps the connection in config.toml under a name no other has. */
+	netConnectionSave: (request: ConnectionSaveRequest_Deserialize, options?: InvokeOptions) => typedError<SavedConnectionDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("net_connection_save", { request }, options)),
+	/** Removes a saved connection and the password Credential Manager keeps for it. */
+	netConnectionRemove: (request: ConnectionRemoveRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("net_connection_remove", { request }, options)),
+	/**
+	 * Connect…: connects to an `ssh://` or WebDAV place, asking the window that asked what
+	 * the server asks (a new host key, a password), and says where to open the pane.
+	 */
+	netConnect: (request: NetConnectRequest, options?: InvokeOptions) => typedError<NetConnected, IpcError_Serialize>(__TAURI_INVOKE("net_connect", { request }, options)),
+	/**
+	 * This window's answer to a question waiting on it; false when none waits under that id,
+	 * or another window asked it.
+	 */
+	netAnswer: (request: NetAnswerRequest, options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("net_answer", { request }, options)),
+	/**
+	 * The questions waiting for this window (its own and the edit watch's), oldest first,
+	 * for a window that loads or reloads while they wait.
+	 */
+	netPendingQuestions: (options?: InvokeOptions) => typedError<NetQuestionEvent[], IpcError_Serialize>(__TAURI_INVOKE("net_pending_questions", undefined, options)),
+	/** The connections Files holds now. */
+	netLive: (options?: InvokeOptions) => typedError<LiveConnectionDto[], IpcError_Serialize>(__TAURI_INVOKE("net_live", undefined, options)),
+	/** Ends a live connection; its panes show their cached listings. */
+	netDisconnect: (request: NetDisconnectRequest, options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("net_disconnect", { request }, options)),
+	/**
+	 * Forgets the key pinned for a server, the deliberate step after a changed key: the next
+	 * connection asks about the key as a new one.
+	 */
+	netForgetKey: (request: NetForgetKeyRequest, options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("net_forget_key", { request }, options)),
+	/** The connection chip, the cache-age chip and whether to offer Connect. */
+	netPlaceState: (request: NetPlaceRequest, options?: InvokeOptions) => typedError<NetPlaceState_Serialize, IpcError_Serialize>(__TAURI_INVOKE("net_place_state", { request }, options)),
+	/** Check now: the pane's next read asks the server, whatever its listing's age. */
+	netCheckNow: (request: NetPlaceRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("net_check_now", { request }, options)),
+	/** Cache…: the cached copies and the last cleanup. */
+	netCacheList: (options?: InvokeOptions) => typedError<NetCacheDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("net_cache_list", undefined, options)),
+	/**
+	 * Clear file from cache, Clear folder from cache, Clear cache, and the forgetting half of
+	 * Refresh from server; how many copies went.
+	 */
+	netCacheClear: (request: NetCacheClearRequest, options?: InvokeOptions) => typedError<number, IpcError_Serialize>(__TAURI_INVOKE("net_cache_clear", { request }, options)),
+	/** Clean up cache: now, by `[cache]`. */
+	netCacheCleanup: (options?: InvokeOptions) => typedError<NetCacheDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("net_cache_cleanup", undefined, options)),
+	/**
+	 * A server's disk shares; one that wants a sign-in answers needs_answer with Part II's
+	 * words, and the window opens smb.signin.
+	 */
+	smbShares: (request: SmbServerRequest, options?: InvokeOptions) => typedError<string[], IpcError_Serialize>(__TAURI_INVOKE("smb_shares", { request }, options)),
+	/** smb.signin: "<place> wants a sign-in". */
+	smbSignIn: (request: SmbSignInRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("smb_sign_in", { request }, options)),
+	/** The letters a drive could be mapped to now, `Z:` first. */
+	smbFreeLetters: (options?: InvokeOptions) => typedError<string[], IpcError_Serialize>(__TAURI_INVOKE("smb_free_letters", undefined, options)),
+	/** smb.map: maps a share to a free letter. */
+	smbMap: (request: SmbMapRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("smb_map", { request }, options)),
+	/**
+	 * Disconnect drive: only a drive Files mapped; with open files it answers needs_answer
+	 * and the window asks smb.ask's "Disconnect M: anyway?".
+	 */
+	smbDisconnect: (request: SmbDisconnectRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("smb_disconnect", { request }, options)),
+	/** Whether Files mapped `letter` (the Disconnect drive item shows for those only). */
+	smbMapped: (options?: InvokeOptions) => typedError<string[], IpcError_Serialize>(__TAURI_INVOKE("smb_mapped", undefined, options)),
+	/**
+	 * Edit (Shift+F4): fetches a remote file into its copy under `remote-edits\` and opens
+	 * the copy in its program; programs and types that run one are refused first. Each save
+	 * of the copy goes back (the edit watch sends it).
+	 */
+	netEdit: (request: NetPlaceRequest, options?: InvokeOptions) => typedError<RemoteEditDto, IpcError_Serialize>(__TAURI_INVOKE("net_edit", { request }, options)),
+	/** The remote edits Files keeps, for the Cache dialog. */
+	netEdits: (options?: InvokeOptions) => typedError<RemoteEditDto[], IpcError_Serialize>(__TAURI_INVOKE("net_edits", undefined, options)),
+	/**
+	 * Upload again: sends an edited copy whose upload failed or waited, asking the window
+	 * that asked when the server's copy changed meanwhile.
+	 */
+	netEditUpload: (request: NetEditRequest, options?: InvokeOptions) => typedError<RemoteEditDto, IpcError_Serialize>(__TAURI_INVOKE("net_edit_upload", { request }, options)),
+	/**
+	 * Delete here: the copy and its record go (the window has said "Its changes are lost"
+	 * when the copy held changes not sent).
+	 */
+	netEditDiscard: (request: NetEditRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("net_edit_discard", { request }, options)),
+	/**
+	 * Queues a remote job; its progress, questions included, arrives on `channel` and on
+	 * every window's job cards, as a job on this PC does.
+	 */
+	netOpsStart: (request: NetOpsRequest_Deserialize, channel: Channel<JobProgress_Serialize>, options?: InvokeOptions) => typedError<JobId, IpcError_Serialize>(__TAURI_INVOKE("net_ops_start", { request, channel }, options)),
+	/** F2 in a server's folder: renames at once, never over a name taken; the new name. */
+	netRename: (request: NetRenameRequest, options?: InvokeOptions) => typedError<string, IpcError_Serialize>(__TAURI_INVOKE("net_rename", { request }, options)),
+	/**
+	 * New folder in a server's folder: "New folder", or the first free "New folder (N)";
+	 * its name.
+	 */
+	netNewFolder: (request: NetFolderRequest, options?: InvokeOptions) => typedError<string, IpcError_Serialize>(__TAURI_INVOKE("net_new_folder", { request }, options)),
 };
 
 /** Events */
@@ -557,6 +648,9 @@ export const events = {
 	helperRestarted: makeEvent<HelperRestarted, HelperRestarted>("helper-restarted"),
 	jobChanged: makeEvent<JobChanged_Serialize, JobChanged_Deserialize>("job-changed"),
 	linkWaiting: makeEvent<LinkWaiting, LinkWaiting>("link-waiting"),
+	netNote: makeEvent<NetNote, NetNote>("net-note"),
+	netQuestionClosed: makeEvent<NetQuestionClosed, NetQuestionClosed>("net-question-closed"),
+	netQuestionEvent: makeEvent<NetQuestionEvent, NetQuestionEvent>("net-question-event"),
 	quitAsked: makeEvent<QuitAsked, QuitAsked>("quit-asked"),
 	readerCloseAsked: makeEvent<ReaderCloseAsked, ReaderCloseAsked>("reader-close-asked"),
 	settingsChanged: makeEvent<SettingsChanged_Serialize, SettingsChanged_Deserialize>("settings-changed"),
@@ -659,7 +753,13 @@ export type Answer = "replace" | "skip" | "keepBoth" | "merge" | "retry" | "retr
 /**  Names Windows can't take become ones it does, with look-alike characters (B-20). */
 "lookAlike" | 
 /**  The same, with underscores. */
-"underscores";
+"underscores" | 
+/**  Links' targets are copied in their place (Question::Links). */
+"copyTargets" | 
+/**  Links are copied as links (Question::Links). */
+"makeLinks" | 
+/**  A missing target folder is made (Question::MissingTarget). */
+"create";
 
 export type AnswerDto = {
 	answer: Answer,
@@ -999,6 +1099,74 @@ export type BytesSaveRangeRequest = {
 /**  `byteswidth`: a number of bytes a row, or a word (`"fit"`: as many as the window shows). */
 export type BytesWidth = number | string;
 
+/**
+ *  `[cache]`: the offline cache of remote listings and files (DESIGN 8.2, Part II
+ *  "Settings catalog"). Ranges are kept where the values are used.
+ */
+export type CacheConfig = CacheConfig_Serialize | CacheConfig_Deserialize;
+
+/**
+ *  `[cache]`: the offline cache of remote listings and files (DESIGN 8.2, Part II
+ *  "Settings catalog"). Ranges are kept where the values are used.
+ */
+export type CacheConfig_Deserialize = {
+	/**  "Cache files that jobs download - for copies, archives and searches". */
+	jobs_keep?: boolean,
+	/**  How often the cache is cleaned up, 5 to 86,400 seconds. */
+	look_seconds?: number,
+	/**  "Keep unused remote files for", in days; 0 for no limit. */
+	max_age_days?: number,
+	/**  The most a server's cached files may take, in GiB. */
+	max_size_gib?: number,
+	/**  The free space cleanup leaves on the disk, in GiB. */
+	min_free_gib?: number,
+	/**
+	 *  "Trust a listing for": a pane opens a listing this young without asking the server
+	 *  first; 0 always asks.
+	 */
+	trust_listing_seconds?: number,
+};
+
+/**
+ *  `[cache]`: the offline cache of remote listings and files (DESIGN 8.2, Part II
+ *  "Settings catalog"). Ranges are kept where the values are used.
+ */
+export type CacheConfig_Serialize = {
+	/**  "Cache files that jobs download - for copies, archives and searches". */
+	jobs_keep: boolean,
+	/**  How often the cache is cleaned up, 5 to 86,400 seconds. */
+	look_seconds: number,
+	/**  "Keep unused remote files for", in days; 0 for no limit. */
+	max_age_days: number,
+	/**  The most a server's cached files may take, in GiB. */
+	max_size_gib: number,
+	/**  The free space cleanup leaves on the disk, in GiB. */
+	min_free_gib: number,
+	/**
+	 *  "Trust a listing for": a pane opens a listing this young without asking the server
+	 *  first; 0 always asks.
+	 */
+	trust_listing_seconds: number,
+};
+
+/**  One cached copy, as the Cache dialog lists it. */
+export type CacheRowDto = {
+	server: string,
+	path: string,
+	size: number,
+	lastUsedMs: number,
+};
+
+export type CacheScope = 
+/**  Clear file from cache. */
+"file" | 
+/**  Clear folder from cache; Refresh from server. */
+"folder" | 
+/**  Refresh from server with subfolders. */
+"folderDeep" | 
+/**  Clear cache: everything. */
+"all";
+
 /**  `[captures]`: the resident helper, and screen captures from Slice 9 (DESIGN 8.2). */
 export type CapturesConfig = CapturesConfig_Serialize | CapturesConfig_Deserialize;
 
@@ -1039,6 +1207,14 @@ export type ChecksumsReadRequest = {
 	which: ReadWhich,
 	/**  The checksums to read: the checksum columns the tab shows; none reads all six. */
 	algos: Algo[],
+};
+
+export type CleanupReportDto = {
+	atMs: number,
+	removed: number,
+	bytes: number,
+	/**  When the next cleanup runs. */
+	nextMs: number,
 };
 
 export type ClipboardCopyRequest = ClipboardCopyRequest_Serialize | ClipboardCopyRequest_Deserialize;
@@ -1175,6 +1351,7 @@ export type Config_Deserialize = {
 	new_menu?: NewMenuConfig_Deserialize,
 	undo?: UndoConfig_Deserialize,
 	deleting?: DeletingConfig_Deserialize,
+	copying?: CopyingConfig_Deserialize,
 	pasted_pictures?: PastedPicturesConfig_Deserialize,
 	context_menu?: ContextMenuConfig_Deserialize,
 	admin?: AdminConfig_Deserialize,
@@ -1188,10 +1365,14 @@ export type Config_Deserialize = {
 	sizes?: SizesConfig_Deserialize,
 	git?: GitConfig_Deserialize,
 	search?: SearchConfig_Deserialize,
+	cache?: CacheConfig_Deserialize,
+	net?: NetConfig_Deserialize,
 	editor?: EditorConfig_Deserialize,
 	terminal?: TerminalConfig_Deserialize,
 	/**  `[[favourite]]` entries, in the order shown. */
 	favourite?: Favourite[],
+	/**  `[[connection]]` entries as written; files-net judges them (DESIGN 8.2). */
+	connection?: ConnectionConfig_Deserialize[],
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
 	keys?: { [key in string]: KeyBinding },
 };
@@ -1209,6 +1390,7 @@ export type Config_Serialize = {
 	new_menu: NewMenuConfig_Serialize,
 	undo: UndoConfig_Serialize,
 	deleting: DeletingConfig_Serialize,
+	copying: CopyingConfig_Serialize,
 	pasted_pictures: PastedPicturesConfig_Serialize,
 	context_menu: ContextMenuConfig_Serialize,
 	admin: AdminConfig_Serialize,
@@ -1222,12 +1404,76 @@ export type Config_Serialize = {
 	sizes: SizesConfig_Serialize,
 	git: GitConfig_Serialize,
 	search: SearchConfig_Serialize,
+	cache: CacheConfig_Serialize,
+	net: NetConfig_Serialize,
 	editor: EditorConfig_Serialize,
 	terminal: TerminalConfig_Serialize,
 	/**  `[[favourite]]` entries, in the order shown. */
 	favourite: Favourite[],
+	/**  `[[connection]]` entries as written; files-net judges them (DESIGN 8.2). */
+	connection: ConnectionConfig_Serialize[],
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
 	keys: { [key in string]: KeyBinding },
+};
+
+/**
+ *  A `[[connection]]` entry as written (DESIGN 8.2): a remote place kept by name. Nothing
+ *  is judged here; files-net's rules leave out an entry or option that breaks them.
+ */
+export type ConnectionConfig = ConnectionConfig_Serialize | ConnectionConfig_Deserialize;
+
+/**
+ *  A `[[connection]]` entry as written (DESIGN 8.2): a remote place kept by name. Nothing
+ *  is judged here; files-net's rules leave out an entry or option that breaks them.
+ */
+export type ConnectionConfig_Deserialize = {
+	id?: string,
+	/**  `ssh`, `smb`, `webdav` or `link`. */
+	kind?: string,
+	name?: string,
+	host?: string,
+	user?: string,
+	port?: number | null,
+	path?: string | null,
+	options?: { [key in string]: string },
+};
+
+/**
+ *  A `[[connection]]` entry as written (DESIGN 8.2): a remote place kept by name. Nothing
+ *  is judged here; files-net's rules leave out an entry or option that breaks them.
+ */
+export type ConnectionConfig_Serialize = {
+	id: string,
+	/**  `ssh`, `smb`, `webdav` or `link`. */
+	kind: string,
+	name: string,
+	host: string,
+	user: string,
+	port: number | null,
+	path: string | null,
+	options: { [key in string]: string },
+};
+
+export type ConnectionRemoveRequest = {
+	id: string,
+};
+
+export type ConnectionSaveRequest = ConnectionSaveRequest_Serialize | ConnectionSaveRequest_Deserialize;
+
+export type ConnectionSaveRequest_Deserialize = {
+	kind: string,
+	name: string,
+	host: string,
+	user: string,
+	port?: number | null,
+};
+
+export type ConnectionSaveRequest_Serialize = {
+	kind: string,
+	name: string,
+	host: string,
+	user: string,
+	port: number | null,
 };
 
 /**  `[context_menu]`: Windows menu entries pinned into Files' row menu (DESIGN 8.2, B-9). */
@@ -1258,6 +1504,28 @@ export type ConvertIndentRequest = {
 export type CopyAs = "hex" | "cArray" | "rustArray" | "pythonBytes" | "base64" | "textColumn";
 
 export type CopyMode = "copy" | "move";
+
+/**
+ *  `[copying]`: "Links when copying between places" (DESIGN 8.2): `ask`, `copy` ("Copy
+ *  targets"), `make` ("Make links") or `skip`; another value reads as `ask` where used.
+ */
+export type CopyingConfig = CopyingConfig_Serialize | CopyingConfig_Deserialize;
+
+/**
+ *  `[copying]`: "Links when copying between places" (DESIGN 8.2): `ask`, `copy` ("Copy
+ *  targets"), `make` ("Make links") or `skip`; another value reads as `ask` where used.
+ */
+export type CopyingConfig_Deserialize = {
+	links?: string,
+};
+
+/**
+ *  `[copying]`: "Links when copying between places" (DESIGN 8.2): `ask`, `copy` ("Copy
+ *  targets"), `make` ("Make links") or `skip`; another value reads as `ask` where used.
+ */
+export type CopyingConfig_Serialize = {
+	links: string,
+};
 
 export type DateStyle = 
 /**  Today, Yesterday, a weekday, then the date. */
@@ -2569,6 +2837,13 @@ export type ListingWindowRequest_Serialize = {
 	columns: string[],
 };
 
+export type LiveConnectionDto = {
+	/**  `user@host:port`. */
+	server: string,
+	/**  When it connected, in milliseconds since 1970. */
+	sinceMs: number,
+};
+
 export type LookConfig = LookConfig_Serialize | LookConfig_Deserialize;
 
 export type LookConfig_Deserialize = {
@@ -2610,6 +2885,203 @@ export type NameMap = {
 	/**  The name it gets with look-alike characters, and with underscores. */
 	lookAlike: string,
 	underscores: string,
+};
+
+/**  The window's answer. */
+export type NetAnswerDto = { kind: "yes" } | { kind: "no" } | { kind: "text"; text: string; save: boolean } | { kind: "texts"; texts: string[] } | { kind: "choice"; choice: NetClashChoice } | { kind: "cancel" };
+
+export type NetAnswerRequest = {
+	id: number,
+	answer: NetAnswerDto,
+};
+
+export type NetCacheClearRequest = {
+	/**  The remote file or folder; ignored for All. */
+	address: string,
+	scope: CacheScope,
+};
+
+export type NetCacheDto = NetCacheDto_Serialize | NetCacheDto_Deserialize;
+
+export type NetCacheDto_Deserialize = {
+	files: CacheRowDto[],
+	/**  None until a cleanup has run ("Not run yet."). */
+	last?: CleanupReportDto | null,
+	/**  "at most X each": a server's share of the cache, in bytes. */
+	maxEach: number,
+};
+
+export type NetCacheDto_Serialize = {
+	files: CacheRowDto[],
+	/**  None until a cleanup has run ("Not run yet."). */
+	last: CleanupReportDto | null,
+	/**  "at most X each": a server's share of the cache, in bytes. */
+	maxEach: number,
+};
+
+export type NetClashChoice = "overwriteTheirs" | "keepBoth" | "downloadTheirsAndCompare";
+
+/**  `[net]`: remote places (DESIGN 8.2). */
+export type NetConfig = NetConfig_Serialize | NetConfig_Deserialize;
+
+/**  `[net]`: remote places (DESIGN 8.2). */
+export type NetConfig_Deserialize = {
+	/**  `net.cache`: remote listings are kept, so a pane opens with the last one. */
+	cache?: boolean,
+};
+
+/**  `[net]`: remote places (DESIGN 8.2). */
+export type NetConfig_Serialize = {
+	/**  `net.cache`: remote listings are kept, so a pane opens with the last one. */
+	cache: boolean,
+};
+
+export type NetConnectRequest = {
+	/**  The place to open, such as `ssh://me@box.lan` (no folder: the home folder). */
+	address: string,
+};
+
+export type NetConnected = {
+	/**  Where to open the pane: the folder the server named, and the user who signed in. */
+	address: string,
+	/**  Things to tell the person that didn't stop the connection. */
+	notes: string[],
+};
+
+export type NetConnectionsDto = NetConnectionsDto_Serialize | NetConnectionsDto_Deserialize;
+
+export type NetConnectionsDto_Deserialize = {
+	connections: SavedConnectionDto_Deserialize[],
+	/**  Entries in config.toml that were left out, each saying why. */
+	problems: string[],
+};
+
+export type NetConnectionsDto_Serialize = {
+	connections: SavedConnectionDto_Serialize[],
+	/**  Entries in config.toml that were left out, each saying why. */
+	problems: string[],
+};
+
+export type NetDisconnectRequest = {
+	/**  The server's key as Connections lists it, or a remote place's address (Reconnect). */
+	server: string,
+};
+
+export type NetEditRequest = {
+	server: string,
+	path: string,
+};
+
+export type NetFolderRequest = {
+	/**  A server folder's address. */
+	folder: string,
+};
+
+export type NetForgetKeyRequest = {
+	host: string,
+	port: number,
+};
+
+/**  Words from the edit watch for the window to show ("Uploaded a.conf"). */
+export type NetNote = {
+	text: string,
+};
+
+/**  What a remote job is to do. */
+export type NetOpSpec = NetOpSpec_Serialize | NetOpSpec_Deserialize;
+
+/**  What a remote job is to do. */
+export type NetOpSpec_Deserialize = 
+/**  What is chosen in a server's tab, copied or moved into `target`, a folder here. */
+{ kind: "download"; items: Items_Deserialize; target: string; mode: CopyMode } | 
+/**
+ *  What is chosen in a tab on this PC, copied or moved into `target`, a server
+ *  folder's address.
+ */
+{ kind: "upload"; items: Items_Deserialize; target: string; mode: CopyMode } | 
+/**  What is chosen in a server's tab, deleted for good (the window has asked). */
+{ kind: "delete"; items: Items_Deserialize };
+
+/**  What a remote job is to do. */
+export type NetOpSpec_Serialize = 
+/**  What is chosen in a server's tab, copied or moved into `target`, a folder here. */
+{ kind: "download"; items: Items_Serialize; target: string; mode: CopyMode } | 
+/**
+ *  What is chosen in a tab on this PC, copied or moved into `target`, a server
+ *  folder's address.
+ */
+{ kind: "upload"; items: Items_Serialize; target: string; mode: CopyMode } | 
+/**  What is chosen in a server's tab, deleted for good (the window has asked). */
+{ kind: "delete"; items: Items_Serialize };
+
+export type NetOpsRequest = NetOpsRequest_Serialize | NetOpsRequest_Deserialize;
+
+export type NetOpsRequest_Deserialize = {
+	spec: NetOpSpec_Deserialize,
+};
+
+export type NetOpsRequest_Serialize = {
+	spec: NetOpSpec_Serialize,
+};
+
+export type NetPlaceRequest = {
+	address: string,
+};
+
+/**  What a remote pane's chips show (Part II "Remote folders"). */
+export type NetPlaceState = NetPlaceState_Serialize | NetPlaceState_Deserialize;
+
+/**  What a remote pane's chips show (Part II "Remote folders"). */
+export type NetPlaceState_Deserialize = {
+	/**  `ssh` or `webdav`; None when the address isn't a remote place. */
+	kind?: string | null,
+	connected: boolean,
+	/**  When the cached listing was read, in milliseconds since 1970; None with none. */
+	cachedMs?: number | null,
+};
+
+/**  What a remote pane's chips show (Part II "Remote folders"). */
+export type NetPlaceState_Serialize = {
+	/**  `ssh` or `webdav`; None when the address isn't a remote place. */
+	kind: string | null,
+	connected: boolean,
+	/**  When the cached listing was read, in milliseconds since 1970; None with none. */
+	cachedMs: number | null,
+};
+
+export type NetPromptDto = {
+	text: string,
+	/**  False hides what is typed. */
+	echo: boolean,
+};
+
+/**
+ *  A question stopped waiting (answered in some window, its window closed, or its work
+ *  gave up): every window showing it closes it.
+ */
+export type NetQuestionClosed = {
+	id: number,
+};
+
+/**  A question as the window shows it. */
+export type NetQuestionDto = 
+/**  A server whose key Files has never seen. */
+{ kind: "hostKey"; host: string; port: number; keyType: string; fingerprint: string } | { kind: "passphrase"; keyFile: string; wrong: boolean } | { kind: "password"; user: string; host: string; wrong: boolean } | 
+/**  A server's own prompts. */
+{ kind: "prompts"; host: string; name: string; instructions: string; prompts: NetPromptDto[] } | 
+/**  The server's copy changed while you edited yours. */
+{ kind: "uploadClash"; name: string };
+
+/**  A question from the edit watch, which no command's channel carries. */
+export type NetQuestionEvent = {
+	id: number,
+	question: NetQuestionDto,
+};
+
+export type NetRenameRequest = {
+	/**  The item's address. */
+	address: string,
+	name: string,
 };
 
 /**
@@ -3088,7 +3560,19 @@ ratio: number } |
  *  under names it takes, in one style or the other, or skipped. The first
  *  `NAMES_LISTED` are listed; `more` counts the rest, renamed the same way.
  */
-{ kind: "names"; renames: NameMap[]; more: number; moving: boolean };
+{ kind: "names"; renames: NameMap[]; more: number; moving: boolean } | 
+/**
+ *  What a copy holds includes links (`copying.links` is "ask"): copied as links ("Make
+ *  links"), what they point at copied in their place ("Copy targets"), or skipped. The
+ *  first `NAMES_LISTED` are listed; `more` counts the rest.
+ */
+{ kind: "links"; links: string[]; more: number } | 
+/**
+ *  The target folder isn't there: made first ("Create"), or the job stops so its path
+ *  can be shortened; `long` when its path is longer than the 260 characters Windows
+ *  takes.
+ */
+{ kind: "missingTarget"; folder: string; long: boolean };
 
 /**  What a job asks before it goes on. */
 export type Question_Serialize = 
@@ -3110,7 +3594,19 @@ ratio: number } |
  *  under names it takes, in one style or the other, or skipped. The first
  *  `NAMES_LISTED` are listed; `more` counts the rest, renamed the same way.
  */
-{ kind: "names"; renames: NameMap[]; more: number; moving: boolean };
+{ kind: "names"; renames: NameMap[]; more: number; moving: boolean } | 
+/**
+ *  What a copy holds includes links (`copying.links` is "ask"): copied as links ("Make
+ *  links"), what they point at copied in their place ("Copy targets"), or skipped. The
+ *  first `NAMES_LISTED` are listed; `more` counts the rest.
+ */
+{ kind: "links"; links: string[]; more: number } | 
+/**
+ *  The target folder isn't there: made first ("Create"), or the job stops so its path
+ *  can be shortened; `long` when its path is longer than the 260 characters Windows
+ *  takes.
+ */
+{ kind: "missingTarget"; folder: string; long: boolean };
 
 /**
  *  Sent to a window when quitting would stop jobs still running, lose an editor's
@@ -3165,6 +3661,18 @@ export type Rect = {
 	y: number | null,
 	w: number | null,
 	h: number | null,
+};
+
+/**  A remote edit as the window lists it (the Cache dialog's edited copies). */
+export type RemoteEditDto = {
+	/**  The server's key: `user@host:port`, or `https://user@host`. */
+	server: string,
+	path: string,
+	/**  The copy on this PC, under `remote-edits\`. */
+	local: string,
+	/**  `clean`, `edited`, `uploading` or `failed`. */
+	state: string,
+	tries: number,
 };
 
 /**  What the rules make of one item. */
@@ -3379,6 +3887,33 @@ export type SaveOutcome =
 { kind: "changed"; stamp: FileStamp } | 
 /**  Not saved: Save as names a file that is there already. */
 { kind: "exists" };
+
+/**  A saved connection as the Connect dialog and Connections… show it. */
+export type SavedConnectionDto = SavedConnectionDto_Serialize | SavedConnectionDto_Deserialize;
+
+/**  A saved connection as the Connect dialog and Connections… show it. */
+export type SavedConnectionDto_Deserialize = {
+	id: string,
+	/**  `ssh`, `smb`, `webdav` or `link`. */
+	kind: string,
+	name: string,
+	host: string,
+	user: string,
+	port?: number | null,
+	path?: string | null,
+};
+
+/**  A saved connection as the Connect dialog and Connections… show it. */
+export type SavedConnectionDto_Serialize = {
+	id: string,
+	/**  `ssh`, `smb`, `webdav` or `link`. */
+	kind: string,
+	name: string,
+	host: string,
+	user: string,
+	port: number | null,
+	path: string | null,
+};
 
 /**  `[search]`: name and content search (DESIGN Part II "Search"). */
 export type SearchConfig = SearchConfig_Serialize | SearchConfig_Deserialize;
@@ -3669,6 +4204,39 @@ export type SizesRequest_Serialize = {
 	tab: TabId,
 	/**  The folders to count; none counts every folder the tab shows. */
 	items: Items_Serialize | null,
+};
+
+export type SmbDisconnectRequest = {
+	letter: string,
+	/**  "Disconnect anyway": with files open. */
+	force: boolean,
+};
+
+export type SmbMapRequest = {
+	/**
+	 *  `\\server\share`, or a WebDAV place's `https://` address (mapped through Windows'
+	 *  WebClient redirector).
+	 */
+	unc: string,
+	/**  `M` or `M:`. */
+	letter: string,
+	/**  Empty: Windows' saved sign-in, or the one you're signed in with. */
+	user: string,
+	password: string,
+};
+
+export type SmbServerRequest = {
+	/**  A server name, or `\\server`. */
+	server: string,
+};
+
+export type SmbSignInRequest = {
+	/**  `\\server\share`, or `\\server` to sign in to the server itself. */
+	place: string,
+	user: string,
+	password: string,
+	/**  Keep the password in Credential Manager for the next sign-in. */
+	save: boolean,
 };
 
 /**

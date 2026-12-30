@@ -19,6 +19,8 @@ mod held;
 mod journal;
 mod leftovers;
 mod queue;
+mod remote;
+mod remote_side;
 mod rename;
 #[cfg(test)]
 mod rename_props;
@@ -34,8 +36,9 @@ pub use batch_rename::{
     BatchRenameJob, DEFAULT_FIND, DEFAULT_PATTERN, RenameItem, RenameOutcome, RenamePlan, Rule,
     RuleError, plan_on_disk, plan_renames, plan_renames_beside,
 };
+pub use clash::keep_both_name;
 pub use compress_job::{CompressJob, compress_refusal};
-pub use copy::{CopyEnv, CopyFn, CopyJob, CopyMode};
+pub use copy::{CopyEnv, CopyFn, CopyJob, CopyMode, LinksMode};
 pub use create::{NewContent, NewFile, new_file, new_folder};
 pub use delete::{DeleteEnv, DeleteJob, NoBinReason, bin_refusal};
 pub use extract_job::{ExtractInto, ExtractJob, ExtractSource, Limits, own_folder_name};
@@ -43,6 +46,8 @@ pub use held::{Checked, Held, HeldBy, what_holds};
 pub use journal::{Journal, OpRecord, now_ms};
 pub use leftovers::partials_in;
 pub use queue::{JobCtx, Queue};
+pub use remote::{RemoteCopyJob, RemoteDeleteJob};
+pub use remote_side::{RemoteEnv, RemoteItem, RemoteSide};
 pub use rename::rename;
 pub use sync::{
     CompareBy, CompareRow, CompareState, Seen, SyncAction, SyncDirection, SyncEntry, SyncEnv,
@@ -121,6 +126,18 @@ pub enum Question {
         more: u64,
         moving: bool,
     },
+    /// What a copy holds includes links (`copying.links` is "ask"): copied as links ("Make
+    /// links"), what they point at copied in their place ("Copy targets"), or skipped. The
+    /// first `NAMES_LISTED` are listed; `more` counts the rest.
+    Links {
+        links: Vec<String>,
+        #[specta(type = u32)]
+        more: u64,
+    },
+    /// The target folder isn't there: made first ("Create"), or the job stops so its path
+    /// can be shortened; `long` when its path is longer than the 260 characters Windows
+    /// takes.
+    MissingTarget { folder: String, long: bool },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -139,6 +156,12 @@ pub enum Answer {
     LookAlike,
     /// The same, with underscores.
     Underscores,
+    /// Links' targets are copied in their place (Question::Links).
+    CopyTargets,
+    /// Links are copied as links (Question::Links).
+    MakeLinks,
+    /// A missing target folder is made (Question::MissingTarget).
+    Create,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]

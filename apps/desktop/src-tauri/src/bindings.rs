@@ -189,6 +189,33 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::diagnostics::diagnostics_copy,
             crate::diagnostics::diagnostics_window_painted,
             crate::diagnostics::diagnostics_crashed_last_time,
+            crate::commands::net::net_connections_list,
+            crate::commands::net::net_connection_save,
+            crate::commands::net::net_connection_remove,
+            crate::commands::net::net_connect,
+            crate::commands::net::net_answer,
+            crate::commands::net::net_pending_questions,
+            crate::commands::net::net_live,
+            crate::commands::net::net_disconnect,
+            crate::commands::net::net_forget_key,
+            crate::commands::net::net_place_state,
+            crate::commands::net::net_check_now,
+            crate::commands::net::net_cache_list,
+            crate::commands::net::net_cache_clear,
+            crate::commands::net::net_cache_cleanup,
+            crate::commands::net::smb_shares,
+            crate::commands::net::smb_sign_in,
+            crate::commands::net::smb_free_letters,
+            crate::commands::net::smb_map,
+            crate::commands::net::smb_disconnect,
+            crate::commands::net::smb_mapped,
+            crate::commands::net::net_edit,
+            crate::commands::net::net_edits,
+            crate::commands::net::net_edit_upload,
+            crate::commands::net::net_edit_discard,
+            crate::commands::net_ops::net_ops_start,
+            crate::commands::net_ops::net_rename,
+            crate::commands::net_ops::net_new_folder,
         ])
         .events(collect_events![
             settings::SettingsChanged,
@@ -206,7 +233,10 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             editor::EditorCloseAsked,
             crate::commands::readers::ReaderCloseAsked,
             git::GitChanged,
-            crate::updates::UpdateNotice
+            crate::updates::UpdateNotice,
+            crate::commands::net::NetQuestionEvent,
+            crate::commands::net::NetQuestionClosed,
+            crate::commands::net::NetNote
         ])
         // Part II's column table, so the UI's headers and menus and Rust's cells share it.
         .constant("COLUMNS", files_vfs::COLUMNS)

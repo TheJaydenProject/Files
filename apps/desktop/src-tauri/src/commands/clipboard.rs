@@ -139,13 +139,15 @@ pub fn clipboard_paste(
     let pictures = state.settings.config().pasted_pictures.clone();
     let sink = crate::commands::ops::job_sink(&app, "Paste", channel, |_| {});
     let journal = Arc::clone(&state.journal);
+    // A paste is a copy within this PC: links are made as links.
+    let links = crate::commands::ops::links_for_copy(false, &state.settings.config().copying.links);
     let outcome = paste_into(
         &SystemClipboard,
         &folder,
         &pictures,
         files_win::local_now(),
         &mut |job| {
-            let job = job.journal(Arc::clone(&journal));
+            let job = job.journal(Arc::clone(&journal)).links(links);
             state.jobs.start(Box::new(job), sink.clone())
         },
     )?;

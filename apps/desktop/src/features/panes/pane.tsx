@@ -28,6 +28,10 @@ import {
   PreviewPanel,
   type PreviewTarget,
 } from "../preview/preview-panel";
+import { RemoteBar } from "../remote/cold-pane";
+import { editRemote } from "../remote/edit-actions";
+import { remoteChild } from "../remote/edit-model";
+import { isRemoteAddress } from "../remote/net-model";
 import {
   isContentsSearch,
   searchFolderOf,
@@ -293,6 +297,13 @@ export function Pane({
     // A group's header opens nothing.
     if (row === undefined || row.group || state.generation === null) return;
     setNotice(null);
+    // A file on a server opens through a copy on this PC (Edit, Shift+F4), which
+    // refuses programs; its saves go back to the server.
+    if (isRemoteAddress(state.address) && !row.isDir) {
+      const problem = await editRemote(remoteChild(state.address, row.name));
+      if (problem !== null) setNotice(problem);
+      return;
+    }
     // An encrypted file inside an archive: archive.password, then try again, until it
     // opens or the person gives up.
     while (true) {
@@ -689,10 +700,17 @@ export function Pane({
       return;
     }
     isSavingName.current = true;
-    const result = await commands.opsRename({
-      path: rowPath(state.address, editing),
-      name: text,
-    });
+    // On a server, F2 renames there at once, never over a name taken (review F8).
+    const isServer = isRemoteAddress(state.address);
+    const result = isServer
+      ? await commands.netRename({
+          address: remoteChild(state.address, editing.name),
+          name: text,
+        })
+      : await commands.opsRename({
+          path: rowPath(state.address, editing),
+          name: text,
+        });
     isSavingName.current = false;
     if (result.status === "error") {
       // The reason shows on the pane's notice line; the box stays open for another try.
@@ -702,7 +720,8 @@ export function Pane({
     }
     setNotice(null);
     setRenaming(null);
-    await controls.reveal(text);
+    // A server's rename answers with the name it gave, trimmed (review G25).
+    await controls.reveal(isServer ? result.data : text);
     controls.focusList();
   };
 
@@ -844,6 +863,14 @@ export function Pane({
           />
         )}
       </div>
+      {isRemoteAddress(state.address) && (
+        <RemoteBar
+          address={state.address}
+          version={state.delta?.version ?? 0}
+          isDone={state.delta?.done ?? false}
+          onRefresh={controls.refresh}
+        />
+      )}
       {shownNotice !== null && (
         <p id="pane-notice" className="pane-notice" role="status">
           {shownNotice}

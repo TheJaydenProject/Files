@@ -14,6 +14,7 @@ pub struct Config {
     pub new_menu: NewMenuConfig,
     pub undo: UndoConfig,
     pub deleting: DeletingConfig,
+    pub copying: CopyingConfig,
     pub pasted_pictures: PastedPicturesConfig,
     pub context_menu: ContextMenuConfig,
     pub admin: AdminConfig,
@@ -27,11 +28,16 @@ pub struct Config {
     pub sizes: SizesConfig,
     pub git: GitConfig,
     pub search: SearchConfig,
+    pub cache: CacheConfig,
+    pub net: NetConfig,
     pub editor: EditorConfig,
     pub terminal: TerminalConfig,
     /// `[[favourite]]` entries, in the order shown.
     #[serde(rename = "favourite")]
     pub favourites: Vec<Favourite>,
+    /// `[[connection]]` entries as written; files-net judges them (DESIGN 8.2).
+    #[serde(rename = "connection")]
+    pub connections: Vec<ConnectionConfig>,
     /// In file order: when two lines claim one key, the first wins (DESIGN 7.6).
     pub keys: IndexMap<String, KeyBinding>,
 }
@@ -47,6 +53,7 @@ impl Default for Config {
             new_menu: NewMenuConfig::default(),
             undo: UndoConfig::default(),
             deleting: DeletingConfig::default(),
+            copying: CopyingConfig::default(),
             pasted_pictures: PastedPicturesConfig::default(),
             context_menu: ContextMenuConfig::default(),
             admin: AdminConfig::default(),
@@ -60,12 +67,31 @@ impl Default for Config {
             sizes: SizesConfig::default(),
             git: GitConfig::default(),
             search: SearchConfig::default(),
+            cache: CacheConfig::default(),
+            net: NetConfig::default(),
             editor: EditorConfig::default(),
             terminal: TerminalConfig::default(),
             favourites: Vec::new(),
+            connections: Vec::new(),
             keys: IndexMap::new(),
         }
     }
+}
+
+/// A `[[connection]]` entry as written (DESIGN 8.2): a remote place kept by name. Nothing
+/// is judged here; files-net's rules leave out an entry or option that breaks them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct ConnectionConfig {
+    pub id: String,
+    /// `ssh`, `smb`, `webdav` or `link`.
+    pub kind: String,
+    pub name: String,
+    pub host: String,
+    pub user: String,
+    pub port: Option<u16>,
+    pub path: Option<String>,
+    pub options: std::collections::BTreeMap<String, String>,
 }
 
 /// `[terminal]`: the embedded terminal (DESIGN 8.2, 7.8).
@@ -416,6 +442,39 @@ impl Default for SearchConfig {
     }
 }
 
+/// `[cache]`: the offline cache of remote listings and files (DESIGN 8.2, Part II
+/// "Settings catalog"). Ranges are kept where the values are used.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct CacheConfig {
+    /// "Cache files that jobs download - for copies, archives and searches".
+    pub jobs_keep: bool,
+    /// How often the cache is cleaned up, 5 to 86,400 seconds.
+    pub look_seconds: u32,
+    /// "Keep unused remote files for", in days; 0 for no limit.
+    pub max_age_days: u32,
+    /// The most a server's cached files may take, in GiB.
+    pub max_size_gib: u32,
+    /// The free space cleanup leaves on the disk, in GiB.
+    pub min_free_gib: u32,
+    /// "Trust a listing for": a pane opens a listing this young without asking the server
+    /// first; 0 always asks.
+    pub trust_listing_seconds: u32,
+}
+
+impl Default for CacheConfig {
+    fn default() -> Self {
+        Self {
+            jobs_keep: false,
+            look_seconds: 300,
+            max_age_days: 30,
+            max_size_gib: 10,
+            min_free_gib: 5,
+            trust_listing_seconds: 60,
+        }
+    }
+}
+
 /// `[editor]`: the text editor (DESIGN 8.2; every key and range: Part II "Editor
 /// settings"). Values out of range are clamped where they are used.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
@@ -520,6 +579,20 @@ impl Default for EditorConfig {
     }
 }
 
+/// `[net]`: remote places (DESIGN 8.2).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct NetConfig {
+    /// `net.cache`: remote listings are kept, so a pane opens with the last one.
+    pub cache: bool,
+}
+
+impl Default for NetConfig {
+    fn default() -> Self {
+        Self { cache: true }
+    }
+}
+
 /// `byteswidth`: a number of bytes a row, or a word (`"fit"`: as many as the window shows).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(untagged)]
@@ -600,6 +673,22 @@ pub struct DeletingConfig {
 impl Default for DeletingConfig {
     fn default() -> Self {
         Self { confirm: true }
+    }
+}
+
+/// `[copying]`: "Links when copying between places" (DESIGN 8.2): `ask`, `copy` ("Copy
+/// targets"), `make` ("Make links") or `skip`; another value reads as `ask` where used.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct CopyingConfig {
+    pub links: String,
+}
+
+impl Default for CopyingConfig {
+    fn default() -> Self {
+        Self {
+            links: "ask".to_owned(),
+        }
     }
 }
 
@@ -793,6 +882,68 @@ pub enum KeyBinding {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_remote_cache_keeps_design_defaults_unless_told() {
+        let cache = Config::default().cache;
+        assert!(!cache.jobs_keep);
+        assert_eq!(
+            (
+                cache.look_seconds,
+                cache.max_age_days,
+                cache.max_size_gib,
+                cache.min_free_gib,
+                cache.trust_listing_seconds
+            ),
+            (300, 30, 10, 5, 60)
+        );
+        assert!(Config::default().net.cache);
+        let config: Config =
+            toml::from_str("[cache]\ntrust_listing_seconds = 0\n[net]\ncache = false\n").unwrap();
+        assert_eq!(config.cache.trust_listing_seconds, 0);
+        assert_eq!(config.cache.max_age_days, 30);
+        assert!(!config.net.cache);
+    }
+
+    #[test]
+    fn links_when_copying_ask_unless_told() {
+        assert_eq!(Config::default().copying.links, "ask");
+        let config: Config = toml::from_str("[copying]\nlinks = \"make\"\n").unwrap();
+        assert_eq!(config.copying.links, "make");
+    }
+
+    #[test]
+    fn connections_read_as_written_and_none_by_default() {
+        assert!(Config::default().connections.is_empty());
+        let text = r#"
+[[connection]]
+id = "home"
+kind = "ssh"
+name = "server.example.com"
+host = "server.example.com"
+user = "me"
+port = 2222
+options = { compression = "yes" }
+
+[[connection]]
+id = "dav"
+kind = "webdav"
+host = "https://dav.example.com/files"
+"#;
+        let config: Config = toml::from_str(text).unwrap();
+        let home = &config.connections[0];
+        assert_eq!(
+            (home.id.as_str(), home.kind.as_str(), home.user.as_str()),
+            ("home", "ssh", "me")
+        );
+        assert_eq!(home.port, Some(2222));
+        assert_eq!(home.options["compression"], "yes");
+        let dav = &config.connections[1];
+        // What isn't written is blank: files-net's rules judge it.
+        assert_eq!((dav.name.as_str(), dav.user.as_str()), ("", ""));
+        assert_eq!((dav.port, dav.path.as_deref()), (None, None));
+        assert!(dav.options.is_empty());
+    }
 
     #[test]
     fn terminal_keys_have_designs_defaults_and_checks() {

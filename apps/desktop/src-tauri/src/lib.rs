@@ -108,6 +108,8 @@ pub struct AppState {
     pub size_walks: commands::sizes::SizeWalks,
     /// Each tab's disk-usage view.
     pub usages: commands::sizes::Usages,
+    /// Remote places: live connections, trusted host keys, questions waiting.
+    pub net: commands::net::Net,
     /// Files waiting for the editor window, and big files' line indexes.
     pub editors: commands::editor::Editors,
     /// The editor's byte view: each file's edits over its bytes.
@@ -323,6 +325,9 @@ pub fn run(cli: cli::Cli) {
     panes.set_visibility(folders.hidden, folders.system);
     let git = &settings.config().git;
     panes.set_git(git.show, git.clean);
+    // Remote places: nothing connects until asked (DESIGN FR-10).
+    let net = commands::net::Net::new(settings.clone(), saved.ssh_keys.clone());
+    panes.use_remotes(net.source());
     let specta = bindings::specta_builder();
     let windows_dir = settings.clone();
     // Started for a folder (a double-click, Win+E): just that window, as Explorer opens
@@ -440,6 +445,7 @@ pub fn run(cli: cli::Cli) {
             marks: commands::viewer::Marks::default(),
             size_walks: commands::sizes::SizeWalks::default(),
             usages: commands::sizes::Usages::default(),
+            net,
             editors: commands::editor::Editors::default(),
             byte_files: commands::editor_bytes::ByteFiles::default(),
             terminals: commands::terminal::Terminals::default(),
@@ -505,6 +511,7 @@ pub fn run(cli: cli::Cli) {
                 zones.remove(window.label());
                 drop(zones);
                 commands::dragdrop::forget(window.label());
+                state.net.window_closed(window.label());
             }
             tauri::WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 let state = window.state::<AppState>();
@@ -524,6 +531,10 @@ pub fn run(cli: cli::Cli) {
             // Git state reads in the background and reaches the panes and windows.
             let repos = commands::git::start_repos(app.handle());
             app.state::<AppState>().panes.use_repos(repos);
+            // The offline cache keeps to [cache] while Files runs.
+            commands::net::start_cleanups(app.handle().clone());
+            commands::net::start_edit_watch(app.handle().clone());
+            commands::net::tell_question_ends(app.handle());
             // Sorting by Type follows the names the Type column shows (the shell's).
             files_vfs::use_type_names(files_shell::type_name_of);
             // The Books shelf sorts by what its Title, Author and Progress columns show.

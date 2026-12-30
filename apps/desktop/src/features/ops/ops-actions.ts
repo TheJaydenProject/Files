@@ -11,7 +11,15 @@ import type { TabTarget } from "../../commands/frame-commands";
 import type { OpsControls } from "../../commands/ops-commands";
 import { setOverlay } from "../../overlay";
 import { frameControls } from "../frame/active-frame";
-import { activePane } from "../panes/active-pane";
+import { activePane, mountedPanes } from "../panes/active-pane";
+import { isRemoteAddress } from "../remote/net-model";
+import { startRemoteJob } from "../remote/remote-ops";
+import {
+  LOCAL_ONLY_WORDS,
+  otherPaneRoute,
+  REMOTE_NO_BIN,
+  refreshShowing,
+} from "../remote/remote-ops-model";
 import { isAdminOn, toggleAdmin } from "./admin-mode";
 import { askToConfirm } from "./confirm";
 import { activeJobs, pasteInto, startJob, undoLast } from "./jobs";
@@ -81,15 +89,36 @@ async function make(create: (folder: string) => Promise<Made>): Promise<void> {
   await pane.reveal(result.data, "rename");
 }
 
+/** Whether the source pane shows a server's folder, where only some commands work. */
+function isServerPane(): boolean {
+  return isRemoteAddress(activePane()?.address() ?? "");
+}
+
+/** In a server's folder, says what works there instead of `run`. */
+function onThisPc(run: () => void): () => void {
+  return () => {
+    if (isServerPane()) activePane()?.notice(LOCAL_ONLY_WORDS);
+    else run();
+  };
+}
+
 export const opsControls: OpsControls = {
-  canMake: () => canMakeIn(activePane()?.address() ?? ""),
+  // New folder works in a server's folder too (review F8); new files are made here.
+  canMake: () => canMakeIn(activePane()?.address() ?? "") || isServerPane(),
   hasRow: () => (activePane()?.cursorName() ?? null) !== null,
-  newFolder: () => void make((folder) => commands.opsNewFolder({ folder })),
-  newTextFile: () =>
+  newFolder: () =>
     void make((folder) =>
-      commands.opsNewFile({ folder, name: null, extension: ".txt" }),
+      isRemoteAddress(folder)
+        ? commands.netNewFolder({ folder })
+        : commands.opsNewFolder({ folder }),
     ),
-  newNamed: () => setOverlay("newFile"),
+  newTextFile: onThisPc(
+    () =>
+      void make((folder) =>
+        commands.opsNewFile({ folder, name: null, extension: ".txt" }),
+      ),
+  ),
+  newNamed: onThisPc(() => setOverlay("newFile")),
   rename: () => activePane()?.rename(),
   duplicate: () => void duplicateChosen(),
   delete: (permanently) => void deleteChosen(permanently),
@@ -102,17 +131,21 @@ export const opsControls: OpsControls = {
     void withChosen((items) => commands.clipboardCopyPaths({ items })),
   copyFolderPath: (target) => void copyFolderPath(target),
   clipboardHolds: () => holds,
-  properties: () => setOverlay("properties"),
+  properties: onThisPc(() => setOverlay("properties")),
   openWith: () => void withChosen((items) => commands.opsOpenWith({ items })),
   filesMenu: () => activePane()?.openFilesMenu(),
   windowsMenu: (at) => void showWindowsMenu(at),
   runPinned: (verb) => void runPinned(verb),
   toOtherPane: (mode) => void toOtherPane(mode),
   toFolder: (mode) => {
+    if (isServerPane()) {
+      activePane()?.notice(LOCAL_ONLY_WORDS);
+      return;
+    }
     targetMode = mode;
     setOverlay("target");
   },
-  showHolders: () => void showHolders(),
+  showHolders: onThisPc(() => void showHolders()),
   showFolderHolders: () => {
     const address = activePane()?.address() ?? "";
     if (!isLocalFolder(address)) return;
@@ -224,19 +257,40 @@ async function showHolders(): Promise<void> {
   if (heldItems !== null) setOverlay("held");
 }
 
-/** F7 and F8: what is selected copied or moved into the other pane's folder. */
+/**
+ * F7 and F8: what is selected copied or moved into the other pane's folder; between a
+ * server and this PC, as a remote job (review F8).
+ */
 async function toOtherPane(mode: "copy" | "move"): Promise<void> {
   const pane = activePane();
   if (pane === null) return;
   const target = frameControls.otherPlace();
-  if (target === null || !canMakeIn(target)) {
-    pane.notice(`The other pane shows no folder to ${mode} into.`);
+  const route = otherPaneRoute(pane.address(), target, mode);
+  if (route.kind === "refused" || target === null) {
+    pane.notice(route.kind === "refused" ? route.words : "");
     return;
   }
   await pane.whenSelected();
   const items = pane.chosenItems();
   if (items === null) return;
-  await startJob({ kind: "copy", items, target, mode }, pane.notice);
+  if (route.kind === "local") {
+    await startJob({ kind: "copy", items, target, mode }, pane.notice);
+    return;
+  }
+  // What the server lost (a move) or gained shows once the job ends.
+  const name = pane.cursorName();
+  const from = pane.address();
+  await startRemoteJob(
+    { kind: route.kind, items, target, mode },
+    pane.notice,
+    () => {
+      // Each pane showing one of the job's folders reads again, wherever the focus is
+      // by now (review G23); after an upload the other pane shows the file sent.
+      const showsSent = route.kind === "upload" && name !== null;
+      refreshShowing(showsSent ? [from] : [from, target], mountedPanes());
+      if (showsSent) frameControls.showFileInOtherPane(target, name);
+    },
+  );
 }
 
 /** Rows dragged out of the source pane: Windows' drag of what is selected. */
@@ -260,6 +314,12 @@ async function pasteHere(): Promise<void> {
   const pane = activePane();
   if (pane === null) return;
   const folder = pane.address();
+  if (isRemoteAddress(folder)) {
+    pane.notice(
+      "Paste works in folders on this PC. To send files to this server, select them in the other pane and press F7.",
+    );
+    return;
+  }
   if (!canMakeIn(folder)) {
     pane.notice("Nothing can be pasted here.");
     return;
@@ -281,6 +341,10 @@ async function pasteHere(): Promise<void> {
 async function duplicateChosen(): Promise<void> {
   const pane = activePane();
   if (pane === null) return;
+  if (isRemoteAddress(pane.address())) {
+    pane.notice(LOCAL_ONLY_WORDS);
+    return;
+  }
   // A copy goes beside its file: one folder's items, not search results from many.
   if (!canMakeIn(pane.address())) {
     pane.notice(
@@ -319,11 +383,20 @@ async function deleteChosen(permanently: boolean): Promise<void> {
     pane.notice("Nothing is selected.");
     return;
   }
-  const noBin = permanently ? null : pane.noBin();
+  // A server has no recycle bin: Del there always asks, and deletes for good.
+  const isServer = isRemoteAddress(pane.address());
+  const noBin = permanently ? null : isServer ? REMOTE_NO_BIN : pane.noBin();
   const isForGood = permanently || noBin !== null;
   if (isForGood || confirmsDeletes) {
     const question = deleteQuestion(count, name, permanently, noBin);
     if (!(await askToConfirm(question))) return;
+  }
+  if (isServer) {
+    const from = pane.address();
+    await startRemoteJob({ kind: "delete", items }, pane.notice, () =>
+      refreshShowing([from], mountedPanes()),
+    );
+    return;
   }
   await startJob(
     { kind: "delete", items, permanently: isForGood },

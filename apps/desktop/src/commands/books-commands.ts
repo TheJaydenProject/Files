@@ -31,15 +31,27 @@ export function registerBooksCommands(controls: BooksControls): void {
   const shelfItem = (
     command: Omit<Command, "on" | "areas" | "menus" | "when">,
     order: number,
+    isInRowMenu = false,
   ) =>
     registerCommand({
       on: "tab",
       areas: ["main"],
-      menus: [{ area: "pane", group: "books", order: 900 + order }],
+      menus: [
+        { area: "pane", group: "books", order: 900 + order },
+        // Part II's row menu: "Upload again / Delete here (books panes)".
+        ...(isInRowMenu
+          ? [{ area: "row" as const, group: "books", order: 900 + order }]
+          : []),
+      ],
       when: () => controls.isShelf(),
       ...command,
     });
-  const needsServer = (id: string, title: string, order: number) =>
+  const needsServer = (
+    id: string,
+    title: string,
+    order: number,
+    isInRowMenu = false,
+  ) =>
     shelfItem(
       {
         id,
@@ -49,6 +61,7 @@ export function registerBooksCommands(controls: BooksControls): void {
         run: () => {},
       },
       order,
+      isInRowMenu,
     );
   needsServer("books.sync", "Sync books", 1);
   needsServer("books.connect", "Connect the books' server", 2);
@@ -60,6 +73,6 @@ export function registerBooksCommands(controls: BooksControls): void {
     },
     3,
   );
-  needsServer("books.upload-again", "Upload again", 4);
-  needsServer("books.delete-here", "Delete here", 5);
+  needsServer("books.upload-again", "Upload again", 4, true);
+  needsServer("books.delete-here", "Delete here", 5, true);
 }

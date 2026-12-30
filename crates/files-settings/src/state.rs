@@ -24,6 +24,10 @@ pub struct State {
     #[specta(skip)]
     pub palette: PaletteState,
     pub flags: Flags,
+    /// `[ssh_keys]`: host keys pinned after you confirmed their fingerprints, by
+    /// `host:port` (DESIGN 8.3, 11).
+    #[specta(skip)]
+    pub ssh_keys: std::collections::BTreeMap<String, String>,
     /// `[editor]`: the editor's tabs and its folder pane (DESIGN 8.3).
     pub editor: EditorState,
 }
@@ -110,6 +114,7 @@ impl Default for State {
             recent: RecentState::default(),
             palette: PaletteState::default(),
             flags: Flags::default(),
+            ssh_keys: std::collections::BTreeMap::new(),
             editor: EditorState::default(),
         }
     }
@@ -145,6 +150,7 @@ impl State {
             recent: section(&table, "recent", &mut bad),
             palette: section(&table, "palette", &mut bad),
             flags: section(&table, "flags", &mut bad),
+            ssh_keys: section(&table, "ssh_keys", &mut bad),
             editor: section(&table, "editor", &mut bad),
         };
         let problem = (!bad.is_empty()).then(|| {
@@ -355,6 +361,34 @@ pub fn save_palette(dir: &DataDir, palette: &PaletteState) -> Result<(), EditErr
         palette: &'a PaletteState,
     }
     save_keys(dir, &Palette { palette }, &["palette"])
+}
+
+/// Saves `[ssh_keys]`, the pinned host keys, and keeps the rest of `state.toml`.
+pub fn save_ssh_keys(
+    dir: &DataDir,
+    keys: &std::collections::BTreeMap<String, String>,
+) -> Result<(), EditError> {
+    #[derive(Serialize)]
+    struct Keys<'a> {
+        ssh_keys: &'a std::collections::BTreeMap<String, String>,
+    }
+    save_keys(dir, &Keys { ssh_keys: keys }, &["ssh_keys"])
+}
+
+/// Sets (or, with None, removes) one `[ssh_keys]` entry, reading the table from
+/// state.toml as it is now, so a hand edit made while Files runs is kept.
+pub fn update_ssh_key(dir: &DataDir, name: &str, value: Option<&str>) -> Result<(), EditError> {
+    let (state, _) = State::load(dir);
+    let mut keys = state.ssh_keys;
+    match value {
+        Some(value) => {
+            keys.insert(name.to_owned(), value.to_owned());
+        }
+        None => {
+            keys.remove(name);
+        }
+    }
+    save_ssh_keys(dir, &keys)
 }
 
 /// Saves `[flags]` and keeps the rest of `state.toml`.

@@ -9,7 +9,7 @@ use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader};
 use std::os::windows::fs::{FileTypeExt, MetadataExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use files_core::{
@@ -29,7 +29,7 @@ use files_ipc::{AdminRequest, admin_path};
 
 /// How many names the question about names lists; the rest are counted, and renamed the
 /// same way.
-const NAMES_LISTED: usize = 1_000;
+pub(crate) const NAMES_LISTED: usize = 1_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
@@ -37,6 +37,63 @@ pub enum CopyMode {
     Copy,
     Move,
 }
+
+/// `copying.links` (DESIGN 8.2, "Links when copying between places"): what a copy does
+/// with the links it holds. A move always moves a link itself: moving what it points at
+/// would empty a folder elsewhere.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinksMode {
+    /// Asks once, before anything moves (Question::Links).
+    Ask,
+    /// "Copy targets": what each link points at is copied in its place.
+    CopyTargets,
+    /// "Make links": copied as links (and as this job does unless told).
+    Make,
+    Skip,
+}
+
+impl LinksMode {
+    /// The setting's value: `copy`, `make` or `skip`; anything else asks.
+    pub fn from_setting(value: &str) -> LinksMode {
+        match value.trim() {
+            "copy" => LinksMode::CopyTargets,
+            "make" => LinksMode::Make,
+            "skip" => LinksMode::Skip,
+            _ => LinksMode::Ask,
+        }
+    }
+}
+
+/// The drive or share `path` starts with (`F:\`, `\\server\share\`), read from the path
+/// itself, so a drive that isn't there still has one. None for a relative path.
+fn path_root(path: &Path) -> Option<PathBuf> {
+    let mut parts = path.components();
+    let prefix = parts.next().filter(|c| matches!(c, Component::Prefix(_)))?;
+    let mut root = PathBuf::from(prefix.as_os_str());
+    root.push(std::path::MAIN_SEPARATOR_STR);
+    Some(root)
+}
+
+/// `path` resolved as far as it exists, with the rest added back: a target not made yet
+/// still names where it would be. None when no part of it resolves.
+fn canonical_even_if_missing(path: &Path) -> Option<PathBuf> {
+    let mut missing = Vec::new();
+    let mut at = path;
+    loop {
+        if let Ok(real) = fs::canonicalize(at) {
+            let mut out = real;
+            for part in missing.iter().rev() {
+                out.push(part);
+            }
+            return Some(out);
+        }
+        missing.push(at.file_name()?.to_os_string());
+        at = at.parent()?;
+    }
+}
+
+/// How deep "Copy targets" follows links inside links (DESIGN: walks stop 16 levels deep).
+const LINK_DEPTH: usize = 16;
 
 /// A copy of one file with its progress, as CopyFile2 does it.
 pub type CopyFn = fn(&Path, &Path, &mut dyn FnMut(u64, u64) -> CopyControl) -> io::Result<()>;
@@ -72,6 +129,7 @@ pub struct CopyJob {
     verify_bytes: bool,
     env: CopyEnv,
     journal: Option<Arc<Journal>>,
+    links: LinksMode,
 }
 
 impl CopyJob {
@@ -85,7 +143,14 @@ impl CopyJob {
             verify_bytes: false,
             env: CopyEnv::default(),
             journal: None,
+            links: LinksMode::Make,
         }
+    }
+
+    /// What a copy does with the links it holds (`copying.links`).
+    pub fn links(mut self, links: LinksMode) -> Self {
+        self.links = links;
+        self
     }
 
     /// Records the finished job, and how to undo it, in `journal` (DESIGN B-8).
@@ -232,6 +297,8 @@ struct Run<'a> {
     /// Selected sources placed fresh, and where: what undo reverses.
     placed_top: Vec<(PathBuf, PathBuf)>,
     items_total: u64,
+    /// The folders made for a missing target (Create), the outermost first.
+    made_folders: Vec<PathBuf>,
 }
 
 impl<'a> Run<'a> {
@@ -245,6 +312,7 @@ impl<'a> Run<'a> {
             for_all: ForAll::new(),
             placed_top: Vec::new(),
             items_total: 0,
+            made_folders: Vec::new(),
         }
     }
 
@@ -256,7 +324,9 @@ impl<'a> Run<'a> {
             self.job.sources.len(),
         );
         self.refuse_into_itself()?;
+        self.settle_target(ctx)?;
         let mut items = self.plan(ctx)?;
+        self.settle_links(&mut items, ctx)?;
         self.settle_names(&mut items, ctx)?;
         let bytes = items
             .iter()
@@ -286,10 +356,11 @@ impl<'a> Run<'a> {
         })
     }
 
-    /// A folder can't go into itself, or into a folder inside it.
+    /// A folder can't go into itself, or into a folder inside it, even one that isn't
+    /// there yet (C:\a into a missing C:\a\new).
     fn refuse_into_itself(&self) -> Result<(), IpcError> {
-        // A target that doesn't resolve fails later, in its own words.
-        let Ok(target) = fs::canonicalize(&self.job.target_dir) else {
+        // A target that doesn't resolve at all fails later, in its own words.
+        let Some(target) = canonical_even_if_missing(&self.job.target_dir) else {
             return Ok(());
         };
         for src in &self.job.sources {
@@ -391,6 +462,171 @@ impl<'a> Run<'a> {
             });
         }
         Ok(())
+    }
+
+    /// A target folder that isn't there (Part II's own dialog): one question, saying when
+    /// its path is longer than the 260 characters Windows takes; Create makes it, any
+    /// other answer stops the job before anything moves.
+    fn settle_target(&mut self, ctx: &mut JobCtx) -> Result<(), IpcError> {
+        let target = self.job.target_dir.clone();
+        if fs::metadata(&target).is_ok() {
+            return Ok(());
+        }
+        let folder = files_win::plain(&target).display().to_string();
+        // A drive this PC doesn't have, or a share that can't be reached, isn't a folder
+        // to make: said plainly instead of "Create it?".
+        if let Some(root) = path_root(&target)
+            && fs::metadata(&root).is_err()
+        {
+            let root = files_win::plain(&root).display().to_string();
+            let root = root.trim_end_matches('\\');
+            let why = if root.starts_with(r"\\") {
+                format!("{root} can't be reached")
+            } else {
+                format!("drive {root} isn't there or isn't ready")
+            };
+            return Err(IpcError::new(
+                ErrorCode::NotFound,
+                format!("Nothing was copied: {why}, so “{folder}” can't be made."),
+            ));
+        }
+        let long = folder.encode_utf16().count() > 260;
+        let given = ctx.ask(Question::MissingTarget {
+            folder: folder.clone(),
+            long,
+        })?;
+        if given.answer != Answer::Create {
+            return Err(cancelled_error());
+        }
+        // Each folder this makes, the outermost first, is what undo takes back.
+        let mut made = vec![target.clone()];
+        while let Some(parent) = made.last().and_then(|p| p.parent())
+            && fs::metadata(parent).is_err()
+        {
+            made.push(parent.to_path_buf());
+        }
+        made.reverse();
+        fs::create_dir_all(&target).map_err(|e| {
+            IpcError::new(
+                ErrorCode::AccessDenied,
+                format!("Files couldn't make “{folder}”."),
+            )
+            .with_detail(e.to_string())
+        })?;
+        self.made_folders = made;
+        Ok(())
+    }
+
+    /// Links in what a copy holds (`copying.links`): copied as links, what they point at
+    /// copied in their place, or skipped; asked once, before anything moves, when the
+    /// setting says ask. A move moves links themselves.
+    fn settle_links(&mut self, items: &mut Vec<Item>, ctx: &mut JobCtx) -> Result<(), IpcError> {
+        if self.job.mode == CopyMode::Move {
+            return Ok(());
+        }
+        let links: Vec<usize> = (0..items.len())
+            .filter(|&at| items[at].kind == Kind::Link)
+            .collect();
+        if links.is_empty() {
+            return Ok(());
+        }
+        let mode = match self.job.links {
+            LinksMode::Ask => {
+                let given = ctx.ask(Question::Links {
+                    links: links
+                        .iter()
+                        .take(NAMES_LISTED)
+                        .map(|&at| items[at].label.clone())
+                        .collect(),
+                    more: links.len().saturating_sub(NAMES_LISTED) as u64,
+                })?;
+                match given.answer {
+                    Answer::CopyTargets => LinksMode::CopyTargets,
+                    Answer::MakeLinks => LinksMode::Make,
+                    _ => LinksMode::Skip,
+                }
+            }
+            other => other,
+        };
+        match mode {
+            LinksMode::Skip => {
+                for &at in &links {
+                    self.skipped.push(items[at].src.clone());
+                }
+            }
+            LinksMode::CopyTargets => {
+                // Folders this copy takes anyway: a link into one stays a link, so a loop
+                // ends and nothing is copied twice.
+                let taken: HashSet<PathBuf> = items
+                    .iter()
+                    .filter(|i| i.kind == Kind::Folder)
+                    .filter_map(|i| fs::canonicalize(&i.src).ok())
+                    .collect();
+                let mut expanded = Vec::with_capacity(items.len());
+                for item in std::mem::take(items) {
+                    if item.kind == Kind::Link {
+                        expanded.extend(self.follow(item, &taken, ctx)?);
+                    } else {
+                        expanded.push(item);
+                    }
+                }
+                *items = expanded;
+            }
+            LinksMode::Make | LinksMode::Ask => {}
+        }
+        Ok(())
+    }
+
+    /// "Copy targets" for one link: what it points at, folders before what they hold. A
+    /// link to nothing, into what the copy takes anyway, back up its own path, or 16
+    /// levels deep stays a link.
+    fn follow(
+        &mut self,
+        link: Item,
+        taken: &HashSet<PathBuf>,
+        ctx: &mut JobCtx,
+    ) -> Result<Vec<Item>, IpcError> {
+        let top = link.top;
+        let mut out = Vec::new();
+        let mut followed: HashSet<PathBuf> = HashSet::new();
+        let mut stack = vec![(link.src, link.dst, link.label, 0usize)];
+        while let Some((src, dst, label, depth)) = stack.pop() {
+            ctx.checkpoint()?;
+            let is_link = fs::symlink_metadata(&src).is_ok_and(|m| m.file_type().is_symlink());
+            let kind = match fs::metadata(&src) {
+                Ok(meta) if meta.is_dir() => {
+                    let real = fs::canonicalize(&src).unwrap_or_else(|_| src.clone());
+                    let is_loop = taken.contains(&real) || !followed.insert(real);
+                    if is_link && (is_loop || depth >= LINK_DEPTH) {
+                        Kind::Link
+                    } else {
+                        Kind::Folder
+                    }
+                }
+                Ok(meta) => Kind::File(meta.len()),
+                Err(_) => Kind::Link,
+            };
+            if kind == Kind::Folder {
+                let Some(names) = children(&mut self.for_all, &src, &label, ctx)? else {
+                    continue;
+                };
+                for name in names.into_iter().rev() {
+                    let child_label = format!("{label}\\{}", name.to_string_lossy());
+                    stack.push((src.join(&name), dst.join(&name), child_label, depth + 1));
+                }
+            }
+            out.push(Item {
+                src,
+                dst,
+                label,
+                kind,
+                top: false,
+            });
+        }
+        if let Some(first) = out.first_mut() {
+            first.top = top;
+        }
+        Ok(out)
     }
 
     /// Names Windows can't take, found by the count (B-20): one question, before anything
@@ -800,10 +1036,19 @@ fn record(
     result: &Result<JobSummary, IpcError>,
     started_ms: i64,
 ) {
-    let steps = if run.placed_top.is_empty() {
+    let mut steps = if run.placed_top.is_empty() {
         Vec::new()
     } else {
         vec![match job.mode {
+            // The folders made for a copy hold all it placed: one undo removes them whole.
+            CopyMode::Copy if !run.made_folders.is_empty() => UndoStep::Copy {
+                created: run
+                    .made_folders
+                    .first()
+                    .and_then(|outermost| Created::of(outermost).ok())
+                    .into_iter()
+                    .collect(),
+            },
             CopyMode::Copy => UndoStep::Copy {
                 created: run
                     .placed_top
@@ -823,6 +1068,15 @@ fn record(
             },
         }]
     };
+    // A move into folders it made: older steps, so once the move is undone each folder
+    // goes while it is empty, the innermost first (as a New folder's undo does).
+    if job.mode == CopyMode::Move && !steps.is_empty() {
+        let made = run
+            .made_folders
+            .iter()
+            .map(|path| UndoStep::MakeFolder { path: path.clone() });
+        steps.splice(0..0, made);
+    }
     let op = OpRecord {
         kind: job.verb().to_owned(),
         state: state_of(result).to_owned(),

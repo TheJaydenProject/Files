@@ -34,6 +34,33 @@ export const MATERIALS: readonly { value: Material; label: string }[] = [
   { value: "none", label: "None" },
 ];
 
+/** `copying.links`'s choices, as Part II's catalog words them. */
+export const LINK_CHOICES: readonly { value: string; label: string }[] = [
+  { value: "ask", label: "Ask" },
+  { value: "copy", label: "Copy targets" },
+  { value: "make", label: "Make links" },
+  { value: "skip", label: "Skip" },
+];
+
+/** The number settings' ranges (Part II's catalog; Rust clamps them where used too). */
+export const NUMBER_RANGES: Readonly<
+  Record<string, { min: number; max: number }>
+> = {
+  "cache.trust_listing_seconds": { min: 0, max: 86_400 },
+  "cache.max_age_days": { min: 0, max: 3650 },
+  "cache.max_size_gib": { min: 0, max: 100_000 },
+  "cache.min_free_gib": { min: 0, max: 100_000 },
+  "cache.look_seconds": { min: 5, max: 86_400 },
+};
+
+/** A typed number for `key`, whole and inside its range; anything unreadable is its
+ * lowest value. */
+export function clampNumber(key: string, typed: number): number {
+  const range = NUMBER_RANGES[key] ?? { min: 0, max: Number.MAX_SAFE_INTEGER };
+  if (!Number.isFinite(typed)) return range.min;
+  return Math.min(range.max, Math.max(range.min, Math.trunc(typed)));
+}
+
 /** `look.scale`'s steps, as Ctrl+Shift+= and Ctrl+Shift+- take them: 0.5 to 3.0. */
 export const SCALES: readonly number[] = Array.from(
   { length: 26 },
@@ -142,6 +169,57 @@ export const ROW_WORDS = {
     "Show in other pane",
   ],
   searchByFolder: ["Group the results by folder", "search.by_folder", "Search"],
+  copyingLinks: [
+    "Links when copying between places",
+    "copying.links",
+    "Copying",
+    "symbolic links",
+    "junctions",
+    ...LINK_CHOICES.map((c) => c.label),
+  ],
+  netCache: [
+    "Keep the last listing of each remote folder",
+    "net.cache",
+    "Remote files",
+    "cache",
+    "offline",
+  ],
+  cacheTrust: [
+    "Trust a listing for",
+    "cache.trust_listing_seconds",
+    "Remote files",
+    "check the server",
+  ],
+  cacheMaxAge: [
+    "Keep unused remote files for",
+    "cache.max_age_days",
+    "Remote files",
+    "days",
+  ],
+  cacheMaxSize: [
+    "Cache size for each server",
+    "cache.max_size_gib",
+    "Remote files",
+    "GiB",
+  ],
+  cacheMinFree: [
+    "Free space to leave on the drive",
+    "cache.min_free_gib",
+    "Remote files",
+    "GiB",
+  ],
+  cacheLook: [
+    "Clean up the cache every",
+    "cache.look_seconds",
+    "Remote files",
+    "cleanup interval",
+  ],
+  cacheJobsKeep: [
+    "Cache files that jobs download",
+    "cache.jobs_keep",
+    "Remote files",
+    "copies, archives and searches",
+  ],
   terminalShell: [
     "Shell",
     "terminal.shell",
@@ -201,6 +279,16 @@ export const SECTION_ROWS = {
     ROW_WORDS.searchEverything,
     ROW_WORDS.searchFollow,
     ROW_WORDS.searchByFolder,
+  ],
+  copying: [ROW_WORDS.copyingLinks],
+  remote: [
+    ROW_WORDS.netCache,
+    ROW_WORDS.cacheTrust,
+    ROW_WORDS.cacheMaxAge,
+    ROW_WORDS.cacheMaxSize,
+    ROW_WORDS.cacheMinFree,
+    ROW_WORDS.cacheLook,
+    ROW_WORDS.cacheJobsKeep,
   ],
   terminal: [
     ROW_WORDS.terminalShell,

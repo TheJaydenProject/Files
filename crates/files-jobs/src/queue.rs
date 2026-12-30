@@ -361,6 +361,11 @@ impl JobCtx {
         lock(&self.orders.now).cancelled
     }
 
+    /// Whether Pause was pressed: a transfer stops where it is, and `checkpoint` waits.
+    pub fn is_paused(&self) -> bool {
+        lock(&self.orders.now).paused
+    }
+
     /// What to tell beside the counts once the job ends well (items it passed over, and
     /// why): its last progress carries it as `error`.
     pub fn note(&mut self, problem: IpcError) {
