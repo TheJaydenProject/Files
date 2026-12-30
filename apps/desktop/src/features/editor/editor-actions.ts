@@ -42,7 +42,7 @@ import {
 import { indentEdits, levelWidth, unitOf } from "./indent-model";
 import { afterSave, saveChanges, saveRefusal, serialQueue } from "./save-model";
 import { buildExtensions, languageSlot, loadLanguage, wrapsFor } from "./setup";
-import { languageOf, nextTextSize } from "./status";
+import { blankLines, languageOf, nextTextSize, recordsAt } from "./status";
 import { withoutOverride } from "./vimrc";
 
 let view: EditorView | null = null;
@@ -99,18 +99,28 @@ export function attachView(host: HTMLElement): () => void {
   };
 }
 
-function caretOf(state: EditorState): Caret {
+/** A JSONL text's blank lines, found once per version of it (the cursor moves often). */
+const blanksOf = new WeakMap<Text, number[]>();
+
+function caretOf(state: EditorState, tab: Tab | undefined): Caret {
   const main = state.selection.main;
   const line = state.doc.lineAt(main.head);
   const selectedLines = main.empty
     ? 0
     : state.doc.lineAt(main.to).number - state.doc.lineAt(main.from).number + 1;
-  return {
+  const caret = {
     line: line.number,
     lines: state.doc.lines,
     column: main.head - line.from + 1,
     selectedLines,
   };
+  if (tab === undefined || languageOf(tab.name) !== "jsonl") return caret;
+  let blanks = blanksOf.get(state.doc);
+  if (blanks === undefined) {
+    blanks = blankLines(state.doc.iterLines());
+    blanksOf.set(state.doc, blanks);
+  }
+  return { ...caret, ...recordsAt(state.doc.lines, blanks, line.number) };
 }
 
 function onUpdate(state: EditorState, docChanged: boolean): void {
@@ -125,7 +135,7 @@ function onUpdate(state: EditorState, docChanged: boolean): void {
     tabs: getStore().tabs.map((t) =>
       t.id === tab.id ? { ...t, isChanged, cursor } : t,
     ),
-    caret: caretOf(state),
+    caret: caretOf(state, tab),
   });
   const needsText = getStore().preview !== null || tab.formatOn;
   if (docChanged && needsText) schedulePreview();
@@ -310,7 +320,7 @@ export function activate(id: number | null): void {
     return;
   }
   view.setState(state);
-  setStore({ caret: caretOf(state) });
+  setStore({ caret: caretOf(state, tab) });
   if (getStore().preview !== null || tab?.formatOn === true) refreshPreview();
   const shown = view;
   requestAnimationFrame(() => {
@@ -359,14 +369,57 @@ async function countLines(id: number, path: string): Promise<void> {
   updateTab(id, { totalLines: result.data.total });
 }
 
-/** Opens `path` in a tab of its own, or finds the tab holding it; its id, or null. */
-async function openFile(path: string, cursor: number): Promise<number | null> {
+/** A tab kept from last time whose file can't be read now: kept, saying why. */
+function unreachableTab(
+  id: number,
+  path: string,
+  cursor: number,
+  why: string,
+): Tab {
+  return {
+    id,
+    path,
+    name: nameOf(path),
+    encoding: "UTF-8",
+    bom: false,
+    eol: "Lf",
+    readOnly: true,
+    note: `This file can't be reached now (${why}). Its tab stays for when it can: F5 tries again.`,
+    size: 0,
+    isBinary: false,
+    isText: false,
+    isChanged: false,
+    cursor,
+    totalLines: 0,
+    topLine: 0,
+    stamp: null,
+    formatOn: false,
+    bytesOn: false,
+    indent: null,
+    isUnreachable: true,
+  };
+}
+
+/**
+ * Opens `path` in a tab of its own, or finds the tab holding it; its id, or null. A
+ * tab kept from last time (`isKept`) that can't be read stays as an unreachable tab.
+ */
+async function openFile(
+  path: string,
+  cursor: number,
+  isKept: boolean,
+): Promise<number | null> {
   const open = tabFor(getStore().tabs, path);
   if (open >= 0) return getStore().tabs[open]?.id ?? null;
   const result = await commands.editorOpen({ path });
   if (result.status === "error") {
-    setStore({ problem: result.error.message });
-    return null;
+    if (!isKept) {
+      setStore({ problem: result.error.message });
+      return null;
+    }
+    const tab = unreachableTab(nextId++, path, cursor, result.error.message);
+    setStore({ tabs: [...getStore().tabs, tab] });
+    return tab.id;
   }
   // Opened twice at once (a double Enter): the first tab stands.
   const again = tabFor(getStore().tabs, path);
@@ -382,14 +435,19 @@ async function openFile(path: string, cursor: number): Promise<number | null> {
   return tab.id;
 }
 
-/** Opens files as tabs, in order, and shows the last; `cursors` by lowercased path. */
+/**
+ * Opens files as tabs, in order, and shows the last; `cursors` (by lowercased path)
+ * come with the tabs kept from last time, which stay even when their file can't be
+ * read now.
+ */
 export async function openPaths(
   paths: readonly string[],
   cursors?: ReadonlyMap<string, number>,
 ): Promise<void> {
   let last: number | null = null;
   for (const path of paths) {
-    const id = await openFile(path, cursors?.get(path.toLowerCase()) ?? 0);
+    const kept = cursors?.get(path.toLowerCase());
+    const id = await openFile(path, kept ?? 0, kept !== undefined);
     if (id !== null) last = id;
   }
   if (last !== null) activate(last);
@@ -602,7 +660,10 @@ function refill(tab: Tab, opened: OpenedText_Serialize, toEnd: boolean): void {
       view.dispatch({
         effects: EditorView.scrollIntoView(cursor, { y: "end" }),
       });
-      setStore({ caret: caretOf(state) });
+      setStore({ caret: caretOf(state, fresh) });
+      // The preview and the JSON tree take the new text: the tree's edits use its
+      // offsets, and the old text's would land in the wrong places.
+      refreshPreview();
     }
     return;
   }

@@ -65,6 +65,77 @@ export function unsavedAmong(
   );
 }
 
+/** What state.toml's `[editor]` keeps of the window for next launch. */
+export interface KeptSession {
+  tree: boolean;
+  tree_width: number;
+  tab: { path: string; cursor: number }[];
+}
+
+export interface Timers {
+  set(run: () => void, ms: number): number;
+  clear(id: number): void;
+}
+
+/** A tab opened or closed, or the folder pane changed: written soon. */
+const KEEP_SOON_MS = 800;
+/** Only cursors moved: written once they've rested a while. */
+const KEEP_LATER_MS = 5000;
+
+/** Whether two sessions differ in more than their cursors. */
+const isOtherShape = (a: KeptSession, b: KeptSession) =>
+  a.tree !== b.tree ||
+  a.tree_width !== b.tree_width ||
+  a.tab.length !== b.tab.length ||
+  a.tab.some((t, i) => t.path !== b.tab[i]?.path);
+
+/**
+ * Writes the kept session as it changes, coalesced: nothing while the tabs of last
+ * time are still opening (the window's list is incomplete then, and an empty one
+ * would forget them), a cursor move after a rest, the latest only.
+ * SIMPLIFICATION: a window that goes without flush() loses at most the cursor moves
+ * of its last few seconds.
+ */
+export function sessionKeeper(
+  write: (kept: KeptSession) => void,
+  timers: Timers,
+): { change(kept: KeptSession): void; restored(): void; flush(): void } {
+  let isRestored = false;
+  let latest: KeptSession | null = null;
+  let written: KeptSession | null = null;
+  let timer: number | null = null;
+  const isWritten = () =>
+    latest === null ||
+    (written !== null && JSON.stringify(latest) === JSON.stringify(written));
+  const writeNow = () => {
+    if (timer !== null) timers.clear(timer);
+    timer = null;
+    if (latest === null || isWritten()) return;
+    written = latest;
+    write(latest);
+  };
+  const schedule = () => {
+    if (timer !== null) timers.clear(timer);
+    timer = null;
+    if (!isRestored || latest === null || isWritten()) return;
+    const isSoon = written === null || isOtherShape(latest, written);
+    timer = timers.set(writeNow, isSoon ? KEEP_SOON_MS : KEEP_LATER_MS);
+  };
+  return {
+    change: (kept) => {
+      latest = kept;
+      schedule();
+    },
+    restored: () => {
+      isRestored = true;
+      schedule();
+    },
+    flush: () => {
+      if (isRestored) writeNow();
+    },
+  };
+}
+
 /** `[[editor.tab]]`: the tabs with a file, each with its cursor; a new text isn't kept. */
 export function keptTabs(
   tabs: readonly TabLike[],

@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
 import {
+  blankLines,
   languageOf,
   nextTextSize,
+  recordsAt,
   type StatusInput,
   statusText,
   textToSave,
@@ -43,6 +45,16 @@ test("the caret's column and a JSONL file's records show", () => {
   });
   expect(jsonl).toContain("[26]");
   expect(jsonl).toContain("29 records  714 KB");
+});
+
+test("a JSONL text counts its records, blank lines aside", () => {
+  const blanks = blankLines(['{"a":1}', "", '{"b":2}', '{"c":3}', "  "]);
+  expect(blanks).toEqual([2, 5]);
+  expect(recordsAt(5, blanks, 1)).toEqual({ records: 3, cursorRecord: 0 });
+  expect(recordsAt(5, blanks, 4)).toEqual({ records: 3, cursorRecord: 2 });
+  // On a blank line the cursor is in no record.
+  expect(recordsAt(5, blanks, 2)).toEqual({ records: 3 });
+  expect(recordsAt(3, [], 3)).toEqual({ records: 3, cursorRecord: 2 });
 });
 
 test("a file's language comes from its name", () => {

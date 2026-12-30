@@ -26,6 +26,8 @@ export interface JsonRow {
   /** The members before and after it in its container. */
   prev: [number, number] | null;
   next: [number, number] | null;
+  /** Where its container's `{` or `[` is; -1 for a JSONL record or a big file's row. */
+  parentAt: number;
   isRecord: boolean;
 }
 
@@ -42,9 +44,32 @@ const PREVIEW = 160;
 
 const isSpace = (c: number) => c === 32 || c === 9 || c === 10 || c === 13;
 
+/** Just after the // or /* comment at `at`; `at` when none starts there. Comments
+ * (JSONC) only ever show in a read-only tree, but its rows stay right. */
+function commentEnd(text: string, at: number): number {
+  if (text.charCodeAt(at) !== 47) return at;
+  const next = text.charCodeAt(at + 1);
+  if (next === 47) {
+    const end = text.indexOf("\n", at);
+    return end < 0 ? text.length : end + 1;
+  }
+  if (next === 42) {
+    const end = text.indexOf("*/", at + 2);
+    return end < 0 ? text.length : end + 2;
+  }
+  return at;
+}
+
 function skipSpace(text: string, at: number): number {
   let i = at;
-  while (i < text.length && isSpace(text.charCodeAt(i))) i++;
+  while (i < text.length) {
+    if (isSpace(text.charCodeAt(i))) i++;
+    else {
+      const end = commentEnd(text, i);
+      if (end === i) break;
+      i = end;
+    }
+  }
   return i;
 }
 
@@ -73,6 +98,10 @@ function valueEnd(text: string, at: number): number {
         i = stringEnd(text, i);
         continue;
       }
+      if (d === 47 && commentEnd(text, i) > i) {
+        i = commentEnd(text, i);
+        continue;
+      }
       if (d === 123 || d === 91) depth++;
       else if (d === 125 || d === 93) {
         depth--;
@@ -85,7 +114,7 @@ function valueEnd(text: string, at: number): number {
   let i = at;
   while (i < text.length) {
     const d = text.charCodeAt(i);
-    if (d === 44 || d === 125 || d === 93 || isSpace(d)) break;
+    if (d === 44 || d === 125 || d === 93 || d === 47 || isSpace(d)) break;
     i++;
   }
   return i;
@@ -168,6 +197,7 @@ function makeRow(
   depth: number,
   prefix: string,
   neighbours: { prev: Child | undefined; next: Child | undefined },
+  parentAt: number,
 ): JsonRow {
   const step = child.key ?? String(index);
   const { kind, preview } = headOf(text, child.from, child.to);
@@ -191,6 +221,7 @@ function makeRow(
     keyTo: child.keyTo,
     prev: member(neighbours.prev),
     next: member(neighbours.next),
+    parentAt,
     isRecord: false,
   };
 }
@@ -205,10 +236,15 @@ export function flattenJson(
   const visit = (at: number, depth: number, prefix: string) => {
     const children = childrenAt(text, at).slice(0, MOST_CHILDREN);
     children.forEach((child, i) => {
-      const row = makeRow(text, child, i, depth, prefix, {
-        prev: children[i - 1],
-        next: children[i + 1],
-      });
+      const row = makeRow(
+        text,
+        child,
+        i,
+        depth,
+        prefix,
+        { prev: children[i - 1], next: children[i + 1] },
+        at,
+      );
       rows.push(row);
       if (row.count !== null && open.has(row.path)) {
         visit(child.from, depth + 1, row.path);
@@ -230,10 +266,15 @@ export function flattenJson(
     if (from < lineEnd && from < text.length) {
       const to = valueEnd(text, from);
       const child: Child = { key: null, keyFrom: null, keyTo: null, from, to };
-      const row = makeRow(text, child, record, 0, "", {
-        prev: undefined,
-        next: undefined,
-      });
+      const row = makeRow(
+        text,
+        child,
+        record,
+        0,
+        "",
+        { prev: undefined, next: undefined },
+        -1,
+      );
       rows.push({
         ...row,
         memberFrom: lineStart,
@@ -259,18 +300,108 @@ export function labelOf(row: JsonRow): string {
   return `${row.key}: ${row.preview}${count}`;
 }
 
-/** dd: the member goes, with the comma between it and a neighbour. */
-export function removeChange(text: string, row: JsonRow): Change {
-  if (row.isRecord)
-    return { from: row.memberFrom, to: row.memberTo, insert: "" };
-  if (row.next !== null) {
-    return { from: row.memberFrom, to: row.next[0], insert: "" };
+/**
+ * dd (on one row or a selection): of the rows from `anchor` to `cursor`, those in the
+ * cursor row's container go, with the commas between them and a neighbour; null when
+ * none.
+ */
+export function removeRows(
+  rows: readonly JsonRow[],
+  anchor: number,
+  cursor: number,
+): Change | null {
+  const row = rows[cursor];
+  if (row === undefined) return null;
+  const picked = rows
+    .slice(Math.min(anchor, cursor), Math.max(anchor, cursor) + 1)
+    .filter((r) => r.parentAt === row.parentAt && r.depth === row.depth);
+  const first = picked[0];
+  const last = picked.at(-1);
+  if (first === undefined || last === undefined) return null;
+  if (row.isRecord) {
+    return { from: first.memberFrom, to: last.memberTo, insert: "" };
   }
-  if (row.prev !== null) {
-    return { from: row.prev[1], to: row.memberTo, insert: "" };
+  if (last.next !== null) {
+    return { from: first.memberFrom, to: last.next[0], insert: "" };
   }
-  void text;
-  return { from: row.memberFrom, to: row.memberTo, insert: "" };
+  if (first.prev !== null) {
+    return { from: first.prev[1], to: last.memberTo, insert: "" };
+  }
+  return { from: first.memberFrom, to: last.memberTo, insert: "" };
+}
+
+/** A JSON value on one line: the spaces and line ends between its tokens taken out. */
+function oneLine(value: string): string {
+  let out = "";
+  let i = 0;
+  while (i < value.length) {
+    const c = value.charCodeAt(i);
+    if (c === 34) {
+      const end = stringEnd(value, i);
+      out += value.slice(i, end);
+      i = end;
+      continue;
+    }
+    if (!isSpace(c)) out += value[i];
+    i++;
+  }
+  return out;
+}
+
+/** p and P: the clipboard's JSON after or before the row; beside a JSONL record it is a
+ * record of its own, on a line of its own. */
+export function pasteChange(
+  text: string,
+  row: JsonRow,
+  pasted: string,
+  where: "after" | "before",
+): Change {
+  if (row.isRecord) {
+    const line = /[\r\n]/.test(pasted) ? oneLine(pasted) : pasted;
+    if (where === "before") {
+      return { from: row.memberFrom, to: row.memberFrom, insert: `${line}\n` };
+    }
+    const at = row.memberTo;
+    const endsLine = text.charCodeAt(at - 1) === 10;
+    return { from: at, to: at, insert: endsLine ? `${line}\n` : `\n${line}` };
+  }
+  return where === "after"
+    ? { from: row.memberTo, to: row.memberTo, insert: `, ${pasted}` }
+    : { from: row.memberFrom, to: row.memberFrom, insert: `${pasted}, ` };
+}
+
+/** What JSON.parse said of `text`, on one short line; null when it parsed. */
+function parseError(text: string): string | null {
+  try {
+    JSON.parse(text);
+    return null;
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    return message.replace(/\s+/g, " ").slice(0, 120);
+  }
+}
+
+/**
+ * Why the tree can show the text but not edit it: it isn't strict JSON (comments,
+ * trailing commas, JSON5's quoting), or for JSONL a line isn't; null when it is. Edits
+ * work on the text's offsets, which only strict JSON keeps right.
+ */
+export function jsonProblem(text: string, isLines: boolean): string | null {
+  const body = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+  const why = (detail: string) =>
+    `The tree is read-only: this text isn't strict JSON (${detail}). Edit it as text.`;
+  if (!isLines) {
+    const error = parseError(body);
+    return error === null ? null : why(error);
+  }
+  const lines = body.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i] ?? "";
+    if (line.trim() === "") continue;
+    const error = parseError(line);
+    if (error !== null) return why(`line ${i + 1}: ${error}`);
+  }
+  return null;
 }
 
 /** o and O: a new member after or before the row (`"": null` in an object, `null` else). */

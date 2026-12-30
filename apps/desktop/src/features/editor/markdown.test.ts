@@ -1,7 +1,14 @@
 import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import createDOMPurify from "dompurify";
 import { JSDOM } from "jsdom";
-import { imageSources, renderMarkdown, sanitizerFor } from "./markdown";
+import {
+  imageSources,
+  PREVIEW_STYLE,
+  previewPage,
+  renderMarkdown,
+  sanitizerFor,
+} from "./markdown";
 
 const purify = createDOMPurify(
   new JSDOM("").window as unknown as Parameters<typeof createDOMPurify>[0],
@@ -53,6 +60,38 @@ test("relative_images_use_content_tokens", () => {
   // Nothing is fetched from the web, nor from the app's own origin.
   expect(html).not.toContain("example.com");
   expect(html).not.toContain("nope.png");
+});
+
+test("srcset, poster and media sources from the web are stripped", () => {
+  const html = renderMarkdown(
+    [
+      '<img src="x.png" srcset="https://example.com/a.png 2x">',
+      "",
+      '<video poster="https://example.com/p.png" src="https://example.com/v.mp4"></video>',
+      "",
+      '<picture><source srcset="https://example.com/b.png"><img src="y.png"></picture>',
+    ].join("\n"),
+    "C:\\docs",
+    new Map(),
+    sanitize,
+  );
+  expect(html).not.toContain("example.com");
+});
+
+test("the preview's stylesheet is the one the app's CSP allows by its hash", async () => {
+  const page = previewPage("<p>hi</p>", true);
+  expect(page).toContain(`<style>${PREVIEW_STYLE}</style>`);
+  expect(page).toContain('<html class="dark">');
+  expect(previewPage("<p>hi</p>", false)).toContain('<html class="light">');
+  // The frame takes the app's CSP too (a srcdoc document inherits it), whose style-src
+  // has no 'unsafe-inline' in release: the stylesheet is allowed by its hash.
+  const hash = createHash("sha256")
+    .update(PREVIEW_STYLE, "utf8")
+    .digest("base64");
+  const conf = await Bun.file(
+    new URL("../../../src-tauri/tauri.conf.json", import.meta.url),
+  ).json();
+  expect(conf.app.security.csp).toContain(`style-src 'self' 'sha256-${hash}'`);
 });
 
 test("a Markdown file's relative pictures are found, .. and %20 included", () => {

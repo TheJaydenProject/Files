@@ -37,6 +37,9 @@ export interface Tab {
   /** The file's own indent unit ("  ", "\t"), found when it opened (`detect_indent`)
    * or set by Convert/Indent with…; null for the settings'. */
   indent: string | null;
+  /** A tab kept from last time whose file can't be read now (an offline drive): it
+   * stays, with its note, until it's closed or F5 reads the file. */
+  isUnreachable?: boolean;
 }
 
 /** What the bar under the tabs asks. */
@@ -59,6 +62,9 @@ export interface Caret {
   column: number;
   /** Lines the selection touches; 0 with no selection. */
   selectedLines: number;
+  /** A JSONL text: its records, and the one on the cursor's line (none on a blank). */
+  records?: number;
+  cursorRecord?: number;
 }
 
 export interface EditorStore {

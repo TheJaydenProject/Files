@@ -1,11 +1,78 @@
 import { expect, test } from "bun:test";
 import {
   closeTabs,
+  type KeptSession,
   keptTabs,
+  sessionKeeper,
   stepTab,
   tabFor,
   unsavedAmong,
 } from "./editor-tabs";
+
+/** Timers that run when the test says how much time went by. */
+function fakeTimers() {
+  let now = 0;
+  let next = 1;
+  const waiting = new Map<number, { at: number; run: () => void }>();
+  return {
+    set: (run: () => void, ms: number) => {
+      waiting.set(next, { at: now + ms, run });
+      return next++;
+    },
+    clear: (id: number) => {
+      waiting.delete(id);
+    },
+    pass: (ms: number) => {
+      now += ms;
+      for (const [id, timer] of [...waiting]) {
+        if (timer.at <= now) {
+          waiting.delete(id);
+          timer.run();
+        }
+      }
+    },
+  };
+}
+
+test("the kept session waits for the restore, and cursor moves are written seldom", () => {
+  const timers = fakeTimers();
+  const written: KeptSession[] = [];
+  const keeper = sessionKeeper((kept) => written.push(kept), timers);
+  const session = (cursor: number, paths = ["C:\\a.txt"]): KeptSession => ({
+    tree: false,
+    tree_width: 240,
+    tab: paths.map((path) => ({ path, cursor })),
+  });
+  // While the tabs of last time are opening, the window's empty list isn't written.
+  keeper.change({ ...session(0), tab: [] });
+  timers.pass(10_000);
+  expect(written).toEqual([]);
+  keeper.change(session(0));
+  keeper.restored();
+  timers.pass(1000);
+  expect(written).toEqual([session(0)]);
+  // A cursor that moved is written after a while, once, however often it moves.
+  keeper.change(session(5));
+  timers.pass(1000);
+  keeper.change(session(9));
+  timers.pass(1000);
+  expect(written).toHaveLength(1);
+  timers.pass(5000);
+  expect(written).toEqual([session(0), session(9)]);
+  // A tab opened or closed is written soon.
+  keeper.change(session(9, ["C:\\a.txt", "C:\\b.txt"]));
+  timers.pass(1000);
+  expect(written).toHaveLength(3);
+  // Nothing new: nothing written. Something waiting goes at once when the window goes.
+  keeper.change(session(9, ["C:\\a.txt", "C:\\b.txt"]));
+  keeper.flush();
+  expect(written).toHaveLength(3);
+  keeper.change(session(1, ["C:\\a.txt", "C:\\b.txt"]));
+  keeper.flush();
+  expect(written.at(-1)).toEqual(session(1, ["C:\\a.txt", "C:\\b.txt"]));
+  timers.pass(10_000);
+  expect(written).toHaveLength(4);
+});
 
 const tab = (path: string | null, isChanged = false, cursor = 0) => ({
   path,

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { commands, type JsonPicture, type NodeView } from "../../bindings";
 import { setActiveJsonTree } from "./active-json-tree";
 import { applyChanges, historyStep } from "./editor-actions";
@@ -10,8 +10,10 @@ import {
   copyText,
   flattenJson,
   type JsonRow,
+  jsonProblem,
   moveChange,
-  removeChange,
+  pasteChange,
+  removeRows,
   renameChange,
   valueChange,
 } from "./json-tree-model";
@@ -33,6 +35,7 @@ function rowOfView(view: NodeView, depth: number, level: string): JsonRow {
     keyTo: null,
     prev: null,
     next: null,
+    parentAt: -1,
     isRecord: level === "",
   };
 }
@@ -149,6 +152,11 @@ export function JsonTree(props: {
     return rows;
   };
   const rows = isBig ? bigRows() : flattenJson(text, isLines, open);
+  // Edits work on the text's offsets: only strict JSON is edited in the tree.
+  const problem = useMemo(
+    () => (text === null ? null : jsonProblem(text, isLines)),
+    [text, isLines],
+  );
   const at = Math.max(0, Math.min(cursor, rows.length - 1));
   const row = rows[at];
   const held = Math.max(0, Math.min(anchor, rows.length - 1));
@@ -214,8 +222,13 @@ export function JsonTree(props: {
   const canEdit = (): boolean => {
     if (text === null) {
       notice("A file this big opened read-only: its tree can't be edited.");
+      return false;
     }
-    return text !== null;
+    if (problem !== null) {
+      notice(problem);
+      return false;
+    }
+    return true;
   };
   const copy = (value: string) =>
     void commands.editorClipboardSet({ text: value }).then((result) => {
@@ -275,15 +288,7 @@ export function JsonTree(props: {
           );
           return;
         }
-        applyChanges([
-          where === "after"
-            ? { from: row.memberTo, to: row.memberTo, insert: `, ${pasted}` }
-            : {
-                from: row.memberFrom,
-                to: row.memberFrom,
-                insert: `${pasted}, `,
-              },
-        ]);
+        applyChanges([pasteChange(text, row, pasted, where)]);
       });
     },
     copy: (what) => {
@@ -310,18 +315,10 @@ export function JsonTree(props: {
     },
     remove: () => {
       if (row === undefined || text === null || !canEdit()) return;
-      const picked = rows
-        .slice(first, last + 1)
-        .filter((r) => r.depth === row.depth);
-      const start = removeChange(text, picked[0] ?? row);
-      const end = removeChange(text, picked.at(-1) ?? row);
-      applyChanges([
-        {
-          from: Math.min(start.from, end.from),
-          to: Math.max(start.to, end.to),
-          insert: "",
-        },
-      ]);
+      // Only the cursor row's siblings go: rows of another container stay.
+      const change = removeRows(rows, held, at);
+      if (change === null) return;
+      applyChanges([change]);
       setAnchor(first);
       setCursor(first);
     },
@@ -401,6 +398,7 @@ export function JsonTree(props: {
 
   return (
     <div className="editor-tree-panel">
+      {problem !== null && <p className="editor-note">{problem}</p>}
       {editing !== null && (
         <form
           className="editor-prompt"

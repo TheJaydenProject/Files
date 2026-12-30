@@ -51,6 +51,40 @@ export function statusText(s: StatusInput): string {
   return `${left}  ${right}`;
 }
 
+/** The numbers (from 1) of a text's blank lines: in JSONL, the lines with no record. */
+export function blankLines(lines: Iterable<string>): number[] {
+  const out: number[] = [];
+  let number = 0;
+  for (const line of lines) {
+    number++;
+    if (line.trim() === "") out.push(number);
+  }
+  return out;
+}
+
+/**
+ * A JSONL text's records and the one on the cursor's line (from 0; none on a blank
+ * line), from its line count and its blank lines (sorted, as blankLines gives them).
+ */
+export function recordsAt(
+  lines: number,
+  blanks: readonly number[],
+  cursorLine: number,
+): { records: number; cursorRecord?: number } {
+  const records = lines - blanks.length;
+  // How many blank lines come before the cursor's: a binary search, as a file can have
+  // many.
+  let low = 0;
+  let high = blanks.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if ((blanks[middle] ?? 0) < cursorLine) low = middle + 1;
+    else high = middle;
+  }
+  if (blanks[low] === cursorLine) return { records };
+  return { records, cursorRecord: cursorLine - 1 - low };
+}
+
 /** Languages by extension; the rest of a file's name is text. */
 const BY_EXTENSION: Readonly<Record<string, string>> = {
   json: "json",

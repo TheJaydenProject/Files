@@ -4,10 +4,12 @@ import {
   type Change,
   copyText,
   flattenJson,
+  jsonProblem,
   labelOf,
   moveChange,
+  pasteChange,
   pathAt,
-  removeChange,
+  removeRows,
   renameChange,
   valueChange,
 } from "./json-tree-model";
@@ -56,20 +58,100 @@ const row = (text: string, path: string, open: string[] = []) => {
 };
 
 test("removing a member takes its comma with it, first, middle or last", () => {
+  const removeOne = (path: string, open: string[] = []) => {
+    const rows = rowsOf(doc, open);
+    const i = rows.findIndex((r) => r.path === path);
+    return apply(doc, removeRows(rows, i, i) as Change);
+  };
   const open = ["items"];
-  expect(apply(doc, removeChange(doc, row(doc, "items.0", open)))).toBe(
+  expect(removeOne("items.0", open)).toBe(
     '{\n  "name": "files",\n  "items": [{"k": true}, 3],\n  "nested": {"a": null}\n}\n',
   );
-  expect(apply(doc, removeChange(doc, row(doc, "items.2", open)))).toBe(
+  expect(removeOne("items.2", open)).toBe(
     '{\n  "name": "files",\n  "items": [1, {"k": true}],\n  "nested": {"a": null}\n}\n',
   );
-  expect(apply(doc, removeChange(doc, row(doc, "nested")))).toBe(
+  expect(removeOne("nested")).toBe(
     '{\n  "name": "files",\n  "items": [1, {"k": true}, 3]\n}\n',
   );
   // The only member of an object leaves it empty.
-  expect(apply(doc, removeChange(doc, row(doc, "nested.a", ["nested"])))).toBe(
+  expect(removeOne("nested.a", ["nested"])).toBe(
     '{\n  "name": "files",\n  "items": [1, {"k": true}, 3],\n  "nested": {}\n}\n',
   );
+});
+
+test("removing several rows takes the cursor's siblings only, commas right", () => {
+  const two = '{"a": [1, 2], "b": [3, 4]}';
+  const rows = rowsOf(two, ["a", "b"]);
+  const at = (path: string) => rows.findIndex((r) => r.path === path);
+  // From a.1 to b.0, the cursor on b.0: only b.0 is one of its siblings.
+  expect(apply(two, removeRows(rows, at("a.1"), at("b.0")) as Change)).toBe(
+    '{"a": [1, 2], "b": [4]}',
+  );
+  // The other way round, the cursor on a.1.
+  expect(apply(two, removeRows(rows, at("b.0"), at("a.1")) as Change)).toBe(
+    '{"a": [1], "b": [3, 4]}',
+  );
+  // The last two of a list leave the first without a comma after it.
+  const list = "[1, 2, 3]";
+  const items = rowsOf(list);
+  expect(apply(list, removeRows(items, 1, 2) as Change)).toBe("[1]");
+  expect(apply(list, removeRows(items, 0, 1) as Change)).toBe("[3]");
+  expect(apply(list, removeRows(items, 0, 2) as Change)).toBe("[]");
+  // Records go as whole lines.
+  const lines = '{"a":1}\n{"b":2}\n{"c":3}\n';
+  const records = rowsOf(lines, [], true);
+  expect(apply(lines, removeRows(records, 0, 1) as Change)).toBe('{"c":3}\n');
+  expect(removeRows([], 0, 0)).toBeNull();
+});
+
+test("pasting on a JSONL record makes a line of its own", () => {
+  const lines = '{"a":1}\n{"c":3}';
+  const [first, last] = rowsOf(lines, [], true);
+  if (first === undefined || last === undefined) throw new Error("no records");
+  expect(apply(lines, pasteChange(lines, first, '{"b":2}', "after"))).toBe(
+    '{"a":1}\n{"b":2}\n{"c":3}',
+  );
+  expect(apply(lines, pasteChange(lines, first, '{"b":2}', "before"))).toBe(
+    '{"b":2}\n{"a":1}\n{"c":3}',
+  );
+  // After a last line with no line end, and a value copied over several lines.
+  expect(
+    apply(
+      lines,
+      pasteChange(lines, last, '{\n  "d": "x y",\n  "e": [1, 2]\n}', "after"),
+    ),
+  ).toBe('{"a":1}\n{"c":3}\n{"d":"x y","e":[1,2]}');
+  // In an object or a list, beside the member as before.
+  expect(
+    apply(doc, pasteChange(doc, row(doc, "items.0", ["items"]), "7", "after")),
+  ).toContain('"items": [1, 7, {"k": true}, 3]');
+  expect(
+    apply(doc, pasteChange(doc, row(doc, "name"), '"z": 0', "before")),
+  ).toContain('{\n  "z": 0, "name": "files"');
+});
+
+test("only strict JSON is edited in the tree; the reason says why not", () => {
+  expect(jsonProblem(doc, false)).toBeNull();
+  expect(jsonProblem('\ufeff{"a": 1}', false)).toBeNull();
+  expect(jsonProblem('{"a":1}\n\n{"b":2}\n', true)).toBeNull();
+  for (const text of [
+    '{\n  // a comment\n  "a": 1\n}',
+    '{"a": 1, /* note */ "b": 2}',
+    '{"a": [1, 2,],}',
+    "{a: 1, 'b': 2}",
+  ]) {
+    expect(jsonProblem(text, false)).toContain("isn't strict JSON");
+  }
+  expect(jsonProblem('{"a":1}\n{"b":2,}\n', true)).toContain("line 2");
+  // A commented file (tsconfig, VS Code settings) still shows its rows, read-only.
+  const jsonc =
+    '{\n  // the name\n  "name": "files", /* and } */ "list": [1, /* ] */ 2]\n}';
+  expect(rowsOf(jsonc, ["list"]).map(labelOf)).toEqual([
+    'name: "files"',
+    "list: [...] 2 items",
+    "[0]: 1",
+    "[1]: 2",
+  ]);
 });
 
 test("adding after or before puts a new member beside the row", () => {

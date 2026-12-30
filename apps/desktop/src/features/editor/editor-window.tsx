@@ -52,7 +52,7 @@ import {
   updateTab,
   useEditorStore,
 } from "./editor-store";
-import { keptTabs } from "./editor-tabs";
+import { keptTabs, sessionKeeper } from "./editor-tabs";
 import { FileFinder, FolderSearch } from "./finder";
 import { FolderPane, folderOf } from "./folder-pane";
 import { levelWidth, parseIndentWith } from "./indent-model";
@@ -570,6 +570,12 @@ function PromptBar(props: { prompt: Prompt; tabs: readonly Tab[] }) {
   );
 }
 
+/** The window's session for next launch, written as editor-tabs.ts's keeper decides. */
+const keeper = sessionKeeper((kept) => void commands.editorKeep(kept), {
+  set: (run, ms) => window.setTimeout(run, ms),
+  clear: (id) => window.clearTimeout(id),
+});
+
 /** The status line's two sides (Part II "Text editor"). */
 function statusOf(
   tab: Tab,
@@ -580,6 +586,8 @@ function statusOf(
   if (tab.bytesOn) {
     return { left: "Byte view", right: formatSize(tab.size, 1024) };
   }
+  if (tab.isUnreachable === true)
+    return { left: "Can't be reached now", right: "" };
   const config =
     store.config === null ? null : { ...store.config, ...store.vimOverrides };
   const eol = tab.eol === "CrLf" ? "CRLF" : tab.eol === "Lf" ? "LF" : "Mixed";
@@ -593,6 +601,9 @@ function statusOf(
     language: languageOf(tab.name),
     selectedLines: tab.isText ? caret.selectedLines : 0,
     column: tab.isText ? caret.column : undefined,
+    // A JSONL text's records; a file too big to hold shows its lines only.
+    records: tab.isText ? caret.records : undefined,
+    cursorRecord: tab.isText ? caret.cursorRecord : undefined,
   });
 }
 
@@ -624,21 +635,26 @@ export function EditorWindow() {
       });
       defineExCommands();
       await loadVimrc();
-      if (!isCurrent || getStore().tabs.length > 0) return;
-      const session = await commands.editorSession();
       if (!isCurrent) return;
-      setStore({
-        paneShown: session.saved.tree,
-        paneWidth: session.saved.tree_width,
-      });
-      const cursors = new Map(
-        session.saved.tab.map((t) => [t.path.toLowerCase(), t.cursor]),
-      );
-      await openPaths(
-        session.saved.tab.map((t) => t.path),
-        cursors,
-      );
-      await openPaths(session.open);
+      if (getStore().tabs.length === 0) {
+        const session = await commands.editorSession();
+        if (!isCurrent) return;
+        setStore({
+          paneShown: session.saved.tree,
+          paneWidth: session.saved.tree_width,
+        });
+        const cursors = new Map(
+          session.saved.tab.map((t) => [t.path.toLowerCase(), t.cursor]),
+        );
+        await openPaths(
+          session.saved.tab.map((t) => t.path),
+          cursors,
+        );
+        await openPaths(session.open);
+        if (!isCurrent) return;
+      }
+      // Last time's tabs are open: the session may be written from now on.
+      keeper.restored();
     })();
     const opened = events.editorOpenFiles.listen((e) => {
       void openPaths(e.payload.paths);
@@ -685,20 +701,29 @@ export function EditorWindow() {
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, [keymap]);
 
-  // Tabs, cursors and the folder pane are kept for next launch, a moment after a change.
+  // Tabs, cursors and the folder pane are kept for next launch (sessionKeeper: not
+  // while last time's tabs open, cursor moves after a rest).
   const kept = JSON.stringify({
     tree: store.paneShown,
     tree_width: store.paneWidth,
     tab: keptTabs(store.tabs),
   });
-  const isLoaded = store.config !== null;
   useEffect(() => {
-    if (!isLoaded) return;
-    const timer = window.setTimeout(() => {
-      void commands.editorKeep(JSON.parse(kept));
-    }, 800);
-    return () => window.clearTimeout(timer);
-  }, [kept, isLoaded]);
+    keeper.change(JSON.parse(kept));
+  }, [kept]);
+  // What waits is written as the window goes or hides.
+  useEffect(() => {
+    const flush = () => keeper.flush();
+    const onHidden = () => {
+      if (document.visibilityState === "hidden") flush();
+    };
+    window.addEventListener("pagehide", flush);
+    document.addEventListener("visibilitychange", onHidden);
+    return () => {
+      window.removeEventListener("pagehide", flush);
+      document.removeEventListener("visibilitychange", onHidden);
+    };
+  }, []);
 
   // Rust holds the window open while a tab has unsaved changes.
   const isAnyChanged = store.tabs.some((t) => t.isChanged);
@@ -965,6 +990,7 @@ export function EditorWindow() {
         {tab !== undefined &&
           !tab.isText &&
           !tab.isBinary &&
+          tab.isUnreachable !== true &&
           !isTree &&
           !isBytes &&
           tab.path !== null && (
