@@ -60,6 +60,7 @@ import { WindowTabsBar } from "./features/frame/window-tab-strip";
 import { changeLayout } from "./features/frame/window-tabs-model";
 import { duplicatesFolderNow } from "./features/index/checksum-actions";
 import { DuplicatesDialog } from "./features/index/duplicates-dialog";
+import { ConsentDialog } from "./features/link/consent-dialog";
 import { notify, setNoticeSeconds } from "./features/notifications/notes";
 import { NotesList, PoppedNote } from "./features/notifications/notes-view";
 import { JobQuestion } from "./features/ops/clash-dialog";
@@ -753,6 +754,8 @@ export function App() {
       <PasswordDialog />
       {/* A remote place's questions (net.dialog's queue): a host key, a password. */}
       <QuestionDialog />
+      {/* Link: another PC asks to see and drive this one. */}
+      <ConsentDialog />
     </div>
   );
 }

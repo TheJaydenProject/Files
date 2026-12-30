@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import {
   commands,
+  events,
   type LinkIdentityDto,
   type LinkPeerDto,
+  type LinkStatusDto_Serialize as LinkStatusDto,
   type SettingsDto_Serialize,
   type SettingValue,
 } from "../../bindings";
@@ -67,17 +69,26 @@ export function SettingsWindow({
   );
   const [linkProblem, setLinkProblem] = useState<string | null>(null);
   const [linkPeers, setLinkPeers] = useState<LinkPeerDto[]>([]);
+  const [linkStatus, setLinkStatus] = useState<LinkStatusDto | null>(null);
 
   useModalDialog(dialogRef, startAt === "keys" ? keysFindRef : findRef);
 
-  // Settings, Link shows this PC's fingerprint (link.key is made the first time) and the
-  // PCs allowed without asking.
+  // Settings, Link shows this PC's fingerprint (link.key is made the first time), the PCs
+  // allowed without asking, and server mode as it runs.
   useEffect(() => {
     void commands.linkIdentity().then((result) => {
       if (result.status === "ok") setLinkIdentity(result.data);
       else setLinkProblem(result.error.message);
     });
-    void commands.linkPeers().then(setLinkPeers);
+    const refresh = () => {
+      void commands.linkPeers().then(setLinkPeers);
+      void commands.linkStatus().then(setLinkStatus);
+    };
+    refresh();
+    const unlisten = events.linkChanged.listen(refresh);
+    return () => {
+      void unlisten.then((stop) => stop());
+    };
   }, []);
 
   const forgetPeer = async (id: string) => {
@@ -231,6 +242,7 @@ export function SettingsWindow({
           identityProblem={linkProblem}
           peers={linkPeers}
           onForget={(id) => void forgetPeer(id)}
+          status={linkStatus}
         />
       )}
       {sectionProps !== null && shows.search && (

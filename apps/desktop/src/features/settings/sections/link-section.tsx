@@ -1,8 +1,23 @@
-import type { LinkIdentityDto, LinkPeerDto } from "../../../bindings";
+import type {
+  LinkIdentityDto,
+  LinkPeerDto,
+  LinkStatusDto_Serialize as LinkStatusDto,
+} from "../../../bindings";
 import { groupedFingerprint } from "../../link/fingerprint";
 import { ROW_WORDS, type SectionProps } from "../settings-catalog";
 import { SaveErrorLine } from "./save-error-line";
 import { SwitchRow } from "./switch-row";
+import { TextRow } from "./terminal-section";
+
+/** Server mode in one line: where this PC can be reached, or why it can't. */
+function serveLine(status: LinkStatusDto): string | null {
+  if (status.problem !== null) return status.problem;
+  if (!status.serving) return null;
+  const relay = status.relay === null ? "" : ` ${status.relay}.`;
+  const viewed =
+    status.viewedBy === null ? "" : ` Being viewed by ${status.viewedBy}.`;
+  return `On your network as ${status.name} (port ${status.port}).${relay}${viewed}`;
+}
 
 /** Link (DESIGN Part II, "The Settings window"): this PC's key and fingerprint, and what
  * happens to this PC's screen while someone views it. */
@@ -15,6 +30,7 @@ export function LinkSection({
   identityProblem,
   peers,
   onForget,
+  status,
 }: SectionProps & {
   /** This PC's Link identity; null until it is read. */
   identity: LinkIdentityDto | null;
@@ -23,11 +39,70 @@ export function LinkSection({
   /** The PCs allowed to see and drive this one ([[link.peer]] in state.toml). */
   peers: readonly LinkPeerDto[];
   onForget(id: string): void;
+  /** Server mode as it runs now; null until it is read. */
+  status?: LinkStatusDto | null;
 }) {
   const allowed = peers.filter((p) => p.always);
+  const line = status == null ? null : serveLine(status);
   return (
     <section className="settings-section" aria-labelledby="settings-link">
       <h3 id="settings-link">Link</h3>
+      {isShown(ROW_WORDS.linkServe) && (
+        <SwitchRow
+          settingKey="link.serve"
+          label="Server mode"
+          help="Other PCs may ask to see and drive this one: on your network, and through the relay when one is set. Each new PC needs your Allow. Windows Firewall may ask the first time."
+          isOn={config.link.serve}
+          save={save}
+          saveError={saveError}
+        />
+      )}
+      {line !== null && (
+        <p className="settings-help" role="status">
+          {line}
+        </p>
+      )}
+      {isShown(ROW_WORDS.linkRelay) && (
+        <TextRow
+          settingKey="link.relay"
+          label="Relay"
+          help="A relay you run connects your PCs when they aren't on one network. End-to-end encrypted: the relay can't see the screen. Empty: this network only."
+          value={config.link.relay}
+          placeholder="wss://relay.example.net"
+          save={save}
+          saveError={saveError}
+        />
+      )}
+      {isShown(ROW_WORDS.linkTakeOver) && (
+        <SwitchRow
+          settingKey="link.take_over"
+          label="Let viewers drive this PC"
+          help="The viewer's keyboard and mouse work here. Off, a viewer only sees the screen."
+          isOn={config.link.take_over}
+          save={save}
+          saveError={saveError}
+        />
+      )}
+      {isShown(ROW_WORDS.linkSecond) && (
+        <SwitchRow
+          settingKey="link.second"
+          label="Show the viewer's pointer as a second cursor"
+          help="Not in Files yet: the viewer moves this PC's own pointer."
+          isOn={config.link.second}
+          save={save}
+          saveError={saveError}
+        />
+      )}
+      {isShown(ROW_WORDS.linkMark) && (
+        <SwitchRow
+          settingKey="link.mark"
+          label="Let the viewer draw marks on this screen"
+          help="Not in Files yet."
+          isOn={config.link.mark}
+          save={save}
+          saveError={saveError}
+        />
+      )}
       {isShown(ROW_WORDS.linkKey) && (
         <div className="settings-row">
           <p className="settings-text">This PC's Link key</p>

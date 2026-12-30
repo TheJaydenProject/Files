@@ -128,6 +128,8 @@ pub struct AppState {
     pub reading_problem: Mutex<Option<String>>,
     /// The PDF readers asked to close, saving their ink first.
     pub reader_closes: commands::readers::ReaderCloses,
+    /// Link: server mode, its consent questions, who views this PC (DESIGN FR-17).
+    pub link: commands::link::LinkService,
 }
 
 impl AppState {
@@ -468,6 +470,7 @@ pub fn run(cli: cli::Cli) {
             reading,
             reading_problem: Mutex::new(reading_problem),
             reader_closes: commands::readers::ReaderCloses::default(),
+            link: commands::link::LinkService::default(),
         })
         .on_window_event(|window, event| match event {
             // Closed by the user; Exit closes windows without asking, and keeps them all.
@@ -717,8 +720,10 @@ pub fn run(cli: cli::Cli) {
                 }
                 *state.helper.lock().unwrap_or_else(PoisonError::into_inner) = Some(supervisor);
             }
-            // The snip key, the sign-in start and the helper's settings, as config.toml
-            // says now: an edit made while Files was closed takes effect (B-10).
+            // Link's server mode follows link.serve for as long as Files runs.
+            commands::link::start(app.handle());
+            // The snip key, the sign-in start, the helper's settings and server mode, as
+            // config.toml says now: an edit made while Files was closed takes effect (B-10).
             commands::settings::apply(&state, commands::settings::on_start());
             updates::watch_for_updates(app.handle(), &state.role);
             // Folder opening needs the stub while takeover is on; its folder counts as
@@ -801,6 +806,7 @@ fn broadcast(handle: &tauri::AppHandle, settings: &Settings, event: &SettingsEve
             commands::tray::apply_at_login(&handle.state::<AppState>().role, config);
             commands::capture::sync_snip(&handle.state::<AppState>());
             commands::capture::push_settings(&handle.state::<AppState>());
+            commands::link::apply_settings(&handle.state::<AppState>());
         }
         SettingsEvent::Problem(problem) => {
             tracing::warn!(%problem, "config.toml has a problem; keeping the last good values");

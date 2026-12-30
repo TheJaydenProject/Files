@@ -597,6 +597,12 @@ export const commands = {
 	linkPeers: (options?: InvokeOptions) => __TAURI_INVOKE<LinkPeerDto_Serialize[]>("link_peers", undefined, options),
 	/** Forgets a PC: it is asked again next time. The list as it is now comes back. */
 	linkPeerForget: (request: LinkPeerRequest, options?: InvokeOptions) => typedError<LinkPeerDto_Serialize[], IpcError_Serialize>(__TAURI_INVOKE("link_peer_forget", { request }, options)),
+	linkStatus: (options?: InvokeOptions) => __TAURI_INVOKE<LinkStatusDto_Serialize>("link_status", undefined, options),
+	/** The consent questions waiting, for a window that shows them. */
+	linkConsentPending: (options?: InvokeOptions) => __TAURI_INVOKE<ConsentQuestionDto[]>("link_consent_pending", undefined, options),
+	linkConsentAnswer: (request: LinkConsentAnswerRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("link_consent_answer", { request }, options)),
+	/** Ends the sessions running now ("Disconnect"); server mode stays on. */
+	linkDisconnect: (options?: InvokeOptions) => __TAURI_INVOKE<void>("link_disconnect", undefined, options),
 	/**
 	 * "Restart to update": installs the waiting update once no job or recording runs; Files
 	 * exits and comes back as the new version. True while it waits for them to finish.
@@ -720,6 +726,8 @@ export const events = {
 	gitChanged: makeEvent<GitChanged, GitChanged>("git-changed"),
 	helperRestarted: makeEvent<HelperRestarted, HelperRestarted>("helper-restarted"),
 	jobChanged: makeEvent<JobChanged_Serialize, JobChanged_Deserialize>("job-changed"),
+	linkChanged: makeEvent<LinkChanged, LinkChanged>("link-changed"),
+	linkConsentAsked: makeEvent<LinkConsentAsked, LinkConsentAsked>("link-consent-asked"),
 	linkWaiting: makeEvent<LinkWaiting, LinkWaiting>("link-waiting"),
 	netNote: makeEvent<NetNote, NetNote>("net-note"),
 	netQuestionClosed: makeEvent<NetQuestionClosed, NetQuestionClosed>("net-question-closed"),
@@ -1733,6 +1741,16 @@ export type ConnectionSaveRequest_Serialize = {
 	host: string,
 	user: string,
 	port: number | null,
+};
+
+/**  The consent question's three answers (DESIGN 7.9). */
+export type ConsentChoice = "once" | "always" | "deny";
+
+/**  A consent question as the window shows it. */
+export type ConsentQuestionDto = {
+	id: number,
+	name: string,
+	fingerprint: string,
 };
 
 /**  `[context_menu]`: Windows menu entries pinned into Files' row menu (DESIGN 8.2, B-9). */
@@ -2929,6 +2947,9 @@ export type LinkAnswer =
 /**  Say this. */
 { kind: "notice"; message: string };
 
+/**  Server mode, the relay or who views this PC changed: Settings reads `link_status`. */
+export type LinkChanged = null;
+
 /**  `[link]`: one PC seeing and driving another (DESIGN 8.2, FR-17). */
 export type LinkConfig = LinkConfig_Serialize | LinkConfig_Deserialize;
 
@@ -2965,6 +2986,14 @@ export type LinkConfig_Serialize = {
 	/**  The viewer may draw marks on this screen for a moment. */
 	mark: boolean,
 };
+
+export type LinkConsentAnswerRequest = {
+	id: number,
+	answer: ConsentChoice,
+};
+
+/**  A consent question is waiting: the window in front shows it (`link_consent_pending`). */
+export type LinkConsentAsked = null;
 
 /**  This PC's Link identity, as Settings, Link shows it. */
 export type LinkIdentityDto = {
@@ -3004,6 +3033,43 @@ export type LinkPeerDto_Serialize = {
 /**  One PC, by its id. */
 export type LinkPeerRequest = {
 	id: string,
+};
+
+/**  Server mode as Settings, Link shows it. */
+export type LinkStatusDto = LinkStatusDto_Serialize | LinkStatusDto_Deserialize;
+
+/**  Server mode as Settings, Link shows it. */
+export type LinkStatusDto_Deserialize = {
+	/**  Listening now. */
+	serving: boolean,
+	/**  Why server mode isn't running although it is on. */
+	problem?: string | null,
+	/**  This PC's name, which another PC on the LAN can open. */
+	name: string,
+	port: number,
+	/**  Where this PC stands with the relay, in words; None without one. */
+	relay?: string | null,
+	/**  The other PCs waiting at the relay. */
+	online: string[],
+	/**  The PC viewing this one now. */
+	viewedBy?: string | null,
+};
+
+/**  Server mode as Settings, Link shows it. */
+export type LinkStatusDto_Serialize = {
+	/**  Listening now. */
+	serving: boolean,
+	/**  Why server mode isn't running although it is on. */
+	problem: string | null,
+	/**  This PC's name, which another PC on the LAN can open. */
+	name: string,
+	port: number,
+	/**  Where this PC stands with the relay, in words; None without one. */
+	relay: string | null,
+	/**  The other PCs waiting at the relay. */
+	online: string[],
+	/**  The PC viewing this one now. */
+	viewedBy: string | null,
 };
 
 /**

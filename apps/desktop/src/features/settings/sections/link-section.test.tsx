@@ -72,6 +72,18 @@ test("Settings, Link shows this PC's fingerprint and Part II's blanking switches
   expect(html).toContain("Also ignore this PC");
 });
 
+test("Settings, Link has server mode with its firewall warning, the relay and take over", () => {
+  const html = render(IDENTITY, null);
+  expect(html).toContain("Server mode");
+  expect(html).toContain("Windows Firewall may ask the first time.");
+  expect(html).toContain("Relay");
+  expect(html).toContain("wss://relay.example.net");
+  expect(html).toContain("Let viewers drive this PC");
+  // Part II's second pointer and marks are settings Files keeps but can't do yet.
+  expect(html).toContain("Show the viewer&#x27;s pointer as a second cursor");
+  expect(html).toContain("Not in Files yet");
+});
+
 test("Settings, Link says why the key couldn't be read", () => {
   const html = render(null, "link.key is damaged");
   expect(html).toContain("link.key is damaged");

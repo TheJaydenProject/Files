@@ -131,6 +131,8 @@ pub struct AfterSetting {
     pub at_login: bool,
     /// The capture settings the helper works by.
     pub captures: bool,
+    /// Link: server mode and what viewers may do.
+    pub link: bool,
 }
 
 /// What changing `key` changes at once.
@@ -142,6 +144,7 @@ pub fn after_setting(key: &str) -> AfterSetting {
             "captures.at_login" | "captures.snip" | "explorer.tray_holds_win_e"
         ),
         captures: key.starts_with("captures."),
+        link: key.starts_with("link."),
     }
 }
 
@@ -152,6 +155,7 @@ pub fn on_start() -> AfterSetting {
         snip: true,
         at_login: true,
         captures: true,
+        link: true,
     }
 }
 
@@ -165,6 +169,9 @@ pub fn apply(state: &AppState, after: AfterSetting) {
     }
     if after.captures {
         crate::commands::capture::push_settings(state);
+    }
+    if after.link {
+        crate::commands::link::apply_settings(state);
     }
 }
 
@@ -385,13 +392,17 @@ mod tests {
         assert!(snip.snip && snip.at_login && snip.captures);
         assert!(after_setting("explorer.tray_holds_win_e").at_login);
         assert_eq!(after_setting("look.theme"), AfterSetting::default());
+        // Server mode and take over apply at once too.
+        assert!(after_setting("link.serve").link && after_setting("link.take_over").link);
+        assert!(!after_setting("captures.keys").link);
         // At start Files applies them all: a hand-edited snip = true takes effect (B-10).
         assert_eq!(
             on_start(),
             AfterSetting {
                 snip: true,
                 at_login: true,
-                captures: true
+                captures: true,
+                link: true
             }
         );
     }
