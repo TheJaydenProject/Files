@@ -344,10 +344,19 @@ fn target_of(source: &ExtractSource, run: &mut Run) -> Result<(PathBuf, bool), I
 /// Fails the job before it starts when the target can't hold it (DESIGN 9.2 table: "Not
 /// enough space on E: (needs 4.2 GB, 1.1 GB free)").
 fn check_space(target: &Path, needed: u64) -> Result<(), IpcError> {
+    check_space_with(target, needed, files_win::free_space)
+}
+
+/// `check_space`, asking `free_space` how much room there is.
+pub(crate) fn check_space_with(
+    target: &Path,
+    needed: u64,
+    free_space: fn(&Path) -> std::io::Result<u64>,
+) -> Result<(), IpcError> {
     // Only the drive counts here, which the plain form names as well.
     let target = &files_win::plain(target);
     // Where Windows can't say how much is free, there's nothing to check up front.
-    let Ok(free) = files_win::free_space(target) else {
+    let Ok(free) = free_space(target) else {
         return Ok(());
     };
     if needed <= free {

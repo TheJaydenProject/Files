@@ -29,7 +29,7 @@ use files_ipc::{AdminRequest, admin_path};
 
 /// How many names the question about names lists; the rest are counted, and renamed the
 /// same way.
-const NAMES_LISTED: usize = 1_000;
+pub(crate) const NAMES_LISTED: usize = 1_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
