@@ -7,6 +7,63 @@ import { SwitchRow } from "./switch-row";
 /** How long the helper gets to take or let go of the keys before the status is read. */
 const SETTLE_MS = 400;
 
+/** `captures.keep_awake`'s choices, in minutes after a recording. */
+const KEEP_AWAKE: readonly { value: number; label: string }[] = [
+  { value: 0, label: "Only while recording" },
+  { value: 1, label: "1 minute after" },
+  { value: 5, label: "5 minutes after" },
+  { value: 15, label: "15 minutes after" },
+  { value: 30, label: "30 minutes after" },
+];
+
+/** `captures.max_fps`'s choices (DESIGN D-34). */
+const MAX_FPS: readonly { value: number; label: string }[] = [
+  30, 60, 120, 144, 240,
+].map((fps) => ({ value: fps, label: `${fps} frames a second` }));
+
+/** A setting with a few numbers to choose from, as a drop-down. */
+function NumberChoiceRow({
+  settingKey,
+  label,
+  help,
+  value,
+  choices,
+  save,
+}: {
+  settingKey: string;
+  label: string;
+  help: string;
+  value: number;
+  choices: readonly { value: number; label: string }[];
+  save: SectionProps["save"];
+}) {
+  const id = `settings-${settingKey.replace(".", "-")}`;
+  return (
+    <div className="settings-row">
+      <label className="settings-choice" htmlFor={id}>
+        {label}
+      </label>
+      <select
+        id={id}
+        value={value}
+        aria-describedby={`${id}-help`}
+        onChange={(e) =>
+          save(settingKey, { kind: "int", value: Number(e.target.value) })
+        }
+      >
+        {choices.map((choice) => (
+          <option key={choice.value} value={choice.value}>
+            {choice.label}
+          </option>
+        ))}
+      </select>
+      <p id={`${id}-help`} className="settings-help settings-help-tight">
+        {help}
+      </p>
+    </div>
+  );
+}
+
 /**
  * Captures (DESIGN Part II, "Capture hotkeys" and the Captures labels): the capture keys,
  * capture mode at sign-in, and which keys the helper holds, with who holds the rest.
@@ -94,6 +151,56 @@ export function CapturesSection({
             </p>
           )}
         </div>
+      )}
+      {isShown(ROW_WORDS.captureFollow) && (
+        <SwitchRow
+          settingKey="captures.follow_window"
+          label="Follow the clicked window"
+          help="A recording started by clicking a window moves with it, and ends when it closes."
+          isOn={config.captures.follow_window}
+          save={save}
+          saveError={saveError}
+        />
+      )}
+      {isShown(ROW_WORDS.captureCopy) && (
+        <SwitchRow
+          settingKey="captures.copy_recordings"
+          label="Copy finished recordings to the clipboard"
+          help="A finished recording goes on the clipboard as a file, ready to paste into a chat or an email."
+          isOn={config.captures.copy_recordings}
+          save={save}
+          saveError={saveError}
+        />
+      )}
+      {isShown(ROW_WORDS.captureTracks) && (
+        <SwitchRow
+          settingKey="captures.audio_two_tracks"
+          label="Record sound as two tracks"
+          help="The PC's sound and the microphone, each a track of its own; otherwise only the PC's sound."
+          isOn={config.captures.audio_two_tracks}
+          save={save}
+          saveError={saveError}
+        />
+      )}
+      {isShown(ROW_WORDS.captureAwake) && (
+        <NumberChoiceRow
+          settingKey="captures.keep_awake"
+          label="Keep awake for"
+          help="No sleep, screen saver or idle lock while recording, and for this long after."
+          value={config.captures.keep_awake}
+          choices={KEEP_AWAKE}
+          save={save}
+        />
+      )}
+      {isShown(ROW_WORDS.captureFps) && (
+        <NumberChoiceRow
+          settingKey="captures.max_fps"
+          label="Record at most"
+          help="Recordings take the screen's own refresh rate, up to this. Higher rates make files several times bigger."
+          value={config.captures.max_fps}
+          choices={MAX_FPS}
+          save={save}
+        />
       )}
       {lines.length > 0 && (
         <div role="status">

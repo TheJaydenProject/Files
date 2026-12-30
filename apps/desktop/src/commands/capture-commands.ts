@@ -33,4 +33,12 @@ export function registerCaptureCommands(controls: CaptureControls): void {
   still("capture.window", "Capture the front window", "window", 1);
   still("capture.region", "Capture a region", "region", 2);
   still("capture.lastRegion", "Capture the last region again", "lastRegion", 3);
+  still("capture.recordMp4", "Record an MP4", "recordMp4", 4);
+  still(
+    "capture.recordLastRegionMp4",
+    "Record the last region again (MP4)",
+    "recordLastRegionMp4",
+    5,
+  );
+  still("capture.recordHere", "Record 1280x720 here", "recordHere", 6);
 }

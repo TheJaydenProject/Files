@@ -4,6 +4,7 @@
 mod caption;
 mod capture;
 mod clipboard;
+mod compose;
 mod console;
 mod copy;
 mod crash;
@@ -12,15 +13,19 @@ mod delete;
 mod dir;
 mod dragdrop;
 mod everything;
+mod feed;
 mod file_op;
 mod fs;
 mod held;
 mod hotkey;
 mod instance;
 mod link;
+mod media;
 mod picture;
 mod pipe;
+mod power;
 mod process;
+mod record_bar;
 mod region_overlay;
 mod registry;
 mod seek;
@@ -30,6 +35,7 @@ mod shell_menu;
 mod shell_new;
 mod shell_thumb;
 mod sort;
+mod sound;
 mod space;
 mod theme;
 mod time;
@@ -46,6 +52,7 @@ pub use capture::{
     pointer_position, use_physical_pixels, virtual_desktop, visible_windows, window_bounds,
 };
 pub use clipboard::{ClipFormat, clipboard_get, clipboard_has, clipboard_set};
+pub use compose::FrameComposer;
 pub use console::attach_parent_console;
 pub use copy::{CopyControl, copy_file, move_path, move_replacing};
 pub use crash::write_minidumps_to;
@@ -59,12 +66,16 @@ pub use dragdrop::{
     register_drop_target, shortcut_target,
 };
 pub use everything::{EverythingHit, everything_is_loaded, everything_query};
+pub use feed::{FeedSource, ScreenFeed};
 pub use file_op::{BinItem, Recycled, recycle};
 pub use fs::{file_id, file_identity, plain, replace_file, verbatim};
 pub use held::{Holder, folder_holders, holders};
 pub use hotkey::{HotkeyChord, KeyHook, register_hotkey, unregister_hotkey};
 pub use instance::{NamedMutex, allow_set_foreground, create_named_mutex};
 pub use link::copy_link;
+pub use media::{
+    AudioFormat, Gpu, GpuTexture, MediaInfo, Mp4Sink, VideoFormat, can_encode_h264, media_info,
+};
 pub use picture::{
     PictureBytes, PictureFormat, bgra_dib_v5, bgra_png, encode_picture, picture_as_png,
     picture_for_clipboard,
@@ -73,11 +84,13 @@ pub use pipe::{
     PipeListener, pipe_client, pipe_client_pid, pipe_server, pipe_server_pid, pipe_waiting_bytes,
     pipe_wake,
 };
+pub use power::KeepAwake;
 pub use process::{
     Elevated, StartWindow, enforce_redirection_trust, enforces_redirection_trust, image_path,
     is_elevated, process_names, process_user_sid, run_elevated, set_attributes, sha256,
     terminate_process, user_sid,
 };
+pub use record_bar::{BarAction, RecordBar};
 pub use region_overlay::{
     OverlayEvent, OverlayKey, OverlayPicture, OverlayView, run_region_overlay,
 };
@@ -92,6 +105,7 @@ pub use shell_menu::{ShellChosen, shell_invoke, shell_menu, shell_verbs};
 pub use shell_new::{ShellNewEntry, ShellNewKind, shell_new_entries};
 pub use shell_thumb::{ShellThumbnail, shell_thumbnail};
 pub use sort::sort_key;
+pub use sound::{SoundCapture, SoundSource};
 pub use space::{free_space, same_volume, volume_root};
 pub use theme::apps_use_light_theme;
 pub use time::{LocalTime, local_now, utc_offset_minutes, utc_offset_minutes_at};

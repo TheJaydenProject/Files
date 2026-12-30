@@ -13,6 +13,7 @@ use files_win::{ClipFormat, OverlayEvent, OverlayKey, OverlayPicture, OverlayVie
 
 use crate::messages::{CaptureDone, CaptureKind, CaptureRequest};
 use crate::overlay::{PickerInput, PickerKey, PickerOutcome, Point, Rect, RegionPicker};
+use crate::record::{RecordTarget, region_at_pointer};
 use crate::still::{compose, save_png};
 
 /// Takes the still `request` asks for into `folder`: Done, None when a region picking
@@ -47,6 +48,7 @@ pub fn take_still(request: &CaptureRequest, folder: &Path) -> Result<Option<Capt
             );
             (part, Some(picked))
         }
+        (CaptureKind::Mp4, _) => return Err("A recording isn't a still.".into()),
     };
     if frame.width == 0 || frame.height == 0 {
         return Err("The capture came out empty.".into());
@@ -103,6 +105,54 @@ fn screens_in(region: Rect) -> Result<Frame, String> {
     }
     let screens: Vec<(Rect, &Frame)> = grabbed.iter().map(|(r, f)| (*r, f)).collect();
     Ok(compose(&screens, region))
+}
+
+/// What a recording takes: given (the last region again, or the size preset around the
+/// pointer), or picked over the frozen screens; a click on a window with
+/// `follow_window` follows that window. None when picking was cancelled.
+pub fn pick_recording(
+    request: &CaptureRequest,
+    follow_window: bool,
+) -> Result<Option<RecordTarget>, String> {
+    if let Some([x, y, width, height]) = request.region {
+        return Ok(Some(RecordTarget::Region(Rect {
+            x,
+            y,
+            width,
+            height,
+        })));
+    }
+    if let Some([width, height]) = request.size {
+        let monitors = files_win::monitors().map_err(|e| e.to_string())?;
+        let (x, y) = files_win::pointer_position().unwrap_or_default();
+        let pointer = Point { x, y };
+        let monitor = monitors
+            .iter()
+            .map(|m| rect_of(m.rect))
+            .find(|r| r.contains(pointer))
+            .or_else(|| monitors.iter().find(|m| m.primary).map(|m| rect_of(m.rect)))
+            .ok_or("No monitor was found.")?;
+        return Ok(Some(RecordTarget::Region(region_at_pointer(
+            (width, height),
+            pointer,
+            monitor,
+        ))));
+    }
+    let desktop = rect_of(files_win::virtual_desktop());
+    let frozen = screens_in(desktop)?;
+    let windows = files_win::visible_windows();
+    let Some(picked) = pick_region(&frozen, desktop)? else {
+        return Ok(None);
+    };
+    // A click on a window picks exactly its rectangle: that window is followed.
+    let clicked = windows.iter().find(|(_, r)| rect_of(*r) == picked);
+    Ok(Some(match clicked {
+        Some((hwnd, _)) if follow_window => RecordTarget::Window {
+            hwnd: *hwnd,
+            start: picked,
+        },
+        _ => RecordTarget::Region(picked),
+    }))
 }
 
 /// Lets the person pick a region over `frozen` (all of `desktop`): None when cancelled.
@@ -209,6 +259,7 @@ mod tests {
             kind: CaptureKind::Screen,
             region: None,
             delay_ms: 0,
+            size: None,
         };
         let started = std::time::Instant::now();
         let done = take_still(&request, dir.path()).unwrap().unwrap();

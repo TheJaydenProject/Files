@@ -14,8 +14,11 @@ use files_win::{HotkeyChord, KeyHook, Tray, TrayPick, TrayQuitter};
 use crate::conflicts::conflicts;
 use crate::hotkeys::{self, CaptureKey, Chord, KeyBackend};
 use crate::link::{HelperCalls, HelperEnd, TrayItem};
-use crate::messages::{CaptureEvent, CaptureKind, CaptureRequest, CaptureSettings, KeysReport};
-use crate::snip::take_still;
+use crate::messages::{
+    CaptureEvent, CaptureKind, CaptureRequest, CaptureSettings, KeysReport, RecordingState,
+};
+use crate::record::{Control, RecordingStats, record_mp4};
+use crate::snip::{pick_recording, take_still};
 
 /// CREATE_NO_WINDOW, for a main started from the tray: no console behind it.
 const NO_WINDOW: u32 = 0x0800_0000;
@@ -64,12 +67,14 @@ pub fn request_for_key(key: CaptureKey) -> Option<CaptureRequest> {
         CaptureKey::Screen => CaptureKind::Screen,
         CaptureKey::Window => CaptureKind::Window,
         CaptureKey::Region | CaptureKey::Snip => CaptureKind::Region,
-        CaptureKey::RecordMp4 | CaptureKey::RecordGif => return None,
+        CaptureKey::RecordMp4 => CaptureKind::Mp4,
+        CaptureKey::RecordGif => return None,
     };
     Some(CaptureRequest {
         kind,
         region: None,
         delay_ms: 0,
+        size: None,
     })
 }
 
@@ -77,29 +82,42 @@ pub fn request_for_key(key: CaptureKey) -> Option<CaptureRequest> {
 const LONGEST_DELAY_MS: u32 = 2_000;
 
 /// Where captures are asked for, by keys and by main: one runs at a time, on the worker
-/// thread; one asked for while another runs is dropped (a key held down, a double press).
+/// thread; one asked for while another runs is dropped (a key held down, a double
+/// press), except that asking for a recording while one runs stops it.
 #[derive(Clone)]
 struct Captures {
     requests: Arc<Mutex<mpsc::Sender<CaptureRequest>>>,
     busy: Arc<AtomicBool>,
+    /// The running recording's controls, while one runs.
+    recording: Arc<Mutex<Option<mpsc::Sender<Control>>>>,
 }
 
 impl Captures {
     fn ask(&self, request: CaptureRequest) {
         if self.busy.swap(true, Ordering::SeqCst) {
+            if request.kind == CaptureKind::Mp4 {
+                self.stop_recording();
+            }
             return;
         }
         if lock(&self.requests).send(request).is_err() {
             self.busy.store(false, Ordering::SeqCst);
         }
     }
+
+    /// Stops the running recording, keeping it.
+    fn stop_recording(&self) {
+        if let Some(controls) = lock(&self.recording).as_ref() {
+            let _ = controls.send(Control::Stop);
+        }
+    }
 }
 
 /// Runs the captures asked for, one after another, telling main how each ended; the
-/// folder comes from the settings in force as each starts.
+/// folder and recording settings are the ones in force as each starts.
 fn run_captures(
     asked: mpsc::Receiver<CaptureRequest>,
-    busy: Arc<AtomicBool>,
+    captures: Captures,
     end: HelperEnd,
     settings: Arc<Mutex<Pending>>,
 ) {
@@ -112,8 +130,12 @@ fn run_captures(
                         request.delay_ms.min(LONGEST_DELAY_MS),
                     )));
                 }
-                let folder = lock(&settings).settings.folder.clone();
-                let ended = match take_still(&request, &folder) {
+                let now = lock(&settings).settings.clone();
+                let ended = match request.kind {
+                    CaptureKind::Mp4 => record(&request, &now, &captures, &end),
+                    _ => take_still(&request, &now.folder),
+                };
+                let ended = match ended {
                     Ok(Some(done)) => Some(CaptureEvent::Done(done)),
                     Ok(None) => None,
                     Err(reason) => Some(CaptureEvent::Failed(reason)),
@@ -121,10 +143,45 @@ fn run_captures(
                 if let Some(ended) = ended {
                     end.send_capture(&ended);
                 }
-                busy.store(false, Ordering::SeqCst);
+                captures.busy.store(false, Ordering::SeqCst);
             }
         })
         .ok();
+}
+
+/// A recording: picked (or given), then recorded until stopped; main hears while it runs.
+fn record(
+    request: &CaptureRequest,
+    settings: &CaptureSettings,
+    captures: &Captures,
+    end: &HelperEnd,
+) -> Result<Option<crate::messages::CaptureDone>, String> {
+    let Some(target) = pick_recording(request, settings.follow_window)? else {
+        return Ok(None);
+    };
+    let (controls, heard) = mpsc::channel();
+    *lock(&captures.recording) = Some(controls.clone());
+    end.send_recording(RecordingState {
+        running: true,
+        paused: false,
+    });
+    let mut stats = RecordingStats::default();
+    let result = record_mp4(
+        target,
+        settings,
+        heard,
+        controls,
+        &|paused| {
+            end.send_recording(RecordingState {
+                running: true,
+                paused,
+            });
+        },
+        &mut stats,
+    );
+    *lock(&captures.recording) = None;
+    end.send_recording(RecordingState::default());
+    result
 }
 
 /// The settings to apply on the tray's thread, once it wakes.
@@ -168,8 +225,10 @@ pub fn run_helper(options: HelperOptions) -> i32 {
     let captures = Captures {
         requests: Arc::new(Mutex::new(requests)),
         busy: Arc::new(AtomicBool::new(false)),
+        recording: Arc::new(Mutex::new(None)),
     };
     let from_main = captures.clone();
+    let stop_from_main = captures.clone();
     let served = HelperEnd::serve(
         &options.pipe,
         HelperCalls {
@@ -184,17 +243,13 @@ pub fn run_helper(options: HelperOptions) -> i32 {
                 quitter.wake();
             }),
             on_capture: Arc::new(move |request| from_main.ask(request)),
+            on_stop_recording: Arc::new(move || stop_from_main.stop_recording()),
         },
     );
     let Ok(end) = served else {
         return 1;
     };
-    run_captures(
-        asked,
-        Arc::clone(&captures.busy),
-        end.clone(),
-        Arc::clone(&pending),
-    );
+    run_captures(asked, captures.clone(), end.clone(), Arc::clone(&pending));
     if options.hold_win_e {
         quitter.hold_win_e(true);
     }
@@ -398,5 +453,9 @@ mod tests {
         );
         // Win+Shift+S snips a region, as the Snipping Tool's key does.
         assert_eq!(kind(CaptureKey::Snip), Some((CaptureKind::Region, None, 0)));
+        assert_eq!(
+            kind(CaptureKey::RecordMp4),
+            Some((CaptureKind::Mp4, None, 0))
+        );
     }
 }

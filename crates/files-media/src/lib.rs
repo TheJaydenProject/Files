@@ -5,6 +5,7 @@
 
 mod frame;
 mod image;
+mod plan;
 mod png;
 mod wic;
 
@@ -13,5 +14,6 @@ pub use image::{
     is_cmyk_jpeg, is_picture, needs_transcode, needs_transcode_file, picture_extensions,
     shows_natively,
 };
+pub use plan::{GIF_MAX_FPS, LARGEST_SIDE, RecordingPlan, SourceSize, gif_fps, plan};
 pub use png::{clipboard_bitmap, encode_png};
 pub use wic::{MediaError, transcode_to_png};

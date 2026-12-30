@@ -304,15 +304,27 @@ impl Takeover {
                 .and_then(|v| v.as_text())
                 .unwrap_or_default();
             if !added.is_empty() && !has_s {
-                files_win::hkcu_set(&advanced, HOTKEYS, &RegValue::string(&format!("{letters}S")))?;
+                files_win::hkcu_set(
+                    &advanced,
+                    HOTKEYS,
+                    &RegValue::string(&format!("{letters}S")),
+                )?;
             }
             return Ok(());
         }
         // The record first: whatever happens after, give_back_snip_key can undo it.
-        files_win::hkcu_set(&record, "added", &RegValue::string(if has_s { "" } else { "S" }))?;
+        files_win::hkcu_set(
+            &record,
+            "added",
+            &RegValue::string(if has_s { "" } else { "S" }),
+        )?;
         files_win::hkcu_set(&record, "had", &dword(u32::from(now.is_some())))?;
         if !has_s {
-            files_win::hkcu_set(&advanced, HOTKEYS, &RegValue::string(&format!("{letters}S")))?;
+            files_win::hkcu_set(
+                &advanced,
+                HOTKEYS,
+                &RegValue::string(&format!("{letters}S")),
+            )?;
         }
         Ok(())
     }
@@ -775,7 +787,11 @@ mod tests {
         let root = &sandbox.0;
         takeover.take_snip_key().unwrap();
         takeover.give_back_snip_key().unwrap();
-        assert_eq!(text(root, ADVANCED, HOTKEYS), None, "it wasn't there before");
+        assert_eq!(
+            text(root, ADVANCED, HOTKEYS),
+            None,
+            "it wasn't there before"
+        );
         // Giving back what was never taken changes nothing.
         takeover.give_back_snip_key().unwrap();
         assert_eq!(text(root, ADVANCED, HOTKEYS), None);

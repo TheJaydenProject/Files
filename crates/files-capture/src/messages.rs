@@ -57,6 +57,8 @@ pub enum CaptureKind {
     Window,
     /// A region: picked over the frozen screens, or given (the last region again).
     Region,
+    /// An MP4 recording of a region or a followed window.
+    Mp4,
 }
 
 /// Main asks the helper for a capture (`capture.start {kind, region?}`).
@@ -70,6 +72,9 @@ pub struct CaptureRequest {
     /// Milliseconds to wait first, so the palette that asked has closed.
     #[serde(default)]
     pub delay_ms: u32,
+    /// "Record 1280x720 here": a region this big around the pointer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<[i32; 2]>,
 }
 
 /// A capture saved and on the clipboard (`capture.done {path, kind, bytes}`).
@@ -84,6 +89,14 @@ pub struct CaptureDone {
     /// What the note says besides where it went ("scaled down to fit 4096 pixels").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+}
+
+/// Whether a recording runs, and is paused (`recording.state`): main asks before it
+/// exits during one (`exit.ask`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct RecordingState {
+    pub running: bool,
+    pub paused: bool,
 }
 
 /// How a capture ended; a region picking cancelled with Esc ends with no message.

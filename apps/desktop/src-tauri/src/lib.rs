@@ -77,6 +77,8 @@ pub struct AppState {
     pub win_e_held: std::sync::atomic::AtomicBool,
     /// The capture keys the helper last said it holds (`capture.keys`).
     pub capture_keys: Mutex<Option<files_capture::KeysReport>>,
+    /// Whether a recording runs, as the helper last said (`recording.state`).
+    pub recording: Mutex<files_capture::RecordingState>,
     /// A `files-app://` link waiting for the window in front (B-11).
     pub pending_link: Mutex<Option<commands::links::LinkAnswer>>,
     /// `[flags] last_update_check`, in seconds since 1970 (0: never).
@@ -395,6 +397,7 @@ pub fn run(cli: cli::Cli) {
             tray_told: std::sync::atomic::AtomicBool::new(saved.flags.tray_told),
             win_e_held: std::sync::atomic::AtomicBool::new(false),
             capture_keys: Mutex::default(),
+            recording: Mutex::default(),
             pending_link: Mutex::new(None),
             last_update_check: std::sync::atomic::AtomicU64::new(saved.flags.last_update_check),
             update_ready: Mutex::new(None),
@@ -519,7 +522,8 @@ pub fn run(cli: cli::Cli) {
             if let (Ok(pipe), Ok(files_exe)) =
                 (commands::tray::helper_pipe(&helper_role), std::env::current_exe())
             {
-                let (tray, held, keys, captured, restarted) = (
+                let (tray, held, keys, captured, recording, restarted) = (
+                    app.handle().clone(),
                     app.handle().clone(),
                     app.handle().clone(),
                     app.handle().clone(),
@@ -544,6 +548,13 @@ pub fn run(cli: cli::Cli) {
                         }),
                         on_capture: Arc::new(move |event| {
                             commands::capture::capture_ended(&captured, &event);
+                        }),
+                        on_recording: Arc::new(move |now| {
+                            *recording
+                                .state::<AppState>()
+                                .recording
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner) = now;
                         }),
                         on_restart: Arc::new(move || {
                             commands::tray::helper_restarted(&restarted);

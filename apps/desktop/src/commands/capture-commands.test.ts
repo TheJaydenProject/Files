@@ -28,7 +28,21 @@ test("the still captures are in the pane menu, in Part II's words", () => {
     "Capture the front window",
     "Capture a region",
     "Capture the last region again",
+    "Record an MP4",
+    "Record the last region again (MP4)",
+    "Record 1280x720 here",
   ]);
+});
+
+test("each recording asks the helper for its MP4", async () => {
+  for (const id of [
+    "capture.recordMp4",
+    "capture.recordLastRegionMp4",
+    "capture.recordHere",
+  ]) {
+    await getCommand(id)?.run(CTX);
+  }
+  expect(started).toEqual(["recordMp4", "recordLastRegionMp4", "recordHere"]);
 });
 
 test("each asks the helper for its capture", async () => {

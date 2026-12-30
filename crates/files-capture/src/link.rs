@@ -16,7 +16,7 @@ use files_ipc::{Message, Peer, VERSION};
 use crate::health::{Beat, Health, PING_EVERY};
 #[cfg(test)]
 use crate::{CaptureDone, CaptureKey, CaptureKind, Conflict};
-use crate::{CaptureEvent, CaptureRequest, CaptureSettings, KeysReport};
+use crate::{CaptureEvent, CaptureRequest, CaptureSettings, KeysReport, RecordingState};
 
 /// CREATE_NO_WINDOW: the helper has no window, and never a console.
 const NO_WINDOW: u32 = 0x0800_0000;
@@ -76,6 +76,8 @@ pub struct HelperCalls {
     pub on_settings: Arc<dyn Fn(CaptureSettings) + Send + Sync>,
     /// Main asks for a capture (a palette command).
     pub on_capture: Arc<dyn Fn(CaptureRequest) + Send + Sync>,
+    /// Main asks the running recording to stop, keeping it ("Stop it and exit").
+    pub on_stop_recording: Arc<dyn Fn() + Send + Sync>,
 }
 
 impl Default for HelperCalls {
@@ -85,6 +87,7 @@ impl Default for HelperCalls {
             on_hold: Arc::new(|_| {}),
             on_settings: Arc::new(|_| {}),
             on_capture: Arc::new(|_| {}),
+            on_stop_recording: Arc::new(|| {}),
         }
     }
 }
@@ -134,6 +137,7 @@ impl HelperEnd {
                                     (calls.on_capture)(request);
                                 }
                             }
+                            "recording.stop" => (calls.on_stop_recording)(),
                             // Unknown kinds are left alone (DESIGN §10: logged and ignored).
                             _ => {}
                         },
@@ -193,6 +197,18 @@ impl HelperEnd {
         self.send_message(&sent, false)
     }
 
+    /// Tells main whether a recording runs, and is paused (`recording.state`).
+    pub fn send_recording(&self, state: RecordingState) -> bool {
+        self.send_message(
+            &message(
+                0,
+                "recording.state",
+                serde_json::to_value(state).unwrap_or_default(),
+            ),
+            false,
+        )
+    }
+
     /// `brings_forward`: a tray click or Win+E gave the helper the right to bring a
     /// window to the front, and main opens the window, so it gets the right too.
     fn send_message(&self, sent: &Message, brings_forward: bool) -> bool {
@@ -216,6 +232,8 @@ pub struct MainCalls {
     pub on_keys: Box<dyn Fn(KeysReport) + Send>,
     /// How a capture ended.
     pub on_capture: Box<dyn Fn(CaptureEvent) + Send>,
+    /// Whether a recording runs, and is paused.
+    pub on_recording: Box<dyn Fn(RecordingState) + Send>,
     /// Runs once the helper has gone.
     pub on_closed: Box<dyn FnOnce() + Send>,
 }
@@ -228,6 +246,7 @@ impl Default for MainCalls {
             on_held: Box::new(|_| {}),
             on_keys: Box::new(|_| {}),
             on_capture: Box::new(|_| {}),
+            on_recording: Box::new(|_| {}),
             on_closed: Box::new(|| {}),
         }
     }
@@ -252,6 +271,7 @@ impl MainEnd {
             on_held,
             on_keys,
             on_capture,
+            on_recording,
             on_closed,
         } = calls;
         let peer = Peer::start(
@@ -282,6 +302,11 @@ impl MainEnd {
                     let reason = m.body.get("reason").and_then(serde_json::Value::as_str);
                     on_capture(CaptureEvent::Failed(reason.unwrap_or_default().to_owned()));
                 }
+                "recording.state" => {
+                    if let Ok(state) = serde_json::from_value(m.body) {
+                        on_recording(state);
+                    }
+                }
                 _ => {}
             },
             on_closed,
@@ -293,6 +318,12 @@ impl MainEnd {
     pub fn start_capture(&self, request: &CaptureRequest) -> io::Result<()> {
         let body = serde_json::to_value(request).map_err(io::Error::other)?;
         self.peer.send(&message(1, "capture.start", body))
+    }
+
+    /// Asks the running recording to stop, keeping it.
+    pub fn stop_recording(&self) -> io::Result<()> {
+        self.peer
+            .send(&message(1, "recording.stop", serde_json::Value::Null))
     }
 
     /// Asks the helper to hold Win+E, or to let it go.
@@ -351,6 +382,8 @@ pub struct SupervisorCalls {
     pub on_keys: Arc<dyn Fn(KeysReport) + Send + Sync>,
     /// How a capture ended.
     pub on_capture: Arc<dyn Fn(CaptureEvent) + Send + Sync>,
+    /// Whether a recording runs, and is paused.
+    pub on_recording: Arc<dyn Fn(RecordingState) + Send + Sync>,
     /// The helper stopped answering and another was started.
     pub on_restart: Arc<dyn Fn() + Send + Sync>,
 }
@@ -362,6 +395,7 @@ impl Default for SupervisorCalls {
             on_held: Arc::new(|_| {}),
             on_keys: Arc::new(|_| {}),
             on_capture: Arc::new(|_| {}),
+            on_recording: Arc::new(|_| {}),
             on_restart: Arc::new(|| {}),
         }
     }
@@ -475,11 +509,12 @@ fn connect_or_start(
 ) -> Option<MainEnd> {
     let connect = || {
         let (pongs, closed) = (Arc::clone(shared), Arc::clone(shared));
-        let (tray, held, keys, captured) = (
+        let (tray, held, keys, captured, recording) = (
             Arc::clone(&calls.on_tray),
             Arc::clone(&calls.on_held),
             Arc::clone(&calls.on_keys),
             Arc::clone(&calls.on_capture),
+            Arc::clone(&calls.on_recording),
         );
         MainEnd::connect(
             &launch.pipe,
@@ -489,6 +524,7 @@ fn connect_or_start(
                 on_held: Box::new(move |is_held| held(is_held)),
                 on_keys: Box::new(move |report| keys(report)),
                 on_capture: Box::new(move |event| captured(event)),
+                on_recording: Box::new(move |state| recording(state)),
                 on_closed: Box::new(move || drop(lock(&closed.link).take())),
             },
         )
@@ -539,6 +575,13 @@ impl Supervisor {
         let link = lock(&self.shared.link).clone();
         let end = link.ok_or(CaptureRefusal::NotRunning)?;
         end.start_capture(request).map_err(CaptureRefusal::NoAnswer)
+    }
+
+    /// Asks the running recording to stop, keeping it.
+    pub fn stop_recording(&self) -> Result<(), CaptureRefusal> {
+        let link = lock(&self.shared.link).clone();
+        let end = link.ok_or(CaptureRefusal::NotRunning)?;
+        end.stop_recording().map_err(CaptureRefusal::NoAnswer)
     }
 
     /// Stops watching; the helper is told to exit when `helper_exits`, and otherwise left
@@ -698,6 +741,7 @@ mod tests {
             kind: CaptureKind::Region,
             region: Some([-1920, 40, 640, 480]),
             delay_ms: 150,
+            size: None,
         };
         main.start_capture(&request).unwrap();
         assert_eq!(hear_asked.recv_timeout(wait).unwrap(), request);
@@ -717,6 +761,45 @@ mod tests {
         let failed = CaptureEvent::Failed("Windows gave no picture of it in time.".into());
         assert!(helper.send_capture(&failed));
         assert_eq!(hear_ended.recv_timeout(wait).unwrap(), failed);
+    }
+
+    #[test]
+    fn a_recording_tells_main_and_main_can_stop_it() {
+        let name = pipe("recording");
+        let (stop_heard, hear_stop) = mpsc::channel();
+        let stop_heard = Mutex::new(stop_heard);
+        let helper = HelperEnd::serve(
+            &name,
+            HelperCalls {
+                on_stop_recording: Arc::new(move || lock(&stop_heard).send(()).unwrap()),
+                ..HelperCalls::default()
+            },
+        )
+        .unwrap();
+        let (state_heard, hear_state) = mpsc::channel();
+        let main = MainEnd::connect(
+            &name,
+            MainCalls {
+                on_recording: Box::new(move |state| state_heard.send(state).unwrap()),
+                ..MainCalls::default()
+            },
+        )
+        .unwrap();
+        let wait = Duration::from_secs(5);
+        let deadline = Instant::now() + wait;
+        let paused = RecordingState {
+            running: true,
+            paused: true,
+        };
+        while !helper.send_recording(paused) {
+            assert!(Instant::now() < deadline, "main never counted as connected");
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(hear_state.recv_timeout(wait).unwrap(), paused);
+        main.stop_recording().unwrap();
+        hear_stop
+            .recv_timeout(wait)
+            .expect("the helper hears the stop");
     }
 
     #[test]

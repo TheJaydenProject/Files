@@ -610,10 +610,16 @@ export type CaptureEnded_Serialize = {
 	path: string | null,
 };
 
-/**  What a still the windows ask for takes. */
+/**  What a capture the windows ask for takes. */
 export type CaptureStartKind = "screen" | "window" | "region" | 
 /**  The region `[captures] last` keeps. */
-"lastRegion";
+"lastRegion" | 
+/**  "Record an MP4": a region or window picked over the frozen screens. */
+"recordMp4" | 
+/**  "Record the last region again (MP4)". */
+"recordLastRegionMp4" | 
+/**  "Record 1280x720 here": `captures.size` around the pointer. */
+"recordHere";
 
 export type CaptureStartRequest = {
 	kind: CaptureStartKind,

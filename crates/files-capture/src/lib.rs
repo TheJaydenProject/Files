@@ -10,6 +10,8 @@ mod hotkeys;
 mod link;
 mod messages;
 mod overlay;
+mod pacing;
+mod record;
 mod snip;
 mod still;
 
@@ -26,7 +28,13 @@ pub use link::{
 };
 pub use messages::{
     CaptureDone, CaptureEvent, CaptureKind, CaptureRequest, CaptureSettings, KeysReport,
+    RecordingState,
 };
 pub use overlay::{PickerInput, PickerKey, PickerOutcome, Point, Rect, RegionPicker};
+pub use pacing::{Pacer, drop_files};
+pub use record::{
+    Control, Ended, RecordTarget, RecordingStats, preset_size, record_mp4, recording_note,
+    region_at_pointer,
+};
 pub use snip::take_still;
 pub use still::{capture_path, compose, save_png, save_still};

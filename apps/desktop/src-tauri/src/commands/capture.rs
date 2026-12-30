@@ -154,7 +154,7 @@ pub struct CaptureEnded {
     pub path: Option<String>,
 }
 
-/// What a still the windows ask for takes.
+/// What a capture the windows ask for takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub enum CaptureStartKind {
@@ -163,6 +163,12 @@ pub enum CaptureStartKind {
     Region,
     /// The region `[captures] last` keeps.
     LastRegion,
+    /// "Record an MP4": a region or window picked over the frozen screens.
+    RecordMp4,
+    /// "Record the last region again (MP4)".
+    RecordLastRegionMp4,
+    /// "Record 1280x720 here": `captures.size` around the pointer.
+    RecordHere,
 }
 
 #[derive(Debug, Clone, Deserialize, specta::Type)]
@@ -181,13 +187,26 @@ pub fn capture_start(
     state: tauri::State<'_, AppState>,
     request: CaptureStartRequest,
 ) -> Result<(), IpcError> {
-    let (kind, region) = match request.kind {
-        CaptureStartKind::Screen => (CaptureKind::Screen, None),
-        CaptureStartKind::Window => (CaptureKind::Window, None),
-        CaptureStartKind::Region => (CaptureKind::Region, None),
-        CaptureStartKind::LastRegion => {
-            let (saved, _) = files_settings::State::load(state.settings.dir());
-            (CaptureKind::Region, Some(last_region(&saved.captures)?))
+    let saved_region = || {
+        let (saved, _) = files_settings::State::load(state.settings.dir());
+        last_region(&saved.captures)
+    };
+    let (kind, region, size) = match request.kind {
+        CaptureStartKind::Screen => (CaptureKind::Screen, None, None),
+        CaptureStartKind::Window => (CaptureKind::Window, None, None),
+        CaptureStartKind::Region => (CaptureKind::Region, None, None),
+        CaptureStartKind::LastRegion => (CaptureKind::Region, Some(saved_region()?), None),
+        CaptureStartKind::RecordMp4 => (CaptureKind::Mp4, None, None),
+        CaptureStartKind::RecordLastRegionMp4 => (CaptureKind::Mp4, Some(saved_region()?), None),
+        CaptureStartKind::RecordHere => {
+            let preset = &state.settings.config().captures.size;
+            let (width, height) = files_capture::preset_size(preset).ok_or_else(|| {
+                IpcError::new(
+                    ErrorCode::Invalid,
+                    format!("captures.size is \"{preset}\", not a size such as 1280x720."),
+                )
+            })?;
+            (CaptureKind::Mp4, None, Some([width, height]))
         }
     };
     let helper = state.helper.lock().unwrap_or_else(PoisonError::into_inner);
@@ -196,6 +215,7 @@ pub fn capture_start(
             kind,
             region,
             delay_ms: AFTER_THE_PALETTE_MS,
+            size,
         }),
         None => Err(files_capture::CaptureRefusal::NotRunning),
     };
@@ -217,7 +237,11 @@ pub fn capture_ended(app: &tauri::AppHandle, event: &CaptureEvent) {
         }
     }
     let ended = CaptureEnded {
-        message: note_of(event, &root),
+        message: recording_note_of(
+            event,
+            &root,
+            state.settings.config().captures.copy_recordings,
+        ),
         path: match event {
             CaptureEvent::Done(done) => Some(done.path.display().to_string()),
             CaptureEvent::Failed(_) => None,
@@ -250,6 +274,47 @@ pub fn sync_snip(state: &AppState) {
     }
 }
 
+/// `note_of` for every kind: a recording says "Recorded", and "and copied it" only with
+/// `copies_recordings` (`captures.copy_recordings`).
+pub fn recording_note_of(event: &CaptureEvent, root: &Path, copies_recordings: bool) -> String {
+    let CaptureEvent::Done(done) = event else {
+        return note_of(event, root);
+    };
+    if done.kind != CaptureKind::Mp4 {
+        return note_of(event, root);
+    }
+    let (name, place) = name_and_place(done, root);
+    let refused = done
+        .note
+        .as_deref()
+        .is_some_and(|note| note.contains("It isn't on the clipboard"));
+    let copied = if copies_recordings && !refused {
+        ", and copied it."
+    } else {
+        "."
+    };
+    match &done.note {
+        Some(note) => format!("Recorded {name}, in {place}{copied} {note}"),
+        None => format!("Recorded {name}, in {place}{copied}"),
+    }
+}
+
+/// A capture's file name, and its folder relative to the captures folder `root` when
+/// it is inside it.
+fn name_and_place(done: &files_capture::CaptureDone, root: &Path) -> (String, String) {
+    let name = done
+        .path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let folder = done.path.parent().unwrap_or(Path::new(""));
+    let place = match (folder.strip_prefix(root), root.file_name()) {
+        (Ok(inside), Some(root_name)) => Path::new(root_name).join(inside).display().to_string(),
+        _ => folder.display().to_string(),
+    };
+    (name, place)
+}
+
 /// The region "Capture the last region again" takes: state.toml's `[captures] last`.
 pub fn last_region(captures: &files_settings::CapturesState) -> Result<[i32; 4], IpcError> {
     match captures.last.as_slice() {
@@ -268,16 +333,7 @@ pub fn note_of(event: &CaptureEvent, root: &Path) -> String {
         CaptureEvent::Done(done) => done,
         CaptureEvent::Failed(reason) => return format!("The capture failed: {reason}"),
     };
-    let name = done
-        .path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let folder = done.path.parent().unwrap_or(Path::new(""));
-    let place = match (folder.strip_prefix(root), root.file_name()) {
-        (Ok(inside), Some(root_name)) => Path::new(root_name).join(inside).display().to_string(),
-        _ => folder.display().to_string(),
-    };
+    let (name, place) = name_and_place(done, root);
     match &done.note {
         None => format!("Captured {name}, in {place}, and copied it."),
         Some(note) => format!("Captured {name}, in {place}. {note}"),
@@ -358,6 +414,33 @@ mod tests {
                 root
             ),
             "The capture failed: Windows gave no picture of it in time."
+        );
+        // A recording says recorded, and is copied only when copy_recordings says so (the
+        // helper adds its note when the clipboard refused).
+        let recorded = |copy: bool, note: Option<&str>| {
+            let event = CaptureEvent::Done(CaptureDone {
+                path: PathBuf::from(r"C:\Users\me\Pictures\Captures\2026-12\clip.mp4"),
+                kind: CaptureKind::Mp4,
+                bytes: 1,
+                region: None,
+                note: note.map(str::to_owned),
+            });
+            recording_note_of(&event, root, copy)
+        };
+        assert_eq!(
+            recorded(true, None),
+            r"Recorded clip.mp4, in Captures\2026-12, and copied it."
+        );
+        assert_eq!(
+            recorded(false, None),
+            r"Recorded clip.mp4, in Captures\2026-12."
+        );
+        assert_eq!(
+            recorded(
+                false,
+                Some("The window closed, so the recording ended there.")
+            ),
+            r"Recorded clip.mp4, in Captures\2026-12. The window closed, so the recording ended there."
         );
     }
 
