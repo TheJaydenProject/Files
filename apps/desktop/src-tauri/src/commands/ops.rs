@@ -199,6 +199,8 @@ pub fn ops_undo(
     if works.is_empty() {
         let marked = journal.mark_undone(id);
         journal.release_undo(id);
+        // A pane showing the Captures place has no watch to see what came back (B-12).
+        crate::commands::capture::captures_changed(&app);
         marked?;
         return Ok(UndoOutcome {
             message: format!("Undid {what}."),
@@ -211,11 +213,12 @@ pub fn ops_undo(
     let running = Arc::new(AtomicUsize::new(works.len()));
     let mut first = None;
     for work in works {
-        let (journal, left, running, channel) = (
+        let (journal, left, running, channel, told) = (
             Arc::clone(journal),
             Arc::clone(&left),
             Arc::clone(&running),
             channel.clone(),
+            app.clone(),
         );
         let sink = job_sink(&app, "Undo", channel, move |progress: &JobProgress| {
             if progress.state == JobState::Done
@@ -228,6 +231,9 @@ pub fn ops_undo(
                 progress.state,
                 JobState::Done | JobState::Failed | JobState::Cancelled
             );
+            if ended {
+                crate::commands::capture::captures_changed(&told);
+            }
             if ended && running.fetch_sub(1, Ordering::SeqCst) == 1 {
                 journal.release_undo(id);
             }

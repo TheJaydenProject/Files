@@ -156,10 +156,15 @@ export const commands = {
 	appQuitAnyway: (options?: InvokeOptions) => __TAURI_INVOKE<void>("app_quit_anyway", undefined, options),
 	/**
 	 * "Stop it and exit" (exit.ask): the recording stops and is kept, then Files quits as
-	 * Exit does (running jobs still ask). A refusal is the dialog's second face: "Files did
-	 * not exit" and why.
+	 * Exit does (running jobs still ask). Cancel while it stops keeps Files open. A refusal
+	 * is the dialog's second face: "Files did not exit" and why.
 	 */
 	appStopRecordingAndExit: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("app_stop_recording_and_exit", undefined, options)),
+	/**
+	 * Cancel or Esc in exit.ask while the recording stops: the recording is still finished
+	 * and kept, but Files stays open (B-6).
+	 */
+	appCancelExit: (options?: InvokeOptions) => __TAURI_INVOKE<void>("app_cancel_exit", undefined, options),
 	/** Ctrl+C and Ctrl+X: the items as files on the clipboard, copied or moved where pasted. */
 	clipboardCopy: (request: ClipboardCopyRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("clipboard_copy", { request }, options)),
 	/** Copy path (Ctrl+Shift+C) and Copy folder path: the paths as text, one per line. */
@@ -317,12 +322,12 @@ export const commands = {
 	 * "Make an MP4 of the GIF": each chosen GIF as an MP4 beside it, the GIFs kept; the
 	 * MP4s made. Off the window's thread: it encodes.
 	 */
-	captureGifToMp4: (items: Items_Deserialize, options?: InvokeOptions) => typedError<string[], IpcError_Serialize>(__TAURI_INVOKE("capture_gif_to_mp4", { items }, options)),
+	captureGifToMp4: (items: Items_Deserialize, options?: InvokeOptions) => typedError<MadeMp4_Serialize[], IpcError_Serialize>(__TAURI_INVOKE("capture_gif_to_mp4", { items }, options)),
 	/**
 	 * "As MP4 instead": the GIF just recorded (its full path, from CaptureEnded) becomes an
-	 * MP4 beside it, and the GIF goes to the Recycle Bin; the MP4.
+	 * MP4 beside it, and the GIF goes to the Recycle Bin.
 	 */
-	captureAsMp4Instead: (path: string, options?: InvokeOptions) => typedError<string, IpcError_Serialize>(__TAURI_INVOKE("capture_as_mp4_instead", { path }, options)),
+	captureAsMp4Instead: (path: string, options?: InvokeOptions) => typedError<AsMp4Done, IpcError_Serialize>(__TAURI_INVOKE("capture_as_mp4_instead", { path }, options)),
 	/**
 	 * The trim dialog's (with `filmstrip`) or the GIF dialog's facts of the recording at
 	 * `path`. Off the window's thread: it decodes.
@@ -385,8 +390,8 @@ export const commands = {
 	 */
 	adminRunAs: (request: ItemsRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("admin_run_as", { request }, options)),
 	/**
-	 * Switch: the copy just launched starts once this one has quit. Refused while jobs run,
-	 * since quitting would stop them.
+	 * Switch: the copy just launched starts once this one has quit. Refused while jobs or a
+	 * recording run, since quitting would stop them.
 	 */
 	instanceSwitch: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("instance_switch", undefined, options)),
 	/** Keep: this Files does what the copy launched asked. */
@@ -418,8 +423,8 @@ export const commands = {
 	 */
 	linksRegister: (on: boolean, options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("links_register", { on }, options)),
 	/**
-	 * "Restart to update": installs the waiting update once no job runs; Files exits and comes
-	 * back as the new version. True while it waits for jobs to finish.
+	 * "Restart to update": installs the waiting update once no job or recording runs; Files
+	 * exits and comes back as the new version. True while it waits for them to finish.
 	 */
 	updateRestart: (options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("update_restart", undefined, options)),
 	diagnosticsInfo: (options?: InvokeOptions) => __TAURI_INVOKE<DiagnosticsInfo_Serialize>("diagnostics_info", undefined, options),
@@ -441,6 +446,7 @@ export const commands = {
 export const events = {
 	adminChanged: makeEvent<AdminChanged_Serialize, AdminChanged_Deserialize>("admin-changed"),
 	captureEnded: makeEvent<CaptureEnded_Serialize, CaptureEnded_Deserialize>("capture-ended"),
+	capturesChanged: makeEvent<CapturesChanged, CapturesChanged>("captures-changed"),
 	dragOverWindow: makeEvent<DragOverWindow, DragOverWindow>("drag-over-window"),
 	exitDuringRecording: makeEvent<ExitDuringRecording, ExitDuringRecording>("exit-during-recording"),
 	gitChanged: makeEvent<GitChanged, GitChanged>("git-changed"),
@@ -609,6 +615,12 @@ export type ArchivePasswordRequest = {
 	password: string,
 };
 
+/**  What "As MP4 instead" made, and the note that says what became of the GIF. */
+export type AsMp4Done = {
+	path: string,
+	message: string,
+};
+
 export type BatchRenameRequest = BatchRenameRequest_Serialize | BatchRenameRequest_Deserialize;
 
 export type BatchRenameRequest_Deserialize = {
@@ -679,6 +691,12 @@ export type CaptureStartKind = "screen" | "window" | "region" |
 export type CaptureStartRequest = {
 	kind: CaptureStartKind,
 };
+
+/**
+ *  Told to the windows when a command made, moved or put back captures: a pane showing
+ *  the Captures place reads it again, since that place has no folder watch (B-12).
+ */
+export type CapturesChanged = null;
 
 /**  `[captures]`: the resident helper and screen captures (DESIGN 8.2, FR-16, D-34). */
 export type CapturesConfig = CapturesConfig_Serialize | CapturesConfig_Deserialize;
@@ -1912,6 +1930,21 @@ export type LookConfig_Serialize = {
 	theme: Theme,
 	scale: number | null,
 	material: Material,
+};
+
+/**  An MP4 made of a GIF, and what its note adds: a GIF damaged part way. */
+export type MadeMp4 = MadeMp4_Serialize | MadeMp4_Deserialize;
+
+/**  An MP4 made of a GIF, and what its note adds: a GIF damaged part way. */
+export type MadeMp4_Deserialize = {
+	path: string,
+	note?: string | null,
+};
+
+/**  An MP4 made of a GIF, and what its note adds: a GIF damaged part way. */
+export type MadeMp4_Serialize = {
+	path: string,
+	note: string | null,
 };
 
 export type MarkRequest = {

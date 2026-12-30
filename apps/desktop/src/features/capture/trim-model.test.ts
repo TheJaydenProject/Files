@@ -9,12 +9,31 @@ import {
   gifHeightFor,
   gifWidthProblem,
   keyframeWarning,
+  mp4sMadeNote,
   parseSeconds,
   secondsText,
   trimAnnouncement,
   trimHeader,
   validateTrim,
 } from "./trim-model";
+
+test("making MP4s of GIFs says what was made and which GIF was damaged", () => {
+  expect(mp4sMadeNote([{ path: "C:\\P\\clip.mp4", note: null }])).toBe(
+    "Made clip.mp4.",
+  );
+  // A GIF damaged part way: its MP4 has only the frames before the damage (A-M11).
+  expect(
+    mp4sMadeNote([
+      { path: "C:\\P\\a.mp4", note: null },
+      {
+        path: "C:\\P\\b.mp4",
+        note: "b.gif is damaged after frame 12, so b.mp4 has only the frames before it.",
+      },
+    ]),
+  ).toBe(
+    "Made 2 MP4s. b.gif is damaged after frame 12, so b.mp4 has only the frames before it.",
+  );
+});
 
 test("a typed time is taken as typed, to the millisecond", () => {
   expect(parseSeconds("1.55")).toBe(1_550);

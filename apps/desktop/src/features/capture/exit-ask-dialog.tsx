@@ -108,6 +108,13 @@ export function ExitAskDialog({ onClose }: ExitAskDialogProps) {
     else onClose();
   };
 
+  // Cancel or Esc while it stops: the recording is still finished and kept, and Files
+  // stays open instead of exiting once it has.
+  const cancel = () => {
+    if (isStopping) void commands.appCancelExit();
+    onClose();
+  };
+
   return (
     <dialog
       ref={dialogRef}
@@ -118,7 +125,7 @@ export function ExitAskDialog({ onClose }: ExitAskDialogProps) {
       onKeyDown={(e) => e.stopPropagation()}
       onCancel={(e) => {
         e.preventDefault();
-        onClose();
+        cancel();
       }}
     >
       <ExitAskFace
@@ -126,7 +133,7 @@ export function ExitAskDialog({ onClose }: ExitAskDialogProps) {
         isStopping={isStopping}
         firstRef={firstRef}
         onStop={() => void stopAndExit()}
-        onCancel={onClose}
+        onCancel={cancel}
       />
     </dialog>
   );

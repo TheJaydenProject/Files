@@ -138,7 +138,9 @@ export function registerAppCommands(open: AppOpeners): void {
       const result = await commands.updateRestart();
       if (result.status === "error") notify(result.error.message);
       else if (result.data) {
-        notify("Files restarts to update once its jobs finish.");
+        notify(
+          "Files restarts to update once its jobs and any recording finish.",
+        );
       }
     },
   });

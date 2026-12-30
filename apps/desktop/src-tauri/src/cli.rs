@@ -235,7 +235,8 @@ fn uninstall(io: &mut dyn CliIo) -> ExitCode {
     restored
 }
 
-/// `--restore-explorer`: Win+E and folder opening back to Explorer, the stub gone.
+/// `--restore-explorer`: Win+E, Win+Shift+S and folder opening back to Explorer, the stub
+/// gone.
 fn restore_explorer(io: &mut dyn CliIo) -> ExitCode {
     let switched_off = io
         .data_dir()
@@ -244,20 +245,32 @@ fn restore_explorer(io: &mut dyn CliIo) -> ExitCode {
     if let Err(e) = switched_off {
         io.err(&format!("Settings weren't changed: {e}"));
     }
-    // Win+Shift+S (captures.snip) goes back with Win+E: only the S Files added.
-    let snip = files_shell::Takeover::new(files_shell::RegRoot::user());
-    if snip.snip_key_taken()
-        && let Err(e) = snip.give_back_snip_key()
-    {
+    give_back_explorer(
+        io,
+        &files_shell::Takeover::new(files_shell::RegRoot::user()),
+        crate::commands::explorer::restore_explorer,
+    )
+}
+
+/// Gives Win+Shift+S back through `takeover` (only the S Files added, and its record even
+/// when the S was taken out by hand, so none stays behind after uninstalling), then Win+E
+/// and folder opening through `restore`, and says so (B-I3, A-M13).
+fn give_back_explorer(
+    io: &mut dyn CliIo,
+    takeover: &files_shell::Takeover,
+    restore: impl FnOnce() -> Result<files_shell::RestoreReport, files_core::IpcError>,
+) -> ExitCode {
+    let had_snip = takeover.snip_key_recorded();
+    if let Err(e) = takeover.give_back_snip_key() {
         io.err(&format!("Win+Shift+S wasn't given back: {e}"));
     }
-    match crate::commands::explorer::restore_explorer() {
-        Ok(report) if report.values > 0 => {
-            io.out("Win+E and folder opening are Explorer's again.");
+    match restore() {
+        Ok(report) if report.values > 0 || had_snip => {
+            io.out("Win+E, Win+Shift+S and folder opening are Explorer's again.");
             ExitCode::Ok
         }
         Ok(_) => {
-            io.out("Explorer has Win+E and folder opening already.");
+            io.out("Explorer has Win+E, Win+Shift+S and folder opening already.");
             ExitCode::Ok
         }
         Err(e) => {
@@ -603,6 +616,48 @@ mod tests {
             &LaunchAction::OpenLink("files-app://settings".into()),
             true
         ));
+    }
+
+    /// A registry sandbox of the test's own, removed however the test ends: the real
+    /// DisabledHotkeys is never read or written (privacy rule 4).
+    struct Sandbox(files_shell::RegRoot);
+
+    impl Drop for Sandbox {
+        fn drop(&mut self) {
+            let _ = self.0.remove_sandbox();
+        }
+    }
+
+    #[test]
+    fn restoring_explorer_gives_back_win_shift_s_and_says_so() {
+        // Even an S taken out by hand clears Files' record (else it stays behind after
+        // uninstalling), and the output names Win+Shift+S beside Win+E (B-I3, A-M13).
+        let sandbox = Sandbox(files_shell::RegRoot::sandbox(&format!(
+            "cli-snip-{}",
+            std::process::id()
+        )));
+        let root = &sandbox.0;
+        let takeover = files_shell::Takeover::new(root.clone());
+        takeover.take_snip_key().unwrap();
+        files_win::hkcu_delete_value(&root.path(files_shell::ADVANCED), files_shell::HOTKEYS)
+            .unwrap();
+        let mut io = Captured::default();
+        let code = give_back_explorer(&mut io, &takeover, || {
+            Ok(files_shell::RestoreReport {
+                values: 2,
+                ..Default::default()
+            })
+        });
+        assert_eq!(code, ExitCode::Ok);
+        assert!(!files_win::hkcu_key_exists(
+            &root.path(files_shell::SNIP_RECORD)
+        ));
+        assert!(
+            io.out
+                .contains("Win+E, Win+Shift+S and folder opening are Explorer's again."),
+            "{}",
+            io.out
+        );
     }
 
     #[test]

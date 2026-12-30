@@ -51,39 +51,96 @@ pub struct ExitDuringRecording {
 }
 
 /// Whether an exit asks first because a recording runs: it `quits` Files during one
-/// (paused or not), which would end the helper and cut the recording short.
-pub fn asks_for_recording(quits: bool, recording: files_capture::RecordingState) -> bool {
-    quits && recording.running
+/// (paused or not), which would end the helper and cut the recording short. A helper
+/// that isn't `connected` took its recording with it, so nothing is asked (B-I1).
+pub fn asks_for_recording(
+    quits: bool,
+    recording: files_capture::RecordingState,
+    connected: bool,
+) -> bool {
+    quits && recording.running && connected
 }
 
-/// Asks before an exit during a recording; true when it asked (the exit waits for the
-/// answer: "Stop it and exit", or Cancel).
-pub fn ask_if_recording(app: &tauri::AppHandle, state: &AppState) -> bool {
+/// Whether closing a window asks first because of a recording: it `is_last`, so Files
+/// ends, the helper ends with it (`helper_exits`), and `recording_asks` (B-C1).
+pub fn closing_asks(is_last: bool, helper_exits: bool, recording_asks: bool) -> bool {
+    is_last && helper_exits && recording_asks
+}
+
+/// The one window that shows exit.ask (B-6): the one whose Exit `asking`, else the
+/// `front` one.
+pub fn exit_ask_window(asking: Option<&str>, front: Option<String>) -> Option<String> {
+    asking.map(str::to_owned).or(front)
+}
+
+/// Whether a helper is connected now.
+fn helper_connected(state: &AppState) -> bool {
+    state
+        .helper
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .is_some_and(files_capture::Supervisor::is_connected)
+}
+
+/// Whether a recording runs now, as far as main can tell: the helper said so and is
+/// still connected.
+pub fn recording_runs(state: &AppState) -> bool {
     let recording = *state
         .recording
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if !asks_for_recording(true, recording) {
+    asks_for_recording(true, recording, helper_connected(state))
+}
+
+/// Asks before an exit during a recording, in the window `asking` (else the front one);
+/// true when it asked (the exit waits for the answer: "Stop it and exit", or Cancel).
+pub fn ask_if_recording(app: &tauri::AppHandle, state: &AppState, asking: Option<&str>) -> bool {
+    if !recording_runs(state) {
         return false;
     }
-    crate::window::bring_forward(app);
-    let asked = ExitDuringRecording {
-        paused: recording.paused,
+    let paused = state
+        .recording
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .paused;
+    if asking.is_none() {
+        crate::window::bring_forward(app);
+    }
+    let front = crate::window::front_window(app).map(|w| w.label().to_owned());
+    let Some(label) = exit_ask_window(asking, front) else {
+        return false;
     };
-    if let Err(e) = asked.emit(app) {
-        tracing::warn!(error = %e, "the windows weren't asked before exiting");
+    if let Err(e) = (ExitDuringRecording { paused }).emit_to(app, label.as_str()) {
+        tracing::warn!(error = %e, "the window wasn't asked before exiting");
     }
     true
 }
 
-/// Waits until `has_stopped` says so, looking every `every`, for at most `longest`.
+/// How waiting for a recording to stop ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stop {
+    Stopped,
+    /// Cancel or Esc while it stopped: the recording still stops, and Files stays.
+    Cancelled,
+}
+
+/// Waits until `has_stopped` or `is_cancelled` says so, looking every `every`, for at
+/// most `longest`.
 pub fn wait_for_stop(
     has_stopped: &dyn Fn() -> bool,
+    is_cancelled: &dyn Fn() -> bool,
     longest: Duration,
     every: Duration,
-) -> Result<(), IpcError> {
+) -> Result<Stop, IpcError> {
     let until = Instant::now() + longest;
-    while !has_stopped() {
+    loop {
+        if has_stopped() {
+            return Ok(Stop::Stopped);
+        }
+        if is_cancelled() {
+            return Ok(Stop::Cancelled);
+        }
         if Instant::now() >= until {
             return Err(IpcError::new(
                 ErrorCode::Busy,
@@ -92,43 +149,58 @@ pub fn wait_for_stop(
         }
         std::thread::sleep(every);
     }
-    Ok(())
 }
 
 /// How long "Stop it and exit" waits for the recording to be finished and kept.
 const RECORDING_STOP_WAIT: Duration = Duration::from_secs(15);
 
 /// "Stop it and exit" (exit.ask): the recording stops and is kept, then Files quits as
-/// Exit does (running jobs still ask). A refusal is the dialog's second face: "Files did
-/// not exit" and why.
+/// Exit does (running jobs still ask). Cancel while it stops keeps Files open. A refusal
+/// is the dialog's second face: "Files did not exit" and why.
 #[tauri::command(async)]
 pub fn app_stop_recording_and_exit(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<(), IpcError> {
-    let stopped = match state
-        .helper
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .as_ref()
-    {
-        Some(helper) => helper.stop_recording(),
-        None => Err(files_capture::CaptureRefusal::NotRunning),
+    state.exit_cancelled.store(false, Ordering::SeqCst);
+    let stopped = {
+        let helper = state
+            .helper
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match helper.as_ref() {
+            Some(helper) if helper.is_connected() => Some(helper.stop_recording()),
+            // No helper connected records nothing (B-I1): Files just exits.
+            _ => None,
+        }
     };
-    stopped.map_err(|e| IpcError::new(ErrorCode::Internal, e.to_string()))?;
-    wait_for_stop(
-        &|| {
-            !state
-                .recording
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .running
-        },
-        RECORDING_STOP_WAIT,
-        Duration::from_millis(100),
-    )?;
+    if let Some(stopped) = stopped {
+        stopped.map_err(|e| IpcError::new(ErrorCode::Internal, e.to_string()))?;
+        let waited = wait_for_stop(
+            &|| {
+                !state
+                    .recording
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .running
+            },
+            &|| state.exit_cancelled.load(Ordering::SeqCst),
+            RECORDING_STOP_WAIT,
+            Duration::from_millis(100),
+        )?;
+        if waited == Stop::Cancelled {
+            return Ok(());
+        }
+    }
     crate::commands::instance::quit(&app);
     Ok(())
+}
+
+/// Cancel or Esc in exit.ask while the recording stops: the recording is still finished
+/// and kept, but Files stays open (B-6).
+#[tauri::command]
+pub fn app_cancel_exit(state: tauri::State<'_, AppState>) {
+    state.exit_cancelled.store(true, Ordering::SeqCst);
 }
 
 /// Quits Files (`app.exit`); with jobs still running, or a recording, the window asks
@@ -137,7 +209,7 @@ pub fn app_stop_recording_and_exit(
 pub fn app_exit(window: tauri::Window, state: tauri::State<'_, AppState>) -> Result<(), IpcError> {
     // Not Exit Files from the tray: a tray exit asked for earlier, then cancelled, is gone.
     state.tray_exit.store(false, Ordering::SeqCst);
-    if ask_if_recording(window.app_handle(), &state) {
+    if ask_if_recording(window.app_handle(), &state, Some(window.label())) {
         return Ok(());
     }
     let running = state.running_jobs.list().len();
@@ -223,20 +295,51 @@ mod quit_tests {
             running: true,
             paused: false,
         };
-        assert!(asks_for_recording(true, running));
+        assert!(asks_for_recording(true, running, true));
         let paused = files_capture::RecordingState {
             running: true,
             paused: true,
         };
-        assert!(asks_for_recording(true, paused), "paused still runs");
+        assert!(asks_for_recording(true, paused, true), "paused still runs");
         assert!(!asks_for_recording(
             true,
-            files_capture::RecordingState::default()
+            files_capture::RecordingState::default(),
+            true
         ));
         assert!(
-            !asks_for_recording(false, running),
+            !asks_for_recording(false, running, true),
             "another window stays open"
         );
+        // A helper that died took its recording with it: nothing to ask about (B-I1).
+        assert!(!asks_for_recording(true, running, false));
+    }
+
+    #[test]
+    fn closing_the_last_window_asks_when_the_helper_would_go_with_it() {
+        // The last window closing ends Files, and the helper with it unless it stays
+        // resident: a recording would be cut short (B-C1).
+        assert!(closing_asks(true, true, true));
+        assert!(!closing_asks(false, true, true), "another window stays");
+        assert!(
+            !closing_asks(true, false, true),
+            "the helper stays and records on"
+        );
+        assert!(!closing_asks(true, true, false), "nothing records");
+    }
+
+    #[test]
+    fn exit_ask_goes_to_the_window_that_asked() {
+        // Only one window shows the question (B-6): the one whose Exit asked, else the
+        // front one.
+        assert_eq!(
+            exit_ask_window(Some("window-2"), Some("main".into())),
+            Some("window-2".into())
+        );
+        assert_eq!(
+            exit_ask_window(None, Some("main".into())),
+            Some("main".into())
+        );
+        assert_eq!(exit_ask_window(None, None), None);
     }
 
     #[test]
@@ -248,12 +351,22 @@ mod quit_tests {
                 polls.set(polls.get() + 1);
                 polls.get() >= 3
             },
+            &|| false,
             Duration::from_secs(5),
             Duration::from_millis(1),
         );
-        assert!(ended.is_ok());
+        assert_eq!(ended.unwrap(), Stop::Stopped);
+        // Cancel or Esc while it stops: the recording still stops, Files stays (B-6).
+        let cancelled = wait_for_stop(
+            &|| false,
+            &|| true,
+            Duration::from_secs(5),
+            Duration::from_millis(1),
+        );
+        assert_eq!(cancelled.unwrap(), Stop::Cancelled);
         // Never ends: Files says so and stays.
         let stuck = wait_for_stop(
+            &|| false,
             &|| false,
             Duration::from_millis(20),
             Duration::from_millis(1),

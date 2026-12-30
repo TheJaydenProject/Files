@@ -79,6 +79,8 @@ pub struct AppState {
     pub capture_keys: Mutex<Option<files_capture::KeysReport>>,
     /// Whether a recording runs, as the helper last said (`recording.state`).
     pub recording: Mutex<files_capture::RecordingState>,
+    /// exit.ask was cancelled while its recording stopped: Files stays open (B-6).
+    pub exit_cancelled: std::sync::atomic::AtomicBool,
     /// A `files-app://` link waiting for the window in front (B-11).
     pub pending_link: Mutex<Option<commands::links::LinkAnswer>>,
     /// `[flags] last_update_check`, in seconds since 1970 (0: never).
@@ -399,6 +401,7 @@ pub fn run(cli: cli::Cli) {
             win_e_held: std::sync::atomic::AtomicBool::new(false),
             capture_keys: Mutex::default(),
             recording: Mutex::default(),
+            exit_cancelled: std::sync::atomic::AtomicBool::new(false),
             pending_link: Mutex::new(None),
             last_update_check: std::sync::atomic::AtomicU64::new(saved.flags.last_update_check),
             update_ready: Mutex::new(None),
@@ -426,6 +429,21 @@ pub fn run(cli: cli::Cli) {
                 if !is_viewer && commands::tray::hides_to_tray(&state, is_last) {
                     api.prevent_close();
                     commands::tray::hide_to_tray(window, &state);
+                    return;
+                }
+                // The last window closing ends Files, and the helper with it unless it stays
+                // resident: a recording would be cut short, so this window asks (B-C1).
+                if commands::app::closing_asks(
+                    is_last,
+                    commands::tray::helper_exits_with_main(&state),
+                    commands::app::recording_runs(&state),
+                ) {
+                    api.prevent_close();
+                    commands::app::ask_if_recording(
+                        window.app_handle(),
+                        &state,
+                        Some(window.label()),
+                    );
                     return;
                 }
                 // The last window closing quits Files: with jobs running, it asks first.
@@ -523,7 +541,8 @@ pub fn run(cli: cli::Cli) {
             if let (Ok(pipe), Ok(files_exe)) =
                 (commands::tray::helper_pipe(&helper_role), std::env::current_exe())
             {
-                let (tray, held, keys, captured, recording, restarted) = (
+                let (tray, held, keys, captured, recording, restarted, gone) = (
+                    app.handle().clone(),
                     app.handle().clone(),
                     app.handle().clone(),
                     app.handle().clone(),
@@ -560,6 +579,17 @@ pub fn run(cli: cli::Cli) {
                         on_restart: Arc::new(move || {
                             commands::tray::helper_restarted(&restarted);
                         }),
+                        // A helper that went (a crash, Task Manager) records nothing and
+                        // holds no keys: main mustn't go on believing it does (B-I1).
+                        on_gone: Arc::new(move || {
+                            let state = gone.state::<AppState>();
+                            *state.recording.lock().unwrap_or_else(PoisonError::into_inner) =
+                                files_capture::RecordingState::default();
+                            *state
+                                .capture_keys
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner) = None;
+                        }),
                     },
                 );
                 // Never "let go" at start: the helper may hold Win+E for an Explorer that
@@ -568,9 +598,10 @@ pub fn run(cli: cli::Cli) {
                     supervisor.hold_win_e(true);
                 }
                 *state.helper.lock().unwrap_or_else(PoisonError::into_inner) = Some(supervisor);
-                commands::capture::push_settings(&state);
             }
-            commands::tray::apply_at_login(&state.role, &settings.config());
+            // The snip key, the sign-in start and the helper's settings, as config.toml
+            // says now: an edit made while Files was closed takes effect (B-10).
+            commands::settings::apply(&state, commands::settings::on_start());
             updates::watch_for_updates(app.handle(), &state.role);
             // Folder opening needs the stub while takeover is on; its folder counts as
             // rebuildable. Only the everyday Files' release build rewrites it.

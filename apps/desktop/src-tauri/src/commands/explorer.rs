@@ -165,6 +165,9 @@ pub fn explorer_restart(state: tauri::State<'_, AppState>) -> Result<(), IpcErro
     if hold {
         tell_helper(&state, true);
     }
+    // Keys the old Explorer held (Win+Shift+S once S is in DisabledHotkeys) may be free
+    // now: the helper takes them again and reports, which Settings reads (A-4).
+    crate::commands::capture::push_settings(&state);
     Ok(())
 }
 

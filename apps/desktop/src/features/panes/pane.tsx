@@ -153,17 +153,23 @@ export function Pane({
   useEffect(() => {
     if (isCaptures) setCapturesSort(NEWEST_FIRST);
   }, [isCaptures]);
-  // A capture landing shows there at once: the place isn't watched.
+  // A capture landing, or a command that made, moved or put back captures, shows there
+  // at once: the place isn't watched.
   const showView = pane.show;
   useEffect(() => {
     if (!isCaptures) return;
-    const stop = events.captureEnded.listen((e) => {
-      if (e.payload.path === null) return;
+    const refresh = () =>
       void commands.listingRefresh({ tab }).then((result) => {
         if (result.status === "ok") showView(result.data);
       });
+    const ended = events.captureEnded.listen((e) => {
+      if (e.payload.path !== null) refresh();
     });
-    return () => void stop.then((unlisten) => unlisten());
+    const changed = events.capturesChanged.listen(refresh);
+    return () => {
+      void ended.then((unlisten) => unlisten());
+      void changed.then((unlisten) => unlisten());
+    };
   }, [isCaptures, tab, showView]);
   const searchConfig = useSearchConfig();
   // "Group the results by folder" ([search] by_folder) holds in every results pane; the

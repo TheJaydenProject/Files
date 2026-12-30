@@ -127,6 +127,26 @@ export function fileAwayItems(sources: readonly RenameSource[]): Items {
   return { kind: "paths", paths: sources.map((source) => source.path) };
 }
 
+/** An MP4 made of a GIF, and what its note adds. */
+export interface MadeMp4Line {
+  path: string;
+  note: string | null;
+}
+
+/**
+ * "Make an MP4 of the GIF"'s note: what was made, then each GIF that was damaged part
+ * way, whose MP4 has only the frames before the damage.
+ */
+export function mp4sMadeNote(made: readonly MadeMp4Line[]): string {
+  const names = made.map(({ path }) =>
+    path.slice(Math.max(path.lastIndexOf("\\"), path.lastIndexOf("/")) + 1),
+  );
+  const first =
+    names.length === 1 ? `Made ${names[0]}.` : `Made ${names.length} MP4s.`;
+  const damaged = made.flatMap(({ note }) => (note === null ? [] : [note]));
+  return [first, ...damaged].join(" ");
+}
+
 /**
  * The captures folder as typed (`captures.folder`): one pair of surrounding quotes, as
  * Copy as path adds, taken off; empty, or Files' own path typed out, is Files' own ("",

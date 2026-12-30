@@ -14,7 +14,7 @@ import { endNote, notify } from "../notifications/notes";
 import { canMakeIn } from "../ops/ops-actions";
 import { activePane } from "../panes/active-pane";
 import { CAPTURES_ADDRESS } from "../panes/crumbs";
-import { fileAwayItems, type TrimRange } from "./trim-model";
+import { fileAwayItems, mp4sMadeNote, type TrimRange } from "./trim-model";
 
 /** What the file-away dialog files: the chosen captures, how many, and where to start. */
 export interface FileAwayAsk {
@@ -171,11 +171,7 @@ async function makeMp4(): Promise<void> {
     endNote(note, result.error.message);
     return;
   }
-  const made = result.data.map(nameOf);
-  endNote(
-    note,
-    made.length === 1 ? `Made ${made[0]}.` : `Made ${made.length} MP4s.`,
-  );
+  endNote(note, mp4sMadeNote(result.data));
 }
 
 async function asMp4Instead(): Promise<void> {
@@ -188,10 +184,8 @@ async function asMp4Instead(): Promise<void> {
     return;
   }
   lastGif = null;
-  endNote(
-    note,
-    `Made ${nameOf(result.data)}, and put the GIF in the Recycle Bin.`,
-  );
+  // What became of the GIF, as Windows did it: binned, kept or deleted (B-I6).
+  endNote(note, result.data.message);
 }
 
 /** Reads the MP4 under the cursor, then opens the trim or GIF dialog on it. */
