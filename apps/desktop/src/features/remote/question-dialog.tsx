@@ -84,6 +84,9 @@ function QuestionAsk({ ask }: { ask: NetAsk }) {
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLDialogElement>) => {
+    // The dialog is modal: the window's own keys wait for it, as in the other dialogs.
+    // Otherwise Enter on a button here ran Open on the row behind (and Del deleted it).
+    e.stopPropagation();
     if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
     const onButton = e.target instanceof HTMLButtonElement;
     if (!enterSubmits({ onButton, asksText: words.asksText })) return;
