@@ -1,5 +1,5 @@
 import { beforeEach, expect, test } from "bun:test";
-import { getOverlay, setOverlay } from "../../overlay";
+import { closeOverlay, getOverlay, setOverlay } from "../../overlay";
 import {
   answerConfirmation,
   askToConfirm,
@@ -35,4 +35,25 @@ test("another overlay opening answers no", async () => {
   setOverlay("palette");
   expect(await answer).toBe(false);
   expect(pendingConfirmation()).toBeNull();
+});
+
+test("a dialog closing late leaves the question that took its place", async () => {
+  // Review H4: "Stop it and exit" stops the recording, Rust asks the quit question at
+  // once, and only then does exit.ask's own reply arrive and close it.
+  setOverlay("exitAsk");
+  const quit = {
+    message: "A job is still running. Quit anyway?",
+    detail: "",
+    confirm: "Quit anyway",
+  };
+  const answer = askToConfirm(quit);
+  closeOverlay("exitAsk");
+  expect(getOverlay()).toBe("confirm");
+  expect(pendingConfirmation()).toEqual(quit);
+  answerConfirmation(true);
+  expect(await answer).toBe(true);
+  // Still its own overlay, a dialog closing closes it.
+  setOverlay("exitAsk");
+  closeOverlay("exitAsk");
+  expect(getOverlay()).toBeNull();
 });

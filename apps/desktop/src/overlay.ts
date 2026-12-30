@@ -83,6 +83,13 @@ export function setOverlay(next: Overlay): void {
   for (const listener of listeners) listener();
 }
 
+/** The dialog `which` closes, while it is still the open overlay: one that closes late,
+ * after another took the window (exit.ask's reply after the quit question opened, review
+ * H4), leaves that one alone. */
+export function closeOverlay(which: Overlay): void {
+  if (current === which) setOverlay(null);
+}
+
 export function subscribeOverlay(listener: () => void): () => void {
   listeners.add(listener);
   return () => {

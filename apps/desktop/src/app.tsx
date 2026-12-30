@@ -123,6 +123,7 @@ import { setSizesConfig } from "./features/usage/sizes-actions";
 import { setWindowScale } from "./look";
 import { closeMenu, getMenu, openMenu, subscribeMenu } from "./menu";
 import {
+  closeOverlay,
   getOverlay,
   isSettingsOverlay,
   setOverlay,
@@ -618,7 +619,8 @@ export function App() {
         />
       )}
       {overlay === "exitAsk" && (
-        <ExitAskDialog onClose={() => setOverlay(null)} />
+        // Its reply can come after the quit question it led to has opened.
+        <ExitAskDialog onClose={() => closeOverlay("exitAsk")} />
       )}
       {overlay === "notes" && <NotesList onClose={() => setOverlay(null)} />}
       {overlay === "diagnostics" && (
