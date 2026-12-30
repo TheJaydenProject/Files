@@ -166,6 +166,38 @@ impl Remotes {
         rx.recv().map_err(|_| stopped())
     }
 
+    /// Runs `work` as block_on does, telling `watch` every 100 ms the bytes `moved` counts
+    /// so far; when `watch` answers false, the work is dropped where it waits and the
+    /// answer is Cancelled. A job's thread reports a transfer's progress and stops it so.
+    pub fn run_watched<T: Send + 'static>(
+        &self,
+        work: impl Future<Output = Result<T, IpcError>> + Send + 'static,
+        moved: &std::sync::atomic::AtomicU64,
+        watch: &mut dyn FnMut(u64) -> bool,
+    ) -> Result<T, IpcError> {
+        use std::sync::atomic::Ordering;
+        use std::sync::mpsc::RecvTimeoutError;
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let task = self.runtime.spawn(async move {
+            let _ = tx.send(work.await);
+        });
+        loop {
+            match rx.recv_timeout(std::time::Duration::from_millis(100)) {
+                Ok(result) => {
+                    watch(moved.load(Ordering::Relaxed));
+                    return result;
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    if !watch(moved.load(Ordering::Relaxed)) {
+                        task.abort();
+                        return Err(IpcError::new(ErrorCode::Cancelled, "Cancelled."));
+                    }
+                }
+                Err(RecvTimeoutError::Disconnected) => return Err(stopped()),
+            }
+        }
+    }
+
     /// Connects to `connection`'s server, or hands back the live one already there.
     pub fn connect_ssh(
         &self,
@@ -390,4 +422,51 @@ fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn watched_work_reports_its_bytes_and_is_dropped_when_told_to_stop() {
+        let remotes = Remotes::new().unwrap();
+        let moved = Arc::new(AtomicU64::new(0));
+        let counter = moved.clone();
+        let mut seen = Vec::new();
+        let done = remotes.run_watched(
+            async move {
+                for _ in 0..3 {
+                    counter.fetch_add(10, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                }
+                Ok::<_, IpcError>(7)
+            },
+            &moved,
+            &mut |bytes| {
+                seen.push(bytes);
+                true
+            },
+        );
+        assert_eq!(done.unwrap(), 7);
+        assert!(seen.iter().any(|&b| b > 0), "{seen:?}");
+        // Told to stop: the work is dropped where it waits, and never finishes.
+        let finished = Arc::new(AtomicBool::new(false));
+        let flag = finished.clone();
+        let stopped = remotes.run_watched(
+            async move {
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                flag.store(true, Ordering::SeqCst);
+                Ok::<_, IpcError>(())
+            },
+            &AtomicU64::new(0),
+            &mut |_| false,
+        );
+        assert_eq!(stopped.unwrap_err().code, ErrorCode::Cancelled);
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!finished.load(Ordering::SeqCst));
+    }
 }

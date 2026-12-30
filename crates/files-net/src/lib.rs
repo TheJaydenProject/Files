@@ -10,6 +10,7 @@ mod credentials;
 mod dav;
 mod dav_xml;
 mod host_keys;
+mod link_ops;
 mod questions;
 mod remote;
 mod remote_edit;
@@ -37,7 +38,7 @@ pub use remote::{
 pub use remote_edit::{
     Associations, EditState, EditStore, RemoteEdit, RemoteFiles, WindowsAssociations, copy_stamp,
     discard_edit, edit_copy_path, has_program_to_open, has_unsent_change, host_url, is_program,
-    is_program_with, start_edit, upload_edit,
+    is_program_with, mark_of_the_web, start_edit, upload_edit,
 };
 pub use sftp::{RemoteCaps, RemoteStat, SFTP_CAPS, SftpClient};
 pub use smb::{

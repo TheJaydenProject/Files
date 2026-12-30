@@ -696,10 +696,16 @@ export function Pane({
       return;
     }
     isSavingName.current = true;
-    const result = await commands.opsRename({
-      path: rowPath(state.address, editing),
-      name: text,
-    });
+    // On a server, F2 renames there at once, never over a name taken (review F8).
+    const result = isRemoteAddress(state.address)
+      ? await commands.netRename({
+          address: remoteChild(state.address, editing.name),
+          name: text,
+        })
+      : await commands.opsRename({
+          path: rowPath(state.address, editing),
+          name: text,
+        });
     isSavingName.current = false;
     if (result.status === "error") {
       // The reason shows on the pane's notice line; the box stays open for another try.

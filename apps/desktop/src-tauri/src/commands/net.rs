@@ -197,7 +197,7 @@ pub fn net_connection_remove(
 
 /// Runs `work` on the blocking threads: a remote call waits on the network, or on a
 /// window's answer, without holding one of the few async workers every command shares.
-async fn off_the_workers<T: Send + 'static>(
+pub(crate) async fn off_the_workers<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, IpcError> + Send + 'static,
 ) -> Result<T, IpcError> {
     tauri::async_runtime::spawn_blocking(work)
@@ -627,7 +627,12 @@ impl Net {
         self.source.remotes.clone()
     }
 
-    fn running(&self) -> Result<Arc<Remotes>, IpcError> {
+    /// The next read of a server's folder asks the server, as after a change Files made.
+    pub(crate) fn check_folder(&self, server: &str, path: &str) {
+        self.source.check_now(server, path);
+    }
+
+    pub(crate) fn running(&self) -> Result<Arc<Remotes>, IpcError> {
         self.remotes().ok_or_else(|| {
             IpcError::new(
                 ErrorCode::Internal,
@@ -729,7 +734,7 @@ impl RemoteSource {
 }
 
 /// The `(server key, path)` of a remote address.
-fn server_and_path(at: &Address) -> Option<(String, String)> {
+pub(crate) fn server_and_path(at: &Address) -> Option<(String, String)> {
     match at {
         Address::Ssh {
             user,
@@ -1321,6 +1326,16 @@ fn edit_now(state: &AppState, request: &NetPlaceRequest) -> Result<RemoteEditDto
     let link = remotes
         .link(&server)
         .ok_or_else(|| not_connected(&address))?;
+    // Fetched at once, so only up to 64 MB and with room for it; a bigger file is copied
+    // with F7, a job with progress and cancel (review F8).
+    let (looked, at) = (link.clone(), path.clone());
+    let size = remotes
+        .block_on(async move { looked.stat_path(&at).await })??
+        .size;
+    let free = files_win::free_space(&state.net.edits_dir).unwrap_or(u64::MAX);
+    if let Some(refused) = crate::commands::net_ops::edit_refusal(&name, size, free) {
+        return Err(refused);
+    }
     let store = state.net.edit_store()?;
     let dir = state.net.edits_dir.clone();
     // While the copy is fetched and swapped in, the watch leaves it alone.
@@ -1404,76 +1419,6 @@ pub fn net_edit_discard(
     files_net::discard_edit(&store, &request.server, &request.path)?;
     lock(&state.net.tried).remove(&(request.server, request.path));
     Ok(())
-}
-
-/// Where a download of `name` into `folder` lands, and the partial name it is written
-/// under first; a name already there is refused, never replaced.
-fn download_target(folder: &std::path::Path, name: &str) -> Result<(PathBuf, PathBuf), IpcError> {
-    if !files_win::verbatim(folder).is_dir() {
-        return Err(IpcError::new(
-            ErrorCode::NotFound,
-            format!("There's no folder at “{}”.", folder.display()),
-        ));
-    }
-    let to = folder.join(name);
-    if std::fs::symlink_metadata(files_win::verbatim(&to)).is_ok() {
-        return Err(IpcError::new(
-            ErrorCode::Invalid,
-            format!("“{name}” is already there."),
-        ));
-    }
-    Ok((to, folder.join(format!("{name}.files-partial"))))
-}
-
-#[derive(Debug, Clone, Deserialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct NetDownloadRequest {
-    /// The remote file.
-    pub address: String,
-    /// A folder on this PC (the other pane's).
-    pub folder: String,
-}
-
-/// Copy to other pane: a remote file downloaded into a folder on this PC, through a
-/// partial name; where it landed.
-#[tauri::command]
-pub async fn net_download(
-    app: tauri::AppHandle,
-    request: NetDownloadRequest,
-) -> Result<String, IpcError> {
-    off_the_workers(move || download_now(&tauri::Manager::state::<AppState>(&app), &request)).await
-}
-
-fn download_now(state: &AppState, request: &NetDownloadRequest) -> Result<String, IpcError> {
-    use files_net::RemoteFiles;
-    let address = Address::parse(&request.address)
-        .map_err(|e| IpcError::new(ErrorCode::Invalid, e.to_string()))?;
-    let (server, path) = server_and_path(&address).ok_or_else(|| {
-        IpcError::new(
-            ErrorCode::Unsupported,
-            "Copy to other pane here copies a file from a server.",
-        )
-    })?;
-    let name = address
-        .file_name()
-        .ok_or_else(|| IpcError::new(ErrorCode::Invalid, "Pick a file to copy."))?;
-    let (to, partial) = download_target(std::path::Path::new(request.folder.trim()), &name)?;
-    let remotes = state.net.running()?;
-    let link = remotes
-        .link(&server)
-        .ok_or_else(|| not_connected(&address))?;
-    let landing = partial.clone();
-    remotes.block_on(async move {
-        if link.stat(&path).await?.is_dir {
-            return Err(IpcError::new(
-                ErrorCode::Unsupported,
-                "Copy to other pane copies files; open the folder to copy what it holds.",
-            ));
-        }
-        link.download_to(&path, &landing).await
-    })??;
-    std::fs::rename(&partial, &to).map_err(IpcError::from)?;
-    Ok(to.display().to_string())
 }
 
 /// A question from the edit watch, which no command's channel carries.
@@ -2172,19 +2117,6 @@ mod tests {
         // The copy differs from what was fetched or sent: Upload again shows, and Delete
         // here asks first.
         assert_eq!(edit_dto(&edit(size + 1)).state, "edited");
-    }
-
-    #[test]
-    fn a_download_lands_through_a_partial_name_and_never_replaces() {
-        let d = tempfile::tempdir().unwrap();
-        let (to, partial) = download_target(d.path(), "a.txt").unwrap();
-        assert_eq!(to, d.path().join("a.txt"));
-        assert_eq!(partial, d.path().join("a.txt.files-partial"));
-        std::fs::write(&to, "mine").unwrap();
-        let taken = download_target(d.path(), "a.txt").unwrap_err();
-        assert_eq!(taken.message, "“a.txt” is already there.");
-        let nowhere = download_target(&d.path().join("gone"), "a.txt").unwrap_err();
-        assert_eq!(nowhere.code, ErrorCode::NotFound);
     }
 
     #[test]

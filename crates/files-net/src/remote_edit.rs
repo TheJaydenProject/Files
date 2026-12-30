@@ -620,7 +620,7 @@ pub fn host_url(server: &str, path: &str) -> String {
 /// Marks a fetched copy as from the internet zone (ZoneId=3), as a browser marks a
 /// download, so Windows and other programs treat it with care. Best effort: a volume
 /// without streams (FAT) keeps no mark.
-fn mark_of_the_web(local: &Path, host_url: &str) {
+pub fn mark_of_the_web(local: &Path, host_url: &str) {
     let mut stream = local.as_os_str().to_os_string();
     stream.push(":Zone.Identifier");
     let _ = std::fs::write(

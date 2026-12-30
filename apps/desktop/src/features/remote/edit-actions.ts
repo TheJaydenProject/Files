@@ -8,6 +8,7 @@ import { isLocalFolder } from "../ops/ops-actions";
 import { activePane } from "../panes/active-pane";
 import { remoteChild } from "./edit-model";
 import { isRemoteAddress } from "./net-model";
+import { startRemoteJob } from "./remote-ops";
 
 /** Edit (Shift+F4) on a remote file; the words to show when it can't, else null. */
 export async function editRemote(address: string): Promise<string | null> {
@@ -40,20 +41,19 @@ export function canCopyToOther(): boolean {
   return canEditHere() && other !== null && isLocalFolder(other);
 }
 
-/** Copy to other pane: the cursor's remote file downloaded into the other pane. */
+/** Copy to other pane: what is chosen on the server fetched into the other pane's folder
+ * on this PC, as a job with progress, cancel and a free-space check (review F6, F8). */
 export async function copyToOther(): Promise<void> {
   const pane = activePane();
-  const name = pane?.cursorName() ?? null;
   const folder = frameControls.otherPlace();
-  if (pane === null || name === null || folder === null) return;
-  const result = await commands.netDownload({
-    address: remoteChild(pane.address(), name),
-    folder,
-  });
-  notify(
-    result.status === "ok"
-      ? `Copied ${name} to ${folder}`
-      : result.error.message,
+  if (pane === null || folder === null) return;
+  await pane.whenSelected();
+  const items = pane.chosenItems();
+  if (items === null) return;
+  await startRemoteJob(
+    { kind: "download", items, target: folder, mode: "copy" },
+    pane.notice,
+    () => {},
   );
 }
 

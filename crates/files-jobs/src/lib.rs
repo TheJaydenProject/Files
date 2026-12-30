@@ -35,6 +35,7 @@ pub use batch_rename::{
     BatchRenameJob, DEFAULT_FIND, DEFAULT_PATTERN, RenameItem, RenameOutcome, RenamePlan, Rule,
     RuleError, plan_on_disk, plan_renames, plan_renames_beside,
 };
+pub use clash::keep_both_name;
 pub use compress_job::{CompressJob, compress_refusal};
 pub use copy::{CopyEnv, CopyFn, CopyJob, CopyMode, LinksMode};
 pub use create::{NewContent, NewFile, new_file, new_folder};

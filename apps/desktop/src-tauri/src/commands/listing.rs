@@ -940,6 +940,10 @@ impl Panes {
         let shared = self.tab(key)?;
         let entry = lock(&shared);
         check_chosen(&entry, generation)?;
+        // A server's rows have no path on this PC: said, instead of "Nothing is selected".
+        if let Some(refused) = local_only_refusal(&entry.session.address) {
+            return Err(refused);
+        }
         let listing = &entry.session.listing;
         // By entry: a search result is in its own folder, not the tab's.
         Ok(listing
@@ -947,6 +951,32 @@ impl Panes {
             .into_iter()
             .filter_map(|id| path_of_row(&entry, id, &listing.facts(id)?.name))
             .collect())
+    }
+
+    /// What a remote job acts on in a server's tab: its address, and the chosen rows'
+    /// names (the cursor's while none is chosen).
+    pub fn remote_chosen(
+        &self,
+        key: &TabKey,
+        generation: u64,
+        cursor: Option<EntryId>,
+    ) -> Result<(Address, Vec<String>), IpcError> {
+        let shared = self.tab(key)?;
+        let entry = lock(&shared);
+        check_chosen(&entry, generation)?;
+        if local_only_refusal(&entry.session.address).is_none() {
+            return Err(IpcError::new(
+                ErrorCode::Unsupported,
+                "That works on files on a server.",
+            ));
+        }
+        let listing = &entry.session.listing;
+        let names = listing
+            .chosen_ids(cursor)
+            .into_iter()
+            .filter_map(|id| Some(listing.facts(id)?.name))
+            .collect();
+        Ok((entry.session.address.clone(), names))
     }
 
     /// What Restore acts on in the Recycle Bin's tab: the chosen items (or the cursor's
@@ -1835,6 +1865,18 @@ fn new_copy(folder: &Path, name: &str) -> std::io::Result<(PathBuf, std::fs::Fil
     Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists))
 }
 
+/// Why a command for files on this PC can't act in a server's folder, saying what does
+/// (review F8); None anywhere else.
+pub fn local_only_refusal(address: &Address) -> Option<IpcError> {
+    matches!(address, Address::Ssh { .. } | Address::Dav { .. }).then(|| {
+        IpcError::new(
+            ErrorCode::Unsupported,
+            "That works on files on this PC. In a server's folder, F7 copies and F8 moves \
+             to the other pane, F2 renames, Del deletes and Shift+F4 edits.",
+        )
+    })
+}
+
 /// Where entry `id` named `name` is on disk: in the folder it was found in for a search
 /// result, else in the tab's folder; None in This PC and in the Recycle Bin.
 fn path_of_row(entry: &PaneEntry, id: EntryId, name: &str) -> Option<PathBuf> {
@@ -2021,6 +2063,19 @@ mod tests {
     use std::sync::mpsc;
 
     use super::*;
+
+    #[test]
+    fn this_pc_only_commands_say_what_works_in_a_remote_folder() {
+        let at = Address::parse("ssh://me@box.lan/srv").unwrap();
+        let refused = local_only_refusal(&at).expect("a remote folder is refused");
+        assert_eq!(refused.code, ErrorCode::Unsupported);
+        for words in ["F7", "F8", "F2", "Del"] {
+            assert!(refused.message.contains(words), "{}", refused.message);
+        }
+        let dav = Address::parse("https://dav.example.com/docs").unwrap();
+        assert!(local_only_refusal(&dav).is_some());
+        assert!(local_only_refusal(&Address::parse(r"C:\x").unwrap()).is_none());
+    }
 
     /// Tab `n` of the main window.
     fn tab(n: u32) -> TabKey {

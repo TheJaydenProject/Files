@@ -25,6 +25,92 @@ fn trusting(server: &TestServer) -> Arc<SshContext> {
     Arc::new(ctx)
 }
 
+/// Runs one operation on files-net's runtime as a remote job does, never told to stop.
+fn run<T: Send + 'static>(
+    remotes: &Remotes,
+    moved: &std::sync::atomic::AtomicU64,
+    work: impl std::future::Future<Output = Result<T, files_core::IpcError>> + Send + 'static,
+) -> Result<T, files_core::IpcError> {
+    remotes.run_watched(work, moved, &mut |_| true)
+}
+
+#[test]
+fn a_live_server_takes_every_remote_job_operation() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let (_rt, server) = server(ServerOptions::default());
+    let remotes = Remotes::new().unwrap();
+    let ask = Script::new(vec![support::password("secret-pw", false)]);
+    remotes
+        .connect_ssh(server.connection("tester"), trusting(&server), ask)
+        .unwrap();
+    let link = remotes
+        .link(&server_key("tester", "127.0.0.1", server.port()))
+        .unwrap();
+    let local = tempfile::tempdir().unwrap();
+    std::fs::write(local.path().join("a.txt"), "alpha beta").unwrap();
+    let none = AtomicU64::new(0);
+    // New folder, then a file sent into it, counting its bytes.
+    let l = link.clone();
+    run(&remotes, &none, async move { l.make_folder("/docs").await }).unwrap();
+    assert!(server.path("docs").is_dir());
+    let moved = Arc::new(AtomicU64::new(0));
+    let (l, counted, from) = (link.clone(), moved.clone(), local.path().join("a.txt"));
+    run(&remotes, &moved, async move {
+        l.upload_counted(&from, "/docs/a.txt", 0, &counted).await
+    })
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(server.path("docs/a.txt")).unwrap(),
+        "alpha beta"
+    );
+    assert_eq!(moved.load(Ordering::SeqCst), 10);
+    // Listed, looked at, and fetched back, counting.
+    let l = link.clone();
+    let names: Vec<String> = run(&remotes, &none, async move { l.entries("/docs").await })
+        .unwrap()
+        .iter()
+        .map(|e| String::from_utf16_lossy(&e.name))
+        .collect();
+    assert_eq!(names, ["a.txt"]);
+    let l = link.clone();
+    let stat = run(
+        &remotes,
+        &none,
+        async move { l.stat_path("/docs/a.txt").await },
+    )
+    .unwrap();
+    assert_eq!((stat.size, stat.is_dir), (10, false));
+    let fetched = Arc::new(AtomicU64::new(0));
+    let (l, counted, into) = (link.clone(), fetched.clone(), local.path().join("b.txt"));
+    let size = run(&remotes, &fetched, async move {
+        l.download_counted("/docs/a.txt", &into, 0, &counted).await
+    })
+    .unwrap();
+    assert_eq!(size, 10);
+    assert_eq!(
+        std::fs::read_to_string(local.path().join("b.txt")).unwrap(),
+        "alpha beta"
+    );
+    // Renamed, never over a name taken; then the folder goes with what it holds.
+    std::fs::write(server.path("docs/taken.txt"), "t").unwrap();
+    let l = link.clone();
+    assert!(
+        run(&remotes, &none, async move {
+            l.rename_path("/docs/a.txt", "/docs/taken.txt").await
+        })
+        .is_err()
+    );
+    let l = link.clone();
+    run(&remotes, &none, async move {
+        l.rename_path("/docs/a.txt", "/docs/c.txt").await
+    })
+    .unwrap();
+    assert!(server.path("docs/c.txt").exists());
+    let l = link.clone();
+    run(&remotes, &none, async move { l.remove_path("/docs").await }).unwrap();
+    assert!(!server.path("docs").exists());
+}
+
 #[test]
 fn a_connection_is_kept_by_its_server_and_lists_from_a_plain_thread() {
     let (_rt, server) = server(ServerOptions {

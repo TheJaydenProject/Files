@@ -91,6 +91,11 @@ async fn reads_a_range_without_fetching_the_whole_file() {
     assert_eq!((stat.size, stat.is_dir), (1_000_000, false));
 }
 
+/// Review Focus 2, the SFTP side: a cut-short upload leaves its partial file, and the next
+/// try goes on from where it ends without the real name ever holding part of the file.
+/// The product's side is the remote copy job (F7 and F8 into a server folder): it asks
+/// partial_size and resumes after 1, 2, 4 and 8 seconds while the file here is unchanged
+/// (files-jobs tests/remote.rs). Remote edits send their copy from the start each time.
 #[tokio::test]
 async fn upload_resumes_after_drop_and_never_tears() {
     let server = TestServer::start(ServerOptions::default()).await;

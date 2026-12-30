@@ -458,10 +458,17 @@ export const commands = {
 	 */
 	netEditDiscard: (request: NetEditRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("net_edit_discard", { request }, options)),
 	/**
-	 * Copy to other pane: a remote file downloaded into a folder on this PC, through a
-	 * partial name; where it landed.
+	 * Queues a remote job; its progress, questions included, arrives on `channel` and on
+	 * every window's job cards, as a job on this PC does.
 	 */
-	netDownload: (request: NetDownloadRequest, options?: InvokeOptions) => typedError<string, IpcError_Serialize>(__TAURI_INVOKE("net_download", { request }, options)),
+	netOpsStart: (request: NetOpsRequest_Deserialize, channel: Channel<JobProgress_Serialize>, options?: InvokeOptions) => typedError<JobId, IpcError_Serialize>(__TAURI_INVOKE("net_ops_start", { request, channel }, options)),
+	/** F2 in a server's folder: renames at once, never over a name taken; the new name. */
+	netRename: (request: NetRenameRequest, options?: InvokeOptions) => typedError<string, IpcError_Serialize>(__TAURI_INVOKE("net_rename", { request }, options)),
+	/**
+	 * New folder in a server's folder: "New folder", or the first free "New folder (N)";
+	 * its name.
+	 */
+	netNewFolder: (request: NetFolderRequest, options?: InvokeOptions) => typedError<string, IpcError_Serialize>(__TAURI_INVOKE("net_new_folder", { request }, options)),
 };
 
 /** Events */
@@ -2074,16 +2081,14 @@ export type NetDisconnectRequest = {
 	server: string,
 };
 
-export type NetDownloadRequest = {
-	/**  The remote file. */
-	address: string,
-	/**  A folder on this PC (the other pane's). */
-	folder: string,
-};
-
 export type NetEditRequest = {
 	server: string,
 	path: string,
+};
+
+export type NetFolderRequest = {
+	/**  A server folder's address. */
+	folder: string,
 };
 
 export type NetForgetKeyRequest = {
@@ -2094,6 +2099,43 @@ export type NetForgetKeyRequest = {
 /**  Words from the edit watch for the window to show ("Uploaded a.conf"). */
 export type NetNote = {
 	text: string,
+};
+
+/**  What a remote job is to do. */
+export type NetOpSpec = NetOpSpec_Serialize | NetOpSpec_Deserialize;
+
+/**  What a remote job is to do. */
+export type NetOpSpec_Deserialize = 
+/**  What is chosen in a server's tab, copied or moved into `target`, a folder here. */
+{ kind: "download"; items: Items_Deserialize; target: string; mode: CopyMode } | 
+/**
+ *  What is chosen in a tab on this PC, copied or moved into `target`, a server
+ *  folder's address.
+ */
+{ kind: "upload"; items: Items_Deserialize; target: string; mode: CopyMode } | 
+/**  What is chosen in a server's tab, deleted for good (the window has asked). */
+{ kind: "delete"; items: Items_Deserialize };
+
+/**  What a remote job is to do. */
+export type NetOpSpec_Serialize = 
+/**  What is chosen in a server's tab, copied or moved into `target`, a folder here. */
+{ kind: "download"; items: Items_Serialize; target: string; mode: CopyMode } | 
+/**
+ *  What is chosen in a tab on this PC, copied or moved into `target`, a server
+ *  folder's address.
+ */
+{ kind: "upload"; items: Items_Serialize; target: string; mode: CopyMode } | 
+/**  What is chosen in a server's tab, deleted for good (the window has asked). */
+{ kind: "delete"; items: Items_Serialize };
+
+export type NetOpsRequest = NetOpsRequest_Serialize | NetOpsRequest_Deserialize;
+
+export type NetOpsRequest_Deserialize = {
+	spec: NetOpSpec_Deserialize,
+};
+
+export type NetOpsRequest_Serialize = {
+	spec: NetOpSpec_Serialize,
 };
 
 export type NetPlaceRequest = {
@@ -2148,6 +2190,12 @@ export type NetQuestionDto =
 export type NetQuestionEvent = {
 	id: number,
 	question: NetQuestionDto,
+};
+
+export type NetRenameRequest = {
+	/**  The item's address. */
+	address: string,
+	name: string,
 };
 
 /**
