@@ -16,15 +16,23 @@ function partUrl(base: string, name: string): string {
   return base + name.split("/").map(encodeURIComponent).join("/");
 }
 
-/** Reads an EPUB's or comic's files from Rust; a name the book doesn't hold is null. */
+/**
+ * Reads an EPUB's or comic's files from Rust; a name the book doesn't hold is null. A
+ * name is found whatever its case, as a manifest's case needn't match the zip's
+ * (final review B-4): Rust is asked for the zip's own name.
+ */
 export function makeLoader(
   book: BookToken,
   fetcher: typeof fetch = fetch,
 ): FoliateLoader {
-  const sizes = new Map(book.parts.map((p) => [p.name, p.size] as const));
+  const parts = new Map(
+    book.parts.map((p) => [p.name.toLowerCase(), p] as const),
+  );
+  const partOf = (name: string) => parts.get(name.toLowerCase());
   const get = async (name: string): Promise<Response | null> => {
-    if (!sizes.has(name)) return null;
-    const answer = await fetcher(partUrl(book.url, name));
+    const part = partOf(name);
+    if (part === undefined) return null;
+    const answer = await fetcher(partUrl(book.url, part.name));
     if (!answer.ok) {
       throw new Error(`“${name}” couldn't be read (${answer.status}).`);
     }
@@ -42,7 +50,7 @@ export function makeLoader(
       const blob = await answer.blob();
       return type === undefined ? blob : new Blob([blob], { type });
     },
-    getSize: (name) => sizes.get(name) ?? 0,
+    getSize: (name) => partOf(name)?.size ?? 0,
   };
 }
 
@@ -100,35 +108,80 @@ export async function unzlib(data: Uint8Array): Promise<Uint8Array> {
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
-/** What each chapter says first: no script runs here, whatever the book holds. */
-export const NO_SCRIPTS_META = `<meta http-equiv="Content-Security-Policy" content="script-src 'none'; object-src 'none'"/>`;
+/**
+ * Whether a MOBI's or AZW3's text is encrypted (DRM): the PalmDOC header's encryption
+ * field, in the database's first record. foliate-js reads it but never checks it.
+ */
+export async function isProtectedMobi(file: RangeFile): Promise<boolean> {
+  // The record list starts at byte 78; its first entry is record 0's offset.
+  const list = new DataView(await file.slice(78, 82).arrayBuffer());
+  if (list.byteLength < 4) return false;
+  const record = list.getUint32(0);
+  const field = new DataView(
+    await file.slice(record + 12, record + 14).arrayBuffer(),
+  );
+  return field.byteLength === 2 && field.getUint16(0) !== 0;
+}
 
-/** Just past the first `<name ...>` start tag that isn't in a comment; -1 if none. */
+/**
+ * What a book's page may run: nothing. Each section's frame carries it (foliate-js's
+ * renderers, patched), whatever the book's format; each EPUB chapter says it too.
+ */
+export const FRAME_POLICY = "script-src 'none'; object-src 'none'";
+
+/** What each chapter says first: no script runs here, whatever the book holds. */
+export const NO_SCRIPTS_META = `<meta http-equiv="Content-Security-Policy" content="${FRAME_POLICY}"/>`;
+
+/**
+ * Just past the first `<name ...>` start tag that isn't in a comment, a CDATA section,
+ * a processing instruction or a doctype (any of which may name it); -1 if none.
+ */
 function afterStartTag(text: string, name: string): number {
   const tags = new RegExp(
-    `<!--[\\s\\S]*?-->|<!\\[CDATA\\[[\\s\\S]*?\\]\\]>|<${name}(?=[\\s/>])[^>]*>`,
+    `<!--[\\s\\S]*?-->|<!\\[CDATA\\[[\\s\\S]*?\\]\\]>|<\\?[\\s\\S]*?\\?>|<!DOCTYPE(?:[^>"'\\[]|"[^"]*"|'[^']*'|\\[[\\s\\S]*?\\])*>|<${name}(?=[\\s/>])[^>]*>`,
     "gi",
   );
   for (const match of text.matchAll(tags)) {
-    if (!match[0].startsWith("<!")) return match.index + match[0].length;
+    if (!/^<[!?]/.test(match[0])) return match.index + match[0].length;
   }
   return -1;
 }
 
 /**
+ * A page's hints to reach a server before it's asked (preconnect, dns-prefetch,
+ * prefetch, preload, prerender, modulepreload): the policy doesn't cover them all, and a
+ * book has no business contacting a server.
+ */
+const RESOURCE_HINT =
+  /<link\b(?=[^>]*\brel\s*=\s*["']?[^"'>]*\b(?:preconnect|dns-prefetch|prefetch|preload|prerender|modulepreload)\b)[^>]*>/gi;
+
+/**
  * A chapter that says no script runs in it: the policy first in its head, before
- * anything the book put there, a head made for it when it has none. The frame's sandbox
- * already runs none; this holds even if that ever changed.
+ * anything the book put there, a head made for it when it has none; and without its
+ * hints to reach a server. The frame's sandbox and policy already run none.
  */
 export function withNoScripts(text: string): string {
-  const head = afterStartTag(text, "head");
+  const page = text.replace(RESOURCE_HINT, "");
+  const head = afterStartTag(page, "head");
   if (head >= 0)
-    return text.slice(0, head) + NO_SCRIPTS_META + text.slice(head);
-  const html = afterStartTag(text, "html");
+    return page.slice(0, head) + NO_SCRIPTS_META + page.slice(head);
+  const html = afterStartTag(page, "html");
   if (html >= 0) {
-    return `${text.slice(0, html)}<head>${NO_SCRIPTS_META}</head>${text.slice(html)}`;
+    return `${page.slice(0, html)}<head>${NO_SCRIPTS_META}</head>${page.slice(html)}`;
   }
-  return NO_SCRIPTS_META + text;
+  return NO_SCRIPTS_META + page;
+}
+
+/**
+ * A page's frame, as it loads: the keys pressed in it are the reader's too, and it has
+ * no menu of its own (WebView2's would offer "Open link in new window").
+ */
+export function guardSection(
+  doc: EventTarget,
+  onKeyDown: (e: KeyboardEvent) => void,
+): void {
+  doc.addEventListener("keydown", (e) => onKeyDown(e as KeyboardEvent));
+  doc.addEventListener("contextmenu", (e) => e.preventDefault());
 }
 
 /** The events foliate-js lets a reader change a book's files through. */

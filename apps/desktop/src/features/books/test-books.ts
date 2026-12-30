@@ -17,9 +17,14 @@ function joined(parts: readonly Uint8Array[]): Uint8Array {
 /**
  * A MOBI 6 book: a PalmDOC database of a header record, one uncompressed text record
  * holding `html`, and a "picture" record of `pictureBytes` zeros after it, the part a
- * reader that reads by ranges never needs to open the book.
+ * reader that reads by ranges never needs to open the book. `encryption` is the PalmDOC
+ * header's DRM field: 0 for none, 1 or 2 for a protected book.
  */
-export function makeMobi(html: string, pictureBytes: number): Uint8Array {
+export function makeMobi(
+  html: string,
+  pictureBytes: number,
+  encryption = 0,
+): Uint8Array {
   const text = encoder.encode(html);
   // Record 0: the PalmDOC header (16 bytes), then the MOBI header (232 bytes).
   const header = new Uint8Array(248);
@@ -28,6 +33,7 @@ export function makeMobi(html: string, pictureBytes: number): Uint8Array {
   h.setUint32(4, text.length);
   h.setUint16(8, 1); // one text record
   h.setUint16(10, 4096);
+  h.setUint16(12, encryption);
   header.set(encoder.encode("MOBI"), 16);
   h.setUint32(20, 232);
   h.setUint32(24, 2); // a book

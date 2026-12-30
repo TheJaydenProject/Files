@@ -243,6 +243,9 @@ class View {
         // Chromium, which still runs Files' own listeners in the section; the WebKit bug
         // https://bugs.webkit.org/show_bug.cgi?id=218086 is WebKit's).
         this.#iframe.setAttribute('sandbox', 'allow-same-origin')
+        // Files: and the frame's own policy runs none either, for every format's pages
+        // (loader.ts FRAME_POLICY).
+        this.#iframe.setAttribute('csp', "script-src 'none'; object-src 'none'")
         this.#iframe.setAttribute('scrolling', 'no')
     }
     get element() {

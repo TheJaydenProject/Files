@@ -81,8 +81,10 @@ export class FixedLayout extends HTMLElement {
             display: 'none',
             overflow: 'hidden',
         })
-        // Files: no `allow-scripts`, so nothing a book holds can run (see paginator.js).
+        // Files: no `allow-scripts`, so nothing a book holds can run (see paginator.js),
+        // and the frame's own policy runs none either (loader.ts FRAME_POLICY).
         iframe.setAttribute('sandbox', 'allow-same-origin')
+        iframe.setAttribute('csp', "script-src 'none'; object-src 'none'")
         iframe.setAttribute('scrolling', 'no')
         iframe.setAttribute('part', 'filter')
         this.#root.append(element)

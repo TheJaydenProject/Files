@@ -7,6 +7,7 @@ import { Titlebar } from "../frame/titlebar";
 import { startJob } from "../ops/jobs";
 import { setActiveBook } from "./active-book";
 import { type BookControls, bookToolbar } from "./book-commands";
+import { guardSection } from "./loader";
 import { createBookView, openBook, whyBookNotOpened } from "./open-book";
 import { ReadingSettings } from "./reading-settings";
 import {
@@ -545,12 +546,10 @@ export function BookWindow() {
     };
     window.addEventListener("keydown", onKeyDown);
     const host = hostRef.current;
-    // A page's frame keeps the keys pressed in it: they're the reader's too.
+    // A page's frame keeps the keys pressed in it (they're the reader's too) and has no
+    // menu of its own.
     const onLoad = (e: Event) =>
-      (e as CustomEvent<{ doc: Document }>).detail.doc.addEventListener(
-        "keydown",
-        onKeyDown,
-      );
+      guardSection((e as CustomEvent<{ doc: Document }>).detail.doc, onKeyDown);
     host?.addEventListener("load", onLoad, true);
     return () => {
       window.removeEventListener("keydown", onKeyDown);

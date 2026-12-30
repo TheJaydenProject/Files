@@ -345,10 +345,9 @@ export class View extends HTMLElement {
             e.preventDefault()
             const href_ = a.getAttribute('href')
             const href = section?.resolveHref?.(href_) ?? href_
-            if (book?.isExternal?.(href))
-                Promise.resolve(this.#emit('external-link', { a, href_ }, true))
-                    .then(x => x ? globalThis.open(href_, '_blank') : null)
-                    .catch(e => console.error(e))
+            // Files: a link out of a book never opens from the reader, whoever listens
+            // (the reader says so on 'external-link'); nothing reaches window.open.
+            if (book?.isExternal?.(href)) this.#emit('external-link', { a, href_ }, true)
             else Promise.resolve(this.#emit('link', { a, href }, true))
                 .then(x => x ? this.goTo(href) : null)
                 .catch(e => console.error(e))

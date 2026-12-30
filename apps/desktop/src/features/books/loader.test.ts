@@ -1,8 +1,11 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import type { BookToken } from "../../bindings";
 import {
+  FRAME_POLICY,
   guardBook,
+  guardSection,
+  isProtectedMobi,
   makeLoader,
   NO_SCRIPTS_META,
   rangeFile,
@@ -10,6 +13,7 @@ import {
   withNoScripts,
 } from "./loader";
 import { HOSTILE_CHAPTER, makeMobi } from "./test-books";
+import { makeComicBook } from "./vendor/foliate-js/comic-book.js";
 import { MOBI } from "./vendor/foliate-js/mobi.js";
 
 const TOKEN = "0123456789abcdef0123456789abcdef";
@@ -78,18 +82,35 @@ describe("the books reader's loader", () => {
   });
 
   test("book_scripts_never_run", async () => {
-    // 1. A section's frame never allows scripts: Chromium then runs none of the book's,
-    // its script elements, handlers and javascript: links alike.
+    // 1. A section's frame never allows scripts and carries the policy that runs none,
+    // in both renderers, so every format's pages have both (an EPUB's, a MOBI's, an
+    // FB2's, a comic's): Chromium then runs none of the book's script elements, handlers
+    // and javascript: links.
+    const vendor = new URL("./vendor/foliate-js/", import.meta.url);
+    const sourceOf = (file: string) =>
+      readFileSync(new URL(file, vendor), "utf8");
     for (const file of ["paginator.js", "fixed-layout.js"]) {
-      const source = readFileSync(
-        new URL(`./vendor/foliate-js/${file}`, import.meta.url),
-        "utf8",
-      );
+      const source = sourceOf(file);
       const sandboxes = [
         ...source.matchAll(/setAttribute\('sandbox', '([^']*)'\)/g),
       ].map((m) => m[1]);
-      expect(sandboxes).toEqual(["allow-same-origin"]);
+      expect(sandboxes, file).toEqual(["allow-same-origin"]);
+      const policies = [
+        ...source.matchAll(/setAttribute\('csp', "([^"]*)"\)/g),
+      ].map((m) => m[1]);
+      expect(policies, file).toEqual([FRAME_POLICY]);
     }
+    // No vendored file ever lets a frame run scripts, and a link out of a book never
+    // reaches the reader's own window.open.
+    for (const file of readdirSync(vendor).filter((f) => f.endsWith(".js"))) {
+      for (const [, value] of sourceOf(file).matchAll(
+        /setAttribute\('sandbox', '([^']*)'\)/g,
+      )) {
+        expect(value, file).not.toContain("allow-scripts");
+      }
+      expect(sourceOf(file), file).not.toMatch(/\b(globalThis|window)\.open\(/);
+    }
+    expect(FRAME_POLICY).toBe("script-src 'none'; object-src 'none'");
     // 2. Each chapter says so itself too: no script, first thing in its head.
     const secured = withNoScripts(HOSTILE_CHAPTER);
     const meta = secured.indexOf(NO_SCRIPTS_META);
@@ -123,6 +144,89 @@ describe("the books reader's loader", () => {
     });
     target.dispatchEvent(style);
     expect(await style.detail.data).toBe("p { color: red }");
+  });
+
+  test("the policy goes in the real head, whatever comes before it", () => {
+    // A processing instruction that names <head>, as XMLSerializer writes it unescaped.
+    const instruction = `<?xml version="1.0"?>\n<?xml-stylesheet href="s.css" title="<head>"?>\n<html xmlns="http://www.w3.org/1999/xhtml"><head><title>T</title></head><body/></html>`;
+    const realHead = (text: string) =>
+      text.indexOf("<head><title>") + "<head>".length;
+    expect(withNoScripts(instruction).indexOf(NO_SCRIPTS_META)).toBe(
+      realHead(instruction),
+    );
+    // A doctype whose public id says <head>.
+    const doctype = `<!DOCTYPE html PUBLIC "<head>" "about:legacy-compat"><html><head><title>T</title></head></html>`;
+    expect(withNoScripts(doctype).indexOf(NO_SCRIPTS_META)).toBe(
+      realHead(doctype),
+    );
+  });
+
+  test("a page's hints to reach a server early are taken out", () => {
+    const hinted = `<html><head><link rel="preconnect" href="https://t.example"/><link rel="DNS-Prefetch" href="//t.example"><link href="s.css" rel="stylesheet"/><link rel="prefetch prerender" href="https://t.example/next"/><link rel='preload' as='font' href='https://t.example/f.woff2'/><link rel="modulepreload" href="https://t.example/m.js"></head><body/></html>`;
+    const secured = withNoScripts(hinted);
+    expect(secured).not.toContain("t.example");
+    expect(secured).toContain('<link href="s.css" rel="stylesheet"/>');
+  });
+
+  test("a page's frame keeps the reader's keys and opens no menu of its own", () => {
+    const doc = new EventTarget();
+    const keys: string[] = [];
+    guardSection(doc, (e) => keys.push(e.type));
+    // WebView2's own menu would offer "Open link in new window".
+    const menu = new Event("contextmenu", { cancelable: true });
+    doc.dispatchEvent(menu);
+    expect(menu.defaultPrevented).toBe(true);
+    doc.dispatchEvent(new Event("keydown"));
+    expect(keys).toEqual(["keydown"]);
+  });
+
+  test("a part named in another case than the book's own is found", async () => {
+    const chapter = `http://files-content.localhost/${TOKEN}/OEBPS/chapter%201.xhtml`;
+    const { asked, fetcher } = fakeFetch({ [chapter]: "<html/>" });
+    const loader = makeLoader(epubToken(), fetcher);
+    // The manifest says one case, the zip another: Rust serves the zip's name.
+    expect(await loader.loadText("oebps/Chapter 1.XHTML")).toBe("<html/>");
+    expect(asked).toEqual([chapter]);
+    expect(loader.getSize("oebps/FONTS/serif.WOFF2")).toBe(30000);
+  });
+
+  test("a comic's pages are found whatever their extension's case", () => {
+    const book = makeComicBook(
+      {
+        entries: ["P1.JPG", "p2.png", "P3.Webp", "notes.TXT"].map(
+          (filename) => ({ filename }),
+        ),
+        loadBlob: async () => new Blob(),
+        getSize: () => 1,
+      },
+      { name: "comic.cbz" },
+    );
+    expect(book.sections.map((s) => s.id)).toEqual([
+      "P1.JPG",
+      "p2.png",
+      "P3.Webp",
+    ]);
+  });
+
+  test("a MOBI or AZW3 with DRM is known before it's opened", async () => {
+    const serve = (bytes: Uint8Array) =>
+      (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        const range = new Headers(init?.headers).get("Range") ?? "";
+        const [, from = "0", to = "0"] = /bytes=(\d+)-(\d+)/.exec(range) ?? [];
+        return new Response(bytes.slice(Number(from), Number(to) + 1), {
+          status: 206,
+        });
+      }) as typeof fetch;
+    const html = "<html><body><p>One</p></body></html>";
+    for (const [encryption, isProtected] of [
+      [0, false],
+      [1, true],
+      [2, true],
+    ] as const) {
+      const bytes = makeMobi(html, 16, encryption);
+      const file = rangeFile("u", bytes.length, "b.azw3", serve(bytes));
+      expect(await isProtectedMobi(file), String(encryption)).toBe(isProtected);
+    }
   });
 
   test("mobi_reads_by_ranges", async () => {
