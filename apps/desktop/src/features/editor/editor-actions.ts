@@ -528,15 +528,27 @@ function stateOf(tab: Tab): EditorState | undefined {
     : states.get(tab.id);
 }
 
-/** Saves `tab` to `path`, in its encoding and line ends; false when it wasn't saved. A
- * tab's saves run one after another. */
-export function saveTab(tab: Tab, path: string): Promise<boolean> {
-  return queueSave(tab.id, () => saveTabNow(tab.id, path));
+/** An encoding to save in, and whether the file starts with a byte order mark. */
+type SaveEncoding = { encoding: string; bom: boolean };
+
+/** Saves `tab` to `path`, in its encoding (or `as`, which the tab keeps once saved) and
+ * line ends; false when it wasn't saved. A tab's saves run one after another. */
+export function saveTab(
+  tab: Tab,
+  path: string,
+  as?: SaveEncoding,
+): Promise<boolean> {
+  return queueSave(tab.id, () => saveTabNow(tab.id, path, as));
 }
 
-async function saveTabNow(id: number, path: string): Promise<boolean> {
-  const tab = getStore().tabs.find((t) => t.id === id);
-  if (tab === undefined) return false;
+async function saveTabNow(
+  id: number,
+  path: string,
+  as?: SaveEncoding,
+): Promise<boolean> {
+  const found = getStore().tabs.find((t) => t.id === id);
+  if (found === undefined) return false;
+  const tab = as === undefined ? found : { ...found, ...as };
   const refusal = saveRefusal(tab, path, getStore().tabs);
   if (refusal !== null) {
     setStore({ problem: refusal });
@@ -583,6 +595,8 @@ async function saveTabNow(id: number, path: string): Promise<boolean> {
   updateTab(id, {
     path,
     name: nameOf(path),
+    encoding: tab.encoding,
+    bom: tab.bom,
     isChanged: !current.eq(file),
     readOnly: false,
     note: null,

@@ -1,11 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { commands, type JsonPicture, type NodeView } from "../../bindings";
+import { commands, type JsonPicture } from "../../bindings";
 import { setActiveJsonTree } from "./active-json-tree";
 import { applyChanges, historyStep } from "./editor-actions";
 import { setStore } from "./editor-store";
 import type { JsonTreeControls } from "./json-keys";
 import {
   addChange,
+  BIG_PAGE,
+  type BigNode,
+  bigTreeRows,
   containerPaths,
   copyText,
   flattenJson,
@@ -17,28 +20,13 @@ import {
   renameChange,
   valueChange,
 } from "./json-tree-model";
+import { rowOffsets, scrollToShow, visibleRows } from "./virtual-rows";
 
-/** A row of a big file's tree (read from Rust), shaped like an in-memory one. */
-function rowOfView(view: NodeView, depth: number, level: string): JsonRow {
-  return {
-    path: String(view.node),
-    key: view.key,
-    kind: view.kind,
-    preview: view.preview,
-    count: view.childCount ?? null,
-    depth,
-    from: -1,
-    to: -1,
-    memberFrom: -1,
-    memberTo: -1,
-    keyFrom: null,
-    keyTo: null,
-    prev: null,
-    next: null,
-    parentAt: -1,
-    isRecord: level === "",
-  };
-}
+/** A row's height, and a picture box's under its row (editor.css sets both). */
+const ROW_HEIGHT = 22;
+const PICTURE_HEIGHT = 200;
+/** zR on a big file opens this many containers at a time: each is read from disk. */
+const BIG_OPEN_AT_ONCE = 50;
 
 const notice = (text: string) => setStore({ problem: text });
 
@@ -69,7 +57,7 @@ function pictureSource(value: string, mime: string): string {
 /** [v: the nearest value (not a container) above row `at`; -1 for none. */
 function previousValueRow(rows: readonly JsonRow[], at: number): number {
   for (let i = at - 1; i >= 0; i--) {
-    if (rows[i]?.count === null) return i;
+    if (rows[i]?.count === null && rows[i]?.moreOf === undefined) return i;
   }
   return -1;
 }
@@ -106,52 +94,61 @@ export function JsonTree(props: {
   const [pictures, setPictures] = useState<
     ReadonlyMap<string, { found: JsonPicture; src: string } | null>
   >(new Map());
-  const [loaded, setLoaded] = useState<
-    ReadonlyMap<string, readonly NodeView[]>
-  >(new Map());
+  const [loaded, setLoaded] = useState<ReadonlyMap<string, readonly BigNode[]>>(
+    new Map(),
+  );
+  // The levels whose last page is in (a page came back short).
+  const [complete, setComplete] = useState<ReadonlySet<string>>(new Set());
+  const [view, setView] = useState({ top: 0, height: 600 });
   const requested = useRef(new Set<string>());
   const boxRef = useRef<HTMLDivElement>(null);
   const isBig = text === null;
 
+  /** A big file: the next page of a level's children (its first when none is in). */
+  const readPage = (level: string, first: number) => {
+    if (path === null) return;
+    void commands
+      .editorJsonChildren({
+        path,
+        node: level === "" ? null : Number(level),
+        first,
+        count: BIG_PAGE,
+      })
+      .then((result) => {
+        if (result.status === "error") {
+          notice(result.error.message);
+          return;
+        }
+        setLoaded((all) =>
+          new Map(all).set(level, [...(all.get(level) ?? []), ...result.data]),
+        );
+        if (result.data.length < BIG_PAGE) {
+          setComplete((all) => new Set(all).add(level));
+        }
+      });
+  };
+  const readMore = (level: string) => {
+    const key = `${level}@${loaded.get(level)?.length ?? 0}`;
+    if (requested.current.has(key)) return;
+    requested.current.add(key);
+    readPage(level, loaded.get(level)?.length ?? 0);
+  };
+
   // A big file: the top level and each open container, read from disk when first shown.
   const wantedLevels = isBig ? ["", ...open].join("\n") : "";
+  // biome-ignore lint/correctness/useExhaustiveDependencies: readPage only reads the path, which is a dependency.
   useEffect(() => {
     if (wantedLevels === "" || path === null) return;
     for (const level of wantedLevels.split("\n")) {
       if (requested.current.has(level)) continue;
       requested.current.add(level);
-      void commands
-        .editorJsonChildren({
-          path,
-          node: level === "" ? null : Number(level),
-          first: 0,
-          count: 5000,
-        })
-        .then((result) => {
-          if (result.status === "error") {
-            notice(result.error.message);
-            return;
-          }
-          setLoaded((all) => new Map(all).set(level, result.data));
-        });
+      readPage(level, 0);
     }
   }, [wantedLevels, path]);
 
-  const bigRows = (): JsonRow[] => {
-    const rows: JsonRow[] = [];
-    const add = (level: string, depth: number) => {
-      for (const view of loaded.get(level) ?? []) {
-        const row = rowOfView(view, depth, level);
-        rows.push(row);
-        if (view.childCount !== null && open.has(row.path)) {
-          add(row.path, depth + 1);
-        }
-      }
-    };
-    add("", 0);
-    return rows;
-  };
-  const rows = isBig ? bigRows() : flattenJson(text, isLines, open);
+  const rows = isBig
+    ? bigTreeRows(loaded, open, (level) => complete.has(level))
+    : flattenJson(text, isLines, open);
   // Edits work on the text's offsets: only strict JSON is edited in the tree.
   const problem = useMemo(
     () => (text === null ? null : jsonProblem(text, isLines)),
@@ -163,10 +160,23 @@ export function JsonTree(props: {
   const first = Math.min(at, held);
   const last = Math.max(at, held);
 
+  // Only the rows in view are drawn: every row is one line, or a line and a picture.
+  const offsets = rowOffsets(
+    rows.map((r) =>
+      pictures.get(`${r.path}@${r.from}`)
+        ? ROW_HEIGHT + PICTURE_HEIGHT
+        : ROW_HEIGHT,
+    ),
+  );
+  const shown = visibleRows(offsets, view.top, view.height, 20);
+  const cursorTop = offsets[at] ?? 0;
+  const cursorBottom = offsets[at + 1] ?? cursorTop;
+
   // Pictures in the strings shown (Part II), found by Rust in each string's base64.
   const wantedPictures = showsPictures
     ? JSON.stringify(
         rows
+          .slice(shown.first, shown.last)
           .filter(
             (r) => mayBePicture(r) && !pictures.has(`${r.path}@${r.from}`),
           )
@@ -184,16 +194,23 @@ export function JsonTree(props: {
     let isCurrent = true;
     for (const w of wanted) {
       const id = `${w.path}@${w.from}`;
+      // A big file's node: its value and its whole path read from disk.
       const value =
         text === null
           ? commands
               .editorJsonValue({ path: path ?? "", node: Number(w.path) })
               .then((r) => (r.status === "ok" ? r.data : ""))
           : Promise.resolve(text.slice(w.from, w.to));
-      void value.then(async (v) => {
+      const label =
+        text === null
+          ? commands
+              .editorJsonPath({ path: path ?? "", node: Number(w.path) })
+              .then((r) => (r.status === "ok" ? r.data : w.key))
+          : Promise.resolve(w.path);
+      void Promise.all([value, label]).then(async ([v, where]) => {
         const found = await commands.editorFindPicture({
           value: v,
-          path: text === null ? w.key : w.path,
+          path: where,
         });
         if (!isCurrent) return;
         setPictures((all) =>
@@ -251,7 +268,8 @@ export function JsonTree(props: {
     },
     openValue: () => {
       if (row === undefined) return;
-      if (row.count !== null) toggle(row.path);
+      if (row.moreOf !== undefined) readMore(row.moreOf);
+      else if (row.count !== null) toggle(row.path);
       else void readValue(row).then(setDetail);
     },
     edit: () => {
@@ -292,9 +310,18 @@ export function JsonTree(props: {
       });
     },
     copy: (what) => {
-      if (row === undefined) return;
+      if (row === undefined || row.moreOf !== undefined) return;
       if (what === "path") {
-        copy(text === null ? row.key : row.path);
+        if (text !== null) {
+          copy(row.path);
+          return;
+        }
+        // A big file's node knows only its key: its whole path is read from disk.
+        void commands
+          .editorJsonPath({ path: path ?? "", node: Number(row.path) })
+          .then((result) =>
+            copy(result.status === "ok" ? result.data : row.key),
+          );
         return;
       }
       if (text === null) {
@@ -339,11 +366,22 @@ export function JsonTree(props: {
         return;
       }
       if (how === "open-all" || how === "open-below") {
+        if (text === null) {
+          // Each container of a big file is read from disk: a few at a time.
+          const closed = rows.filter(
+            (r) => r.count !== null && !open.has(r.path),
+          );
+          if (closed.length > BIG_OPEN_AT_ONCE) {
+            notice(
+              `A file this big opens ${BIG_OPEN_AT_ONCE} containers at a time, each read from disk: press it again for more.`,
+            );
+          }
+          const more = closed.slice(0, BIG_OPEN_AT_ONCE).map((r) => r.path);
+          setOpen((all) => new Set([...all, ...more]));
+          return;
+        }
         const under = how === "open-all" ? "" : (row?.path ?? "");
-        const more =
-          text === null
-            ? rows.filter((r) => r.count !== null).map((r) => r.path)
-            : containerPaths(text, isLines, under);
+        const more = containerPaths(text, isLines, under);
         setOpen((all) => new Set([...all, ...more]));
         return;
       }
@@ -375,11 +413,29 @@ export function JsonTree(props: {
     return () => setActiveJsonTree(null);
   });
 
+  // The cursor's row stays in view (it may not be drawn yet: scrolled by its offset).
   useEffect(() => {
-    boxRef.current
-      ?.querySelector(`[data-row="${at}"]`)
-      ?.scrollIntoView({ block: "nearest" });
-  }, [at]);
+    const box = boxRef.current;
+    if (box === null) return;
+    const top = scrollToShow(
+      [cursorTop, cursorBottom],
+      0,
+      box.scrollTop,
+      box.clientHeight,
+    );
+    if (top !== box.scrollTop) box.scrollTop = top;
+  }, [cursorTop, cursorBottom]);
+
+  // The view's height, for the rows to draw.
+  useEffect(() => {
+    const box = boxRef.current;
+    if (box === null) return;
+    const observer = new ResizeObserver(() =>
+      setView({ top: box.scrollTop, height: box.clientHeight }),
+    );
+    observer.observe(box);
+    return () => observer.disconnect();
+  }, []);
 
   const submitEdit = (value: string) => {
     if (editing === null) return;
@@ -440,8 +496,41 @@ export function JsonTree(props: {
         aria-multiselectable="true"
         aria-activedescendant={row === undefined ? undefined : `json-row-${at}`}
         tabIndex={0}
+        onScroll={(e) =>
+          setView({
+            top: e.currentTarget.scrollTop,
+            height: e.currentTarget.clientHeight,
+          })
+        }
       >
-        {rows.map((r, i) => {
+        <div aria-hidden="true" style={{ height: offsets[shown.first] ?? 0 }} />
+        {rows.slice(shown.first, shown.last).map((r, k) => {
+          const i = shown.first + k;
+          const level = r.moreOf;
+          if (level !== undefined) {
+            return (
+              // biome-ignore lint/a11y/useKeyWithClickEvents: the tree takes the keys for its rows (aria-activedescendant).
+              <div
+                key={r.path}
+                id={`json-row-${i}`}
+                data-row={i}
+                role="treeitem"
+                tabIndex={-1}
+                aria-level={r.depth + 1}
+                aria-selected={i >= first && i <= last}
+                className="editor-tree-row editor-tree-more"
+                data-cursor={i === at}
+                style={{ paddingLeft: 8 + r.depth * 16 }}
+                onClick={() => {
+                  setCursor(i);
+                  setAnchor(i);
+                  readMore(level);
+                }}
+              >
+                {r.preview}
+              </div>
+            );
+          }
           const picture = pictures.get(`${r.path}@${r.from}`) ?? null;
           return (
             // biome-ignore lint/a11y/useKeyWithClickEvents: the tree takes the keys for its rows (aria-activedescendant).
@@ -456,6 +545,7 @@ export function JsonTree(props: {
               aria-selected={i >= first && i <= last}
               className="editor-tree-row"
               data-cursor={i === at}
+              data-picture={picture !== null}
               style={{ paddingLeft: 8 + r.depth * 16 }}
               onClick={() => {
                 setCursor(i);
@@ -487,6 +577,12 @@ export function JsonTree(props: {
             </div>
           );
         })}
+        <div
+          aria-hidden="true"
+          style={{
+            height: (offsets.at(-1) ?? 0) - (offsets[shown.last] ?? 0),
+          }}
+        />
         {rows.length === 0 && (
           <p className="editor-folder-empty">
             {isBig ? "Reading…" : "No JSON here to show as a tree."}

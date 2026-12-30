@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import {
   addChange,
+  type BigNode,
+  bigTreeRows,
   type Change,
   copyText,
   flattenJson,
@@ -152,6 +154,41 @@ test("only strict JSON is edited in the tree; the reason says why not", () => {
     "[0]: 1",
     "[1]: 2",
   ]);
+});
+
+test("a big file's tree shows a page of children at a time, saying how many", () => {
+  const node = (n: number, childCount: number | null = null): BigNode => ({
+    node: n,
+    key: `[${n}]`,
+    kind: childCount === null ? "number" : "array",
+    preview: childCount === null ? String(n) : "[...]",
+    childCount,
+  });
+  const loaded = new Map<string, BigNode[]>([
+    ["", [node(1, 3), node(2)]],
+    ["1", [node(10), node(11)]],
+  ]);
+  const rows = bigTreeRows(loaded, new Set(["1"]), () => false);
+  expect(
+    rows.map((r) =>
+      r.moreOf === undefined
+        ? `${r.depth} ${r.key}`
+        : `${r.depth} more of ${r.moreOf}: ${r.preview}`,
+    ),
+  ).toEqual([
+    "0 [1]",
+    "1 [10]",
+    "1 [11]",
+    "1 more of 1: 2 of 3 shown: Enter shows 5000 more",
+    "0 [2]",
+    "0 more of : 2 shown, more below: Enter shows 5000 more",
+  ]);
+  // Every child read: no row for more.
+  expect(
+    bigTreeRows(new Map([["", [node(2)]]]), new Set(), () => true).map(
+      (r) => r.key,
+    ),
+  ).toEqual(["[2]"]);
 });
 
 test("adding after or before puts a new member beside the row", () => {

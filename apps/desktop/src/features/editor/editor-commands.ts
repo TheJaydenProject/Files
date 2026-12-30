@@ -6,6 +6,8 @@ export interface EditorControls {
   /** Main window, F3: what is chosen in the pane, in the editor. */
   openChosen(): void;
   save(asNew: boolean): void;
+  /** Asks for an encoding, then saves the text in it (the tab keeps it after). */
+  saveWithEncoding(): void;
   reload(): void;
   insertTime(): void;
   close(which: CloseWhich): void;
@@ -87,6 +89,11 @@ export function registerEditorCommands(controls: EditorControls): void {
     title: "Save as…",
     keys: ["Ctrl+Shift+S"],
     run: () => controls.save(true),
+  });
+  text({
+    id: "editor.save-with-encoding",
+    title: "Save with encoding…",
+    run: () => controls.saveWithEncoding(),
   });
   add({
     id: "editor.reload",

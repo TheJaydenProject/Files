@@ -29,6 +29,95 @@ export interface JsonRow {
   /** Where its container's `{` or `[` is; -1 for a JSONL record or a big file's row. */
   parentAt: number;
   isRecord: boolean;
+  /** A big file's row that reads the next page of this level's children. */
+  moreOf?: string;
+}
+
+/** A node of a big file's tree, as Rust reads it (NodeView). */
+export interface BigNode {
+  node: number;
+  key: string;
+  kind: JsonKind;
+  preview: string;
+  childCount?: number | null;
+}
+
+/** A big file's tree reads this many children of a container at a time. */
+export const BIG_PAGE = 5000;
+
+/** A row of a big file's tree, shaped like one of a text held. */
+function rowOfNode(view: BigNode, depth: number, level: string): JsonRow {
+  return {
+    path: String(view.node),
+    key: view.key,
+    kind: view.kind,
+    preview: view.preview,
+    count: view.childCount ?? null,
+    depth,
+    from: -1,
+    to: -1,
+    memberFrom: -1,
+    memberTo: -1,
+    keyFrom: null,
+    keyTo: null,
+    prev: null,
+    next: null,
+    parentAt: -1,
+    isRecord: level === "",
+  };
+}
+
+/** The row after a level's loaded children that reads the next page of them. */
+function moreRow(
+  level: string,
+  depth: number,
+  shown: number,
+  total: number | null,
+): JsonRow {
+  const told =
+    total === null
+      ? `${shown} shown, more below`
+      : `${shown} of ${total} shown`;
+  return {
+    ...rowOfNode(
+      { node: -1, key: "…", kind: "null", preview: "", childCount: null },
+      depth,
+      level,
+    ),
+    path: `${level}+more`,
+    preview: `${told}: Enter shows ${BIG_PAGE} more`,
+    isRecord: false,
+    moreOf: level,
+  };
+}
+
+/**
+ * The rows of a big file's tree (read from disk a page at a time): the top level ("")
+ * and under each open container its children loaded so far; after a level with more
+ * children than loaded, a row that reads the next page, saying how many show of how
+ * many (the top level's total is known only once its last page is in).
+ */
+export function bigTreeRows(
+  loaded: ReadonlyMap<string, readonly BigNode[]>,
+  open: ReadonlySet<string>,
+  isComplete: (level: string) => boolean,
+): JsonRow[] {
+  const rows: JsonRow[] = [];
+  const add = (level: string, depth: number, total: number | null) => {
+    const views = loaded.get(level);
+    if (views === undefined) return;
+    for (const view of views) {
+      const row = rowOfNode(view, depth, level);
+      rows.push(row);
+      if (view.childCount != null && open.has(row.path)) {
+        add(row.path, depth + 1, view.childCount);
+      }
+    }
+    const hasMore = total === null ? !isComplete(level) : views.length < total;
+    if (hasMore) rows.push(moreRow(level, depth, views.length, total));
+  };
+  add("", 0, null);
+  return rows;
 }
 
 /** One text change, in positions of the text before it. */

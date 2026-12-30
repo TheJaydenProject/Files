@@ -1,6 +1,12 @@
 import { expect, test } from "bun:test";
 import { ChangeSet, Text } from "@codemirror/state";
-import { afterSave, saveChanges, saveRefusal, serialQueue } from "./save-model";
+import {
+  afterSave,
+  encodingChoice,
+  saveChanges,
+  saveRefusal,
+  serialQueue,
+} from "./save-model";
 import { textToSave } from "./status";
 
 const doc = (text: string) => Text.of(text.split("\n"));
@@ -62,6 +68,28 @@ test("a read-only file isn't saved over itself, nor onto a file another tab hold
   expect(
     saveRefusal({ ...tab, bytesOn: true }, String.raw`C:\a.txt`, tabs),
   ).toBeNull();
+});
+
+test("Save with encoding takes the names people write", () => {
+  expect(encodingChoice("utf8")).toEqual({ encoding: "UTF-8", bom: false });
+  expect(encodingChoice(" UTF-8 with BOM ")).toEqual({
+    encoding: "UTF-8",
+    bom: true,
+  });
+  expect(encodingChoice("UTF-16 LE")).toEqual({
+    encoding: "UTF-16LE",
+    bom: true,
+  });
+  expect(encodingChoice("utf-16be")).toEqual({
+    encoding: "UTF-16BE",
+    bom: true,
+  });
+  // Any other name goes to Rust, which knows every encoding's labels.
+  expect(encodingChoice("windows-1252")).toEqual({
+    encoding: "windows-1252",
+    bom: false,
+  });
+  expect(encodingChoice("  ")).toBeNull();
 });
 
 test("saves of one tab run one after another", async () => {

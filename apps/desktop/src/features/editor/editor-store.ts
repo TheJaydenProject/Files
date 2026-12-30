@@ -47,6 +47,7 @@ export type Prompt =
   | { kind: "open"; text: string }
   | { kind: "open-folder"; text: string }
   | { kind: "save-as"; text: string }
+  | { kind: "save-encoding"; text: string }
   | { kind: "go-to"; text: string }
   | { kind: "unsaved"; which: CloseWhich; ids: number[] }
   | { kind: "reload"; id: number }

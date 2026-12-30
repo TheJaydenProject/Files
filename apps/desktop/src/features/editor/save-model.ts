@@ -71,6 +71,24 @@ export function saveRefusal(
   return null;
 }
 
+/**
+ * Save with encoding…: the encoding a typed name means, and whether the file starts
+ * with a byte order mark (UTF-16 files on Windows do). Any other name goes as typed:
+ * Rust knows every encoding's labels and says when it knows none.
+ */
+export function encodingChoice(
+  text: string,
+): { encoding: string; bom: boolean } | null {
+  const name = text.trim();
+  const plain = name.toLowerCase().replace(/[\s_-]+/g, "");
+  if (plain === "") return null;
+  if (plain === "utf8") return { encoding: "UTF-8", bom: false };
+  if (/^utf8(with)?bom$/.test(plain)) return { encoding: "UTF-8", bom: true };
+  if (plain === "utf16le") return { encoding: "UTF-16LE", bom: true };
+  if (plain === "utf16be") return { encoding: "UTF-16BE", bom: true };
+  return { encoding: name, bom: false };
+}
+
 /** Runs each key's jobs one after another (a tab's saves never share a moment). */
 export function serialQueue(): (
   key: number,

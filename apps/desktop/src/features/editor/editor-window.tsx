@@ -60,6 +60,7 @@ import { Inspector } from "./inspector";
 import { JsonTree } from "./json-tree";
 import { pathAt } from "./json-tree-model";
 import { MarkdownPreview } from "./markdown-preview";
+import { encodingChoice } from "./save-model";
 import { indentLabel, wrapsFor } from "./setup";
 import { languageOf, statusParts } from "./status";
 import { defineExCommands, loadVimrc } from "./vim-mode";
@@ -117,6 +118,12 @@ function keepsKey(e: KeyboardEvent): boolean {
 
 const controls: EditorWindowControls = {
   save: (asNew) => void save(asNew),
+  saveWithEncoding: () => {
+    const tab = activeTab();
+    if (tab?.isText !== true) return;
+    const text = tab.bom ? `${tab.encoding} with BOM` : tab.encoding;
+    setStore({ prompt: { kind: "save-encoding", text } });
+  },
   reload: () => void reload(),
   insertTime,
   close: (which) => close(which),
@@ -392,6 +399,18 @@ function PromptBar(props: { prompt: Prompt; tabs: readonly Tab[] }) {
       if (tab !== undefined && text.trim() !== "") {
         void saveTab(tab, text.trim());
       }
+    } else if (prompt.kind === "save-encoding") {
+      const tab = activeTab();
+      const choice = encodingChoice(text);
+      if (tab === undefined || choice === null) return;
+      setStore({ prompt: null });
+      // A new text has no file yet: Save as asks where, in the encoding chosen.
+      if (tab.path === null) {
+        updateTab(tab.id, choice);
+        setStore({ prompt: { kind: "save-as", text: "" } });
+        return;
+      }
+      void saveTab(tab, tab.path, choice);
     } else if (prompt.kind === "go-to") {
       void goTo(text);
     } else if (prompt.kind === "indent-with") {
@@ -520,6 +539,8 @@ function PromptBar(props: { prompt: Prompt; tabs: readonly Tab[] }) {
     open: "Open a file",
     "open-folder": "Open a folder in the folder pane",
     "save-as": "Save as",
+    "save-encoding":
+      "Save with encoding (UTF-8, UTF-8 with BOM, UTF-16 LE, windows-1252…)",
     "go-to": "Go to a line, 50% or @byte",
     "bytes-save-range": "Save the selected bytes as",
     "bytes-compare": "Compare the bytes with",
@@ -528,6 +549,7 @@ function PromptBar(props: { prompt: Prompt; tabs: readonly Tab[] }) {
   const label = labels[prompt.kind] ?? "";
   const actions: Record<string, string> = {
     "save-as": "Save",
+    "save-encoding": "Save",
     "bytes-save-range": "Save",
     "go-to": "Go",
     "bytes-compare": "Compare",

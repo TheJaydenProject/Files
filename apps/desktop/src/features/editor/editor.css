@@ -378,7 +378,6 @@
 .editor-tree {
   flex: 1;
   overflow: auto;
-  padding: 4px 0;
   font-family: "Cascadia Mono", Consolas, monospace;
   font-size: 13px;
 }
@@ -388,10 +387,25 @@
   outline-offset: -2px;
 }
 
+/* Fixed heights: the tree draws only the rows in view and places them by these
+   (json-tree.tsx's ROW_HEIGHT and PICTURE_HEIGHT). */
 .editor-tree-row {
+  box-sizing: border-box;
+  height: 22px;
   padding: 1px 8px;
+  overflow: hidden;
+  line-height: 20px;
   white-space: nowrap;
   cursor: default;
+}
+
+.editor-tree-row[data-picture="true"] {
+  height: 222px;
+}
+
+.editor-tree-more {
+  color: var(--muted);
+  font-style: italic;
 }
 
 .editor-tree-row[aria-selected="true"] {
@@ -437,20 +451,31 @@
 }
 
 .editor-tree-picture {
-  margin: 4px 0 6px 2ch;
+  box-sizing: border-box;
+  height: 200px;
+  margin: 0 0 0 2ch;
+  padding: 4px 0 6px;
+  overflow: hidden;
   white-space: normal;
 }
 
 .editor-tree-picture figcaption {
+  height: 16px;
   margin-bottom: 4px;
+  overflow: hidden;
   color: var(--muted);
   font-size: 12px;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .editor-tree-picture img {
   display: block;
   max-width: 100%;
+  max-height: 168px;
   height: auto;
+  object-fit: contain;
   border: 1px solid var(--border);
 }
 
