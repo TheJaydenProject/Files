@@ -264,8 +264,11 @@ mod tests {
         shell.session.write(b"\x7f\x7f\x7f").unwrap();
         std::thread::sleep(Duration::from_millis(500));
         shell.session.run_line("echo s08-ran").unwrap();
+        // Until the command's own output, not the line echoed as it ran: ConPTY paints text
+        // on its own frames while marks pass straight through, so on a loaded machine the
+        // prompt's mark can arrive before the output is painted.
         let (marks, text) = shell.read(15, |m, t| {
-            m.contains(&Mark::Prompt) && t.contains("s08-ran\r\n")
+            m.contains(&Mark::Prompt) && t.lines().any(|l| l.trim() == "s08-ran")
         });
         assert!(
             marks.contains(&Mark::Ran("echo s08-ran".into())),
