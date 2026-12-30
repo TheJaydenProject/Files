@@ -3,6 +3,7 @@ import type { PDFDocumentProxy } from "pdfjs-dist";
 import {
   INK_DEFAULT_COLOR,
   InkSaver,
+  InkWatch,
   type InkWriter,
   inkColorOf,
   inkHexOf,
@@ -207,6 +208,44 @@ test("closing waits for the ink; a save that fails keeps the window open", async
   await saveThenClose(async () => "This place is read-only.", close, refused);
   // The reason is shown, with Close without saving, and the window stays.
   expect(told).toEqual(["closed", "This place is read-only."]);
+});
+
+test("a reader tells Files when it holds ink the file doesn't, and when it holds none", () => {
+  // Review H1: Files can only ask about ink it hears of.
+  let isUnsaved = false;
+  const told: boolean[] = [];
+  const watch = new InkWatch((unsaved) => told.push(unsaved));
+  watch.setSaver({
+    get isUnsaved() {
+      return isUnsaved;
+    },
+  });
+  expect(told).toEqual([]);
+  // The pen goes down: a stroke the document doesn't hold until it is committed.
+  watch.drawing();
+  watch.drawing();
+  expect(told).toEqual([true]);
+  // Committed into the document; saved shortly after.
+  isUnsaved = true;
+  watch.committed();
+  expect(told).toEqual([true]);
+  isUnsaved = false;
+  watch.checked();
+  expect(told).toEqual([true, false]);
+  // A tap that drew nothing.
+  watch.drawing();
+  watch.committed();
+  expect(told).toEqual([true, false, true, false]);
+  // A save refused leaves the ink unsaved.
+  isUnsaved = true;
+  watch.checked();
+  expect(told).toEqual([true, false, true, false, true]);
+  // Asked to save as Files quits: the answer goes even when nothing changed.
+  watch.report();
+  expect(told).toEqual([true, false, true, false, true, true]);
+  // The document is read again, or the window closes: its ink went with it.
+  watch.setSaver(null);
+  expect(told).toEqual([true, false, true, false, true, true, false]);
 });
 
 test("a close a question held, and Files stayed, can start again", async () => {

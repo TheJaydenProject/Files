@@ -4,6 +4,7 @@ import type {
   ItemInfo_Serialize as ItemInfo,
   JobProgress_Serialize as JobProgress,
   Question_Serialize as Question,
+  QuitAsked,
 } from "../../bindings";
 import {
   answerStaleCopy,
@@ -501,6 +502,7 @@ test("quitting with jobs running says how many stop", () => {
     jobs: count,
     unsaved: false,
     programs: 0,
+    ink: 0,
   });
   expect(quitQuestion(jobs(1))).toEqual({
     message: "A job is still running. Quit anyway?",
@@ -516,21 +518,38 @@ test("quitting with jobs running says how many stop", () => {
 });
 
 test("quitting says what else would be lost: unsaved text, terminal programs", () => {
-  expect(quitQuestion({ jobs: 0, unsaved: true, programs: 0 })).toEqual({
-    message: "The text editor has unsaved changes. Quit anyway?",
-    detail: "Its changes are lost.",
-    confirm: "Quit anyway",
-    losesWork: true,
-  });
-  expect(quitQuestion({ jobs: 0, unsaved: false, programs: 2 }).message).toBe(
-    "2 programs are running in terminals. Quit anyway?",
+  expect(quitQuestion({ jobs: 0, unsaved: true, programs: 0, ink: 0 })).toEqual(
+    {
+      message: "The text editor has unsaved changes. Quit anyway?",
+      detail: "Its changes are lost.",
+      confirm: "Quit anyway",
+      losesWork: true,
+    },
   );
-  const all = quitQuestion({ jobs: 1, unsaved: true, programs: 1 });
+  expect(
+    quitQuestion({ jobs: 0, unsaved: false, programs: 2, ink: 0 }).message,
+  ).toBe("2 programs are running in terminals. Quit anyway?");
+  const all = quitQuestion({ jobs: 1, unsaved: true, programs: 1, ink: 0 });
   expect(all.message).toBe(
     "A job is still running; the text editor has unsaved changes; a program is running in the terminal. Quit anyway?",
   );
   expect(all.detail).toContain("Its changes are lost.");
   expect(all.detail).toContain("The program ends with Files.");
+});
+
+test("quitting says when a PDF holds ink not saved yet, and that Quit anyway saves it", () => {
+  // Review H1: Exit, the tray's Exit, --exit and Switch dropped it without a word.
+  expect(
+    quitQuestion({ jobs: 0, unsaved: false, programs: 0, ink: 1 }),
+  ).toEqual({
+    message: "A PDF has ink that isn't saved yet. Quit anyway?",
+    detail: "Files saves it first; ink that can't be saved is lost.",
+    confirm: "Quit anyway",
+    losesWork: true,
+  });
+  expect(
+    quitQuestion({ jobs: 0, unsaved: false, programs: 0, ink: 3 }).message,
+  ).toBe("3 PDFs have ink that isn't saved yet. Quit anyway?");
 });
 
 test("closing a window with programs in its terminals says they end with it", () => {
@@ -550,10 +569,7 @@ test("closing a window with programs in its terminals says they end with it", ()
 });
 
 /** Steps that record what Switch did; `answers` answer its questions in turn. */
-function switchSteps(
-  answers: boolean[],
-  switched: { jobs: number; unsaved: boolean; programs: number } | null,
-) {
+function switchSteps(answers: boolean[], switched: QuitAsked | null) {
   const done = {
     calls: [] as boolean[],
     asked: [] as string[],
@@ -580,7 +596,7 @@ function switchSteps(
 }
 
 test("Switch asks Exit's question first; Cancel arms nothing and keeps the launch here", async () => {
-  const unsaved = { jobs: 0, unsaved: true, programs: 0 };
+  const unsaved = { jobs: 0, unsaved: true, programs: 0, ink: 0 };
   const cancelled = switchSteps([false], unsaved);
   await switchToCopy(cancelled.steps);
   expect(cancelled.done.asked).toEqual([

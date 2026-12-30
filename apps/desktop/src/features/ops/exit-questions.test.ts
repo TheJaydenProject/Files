@@ -9,7 +9,7 @@ import {
   onExitQuestionStay,
 } from "./exit-questions";
 
-const busy: QuitAsked = { jobs: 1, unsaved: false, programs: 0 };
+const busy: QuitAsked = { jobs: 1, unsaved: false, programs: 0, ink: 0 };
 
 /** The quit question's answers, recorded; `yes` is what the person answers. */
 function answers(yes: boolean) {

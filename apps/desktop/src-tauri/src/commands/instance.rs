@@ -323,10 +323,12 @@ pub struct SwitchRequest {
 }
 
 /// Switch: the copy just launched starts once this one has quit. Refused while jobs or a
-/// recording run, since quitting would stop them. While the editor holds unsaved text or a
-/// terminal runs a program, Exit's quit question comes back to be asked, and nothing is
-/// switched until Quit anyway calls again; Cancel leaves everything as it was.
-#[tauri::command]
+/// recording run, since quitting would stop them. While the editor holds unsaved text, a
+/// terminal runs a program or a PDF holds ink not saved yet, Exit's quit question comes
+/// back to be asked, and nothing is switched until Quit anyway calls again (the readers
+/// save their ink first); Cancel leaves everything as it was. Off the main thread, which
+/// the readers' answers come through.
+#[tauri::command(async)]
 pub fn instance_switch(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
@@ -356,6 +358,7 @@ pub fn instance_switch(
         .switch_to
         .lock()
         .unwrap_or_else(PoisonError::into_inner) = Some(next);
+    crate::commands::readers::save_ink_before_quitting(&app);
     tracing::info!("switching to the copy of Files just launched");
     app.exit(0);
     Ok(None)
@@ -433,10 +436,17 @@ mod tests {
         assert_eq!(switch_step(program, false, true), SwitchStep::Switches);
         // Jobs and a recording still refuse it, Quit anyway or not: either may have
         // started while the question was up.
+        // A PDF's ink not saved yet asks too (review H1).
+        let ink = Busy {
+            ink: 1,
+            ..Busy::default()
+        };
+        assert_eq!(switch_step(ink, false, false), SwitchStep::Asks(ink));
         let jobs = Busy {
             jobs: 2,
             unsaved: true,
             programs: 0,
+            ink: 0,
         };
         assert_eq!(
             switch_step(jobs, false, true),

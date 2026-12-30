@@ -9,6 +9,7 @@ import type {
   JobProgress_Serialize as JobProgress,
   PropertiesDto_Serialize as PropertiesDto,
   Question_Serialize as Question,
+  QuitAsked,
 } from "../../bindings";
 import { formatDate } from "../../lib/format-date";
 import { formatSize } from "../../lib/format-size";
@@ -392,13 +393,10 @@ export function rowPath(folder: string, name: string): string {
 
 /**
  * Quitting while something would stop or be lost (final review I8, A-I14): running jobs,
- * the text editor's unsaved changes, programs running in terminals.
+ * the text editor's unsaved changes, programs running in terminals, a PDF's ink not saved
+ * yet (review H1).
  */
-export function quitQuestion(busy: {
-  jobs: number;
-  unsaved: boolean;
-  programs: number;
-}): {
+export function quitQuestion(busy: QuitAsked): {
   message: string;
   detail: string;
   confirm: string;
@@ -432,6 +430,15 @@ export function quitQuestion(busy: {
         : "The programs end with Files.",
     );
   }
+  if (busy.ink > 0) {
+    said.push(
+      busy.ink === 1
+        ? "a PDF has ink that isn't saved yet"
+        : `${grouped.format(busy.ink)} PDFs have ink that isn't saved yet`,
+    );
+    // Quit anyway asks each reader to save first (Rust's save_ink_before_quitting).
+    details.push("Files saves it first; ink that can't be saved is lost.");
+  }
   const message = `${said.join("; ")}. Quit anyway?`;
   return {
     message: message.charAt(0).toUpperCase() + message.slice(1),
@@ -461,11 +468,10 @@ export function closeWindowQuestion(programs: number): Confirmation {
  * question, its notes. */
 export interface SwitchSteps {
   /** Switches now, or says why not, or hands back the quit question to ask first. */
-  switchNow(quitAnyway: boolean): Promise<
-    | {
-        status: "ok";
-        data: { jobs: number; unsaved: boolean; programs: number } | null;
-      }
+  switchNow(
+    quitAnyway: boolean,
+  ): Promise<
+    | { status: "ok"; data: QuitAsked | null }
     | { status: "error"; error: { message: string } }
   >;
   /** Keep: this Files does what the copy launched asked. */

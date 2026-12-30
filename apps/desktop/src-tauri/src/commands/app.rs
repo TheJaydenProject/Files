@@ -21,7 +21,8 @@ pub fn app_home() -> Result<String, IpcError> {
 }
 
 /// Sent to a window when quitting would stop jobs still running, lose an editor's
-/// unsaved changes or end a program running in a terminal: it asks first.
+/// unsaved changes or a PDF's ink not saved yet, or end a program running in a terminal:
+/// it asks first.
 #[derive(Debug, Clone, serde::Serialize, specta::Type, tauri_specta::Event)]
 #[serde(rename_all = "camelCase")]
 pub struct QuitAsked {
@@ -30,6 +31,8 @@ pub struct QuitAsked {
     pub unsaved: bool,
     /// Terminals running a program now.
     pub programs: u32,
+    /// PDF readers holding ink not saved yet.
+    pub ink: u32,
 }
 
 /// What quitting now would stop or lose.
@@ -38,22 +41,24 @@ pub struct Busy {
     pub jobs: usize,
     pub unsaved: bool,
     pub programs: usize,
+    pub ink: usize,
 }
 
 /// What quitting Files now would stop or lose: running jobs, the editor's unsaved
-/// changes, programs running in terminals.
+/// changes, programs running in terminals, PDF ink not saved yet.
 pub fn busy(state: &AppState) -> Busy {
     Busy {
         jobs: state.running_jobs.list().len(),
         unsaved: state.editors.holds_window(),
         programs: state.terminals.programs_running(),
+        ink: state.reader_ink.count(),
     }
 }
 
 /// Whether a close or an exit asks first (final review I8, A-I14): it `quits` Files
 /// while something is `busy`, and nobody has said to quit anyway.
 pub fn asks_before_quitting(quits: bool, busy: Busy, confirmed: bool) -> bool {
-    quits && (busy.jobs > 0 || busy.unsaved || busy.programs > 0) && !confirmed
+    quits && (busy.jobs > 0 || busy.unsaved || busy.programs > 0 || busy.ink > 0) && !confirmed
 }
 
 /// Tells `window` to ask whether to quit while `busy`.
@@ -235,6 +240,7 @@ pub fn quit_question(busy: Busy) -> QuitAsked {
         jobs: u32::try_from(busy.jobs).unwrap_or(u32::MAX),
         unsaved: busy.unsaved,
         programs: u32::try_from(busy.programs).unwrap_or(u32::MAX),
+        ink: u32::try_from(busy.ink).unwrap_or(u32::MAX),
     }
 }
 
@@ -273,7 +279,8 @@ pub fn put_back_before_quitting(running: &[RunningJob]) -> Vec<JobId> {
 }
 
 /// Quit anyway: a batch rename stops first and puts its items back under their names
-/// (for at most PUT_BACK_WAIT); the other jobs stop where they are.
+/// (for at most PUT_BACK_WAIT); the other jobs stop where they are. The PDF readers then
+/// save their ink (for at most INK_SAVE_WAIT, review H1).
 #[tauri::command(async)]
 pub fn app_quit_anyway(app: tauri::AppHandle, state: tauri::State<'_, AppState>) {
     state.quit_anyway.store(true, Ordering::SeqCst);
@@ -291,6 +298,7 @@ pub fn app_quit_anyway(app: tauri::AppHandle, state: tauri::State<'_, AppState>)
     {
         std::thread::sleep(Duration::from_millis(50));
     }
+    crate::commands::readers::save_ink_before_quitting(&app);
     tracing::info!("exit requested with jobs running");
     app.exit(0);
 }
@@ -465,7 +473,23 @@ mod quit_tests {
             jobs: 1,
             unsaved: true,
             programs: 2,
+            ink: 0,
         });
         assert_eq!((asked.jobs, asked.unsaved, asked.programs), (1, true, 2));
+    }
+
+    #[test]
+    fn quitting_asks_while_a_pdf_holds_ink_not_saved_yet() {
+        // Review H1: a save refused, or strokes drawn in the last moment.
+        let ink = Busy {
+            ink: 2,
+            ..Busy::default()
+        };
+        assert!(asks_before_quitting(true, ink, false));
+        assert!(
+            !asks_before_quitting(true, ink, true),
+            "Quit anyway saves what it can first"
+        );
+        assert_eq!(quit_question(ink).ink, 2);
     }
 }

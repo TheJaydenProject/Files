@@ -128,6 +128,8 @@ pub struct AppState {
     pub reading_problem: Mutex<Option<String>>,
     /// The PDF readers asked to close, saving their ink first.
     pub reader_closes: commands::readers::ReaderCloses,
+    /// The PDF readers holding ink not saved yet, which quitting asks about.
+    pub reader_ink: commands::readers::ReaderInk,
 }
 
 impl AppState {
@@ -468,6 +470,7 @@ pub fn run(cli: cli::Cli) {
             reading,
             reading_problem: Mutex::new(reading_problem),
             reader_closes: commands::readers::ReaderCloses::default(),
+            reader_ink: commands::readers::ReaderInk::default(),
         })
         .on_window_event(|window, event| match event {
             // Closed by the user; Exit closes windows without asking, and keeps them all.
@@ -545,6 +548,7 @@ pub fn run(cli: cli::Cli) {
                 state.file_tokens.forget_window(window.label());
                 state.content_tokens.forget_window(window.label());
                 state.reader_closes.forget(window.label());
+                state.reader_ink.forget(window.label());
                 commands::viewer::forget(window.app_handle(), window.label());
                 if window.label() == commands::editor::EDITOR {
                     commands::editor::forget(window.app_handle());
