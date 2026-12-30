@@ -84,6 +84,14 @@ test("Settings, Link has server mode with its firewall warning, the relay and ta
   expect(html).toContain("Not in Files yet");
 });
 
+test("Settings, Link sets how long the tray's Keep awake lasts, and keeping awake with server mode", () => {
+  const html = render(IDENTITY, null);
+  expect(html).toContain("Keep awake lasts");
+  expect(html).toContain('max="168"');
+  expect(html).toContain("0: until turned off");
+  expect(html).toContain("Keep this PC awake while server mode is on");
+});
+
 test("Settings, Link says why the key couldn't be read", () => {
   const html = render(null, "link.key is damaged");
   expect(html).toContain("link.key is damaged");

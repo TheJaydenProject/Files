@@ -2,6 +2,7 @@
 //! Link (DESIGN FR-17, 7.9): one PC sees and drives another after the host allows it,
 //! over the LAN or a self-hosted relay, end-to-end encrypted with Noise.
 
+mod blank;
 mod codec;
 mod error;
 mod host;
@@ -15,6 +16,7 @@ mod transport;
 mod video;
 mod viewer;
 
+pub use blank::{BlankPlan, blank_plan};
 pub use codec::{InputEvent, MAX_MESSAGE, Message, MouseButton, Screen, Stats};
 pub use error::LinkError;
 pub use host::{

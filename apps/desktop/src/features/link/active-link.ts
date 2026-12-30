@@ -1,3 +1,7 @@
+import { commands } from "../../bindings";
+import { setOverlay } from "../../overlay";
+import { askToConfirm, tellProblem } from "../ops/confirm";
+import type { LinkActions } from "./link-actions";
 import type { LinkControls } from "./link-commands";
 
 let active: LinkControls | null = null;
@@ -16,4 +20,20 @@ export const linkControls: LinkControls = {
   fit: () => active?.fit(),
   realPixels: () => active?.realPixels(),
   fits: () => active?.fits() ?? true,
+};
+
+/** What the main window's Link commands do, for real. */
+export const linkActions: LinkActions = {
+  ask: askToConfirm,
+  setServe: async (on) => {
+    const result = await commands.settingsSet({
+      key: "link.serve",
+      value: { kind: "bool", value: on },
+    });
+    if (result.status === "error") await tellProblem(result.error.message);
+  },
+  disconnect: async () => {
+    await commands.linkDisconnect();
+  },
+  openSettings: () => setOverlay("linkSettings"),
 };

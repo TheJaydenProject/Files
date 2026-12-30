@@ -3,6 +3,7 @@
 
 mod acl;
 mod assoc;
+mod blank;
 mod caption;
 mod capture;
 mod clipboard;
@@ -25,6 +26,7 @@ mod h264;
 mod held;
 mod hotkey;
 mod input;
+mod input_block;
 mod instance;
 mod link;
 mod media;
@@ -62,6 +64,7 @@ mod wnet;
 
 pub use acl::{AceEntry, create_private_file, dacl_entries};
 pub use assoc::{assoc_is_dangerous, assoc_open_command};
+pub use blank::{BlankScreens, NEEDS_2004, can_blank, windows_build};
 pub use caption::{ButtonState, MaxButtonSink, SinkKind};
 pub use capture::{
     CapturedFrame, MonitorInfo, foreground_window, grab_monitor, grab_window, monitors,
@@ -92,6 +95,7 @@ pub use h264::H264Encoder;
 pub use held::{Holder, folder_holders, holders};
 pub use hotkey::{HotkeyChord, KeyHook, register_hotkey, unregister_hotkey};
 pub use input::{SentButton, SentInput, send_input};
+pub use input_block::{InputBlock, LocalEvent, passes_input_block};
 pub use instance::{NamedMutex, allow_set_foreground, create_named_mutex};
 pub use link::copy_link;
 pub use media::{
@@ -136,7 +140,7 @@ pub use test_window::TestWindow;
 pub use theme::apps_use_light_theme;
 pub use time::{LocalTime, local_now, utc_offset_minutes, utc_offset_minutes_at};
 pub use toast::{register_app_id, show_toast};
-pub use tray::{Tray, TrayPick, TrayQuitter};
+pub use tray::{Tray, TrayEntry, TrayMenu, TrayPick, TrayQuitter};
 pub use viewed_bar::ViewedBar;
 pub use volume::{DriveInfo, DriveKind, can_be_ejected, drive_info, drive_kind, drives};
 pub use watch::{WatchEvent, WatchHandle, watch_dir, watch_tree};

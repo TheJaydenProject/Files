@@ -15,8 +15,8 @@ use files_ipc::{Message, Peer, VERSION};
 
 use crate::health::{Beat, Health, PING_EVERY};
 #[cfg(test)]
-use crate::{CaptureDone, CaptureKey, CaptureKind, Conflict};
-use crate::{CaptureEvent, CaptureRequest, CaptureSettings, KeysReport, RecordingState};
+use crate::{CaptureDone, CaptureKey, CaptureKind, Conflict, RemotePc};
+use crate::{CaptureEvent, CaptureRequest, CaptureSettings, KeysReport, LinkTray, RecordingState};
 
 /// CREATE_NO_WINDOW: the helper has no window, and never a console.
 const NO_WINDOW: u32 = 0x0800_0000;
@@ -28,7 +28,7 @@ fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 /// A tray choice, as the helper sends it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrayItem {
     /// "Show Files", or a click on the icon.
     Show,
@@ -37,22 +37,70 @@ pub enum TrayItem {
     Exit,
     /// Win+E, held by the tray (`wine.pressed`).
     WinE,
+    /// "Disconnect": the PC viewing this one is let go.
+    Disconnect,
+    /// "Server mode: off", picked: server mode goes on.
+    ServeOn,
+    /// "Server mode: on", picked: server mode goes off.
+    ServeOff,
+    /// A PC under "Connect to", by its id.
+    Connect(String),
+    /// "Add a remote PC…": Connect… at Link.
+    AddRemote,
+    /// "Blank this PC's screen", picked: `blank.while_viewing` goes on.
+    BlankOn,
+    /// "Blank this PC's screen", checked and picked: it goes off.
+    BlankOff,
+    /// "Link settings…".
+    LinkSettings,
 }
 
 impl TrayItem {
-    fn name(self) -> &'static str {
+    /// Its name in `tray.action {action}`, and its menu entry's key.
+    pub(crate) fn name(&self) -> &'static str {
         match self {
             TrayItem::Show => "show",
             TrayItem::NewWindow => "new-window",
             TrayItem::Exit => "exit",
             TrayItem::WinE => "win-e",
+            TrayItem::Disconnect => "disconnect",
+            TrayItem::ServeOn => "serve-on",
+            TrayItem::ServeOff => "serve-off",
+            TrayItem::Connect(_) => "connect",
+            TrayItem::AddRemote => "add-remote",
+            TrayItem::BlankOn => "blank-on",
+            TrayItem::BlankOff => "blank-off",
+            TrayItem::LinkSettings => "link-settings",
         }
     }
 
-    fn named(name: &str) -> Option<TrayItem> {
-        [TrayItem::Show, TrayItem::NewWindow, TrayItem::Exit]
-            .into_iter()
-            .find(|item| item.name() == name)
+    /// The choice `name` names: not Win+E, a key rather than a choice, nor Connect, which
+    /// needs the PC it connects to.
+    pub(crate) fn named(name: &str) -> Option<TrayItem> {
+        [
+            TrayItem::Show,
+            TrayItem::NewWindow,
+            TrayItem::Exit,
+            TrayItem::Disconnect,
+            TrayItem::ServeOn,
+            TrayItem::ServeOff,
+            TrayItem::AddRemote,
+            TrayItem::BlankOn,
+            TrayItem::BlankOff,
+            TrayItem::LinkSettings,
+        ]
+        .into_iter()
+        .find(|item| item.name() == name)
+    }
+
+    /// The choice a `tray.action` body names.
+    fn of_body(body: &serde_json::Value) -> Option<TrayItem> {
+        let action = body.get("action").and_then(serde_json::Value::as_str)?;
+        if action == "connect" {
+            let target = body.get("target").and_then(serde_json::Value::as_str)?;
+            return (!target.is_empty()).then(|| TrayItem::Connect(target.to_owned()));
+        }
+        TrayItem::named(action)
     }
 }
 
@@ -79,6 +127,12 @@ pub struct HelperCalls {
     pub on_capture: Arc<dyn Fn(CaptureRequest) -> Option<String> + Send + Sync>,
     /// Main asks the running recording to stop, keeping it ("Stop it and exit").
     pub on_stop_recording: Arc<dyn Fn() + Send + Sync>,
+    /// Main pushes what the tray shows of Link (on connecting, and after every change).
+    pub on_link: Arc<dyn Fn(LinkTray) + Send + Sync>,
+    /// Main turns the tray's Keep awake on or off (`--tray keep-awake-on`).
+    pub on_awake: Arc<dyn Fn(bool) + Send + Sync>,
+    /// A main connected (true), or the one connected went (false).
+    pub on_main: Arc<dyn Fn(bool) + Send + Sync>,
 }
 
 impl Default for HelperCalls {
@@ -89,6 +143,9 @@ impl Default for HelperCalls {
             on_settings: Arc::new(|_| {}),
             on_capture: Arc::new(|_| None),
             on_stop_recording: Arc::new(|| {}),
+            on_link: Arc::new(|_| {}),
+            on_awake: Arc::new(|_| {}),
+            on_main: Arc::new(|_| {}),
         }
     }
 }
@@ -143,6 +200,7 @@ impl HelperEnd {
                 if let Ok(client) = listener.accept() {
                     let main_pid = files_win::pipe_client_pid(&client).unwrap_or(0);
                     let (gone, hear_gone) = mpsc::channel();
+                    let on_main = Arc::clone(&calls.on_main);
                     let calls = calls.clone();
                     let peer = Peer::start(
                         client,
@@ -157,12 +215,22 @@ impl HelperEnd {
                                         == Some(true),
                                 );
                             }
+                            // Either part, or both: the captures' settings, Link's for the tray.
                             "settings.push" => {
-                                let captures = m.body.get("captures").cloned().unwrap_or_default();
-                                if let Ok(settings) = serde_json::from_value(captures) {
+                                if let Some(captures) = m.body.get("captures")
+                                    && let Ok(settings) = serde_json::from_value(captures.clone())
+                                {
                                     (calls.on_settings)(settings);
                                 }
+                                if let Some(link) = m.body.get("link")
+                                    && let Ok(link) = serde_json::from_value(link.clone())
+                                {
+                                    (calls.on_link)(link);
+                                }
                             }
+                            "awake.set" => (calls.on_awake)(
+                                m.body.get("on").and_then(serde_json::Value::as_bool) == Some(true),
+                            ),
                             "capture.start" => {
                                 if let Ok(request) = serde_json::from_value(m.body)
                                     && let Some(reason) = (calls.on_capture)(request)
@@ -199,8 +267,10 @@ impl HelperEnd {
                         }
                         *main = Some((peer, main_pid));
                     }
+                    on_main(true);
                     let _ = hear_gone.recv();
                     *lock(&connected) = None;
+                    on_main(false);
                 }
                 // One main at a time: the next listener once this one has gone.
                 listener = files_ipc::listen_again(&pipe);
@@ -211,8 +281,13 @@ impl HelperEnd {
 
     /// Passes `item` to main; false when no main is connected.
     pub fn send(&self, item: TrayItem) -> bool {
-        let sent = match item {
+        let sent = match &item {
             TrayItem::WinE => message(0, "wine.pressed", serde_json::Value::Null),
+            TrayItem::Connect(target) => message(
+                0,
+                "tray.action",
+                serde_json::json!({ "action": item.name(), "target": target }),
+            ),
             _ => message(
                 0,
                 "tray.action",
@@ -345,8 +420,7 @@ impl MainEnd {
             move |_, m| match m.kind.as_str() {
                 "pong" => on_pong(),
                 "tray.action" => {
-                    let item = m.body.get("action").and_then(serde_json::Value::as_str);
-                    if let Some(item) = item.and_then(TrayItem::named) {
+                    if let Some(item) = TrayItem::of_body(&m.body) {
                         on_tray(item);
                     }
                 }
@@ -414,6 +488,22 @@ impl MainEnd {
             "settings.push",
             serde_json::json!({ "captures": captures }),
         ))
+    }
+
+    /// Tells the helper what the tray shows of Link.
+    pub fn push_link(&self, link: &LinkTray) -> io::Result<()> {
+        let link = serde_json::to_value(link).map_err(io::Error::other)?;
+        self.peer.send(&message(
+            1,
+            "settings.push",
+            serde_json::json!({ "link": link }),
+        ))
+    }
+
+    /// Turns the tray's Keep awake on or off.
+    pub fn set_awake(&self, on: bool) -> io::Result<()> {
+        self.peer
+            .send(&message(1, "awake.set", serde_json::json!({ "on": on })))
     }
 
     pub fn ping(&self) -> io::Result<()> {
@@ -512,6 +602,8 @@ struct Shared {
     hold_win_e: AtomicBool,
     /// The capture settings: pushed to every helper connected.
     settings: Mutex<Option<CaptureSettings>>,
+    /// What the tray shows of Link: pushed to every helper connected.
+    link_tray: Mutex<Option<LinkTray>>,
 }
 
 /// Watches the helper on a thread of its own: connects, starting one when none runs;
@@ -524,6 +616,7 @@ pub fn supervise(launch: HelperLaunch, calls: SupervisorCalls) -> Supervisor {
         stopped: AtomicBool::new(false),
         hold_win_e: AtomicBool::new(false),
         settings: Mutex::new(None),
+        link_tray: Mutex::new(None),
     });
     let watching = Arc::clone(&shared);
     thread::spawn(move || {
@@ -539,6 +632,9 @@ pub fn supervise(launch: HelperLaunch, calls: SupervisorCalls) -> Supervisor {
                         }
                         if let Some(settings) = lock(&watching.settings).as_ref() {
                             let _ = end.push_settings(settings);
+                        }
+                        if let Some(link) = lock(&watching.link_tray).as_ref() {
+                            let _ = end.push_link(link);
                         }
                         *lock(&watching.link) = Some(end);
                     }
@@ -650,6 +746,27 @@ impl Supervisor {
         }
     }
 
+    /// What the tray shows of Link, now and after any restart; unchanged, nothing is sent.
+    pub fn push_link(&self, link: LinkTray) {
+        {
+            let mut kept = lock(&self.shared.link_tray);
+            if kept.as_ref() == Some(&link) {
+                return;
+            }
+            *kept = Some(link.clone());
+        }
+        if let Some(end) = lock(&self.shared.link).as_ref() {
+            let _ = end.push_link(&link);
+        }
+    }
+
+    /// Turns the tray's Keep awake on or off.
+    pub fn set_awake(&self, on: bool) -> Result<(), CaptureRefusal> {
+        let link = lock(&self.shared.link).clone();
+        let end = link.ok_or(CaptureRefusal::NotRunning)?;
+        end.set_awake(on).map_err(CaptureRefusal::NoAnswer)
+    }
+
     /// Asks the helper for a capture; how it ends comes to `on_capture`.
     pub fn start_capture(&self, request: &CaptureRequest) -> Result<(), CaptureRefusal> {
         let link = lock(&self.shared.link).clone();
@@ -693,7 +810,7 @@ mod tests {
     /// Waits until the helper counts `main` as connected, sending `item` until it goes.
     fn send_when_connected(helper: &HelperEnd, item: TrayItem) {
         let deadline = Instant::now() + Duration::from_secs(5);
-        while !helper.send(item) {
+        while !helper.send(item.clone()) {
             assert!(Instant::now() < deadline, "main never counted as connected");
             thread::sleep(Duration::from_millis(10));
         }
@@ -723,6 +840,80 @@ mod tests {
         hear_pong
             .recv_timeout(wait)
             .expect("the helper answers a ping");
+    }
+
+    #[test]
+    fn link_tray_choices_reach_main_with_their_target() {
+        let name = pipe("link-tray");
+        let helper = HelperEnd::serve(&name, HelperCalls::default()).unwrap();
+        let (tray_heard, hear_tray) = mpsc::channel();
+        let _main = MainEnd::connect(
+            &name,
+            MainCalls {
+                on_tray: Box::new(move |item| tray_heard.send(item).unwrap()),
+                ..MainCalls::default()
+            },
+        )
+        .unwrap();
+        let wait = Duration::from_secs(5);
+        send_when_connected(&helper, TrayItem::ServeOn);
+        assert_eq!(hear_tray.recv_timeout(wait).unwrap(), TrayItem::ServeOn);
+        for item in [
+            TrayItem::Connect("abcd2345efgh6789".into()),
+            TrayItem::Disconnect,
+            TrayItem::ServeOff,
+            TrayItem::AddRemote,
+            TrayItem::BlankOn,
+            TrayItem::BlankOff,
+            TrayItem::LinkSettings,
+        ] {
+            assert!(helper.send(item.clone()));
+            assert_eq!(hear_tray.recv_timeout(wait).unwrap(), item);
+        }
+    }
+
+    #[test]
+    fn link_state_and_keep_awake_reach_the_helper() {
+        let name = pipe("link-push");
+        let (link_heard, hear_link) = mpsc::channel();
+        let (awake_heard, hear_awake) = mpsc::channel();
+        let (main_heard, hear_main) = mpsc::channel();
+        let (link_heard, awake_heard, main_heard) = (
+            Mutex::new(link_heard),
+            Mutex::new(awake_heard),
+            Mutex::new(main_heard),
+        );
+        let _helper = HelperEnd::serve(
+            &name,
+            HelperCalls {
+                on_link: Arc::new(move |link| lock(&link_heard).send(link).unwrap()),
+                on_awake: Arc::new(move |on| lock(&awake_heard).send(on).unwrap()),
+                on_main: Arc::new(move |is_there| lock(&main_heard).send(is_there).unwrap()),
+                ..HelperCalls::default()
+            },
+        )
+        .unwrap();
+        let main = MainEnd::connect(&name, MainCalls::default()).unwrap();
+        let wait = Duration::from_secs(5);
+        assert!(hear_main.recv_timeout(wait).unwrap(), "main came");
+        let link = LinkTray {
+            serve: true,
+            viewer: Some("laptop".into()),
+            remotes: vec![RemotePc {
+                name: "Study".into(),
+                id: "abcd2345efgh6789".into(),
+            }],
+            online: vec!["zzzz2345efgh6789".into()],
+            blank: true,
+            awake_hours: 3,
+            awake_with_server: true,
+        };
+        main.push_link(&link).unwrap();
+        assert_eq!(hear_link.recv_timeout(wait).unwrap(), link);
+        main.set_awake(true).unwrap();
+        assert!(hear_awake.recv_timeout(wait).unwrap());
+        main.close();
+        assert!(!hear_main.recv_timeout(wait).unwrap(), "main went");
     }
 
     #[test]

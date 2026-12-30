@@ -100,6 +100,7 @@ import {
   KeyChangedDialog,
   keyChangeNow,
 } from "./features/remote/key-changed-dialog";
+import { connectStartNow, openConnectAt } from "./features/remote/net-actions";
 import { QuestionDialog } from "./features/remote/question-dialog";
 import { smbAskNow } from "./features/remote/smb-actions";
 import { SmbDialog } from "./features/remote/smb-dialogs";
@@ -238,6 +239,7 @@ export function App() {
   const folderAsk = overlay === "captureFolder" ? folderAskNow() : null;
   const smbAsk = overlay === "smb" ? smbAskNow() : null;
   const keyChange = overlay === "keyChanged" ? keyChangeNow() : null;
+  const connectStart = overlay === "connect" ? connectStartNow() : null;
   // The folder Books folder... offers, worked out as it opened (the shelf fills the pane).
   const booksFolderShown =
     overlay === "booksFolder" ? booksFolderOfferNow() : "";
@@ -442,6 +444,7 @@ export function App() {
       void commands.linkPending().then((link) => {
         if (link === null) return;
         if (link.kind === "command") runCommand(link.id);
+        else if (link.kind === "connectLink") openConnectAt("link", link.id);
         else notify(link.message);
       });
     };
@@ -684,7 +687,17 @@ export function App() {
         <RecentDialog onGo={goToPlace} onClose={() => setOverlay(null)} />
       )}
       {overlay === "connect" && (
-        <ConnectDialog onClose={() => setOverlay(null)} />
+        <ConnectDialog
+          // Opened again at another start, it starts afresh there.
+          key={
+            connectStart === null
+              ? "plain"
+              : `${connectStart.kind}:${connectStart.host}`
+          }
+          startKind={connectStart?.kind}
+          startHost={connectStart?.host}
+          onClose={() => setOverlay(null)}
+        />
       )}
       {overlay === "connections" && (
         <ConnectionsView onClose={() => setOverlay(null)} />
@@ -730,7 +743,13 @@ export function App() {
           settings={settings}
           keymap={keymap}
           conflicts={conflicts}
-          startAt={overlay === "shortcuts" ? "keys" : null}
+          startAt={
+            overlay === "shortcuts"
+              ? "keys"
+              : overlay === "linkSettings"
+                ? "link"
+                : null
+          }
           onSaved={setSettings}
           onOpenFolder={() => runCommand("settings.open-folder")}
           onClose={() => setOverlay(null)}

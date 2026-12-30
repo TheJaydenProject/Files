@@ -38,8 +38,9 @@ interface SettingsWindowProps {
   keymap: Keymap;
   /** Keys that lost to another command, already in words (DESIGN B-7). */
   conflicts: readonly string[];
-  /** "keys" opens at the Keyboard shortcuts page, with its filter focused. */
-  startAt: "keys" | null;
+  /** "keys" opens at the Keyboard shortcuts page, with its filter focused; "link" at
+   * the Link section. */
+  startAt: "keys" | "link" | null;
   onSaved(next: SettingsDto_Serialize): void;
   onOpenFolder(): void;
   onClose(): void;
@@ -72,6 +73,14 @@ export function SettingsWindow({
   const [linkStatus, setLinkStatus] = useState<LinkStatusDto | null>(null);
 
   useModalDialog(dialogRef, startAt === "keys" ? keysFindRef : findRef);
+
+  // Opened at Link (the tray's "Link settings…"): the Link section is scrolled to.
+  useEffect(() => {
+    if (startAt !== "link") return;
+    dialogRef.current
+      ?.querySelector("#settings-link")
+      ?.scrollIntoView({ block: "start" });
+  }, [startAt]);
 
   // Settings, Link shows this PC's fingerprint (link.key is made the first time), the PCs
   // allowed without asking, and server mode as it runs.

@@ -17,7 +17,7 @@ import { frameControls } from "./features/frame/active-frame";
 import { windowTabControls } from "./features/frame/active-window-tabs";
 import { openNewWindow } from "./features/frame/new-window";
 import { checksumControls } from "./features/index/checksum-actions";
-import { linkControls } from "./features/link/active-link";
+import { linkActions, linkControls } from "./features/link/active-link";
 import { notesControls, notify } from "./features/notifications/notes";
 import { isLocalFolder, opsControls } from "./features/ops/ops-actions";
 import {
@@ -144,6 +144,7 @@ registerAllCommands({
   bytes: byteControls,
   terminal: terminalControls,
   link: linkControls,
+  linkActions,
 });
 
 // Vite replaces the flag at build time, so normal builds drop this branch and the file.

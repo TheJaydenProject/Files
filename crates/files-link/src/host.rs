@@ -108,6 +108,8 @@ pub struct HostSettings {
     pub name: String,
     /// `link.take_over`: the viewer's keyboard and mouse drive this PC.
     pub take_over: bool,
+    /// This PC's screens are blanked while a session runs: the viewer is told.
+    pub blank: bool,
 }
 
 /// What the app hears of sessions.
@@ -409,9 +411,9 @@ async fn stream(
         }
     };
     let mut settings = context.settings.clone();
-    let (host_name, mut take_over) = {
+    let (host_name, mut take_over, mut blank) = {
         let now = settings.borrow_and_update();
-        (now.name.clone(), now.take_over)
+        (now.name.clone(), now.take_over, now.blank)
     };
     let hello = Message::Hello {
         name: host_name,
@@ -428,6 +430,9 @@ async fn stream(
             .await
             .is_err()
     {
+        return GONE.into();
+    }
+    if blank && session.send(&Message::Blank { on: true }).await.is_err() {
         return GONE.into();
     }
     let mut frame_tick = tokio::time::interval(context.pace.frame);
@@ -489,11 +494,20 @@ async fn stream(
             }
             changed = settings.changed() => {
                 if changed.is_ok() {
-                    let now = settings.borrow_and_update().take_over;
-                    if now != take_over {
-                        take_over = now;
+                    let (now_takes_over, now_blank) = {
+                        let now = settings.borrow_and_update();
+                        (now.take_over, now.blank)
+                    };
+                    if now_takes_over != take_over {
+                        take_over = now_takes_over;
                         let text = if take_over { TAKE_OVER } else { VIEW_ONLY };
                         if session.send(&Message::Notice { text: text.into() }).await.is_err() {
+                            return GONE.into();
+                        }
+                    }
+                    if now_blank != blank {
+                        blank = now_blank;
+                        if session.send(&Message::Blank { on: blank }).await.is_err() {
                             return GONE.into();
                         }
                     }
@@ -656,6 +670,11 @@ impl Host {
             .unwrap_or_default()
     }
 
+    /// Hears each change of who waits at the relay.
+    pub fn watch_online(&self) -> Option<watch::Receiver<Vec<String>>> {
+        self.relay_online.clone()
+    }
+
     /// Whether a session (or its question) is under way.
     pub fn is_busy(&self) -> bool {
         self.sessions.is_busy()
@@ -779,6 +798,7 @@ mod tests {
         let (settings_tx, settings) = watch::channel(HostSettings {
             name: "office-pc".into(),
             take_over,
+            blank: false,
         });
         let (recorded, heard) = (Arc::clone(&asked), Arc::clone(&events));
         let unanswered = Arc::new(Mutex::new(Vec::new()));
@@ -993,6 +1013,25 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, InputEvent::Key { scan: 0x53, .. })),
             "Del never reached Windows"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_blanked_host_tells_the_viewer() {
+        let (context, probe) = context(Some(ConsentAnswer::Once), true);
+        probe.settings.send_modify(|s| s.blank = true);
+        let laptop = Identity::from_seed([61; 32]);
+        let (mut session, _serving) = viewer(&context, &laptop, "laptop").await;
+        assert!(matches!(session.recv().await, Ok(Message::Hello { .. })));
+        assert_eq!(
+            next_word(&mut session).await.unwrap(),
+            Message::Blank { on: true }
+        );
+        // The owner turns blanking off meanwhile: the viewer hears that too.
+        probe.settings.send_modify(|s| s.blank = false);
+        assert_eq!(
+            next_word(&mut session).await.unwrap(),
+            Message::Blank { on: false }
         );
     }
 

@@ -5,6 +5,7 @@ import type {
 } from "../../../bindings";
 import { groupedFingerprint } from "../../link/fingerprint";
 import { ROW_WORDS, type SectionProps } from "../settings-catalog";
+import { NumberRow } from "./number-row";
 import { SaveErrorLine } from "./save-error-line";
 import { SwitchRow } from "./switch-row";
 import { TextRow } from "./terminal-section";
@@ -177,6 +178,27 @@ export function LinkSection({
           label="Also ignore this PC's keyboard and mouse"
           help="While blanked, only the viewer drives this PC. Ctrl+Alt+Del on this PC's keyboard still works."
           isOn={config.blank.ignore_input}
+          save={save}
+          saveError={saveError}
+        />
+      )}
+      {isShown(ROW_WORDS.awakeHours) && (
+        <NumberRow
+          settingKey="awake.hours"
+          label="Keep awake lasts"
+          unit="hours"
+          help="How long the tray's Keep awake keeps this PC from sleeping, up to a week. 0: until turned off."
+          value={config.awake.hours}
+          save={save}
+          saveError={saveError}
+        />
+      )}
+      {isShown(ROW_WORDS.awakeWithServer) && (
+        <SwitchRow
+          settingKey="awake.with_server"
+          label="Keep this PC awake while server mode is on"
+          help="So another PC can reach it at any time. The tray's helper holds it while Files runs with server mode on."
+          isOn={config.awake.with_server}
           save={save}
           saveError={saveError}
         />

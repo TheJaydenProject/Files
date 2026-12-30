@@ -10,6 +10,9 @@ use tauri::Manager;
 use tauri_specta::Event;
 
 use crate::AppState;
+use crate::cli::TrayAction;
+use crate::commands::links::{LinkAnswer, hand_to_front};
+use crate::commands::settings::SettingValue;
 
 /// Sent to the windows after main restarted a helper that stopped answering (§10).
 #[derive(Debug, Clone, serde::Serialize, specta::Type, tauri_specta::Event)]
@@ -28,8 +31,16 @@ pub fn helper_pipe(role: &str) -> std::io::Result<String> {
     ))
 }
 
-/// What a tray choice does in main.
+/// What a tray choice does in main. The tray is this PC's own (its pipe takes only this
+/// user), so "Server mode: off", picked, turns it on at once, as Settings would.
 pub fn tray_action(app: &tauri::AppHandle, item: TrayItem) {
+    if let Some((key, on)) = tray_setting(&item) {
+        if let Err(e) = crate::commands::settings::set_from_files(app, key, SettingValue::Bool(on))
+        {
+            tracing::warn!(key, error = %e.message, "a tray choice wasn't saved");
+        }
+        return;
+    }
     match item {
         TrayItem::Show => crate::window::show_files(app),
         TrayItem::NewWindow => crate::commands::instance::open_window_at(app, None),
@@ -41,6 +52,67 @@ pub fn tray_action(app: &tauri::AppHandle, item: TrayItem) {
                 .store(true, Ordering::SeqCst);
             crate::commands::instance::quit(app);
         }
+        TrayItem::Disconnect => crate::commands::link::disconnect(&app.state::<AppState>()),
+        TrayItem::Connect(id) => {
+            if let Err(e) = crate::commands::link::open_link_window(app, &id) {
+                hand_to_front(app, LinkAnswer::Notice { message: e.message });
+            }
+        }
+        TrayItem::AddRemote => hand_to_front(app, LinkAnswer::ConnectLink { id: String::new() }),
+        TrayItem::LinkSettings => hand_to_front(
+            app,
+            LinkAnswer::Command {
+                id: "link.settings".to_owned(),
+            },
+        ),
+        // Settings, taken above.
+        TrayItem::ServeOn | TrayItem::ServeOff | TrayItem::BlankOn | TrayItem::BlankOff => {}
+    }
+}
+
+/// The switch a tray choice sets, and to what.
+pub fn tray_setting(item: &TrayItem) -> Option<(&'static str, bool)> {
+    match item {
+        TrayItem::ServeOn => Some(("link.serve", true)),
+        TrayItem::ServeOff => Some(("link.serve", false)),
+        TrayItem::BlankOn => Some(("blank.while_viewing", true)),
+        TrayItem::BlankOff => Some(("blank.while_viewing", false)),
+        _ => None,
+    }
+}
+
+/// The tray choice `--tray <action>` names; Keep awake is the helper's own.
+pub fn tray_item_for(action: TrayAction) -> Option<TrayItem> {
+    match action {
+        TrayAction::Show => Some(TrayItem::Show),
+        TrayAction::NewWindow => Some(TrayItem::NewWindow),
+        TrayAction::Disconnect => Some(TrayItem::Disconnect),
+        TrayAction::ServeOn => Some(TrayItem::ServeOn),
+        TrayAction::ServeOff => Some(TrayItem::ServeOff),
+        TrayAction::KeepAwakeOn | TrayAction::KeepAwakeOff => None,
+    }
+}
+
+/// `--tray <action>`: the tray's choice, or Keep awake, which main asks the helper for.
+/// SIMPLIFICATION: on Files' first launch the helper may not be connected yet; Keep awake
+/// is then only logged.
+pub fn tray_launch(app: &tauri::AppHandle, action: TrayAction) {
+    if let Some(item) = tray_item_for(action) {
+        tray_action(app, item);
+        return;
+    }
+    let on = action == TrayAction::KeepAwakeOn;
+    let state = app.state::<AppState>();
+    let asked = state
+        .helper
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .as_ref()
+        .map(|helper| helper.set_awake(on));
+    match asked {
+        Some(Ok(())) => {}
+        Some(Err(e)) => tracing::warn!(error = %e, "the helper didn't take Keep awake"),
+        None => tracing::warn!("no helper runs to keep this PC awake"),
     }
 }
 
@@ -137,6 +209,36 @@ fn helper_exits(tray_exit: bool, config: &Config, role: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tray_choices_change_the_settings_they_name() {
+        assert_eq!(tray_setting(&TrayItem::ServeOn), Some(("link.serve", true)));
+        assert_eq!(
+            tray_setting(&TrayItem::ServeOff),
+            Some(("link.serve", false))
+        );
+        assert_eq!(
+            tray_setting(&TrayItem::BlankOn),
+            Some(("blank.while_viewing", true))
+        );
+        assert_eq!(
+            tray_setting(&TrayItem::BlankOff),
+            Some(("blank.while_viewing", false))
+        );
+        assert_eq!(tray_setting(&TrayItem::Disconnect), None);
+        // `--tray` names the same choices; Keep awake is the helper's own.
+        use crate::cli::TrayAction;
+        assert_eq!(tray_item_for(TrayAction::ServeOn), Some(TrayItem::ServeOn));
+        assert_eq!(
+            tray_item_for(TrayAction::ServeOff),
+            Some(TrayItem::ServeOff)
+        );
+        assert_eq!(
+            tray_item_for(TrayAction::Disconnect),
+            Some(TrayItem::Disconnect)
+        );
+        assert_eq!(tray_item_for(TrayAction::KeepAwakeOn), None);
+    }
 
     #[test]
     fn the_helper_takes_mains_name() {

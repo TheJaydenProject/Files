@@ -69,4 +69,7 @@ test("Register Files links says what files.book: links open", () => {
   expect(LINKS_HELP).toContain("files.text:");
   expect(ROW_WORDS.links).toContain("files.book");
   expect(ROW_WORDS.links).toContain("files.text");
+  // Slice 11 registers files.link: with the others.
+  expect(LINKS_HELP).toContain("files.link:");
+  expect(ROW_WORDS.links).toContain("files.link");
 });

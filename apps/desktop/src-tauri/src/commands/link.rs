@@ -1,18 +1,21 @@
 //! Link in the app (DESIGN FR-17, 7.9): this PC's identity for Settings, Link, the PCs
 //! allowed to see and drive it (state.toml), and server mode: the host started and
 //! stopped as `link.serve` and `link.relay` say, its consent question asked in the window
-//! in front, and the "being viewed" banner while a session runs.
+//! in front, the "being viewed" banner and blanking while a session runs, and what the
+//! tray shows of it all.
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use files_capture::{LinkTray, RemotePc};
 use files_core::{ErrorCode, IpcError};
 use files_link::{
     Allowed, ConsentAnswer, ConsentRequest, Host, HostConfig, HostContext, HostEvent, HostSettings,
     Pace, Peer, PeerBook, Peers,
 };
+use files_net::ConnKind;
 use files_settings::{Config, DataDir, EditError, LinkPeerState, State};
 use serde::{Deserialize, Serialize};
 use tauri::Manager;
@@ -137,6 +140,13 @@ struct Viewed {
     _banner: Option<files_win::ViewedBar>,
 }
 
+/// This PC blanked while a session runs (DESIGN 7.9): the black windows, and the hooks
+/// that ignore its own keyboard and mouse when Settings asks for that too.
+struct Blanked {
+    _screens: files_win::BlankScreens,
+    input: Option<files_win::InputBlock>,
+}
+
 /// Link's state in main.
 pub struct LinkService {
     pub questions: Arc<Questions>,
@@ -145,6 +155,9 @@ pub struct LinkService {
     host: Arc<Mutex<Option<Host>>>,
     problem: Arc<Mutex<Option<String>>>,
     viewed: Arc<Mutex<Option<Viewed>>>,
+    blanked: Arc<Mutex<Option<Blanked>>>,
+    /// This PC's id once link.key is read: "Online at the relay" leaves it out.
+    own_id: Arc<Mutex<String>>,
     /// The Link windows open, each viewing another PC.
     windows: ViewerWindows,
 }
@@ -156,11 +169,14 @@ impl Default for LinkService {
             settings: watch::Sender::new(HostSettings {
                 name: computer_name(),
                 take_over: false,
+                blank: false,
             }),
             desired: watch::Sender::new(None),
             host: Arc::default(),
             problem: Arc::default(),
             viewed: Arc::default(),
+            blanked: Arc::default(),
+            own_id: Arc::default(),
             windows: ViewerWindows::default(),
         }
     }
@@ -174,19 +190,107 @@ pub struct LinkConsentAsked;
 #[derive(Debug, Clone, Serialize, specta::Type, tauri_specta::Event)]
 pub struct LinkChanged;
 
+/// The windows and the tray hear that Link changed.
 fn tell_windows(app: &tauri::AppHandle) {
+    push_tray(&app.state::<AppState>());
     if let Err(e) = LinkChanged.emit(app) {
         tracing::warn!(error = %e, "the windows weren't told Link changed");
     }
 }
 
+/// What the tray shows of Link (`settings.push {link}`).
+pub fn tray_state(
+    config: &Config,
+    viewer: Option<String>,
+    online: &[String],
+    own_id: &str,
+) -> LinkTray {
+    let (connections, _) = crate::commands::net::connections_of(&config.connections);
+    LinkTray {
+        serve: config.link.serve,
+        viewer,
+        remotes: connections
+            .into_iter()
+            .filter(|c| c.kind == ConnKind::Link)
+            .map(|c| RemotePc {
+                name: c.name,
+                id: c.host,
+            })
+            .collect(),
+        online: online.iter().filter(|id| *id != own_id).cloned().collect(),
+        blank: config.blank.while_viewing,
+        awake_hours: config.awake.hours,
+        awake_with_server: config.awake.with_server,
+    }
+}
+
+/// Tells the helper what its tray shows of Link now; a helper started later hears it too.
+pub fn push_tray(state: &AppState) {
+    let viewer = lock(&state.link.viewed).as_ref().map(|v| v.name.clone());
+    let online = lock(&state.link.host)
+        .as_ref()
+        .map(Host::relay_online)
+        .unwrap_or_default();
+    let own_id = lock(&state.link.own_id).clone();
+    let tray = tray_state(&state.settings.config(), viewer, &online, &own_id);
+    if let Some(helper) = lock(&state.helper).as_ref() {
+        helper.push_link(tray);
+    }
+}
+
+/// `[blank]` as sessions carry it out on this Windows.
+fn blank_plan_of(config: &Config) -> files_link::BlankPlan {
+    files_link::blank_plan(
+        config.blank.while_viewing,
+        config.blank.ignore_input,
+        files_win::can_blank(),
+    )
+}
+
+/// Blanks this PC, and ignores its own keyboard and mouse, while a session runs and the
+/// settings say so; lets go otherwise. Someone views this PC only in a real session
+/// (`on_host_event`), so no test shows a blanking window or installs the hooks.
+fn sync_blank(state: &AppState) {
+    let plan = blank_plan_of(&state.settings.config());
+    let is_viewed = lock(&state.link.viewed).is_some();
+    let mut blanked = lock(&state.link.blanked);
+    if !(is_viewed && plan.blank) {
+        *blanked = None;
+        return;
+    }
+    if blanked.is_none() {
+        match files_win::BlankScreens::show() {
+            Ok(screens) => {
+                *blanked = Some(Blanked {
+                    _screens: screens,
+                    input: None,
+                });
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "this PC's screens weren't blanked");
+                return;
+            }
+        }
+    }
+    if let Some(now) = blanked.as_mut() {
+        if !plan.ignore_input {
+            now.input = None;
+        } else if now.input.is_none() {
+            now.input = files_win::InputBlock::install()
+                .map_err(|e| tracing::warn!(error = %e, "this PC's own input isn't ignored"))
+                .ok();
+        }
+    }
+}
+
 /// The host's settings and server mode as config.toml says now; the reconciler started
-/// by `start` does the rest.
+/// by `start` does the rest. Blanking and the tray follow at once.
 pub fn apply_settings(state: &AppState) {
     let config = state.settings.config();
     let next = HostSettings {
         name: computer_name(),
         take_over: config.link.take_over,
+        blank: blank_plan_of(&config).blank,
     };
     state.link.settings.send_if_modified(|now| {
         let changed = *now != next;
@@ -198,6 +302,24 @@ pub fn apply_settings(state: &AppState) {
         let changed = *now != wanted;
         now.clone_from(&wanted);
         changed
+    });
+    sync_blank(state);
+    push_tray(state);
+}
+
+/// Tells the windows and the tray of each change `changes` hears, until its host stops.
+fn tell_of_changes<T: Send + Sync + 'static>(
+    app: &tauri::AppHandle,
+    changes: Option<watch::Receiver<T>>,
+) {
+    let Some(mut changes) = changes else {
+        return;
+    };
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        while changes.changed().await.is_ok() {
+            tell_windows(&app);
+        }
     });
 }
 
@@ -228,6 +350,7 @@ async fn reconcile(app: &tauri::AppHandle, wanted: Option<Serve>) {
     if let Some(wanted) = wanted {
         let started = match files_link::Identity::load_or_create(&state.settings.dir().link_key()) {
             Ok(identity) => {
+                *lock(&state.link.own_id) = identity.id();
                 let config = HostConfig {
                     lan: Some(wanted.lan),
                     relay: wanted.relay.map(|relay| (relay, None)),
@@ -244,7 +367,12 @@ async fn reconcile(app: &tauri::AppHandle, wanted: Option<Serve>) {
             Err(e) => Err(format!("Server mode couldn't read link.key: {e}")),
         };
         match started {
-            Ok(host) => *lock(&state.link.host) = Some(host),
+            Ok(host) => {
+                // Settings and the tray follow the relay as it changes.
+                tell_of_changes(app, host.watch_relay());
+                tell_of_changes(app, host.watch_online());
+                *lock(&state.link.host) = Some(host);
+            }
             Err(problem) => {
                 tracing::warn!(%problem, "Link server mode didn't start");
                 *lock(&state.link.problem) = Some(problem);
@@ -298,6 +426,7 @@ fn on_host_event(app: &tauri::AppHandle, event: HostEvent) {
                 name,
                 _banner: banner.ok(),
             });
+            sync_blank(&state);
             tell_windows(app);
         }
         HostEvent::Ended { session, reason } => {
@@ -307,6 +436,7 @@ fn on_host_event(app: &tauri::AppHandle, event: HostEvent) {
                 *viewed = None;
             }
             drop(viewed);
+            sync_blank(&state);
             tell_windows(app);
         }
         HostEvent::Stats { .. } => {}
@@ -838,6 +968,7 @@ mod demo {
         let (_settings, settings) = watch::channel(HostSettings {
             name: "Files demo".into(),
             take_over: true,
+            blank: false,
         });
         let context = HostContext {
             peers: Arc::new(AllowAll),
@@ -998,7 +1129,52 @@ pub fn peers_to_state(peers: &Peers) -> Vec<LinkPeerState> {
 
 #[cfg(test)]
 mod tests {
+    use files_settings::ConnectionConfig;
+
     use super::*;
+
+    #[test]
+    fn the_tray_hears_link_as_the_settings_and_the_session_have_it() {
+        let connection = |id: &str, kind: &str, name: &str, host: &str| ConnectionConfig {
+            id: id.into(),
+            kind: kind.into(),
+            name: name.into(),
+            host: host.into(),
+            ..ConnectionConfig::default()
+        };
+        let mut config = Config::default();
+        config.link.serve = true;
+        config.blank.while_viewing = true;
+        config.awake.hours = 5;
+        config.awake.with_server = true;
+        config.connections = vec![
+            connection("c1", "link", "Study", "abcd2345efgh6789"),
+            connection("c2", "ssh", "Build server", "build.example.com"),
+        ];
+        let online = [
+            "abcd2345efgh6789".to_owned(),
+            "mine2345efgh6789".to_owned(),
+            "zzzz2345efgh6789".to_owned(),
+        ];
+        let tray = tray_state(&config, Some("laptop".into()), &online, "mine2345efgh6789");
+        assert_eq!(
+            tray,
+            files_capture::LinkTray {
+                serve: true,
+                viewer: Some("laptop".into()),
+                // Link PCs only.
+                remotes: vec![files_capture::RemotePc {
+                    name: "Study".into(),
+                    id: "abcd2345efgh6789".into(),
+                }],
+                // This PC waits at the relay too, but isn't one to connect to.
+                online: vec!["abcd2345efgh6789".into(), "zzzz2345efgh6789".into()],
+                blank: true,
+                awake_hours: 5,
+                awake_with_server: true,
+            }
+        );
+    }
 
     #[test]
     fn peers_go_to_state_toml_and_back_and_damaged_entries_are_left_out() {

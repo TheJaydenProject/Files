@@ -607,6 +607,13 @@ pub fn run(cli: cli::Cli) {
                 }
                 cli::LaunchAction::WinE => commands::instance::open_win_e_window(app.handle()),
                 cli::LaunchAction::OpenLink(uri) => commands::links::open_link(app.handle(), uri),
+                cli::LaunchAction::OpenLinkPrompt(id) => commands::links::hand_to_front(
+                    app.handle(),
+                    commands::links::LinkAnswer::ConnectLink { id: id.clone() },
+                ),
+                cli::LaunchAction::Tray(action) => {
+                    commands::tray::tray_launch(app.handle(), *action);
+                }
                 // SIMPLIFICATION: a first launch for a picture opens last time's windows
                 // too, with the viewer over them; a later launch opens just the viewer.
                 cli::LaunchAction::OpenViewer(file) => {

@@ -1,6 +1,7 @@
 use files_core::{ErrorCode, IpcError};
 use files_settings::{Config, EditError, Favourite, FoldersConfig, Settings, SettingsProblem};
 use serde::{Deserialize, Serialize};
+use tauri::Manager;
 use tauri_specta::Event;
 
 use crate::AppState;
@@ -121,6 +122,23 @@ pub fn settings_set(
     Ok(announce(&app, &state))
 }
 
+/// A setting Files changes itself (a tray choice): saved, applied and announced as one
+/// changed in Settings is.
+pub fn set_from_files(
+    app: &tauri::AppHandle,
+    key: &str,
+    value: SettingValue,
+) -> Result<(), IpcError> {
+    let state = app.state::<AppState>();
+    state
+        .settings
+        .set_config(key, value.into_item())
+        .map_err(to_ipc_error)?;
+    apply(&state, after_setting(key));
+    announce(app, &state);
+    Ok(())
+}
+
 /// What a setting changes beyond config.toml once it is saved: the file watcher skips
 /// Files' own saves, so `settings_set` applies these itself (B-I4).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -131,7 +149,7 @@ pub struct AfterSetting {
     pub at_login: bool,
     /// The capture settings the helper works by.
     pub captures: bool,
-    /// Link: server mode and what viewers may do.
+    /// Link: server mode, what viewers may do, blanking, and what the tray shows.
     pub link: bool,
 }
 
@@ -144,7 +162,9 @@ pub fn after_setting(key: &str) -> AfterSetting {
             "captures.at_login" | "captures.snip" | "explorer.tray_holds_win_e"
         ),
         captures: key.starts_with("captures."),
-        link: key.starts_with("link."),
+        link: ["link.", "blank.", "awake."]
+            .iter()
+            .any(|section| key.starts_with(section)),
     }
 }
 
@@ -392,8 +412,10 @@ mod tests {
         assert!(snip.snip && snip.at_login && snip.captures);
         assert!(after_setting("explorer.tray_holds_win_e").at_login);
         assert_eq!(after_setting("look.theme"), AfterSetting::default());
-        // Server mode and take over apply at once too.
+        // Server mode and take over apply at once too, and blanking and keep awake, which
+        // sessions and the tray go by.
         assert!(after_setting("link.serve").link && after_setting("link.take_over").link);
+        assert!(after_setting("blank.while_viewing").link && after_setting("awake.hours").link);
         assert!(!after_setting("captures.keys").link);
         // At start Files applies them all: a hand-edited snip = true takes effect (B-10).
         assert_eq!(

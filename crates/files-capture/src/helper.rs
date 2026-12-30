@@ -7,19 +7,21 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use files_win::{HotkeyChord, KeyHook, Tray, TrayPick, TrayQuitter};
+use files_win::{HotkeyChord, KeepAwake, KeyHook, Tray, TrayMenu, TrayPick, TrayQuitter};
 
 use crate::conflicts::conflicts;
 use crate::hotkeys::{self, CaptureKey, Chord, KeyBackend};
 use crate::link::{HelperCalls, HelperEnd, TrayItem};
 use crate::messages::{
-    CaptureDone, CaptureEvent, CaptureKind, CaptureRequest, CaptureSettings, KeysReport,
+    CaptureDone, CaptureEvent, CaptureKind, CaptureRequest, CaptureSettings, KeysReport, LinkTray,
     RecordingState,
 };
+use crate::power::{KeepAwakeChoice, keeps_awake};
 use crate::record::{Control, RecordForm, RecordingStats, record};
 use crate::snip::{pick_recording, take_still};
+use crate::tray::{TrayChoice, TrayView, tray_choice, tray_menu};
 
 /// CREATE_NO_WINDOW, for a main started from the tray: no console behind it.
 const NO_WINDOW: u32 = 0x0800_0000;
@@ -70,10 +72,12 @@ pub fn wanted_keys(settings: &CaptureSettings, takes_keys: bool) -> Vec<CaptureK
 }
 
 /// What the helper does about a tray pick.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reaction {
     /// A tray choice: main's when one is connected, else done alone.
     Tray(TrayItem),
+    /// The tray's Keep awake, turned on or off: the helper's own.
+    KeepAwake(bool),
     /// Whether the tray holds Win+E now: main hears.
     Held(bool),
     /// Apply the capture settings: new ones main pushed, or the same `again` once a new
@@ -91,16 +95,95 @@ pub enum Reaction {
 /// The helper's reaction to `pick`.
 pub fn reaction(pick: TrayPick) -> Reaction {
     match pick {
-        TrayPick::Default | TrayPick::Item(0) => Reaction::Tray(TrayItem::Show),
-        TrayPick::Item(1) => Reaction::Tray(TrayItem::NewWindow),
-        TrayPick::Item(2) => Reaction::Tray(TrayItem::Exit),
+        TrayPick::Default => Reaction::Tray(TrayItem::Show),
+        TrayPick::Item(key) => match tray_choice(&key) {
+            Some(TrayChoice::Main(item)) => Reaction::Tray(item),
+            Some(TrayChoice::KeepAwake(on)) => Reaction::KeepAwake(on),
+            None => Reaction::Nothing,
+        },
         TrayPick::WinE => Reaction::Tray(TrayItem::WinE),
         TrayPick::WinEHeld(held) => Reaction::Held(held),
         TrayPick::Wake => Reaction::ApplySettings { again: false },
         TrayPick::TaskbarCreated => Reaction::ApplySettings { again: true },
         TrayPick::Hotkey(id) => Reaction::Key(id),
         TrayPick::EndSession => Reaction::EndSession,
-        TrayPick::Item(_) => Reaction::Nothing,
+    }
+}
+
+/// What main last said of Link, and what it asked meanwhile, for the tray's thread.
+#[derive(Default)]
+struct LinkNow {
+    link: LinkTray,
+    has_main: bool,
+    /// Main asked for Keep awake on or off (`awake.set`).
+    awake_asked: Option<bool>,
+}
+
+/// The tray's Keep awake and the power request it holds, on the tray's thread.
+#[derive(Default)]
+struct Awake {
+    choice: KeepAwakeChoice,
+    held: Option<KeepAwake>,
+}
+
+impl Awake {
+    /// Turns the tray's Keep awake on for `hours` (0: until turned off), or off. When its
+    /// hours end, the tray's thread wakes to let it go. SIMPLIFICATION: a sleeping thread
+    /// per turn; one turned off early only wakes the tray for nothing.
+    fn turn(&mut self, on: bool, hours: u32, quitter: TrayQuitter) {
+        let now = Instant::now();
+        self.choice = if on {
+            KeepAwakeChoice::on(hours, now)
+        } else {
+            KeepAwakeChoice::Off
+        };
+        if let Some(end) = self.choice.ends_at() {
+            std::thread::spawn(move || {
+                std::thread::sleep(end.saturating_duration_since(Instant::now()));
+                quitter.wake();
+            });
+        }
+    }
+
+    /// Takes in what came since (main's ask, its hours running out, server mode), holds or
+    /// lets go of the power request, and shows it all in the menu.
+    fn refresh(
+        &mut self,
+        link_now: &Mutex<LinkNow>,
+        menu: &TrayMenu,
+        can_blank: bool,
+        quitter: TrayQuitter,
+    ) {
+        let (link, has_main, asked) = {
+            let mut now = lock(link_now);
+            (now.link.clone(), now.has_main, now.awake_asked.take())
+        };
+        if let Some(on) = asked {
+            self.turn(on, link.awake_hours, quitter);
+        }
+        let now = Instant::now();
+        if !self.choice.holds(now) {
+            self.choice = KeepAwakeChoice::Off;
+        }
+        let wanted = keeps_awake(
+            self.choice,
+            now,
+            has_main && link.serve,
+            link.awake_with_server,
+        );
+        if wanted != self.held.is_some() {
+            self.held = if wanted {
+                KeepAwake::new("Files keeps this PC awake").ok()
+            } else {
+                None
+            };
+        }
+        menu.set(tray_menu(&TrayView {
+            link: &link,
+            has_main,
+            awake: self.choice != KeepAwakeChoice::Off,
+            can_blank,
+        }));
     }
 }
 
@@ -351,11 +434,17 @@ pub fn run_helper(options: HelperOptions) -> i32 {
     }
     // Captures and the region picker count in physical pixels on every monitor.
     files_win::use_physical_pixels();
-    let menu = ["Show Files", "New window", "Exit Files"].map(String::from);
+    let can_blank = files_win::can_blank();
+    let first_menu = tray_menu(&TrayView {
+        link: &LinkTray::default(),
+        has_main: false,
+        awake: false,
+        can_blank,
+    });
     // At sign-in the taskbar may not be up yet: the icon waits for it.
     let mut tries = 0;
     let tray = loop {
-        match Tray::new("Files", menu.to_vec()) {
+        match Tray::new("Files", first_menu.clone()) {
             Ok(tray) => break tray,
             Err(_) if tries < TRAY_TRIES => {
                 tries += 1;
@@ -365,6 +454,13 @@ pub fn run_helper(options: HelperOptions) -> i32 {
         }
     };
     let quitter = tray.quitter();
+    let menu = tray.menu();
+    let link_now = Arc::new(Mutex::new(LinkNow::default()));
+    let (linked, asked_awake, mains) = (
+        Arc::clone(&link_now),
+        Arc::clone(&link_now),
+        Arc::clone(&link_now),
+    );
     let pending = Arc::new(Mutex::new(Pending {
         settings: options.settings.clone(),
         is_new: true,
@@ -395,6 +491,20 @@ pub fn run_helper(options: HelperOptions) -> i32 {
                 (from_main.ask(request, Asker::Main) == Asked::Busy).then(|| BUSY.to_owned())
             }),
             on_stop_recording: Arc::new(move || stop_from_main.stop_recording()),
+            // Link's state and asks wait for the tray's thread, which owns the menu and
+            // the power request.
+            on_link: Arc::new(move |link| {
+                lock(&linked).link = link;
+                quitter.wake();
+            }),
+            on_awake: Arc::new(move |on| {
+                lock(&asked_awake).awake_asked = Some(on);
+                quitter.wake();
+            }),
+            on_main: Arc::new(move |is_there| {
+                lock(&mains).has_main = is_there;
+                quitter.wake();
+            }),
         },
     );
     let Ok(end) = served else {
@@ -408,17 +518,24 @@ pub fn run_helper(options: HelperOptions) -> i32 {
     // The settings it started with, applied once the tray's thread runs its messages.
     quitter.wake();
     let (mut holds_win_e, mut holds_snip) = (false, false);
+    let mut awake = Awake::default();
     tray.run(|pick| match reaction(pick) {
         Reaction::Tray(item) => {
-            if !end.send(item) {
+            if !end.send(item.clone()) {
                 act_alone(item, &options, quitter, holds_win_e || holds_snip);
             }
+        }
+        Reaction::KeepAwake(on) => {
+            let hours = lock(&link_now).link.awake_hours;
+            awake.turn(on, hours, quitter);
+            awake.refresh(&link_now, &menu, can_blank, quitter);
         }
         Reaction::Held(held) => {
             holds_win_e = held;
             end.send_held(held);
         }
         Reaction::ApplySettings { again } => {
+            awake.refresh(&link_now, &menu, can_blank, quitter);
             let settings = {
                 let mut pending = lock(&pending);
                 if !pending.is_new && !again {
@@ -458,9 +575,10 @@ pub fn run_helper(options: HelperOptions) -> i32 {
         Reaction::Nothing => {}
     });
     // Every exit ends here (main's, Exit Files with no main, the session's end): the keys
-    // go, then a running recording is finished and kept (A-1).
+    // go, then a running recording is finished and kept (A-1); Keep awake lets go last.
     keys.unregister_all();
     captures.finish_for_exit(EXIT_WAIT);
+    drop(awake);
     0
 }
 
@@ -475,6 +593,9 @@ fn act_alone(item: TrayItem, options: &HelperOptions, quitter: TrayQuitter, hold
         TrayItem::WinE => drop(main.arg("--win-e").spawn()),
         TrayItem::Exit if holds_a_key => {}
         TrayItem::Exit => quitter.quit(),
+        // Link's choices are main's; the menu offers them only while one is connected, so
+        // this is one that went as the menu was open: Files starts, to pick it there.
+        _ => drop(main.spawn()),
     }
 }
 
@@ -735,11 +856,26 @@ mod tests {
         );
         // Signing out or a restart (WM_ENDSESSION): a recording is kept first (A-1).
         assert_eq!(reaction(TrayPick::EndSession), Reaction::EndSession);
-        assert_eq!(reaction(TrayPick::Item(2)), Reaction::Tray(TrayItem::Exit));
+        assert_eq!(
+            reaction(TrayPick::Item("exit".into())),
+            Reaction::Tray(TrayItem::Exit)
+        );
         assert_eq!(reaction(TrayPick::Default), Reaction::Tray(TrayItem::Show));
         assert_eq!(reaction(TrayPick::WinEHeld(true)), Reaction::Held(true));
         assert_eq!(reaction(TrayPick::Hotkey(101)), Reaction::Key(101));
-        assert_eq!(reaction(TrayPick::Item(7)), Reaction::Nothing);
+        assert_eq!(
+            reaction(TrayPick::Item("format-c".into())),
+            Reaction::Nothing
+        );
+        // Keep awake is the helper's own; Link's other choices are main's.
+        assert_eq!(
+            reaction(TrayPick::Item("keep-awake-on".into())),
+            Reaction::KeepAwake(true)
+        );
+        assert_eq!(
+            reaction(TrayPick::Item("serve-on".into())),
+            Reaction::Tray(TrayItem::ServeOn)
+        );
     }
 
     #[test]

@@ -2972,7 +2972,9 @@ export type LinkAnswer =
 /**  Run this command, as the palette would. */
 { kind: "command"; id: string } | 
 /**  Say this. */
-{ kind: "notice"; message: string };
+{ kind: "notice"; message: string } | 
+/**  Open Connect… at Link with this PC's id typed (empty: none), to open or not. */
+{ kind: "connectLink"; id: string };
 
 /**  Server mode, the relay or who views this PC changed: Settings reads `link_status`. */
 export type LinkChanged = null;
