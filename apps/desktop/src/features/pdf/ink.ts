@@ -28,19 +28,138 @@ export function inkHexOf(hex: string): string {
     .join("")}`;
 }
 
-/** Calls `onChange` whenever a stroke is drawn, changed or undone; the return stops it. */
+/** The parts of pdf.js's annotation storage the ink is watched through. */
+interface WatchedStorage {
+  setValue(key: string, value: unknown): void;
+  remove(key: string): void;
+}
+
+/**
+ * Calls `onChange` whenever a stroke is drawn, changed or undone; the return stops it.
+ * pdf.js's own hook (`onSetModified`) says only the first change after a save, and not
+ * an undone stroke, which it takes out with `remove`: both are watched here instead.
+ */
 export function watchInk(
   doc: PDFDocumentProxy,
   onChange: () => void,
 ): () => void {
-  // pdf.js declares the hook as null only: it is a callback it calls on each change.
-  const storage = doc.annotationStorage as unknown as {
-    onSetModified: (() => void) | null;
+  const storage = doc.annotationStorage as unknown as WatchedStorage;
+  const own = { setValue: storage.setValue, remove: storage.remove };
+  storage.setValue = (key, value) => {
+    own.setValue.call(storage, key, value);
+    onChange();
   };
-  storage.onSetModified = onChange;
+  storage.remove = (key) => {
+    own.remove.call(storage, key);
+    onChange();
+  };
   return () => {
-    storage.onSetModified = null;
+    storage.setValue = own.setValue;
+    storage.remove = own.remove;
   };
+}
+
+/**
+ * What's drawn now, as pdf.js would save it: the same twice means nothing changed in
+ * between, a stroke undone included ("" when there's nothing).
+ */
+export function inkDrawn(doc: PDFDocumentProxy): string {
+  return doc.annotationStorage.serializable.hash;
+}
+
+/** Saving the ink as the window does it: what's drawn, and writing it into the file. */
+export interface InkWriter {
+  /** What's drawn now (`inkDrawn`). */
+  drawn(): string;
+  /** Writes what's drawn now into the file; null once it's there, or why it isn't. */
+  write(): Promise<string | null>;
+}
+
+/**
+ * Saves ink one save at a time (final review C1): a save asked for while one runs waits
+ * for it, then saves once more if anything changed meanwhile, so two saves never write
+ * the file together. Nothing drawn since the file last took the ink writes nothing (I1).
+ */
+export class InkSaver {
+  readonly #writer: InkWriter;
+  /** What the file holds, as `drawn` said it when it was written. */
+  #saved: string;
+  #running: Promise<string | null> = Promise.resolve(null);
+  #isRunning = false;
+  #again = false;
+
+  constructor(writer: InkWriter) {
+    this.#writer = writer;
+    this.#saved = writer.drawn();
+  }
+
+  /** Something is drawn that the file doesn't hold yet. */
+  get isUnsaved(): boolean {
+    return this.#writer.drawn() !== this.#saved;
+  }
+
+  /** Saves what's drawn; null once the file holds it, or why it couldn't. */
+  save(): Promise<string | null> {
+    if (this.#isRunning) {
+      this.#again = true;
+      return this.#running;
+    }
+    this.#running = this.#saveAll();
+    return this.#running;
+  }
+
+  async #saveAll(): Promise<string | null> {
+    this.#isRunning = true;
+    try {
+      do {
+        this.#again = false;
+        // Read just before writing: pdf.js takes what it saves as the write starts.
+        const drawn = this.#writer.drawn();
+        if (drawn !== this.#saved) {
+          const why = await this.#writer.write();
+          if (why !== null) return why;
+          this.#saved = drawn;
+        }
+      } while (this.#again);
+      return null;
+    } finally {
+      this.#isRunning = false;
+    }
+  }
+}
+
+/**
+ * The window's writer: pdf.js's update after the `baseSize` bytes it read, handed to
+ * `send` (which gives it to Rust); a save pdf.js can't make says why.
+ */
+export function pdfInkWriter(
+  doc: PDFDocumentProxy,
+  baseSize: number,
+  send: (tail: Uint8Array) => Promise<string | null>,
+): InkWriter {
+  return {
+    drawn: () => inkDrawn(doc),
+    write: () =>
+      inkTail(doc, baseSize).then(
+        send,
+        (e: unknown) =>
+          `The ink wasn't saved: ${e instanceof Error ? e.message : String(e)}`,
+      ),
+  };
+}
+
+/**
+ * Closes once the ink is in the file; when it can't be, tells `refused` why and leaves
+ * the window open (final review I3), to keep it or close without saving.
+ */
+export async function saveThenClose(
+  save: () => Promise<string | null>,
+  close: () => void,
+  refused: (why: string) => void,
+): Promise<void> {
+  const why = await save();
+  if (why === null) close();
+  else refused(why);
 }
 
 /**

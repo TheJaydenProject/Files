@@ -1,3 +1,4 @@
+import type { KeyEventLike } from "../../commands/keys";
 import { type Command, registerCommand } from "../../commands/registry";
 import type { MoveKey } from "./pdf-grid";
 
@@ -39,8 +40,67 @@ export interface PdfControls {
   isReadOnly(): boolean;
   isInking(): boolean;
   toggleInk(): void;
+  /** Takes out the selected stroke, or the one being drawn. */
+  deleteInk(): void;
   undo(): void;
   redo(): void;
+}
+
+/** A key press as the reader's window sees it. */
+export type KeyPress = KeyEventLike & { repeat: boolean };
+
+/** What a key press was aimed at, as far as the reader asks. */
+export interface KeyTarget {
+  tagName?: string;
+  isContentEditable?: boolean;
+  closest?(selector: string): unknown;
+}
+
+/**
+ * Whether a key pressed in `target` stays there (final review I5): a text box, a list,
+ * an editable part, or anything in the PDF's own layer of form fields and links, where
+ * a checkbox takes Space and a multi-line field Enter and the arrows.
+ */
+export function keepsOwnKeys(target: KeyTarget | null): boolean {
+  if (target === null) return false;
+  const tag = (target.tagName ?? "").toUpperCase();
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  if (target.isContentEditable === true) return true;
+  return (target.closest?.(".annotationLayer") ?? null) !== null;
+}
+
+/** pdf.js's ink editor's keys while inking, whatever else is held. */
+const INK_KEYS = new Set(["Delete", "Backspace"]);
+/** Its Ctrl keys: select all strokes, undo and redo. */
+const INK_CTRL_KEYS = new Set(["a", "z", "y"]);
+/** Its keys for a selected stroke: move it, or act on it. */
+const INK_SELECTED_KEYS = new Set([
+  "ArrowLeft",
+  "ArrowRight",
+  "ArrowUp",
+  "ArrowDown",
+  "Enter",
+  " ",
+]);
+
+/**
+ * Whether the reader leaves a key press alone. Esc held down repeats, and a repeat
+ * would close the window while the first press saves the ink (final review C1). While
+ * inking, pdf.js's ink editor answers its own keys on the window too: Del takes out the
+ * selected stroke and never reaches the file's Delete (F38), and Ctrl+Z isn't undone
+ * twice.
+ */
+export function readerSkipsKey(
+  e: KeyPress,
+  ink: { isInking: boolean; hasSelection: boolean },
+): boolean {
+  if (e.key === "Escape") return e.repeat;
+  if (!ink.isInking) return false;
+  if (INK_KEYS.has(e.key)) return true;
+  if (e.ctrlKey || e.metaKey) {
+    return !e.altKey && INK_CTRL_KEYS.has(e.key.toLowerCase());
+  }
+  return ink.hasSelection && INK_SELECTED_KEYS.has(e.key);
 }
 
 /** Part II Gotcha 4, in Files' words: shown on the Ink button where it can't save. */
@@ -54,8 +114,15 @@ export const INK_READ_ONLY =
  * Delete, Copy path, Copy and Link to pane, numbered as the image viewer's.
  */
 export function registerPdfCommands(controls: PdfControls): void {
+  // Every window registers every command; only the reader's own window can run these,
+  // so the main window's palette doesn't offer them (final review I3).
   const add = (command: Omit<Command, "on" | "areas">) =>
-    registerCommand({ on: "window", areas: ["pdf"], ...command });
+    registerCommand({
+      on: "window",
+      areas: ["pdf"],
+      palette: false,
+      ...command,
+    });
 
   add({
     id: "pdf.previous",
@@ -261,18 +328,22 @@ export function registerPdfCommands(controls: PdfControls): void {
     bar: 74,
     run: () => controls.rename(),
   });
+  // While inking, Delete takes out the selected stroke: never the file (final review F38).
   add({
     id: "pdf.delete",
-    title: "Delete",
+    title: () => (controls.isInking() ? "Delete the selected ink" : "Delete"),
     keys: ["Del"],
     bar: 75,
-    run: () => controls.delete(false),
+    run: () =>
+      controls.isInking() ? controls.deleteInk() : controls.delete(false),
   });
   add({
     id: "pdf.delete-permanently",
-    title: "Delete permanently",
+    title: () =>
+      controls.isInking() ? "Delete the selected ink" : "Delete permanently",
     keys: ["Shift+Del"],
-    run: () => controls.delete(true),
+    run: () =>
+      controls.isInking() ? controls.deleteInk() : controls.delete(true),
   });
   add({
     id: "pdf.copy-path",

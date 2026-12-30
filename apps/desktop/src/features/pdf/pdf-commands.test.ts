@@ -1,4 +1,5 @@
 import { beforeEach, expect, test } from "bun:test";
+import { createDispatcher } from "../../commands/dispatcher";
 import { buildKeymap } from "../../commands/keymap";
 import { formatSequence, parseSequence } from "../../commands/keys";
 import {
@@ -7,9 +8,14 @@ import {
   resetRegistryForTests,
   titleOf,
 } from "../../commands/registry";
+import { paletteItems } from "../palette/palette-model";
 import {
+  type KeyPress,
+  type KeyTarget,
+  keepsOwnKeys,
   type PdfControls,
   pdfToolbar,
+  readerSkipsKey,
   registerPdfCommands,
 } from "./pdf-commands";
 
@@ -49,18 +55,108 @@ const controls: PdfControls = {
   contentsShown: () => false,
   toggleContents: record("contents"),
   isReadOnly: () => readOnly,
-  isInking: () => false,
+  isInking: () => inking,
   toggleInk: record("ink"),
+  deleteInk: record("delete-ink"),
   undo: record("undo"),
   redo: record("redo"),
 };
 let readOnly = false;
+let inking = false;
 
 beforeEach(() => {
   resetRegistryForTests();
   calls.length = 0;
   readOnly = false;
+  inking = false;
   registerPdfCommands(controls);
+});
+
+/** A key press as the window sees it. */
+function press(key: string, more: Partial<KeyPress> = {}): KeyPress {
+  return {
+    key,
+    code: "",
+    repeat: false,
+    ctrlKey: false,
+    altKey: false,
+    shiftKey: false,
+    metaKey: false,
+    isComposing: false,
+    ...more,
+  };
+}
+
+test("ink mode's Delete takes out the selected stroke, never the file", async () => {
+  inking = true;
+  await getCommand("pdf.delete")?.run(CTX);
+  await getCommand("pdf.delete-permanently")?.run(CTX);
+  expect(calls).toEqual(["delete-ink", "delete-ink"]);
+  // While inking, pdf.js's ink editor has these keys: Del never reaches the file's Delete.
+  const inkMode = { isInking: true, hasSelection: false };
+  for (const keys of [
+    press("Delete"),
+    press("Delete", { shiftKey: true }),
+    press("Backspace"),
+    press("z", { ctrlKey: true }),
+    press("y", { ctrlKey: true }),
+    press("Z", { ctrlKey: true, shiftKey: true }),
+    press("a", { ctrlKey: true }),
+  ]) {
+    expect(readerSkipsKey(keys, inkMode), keys.key).toBe(true);
+  }
+  // Arrows, Enter and Space move or act on a selected stroke; with none, they're the
+  // reader's still, as are its other keys.
+  expect(readerSkipsKey(press("ArrowRight"), inkMode)).toBe(false);
+  expect(
+    readerSkipsKey(press("ArrowRight"), { isInking: true, hasSelection: true }),
+  ).toBe(true);
+  expect(readerSkipsKey(press("i"), inkMode)).toBe(false);
+  expect(readerSkipsKey(press("Escape"), inkMode)).toBe(false);
+  // Not inking, Del is the file's Delete.
+  const reading = { isInking: false, hasSelection: false };
+  expect(readerSkipsKey(press("Delete"), reading)).toBe(false);
+  inking = false;
+  calls.length = 0;
+  await getCommand("pdf.delete")?.run(CTX);
+  expect(calls).toEqual(["delete false"]);
+});
+
+test("Esc held down leaves once: its repeats don't close the window mid-save", () => {
+  const reading = { isInking: false, hasSelection: false };
+  expect(readerSkipsKey(press("Escape", { repeat: true }), reading)).toBe(true);
+  expect(readerSkipsKey(press("Escape"), reading)).toBe(false);
+});
+
+test("a form field keeps its keys, Del included", () => {
+  const target = (tagName: string, more: Partial<KeyTarget> = {}) => ({
+    tagName,
+    isContentEditable: false,
+    closest: () => null,
+    ...more,
+  });
+  for (const tag of ["INPUT", "TEXTAREA", "SELECT"]) {
+    expect(keepsOwnKeys(target(tag)), tag).toBe(true);
+  }
+  expect(keepsOwnKeys(target("DIV", { isContentEditable: true }))).toBe(true);
+  // Anything in the PDF's own layer of fields and links: a checkbox takes Space.
+  const inLayer = target("SECTION", {
+    closest: (selector: string) =>
+      selector === ".annotationLayer" ? {} : null,
+  });
+  expect(keepsOwnKeys(inLayer)).toBe(true);
+  expect(keepsOwnKeys(target("DIV"))).toBe(false);
+  expect(keepsOwnKeys(null)).toBe(false);
+  // In a field, Del never reaches the reader's Delete.
+  const dispatcher = createDispatcher(buildKeymap(listCommands(), {}), (id) =>
+    calls.push(id),
+  );
+  expect(dispatcher.handle(press("Delete"), "pdf", true)).toBe(false);
+  expect(calls).toEqual([]);
+});
+
+test("the reader's commands stay out of the main window's palette", () => {
+  expect(paletteItems(listCommands(), () => [])).toEqual([]);
 });
 
 test("Part II's PDF keys run the reader's commands", async () => {

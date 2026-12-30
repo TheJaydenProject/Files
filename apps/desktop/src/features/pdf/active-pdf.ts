@@ -39,6 +39,7 @@ export const pdfControls: PdfControls = {
   isReadOnly: () => active?.isReadOnly() ?? false,
   isInking: () => active?.isInking() ?? false,
   toggleInk: () => active?.toggleInk(),
+  deleteInk: () => active?.deleteInk(),
   undo: () => active?.undo(),
   redo: () => active?.redo(),
 };

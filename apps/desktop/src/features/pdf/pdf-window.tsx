@@ -9,14 +9,27 @@ import {
   useState,
 } from "react";
 import { commands, type SettingsDto_Serialize } from "../../bindings";
-import { createDispatcher, fieldKeepsKey } from "../../commands/dispatcher";
+import { createDispatcher } from "../../commands/dispatcher";
 import { buildKeymap } from "../../commands/keymap";
 import { getCommand, listCommands, titleOf } from "../../commands/registry";
 import { Titlebar } from "../frame/titlebar";
 import { startJob } from "../ops/jobs";
 import { setActivePdf } from "./active-pdf";
-import { inkHexOf, inkTail, inkWidthOf, watchInk } from "./ink";
-import { INK_READ_ONLY, type PdfControls, pdfToolbar } from "./pdf-commands";
+import {
+  InkSaver,
+  inkHexOf,
+  inkWidthOf,
+  pdfInkWriter,
+  saveThenClose,
+  watchInk,
+} from "./ink";
+import {
+  INK_READ_ONLY,
+  keepsOwnKeys,
+  type PdfControls,
+  pdfToolbar,
+  readerSkipsKey,
+} from "./pdf-commands";
 import {
   type Columns,
   columnsOf,
@@ -27,7 +40,14 @@ import {
   sizesAtFullScale,
 } from "./pdf-grid";
 import { loadViewerLib, pdfAssets, pdfjs } from "./pdf-lib";
-import { fetchSource, openPdf, whyNotOpened } from "./pdf-load";
+import {
+  fetchSource,
+  openPdf,
+  watchPages,
+  whyNotOpened,
+  whyPageNotShown,
+  whyReadingStopped,
+} from "./pdf-load";
 import { fractionDown, positionOf, type Resume, resumeOf } from "./pdf-resume";
 import { PdfStrip } from "./pdf-strip";
 import {
@@ -38,13 +58,32 @@ import {
   openPaths,
 } from "./pdf-text";
 import { ContentsPanel, FindBar, PasswordForm } from "./pdf-tools";
+import {
+  keepLinksIn,
+  PDF_LINK_NOTICE,
+  readerViewerOptions,
+} from "./pdf-viewer-setup";
 import "../viewer/viewer.css";
 import "./pdf.css";
 
 const CTX = { area: "pdf" as const };
 
-/** What the prompt under the toolbar asks. */
-type Prompt = { kind: "rename"; text: string } | { kind: "delete" };
+/** What the prompt under the toolbar asks; "unsaved" after closing couldn't save the ink. */
+type Prompt =
+  | { kind: "rename"; text: string }
+  | { kind: "delete" }
+  | { kind: "unsaved"; why: string };
+
+/** pdf.js's editing manager, as far as ink asks of it. */
+interface InkEditing {
+  /** A stroke is selected. */
+  readonly hasSelection: boolean;
+  getLayer(pageIndex: number): { commitOrRemove(): boolean } | undefined;
+  /** Takes out the selected strokes, or the drawing under way. */
+  delete(): void;
+  /** Ends the drawing under way on the page shown, keeping it. */
+  endCurrentEditing(): void;
+}
 
 /** pdf.js's viewer and the event bus it talks on, once the document is shown. */
 interface Shown {
@@ -75,8 +114,15 @@ const GLYPHS: Record<string, string> = {
 /** How many recently visited pages show as chips. */
 const CHIPS = 6;
 
-/** Ink is saved this long after the last stroke, so a drawing saves once, not per line. */
+/** Ink is saved this long after the last change, so a drawing saves once, not per line. */
 const INK_SAVE_DELAY_MS = 600;
+
+/**
+ * pdf.js keeps a drawing's strokes to itself until the drawing ends (final review C3):
+ * this long after the pen lifts with no new stroke, it ends, and the strokes go to the
+ * document to be saved.
+ */
+const INK_COMMIT_DELAY_MS = 800;
 
 /** Where the reader is goes to Rust this long after the pages stop moving; Rust writes
  * reading.toml at most every 2 s. */
@@ -215,7 +261,12 @@ export function PdfWindow() {
   const tokenRef = useRef("");
   /** What pdf.js read (the saved file starts with it) and the file's time since. */
   const baseRef = useRef({ size: 0, modifiedMs: 0 });
-  const saveTimerRef = useRef(0);
+  /** Saves the ink one save at a time, once a writable document is open. */
+  const saverRef = useRef<InkSaver | null>(null);
+  /** pdf.js's editing manager, once the document shows. */
+  const inkEditingRef = useRef<InkEditing | null>(null);
+  /** Closing is under way: X or Esc again doesn't start a second save. */
+  const isClosingRef = useRef(false);
   /** Bumped when the layout must be worked out again: pages ready, window resized. */
   const [layoutVersion, setLayoutVersion] = useState(0);
   const stageRef = useRef<HTMLDivElement>(null);
@@ -279,11 +330,19 @@ export function PdfWindow() {
               answerRef.current = resolve;
               setPassword({ wrong });
             }),
+          // The file went away while open: the pages still to come can't be read.
+          onFailure: (e) => {
+            if (isCurrent) setProblem(whyReadingStopped(e));
+          },
         },
       );
       opening.done.then(
         (loaded) => {
           if (!isCurrent) return;
+          // A page pdf.js can't get stays blank: say which, and why.
+          watchPages(loaded, (at, e) => {
+            if (isCurrent) setNotice(whyPageNotShown(at, e));
+          });
           const resume = resumeOf(saved, loaded.numPages);
           resumeRef.current = resume;
           if (resume !== null) {
@@ -312,7 +371,11 @@ export function PdfWindow() {
     void loadViewerLib().then((lib) => {
       if (!isCurrent) return;
       const eventBus = new lib.EventBus();
-      const linkService = new lib.PDFLinkService({ eventBus });
+      // Links out of the PDF are its words, not places to go, as in the books reader.
+      const linkService = keepLinksIn(
+        new lib.PDFLinkService({ eventBus }),
+        () => setNotice(PDF_LINK_NOTICE),
+      );
       const findController = new lib.PDFFindController({
         linkService,
         eventBus,
@@ -324,11 +387,24 @@ export function PdfWindow() {
         eventBus,
         linkService,
         findController,
-        removePageBorders: true,
-        annotationEditorMode: pdfjs.AnnotationEditorType.NONE,
-        enableAutoLinking: true,
+        ...readerViewerOptions(pdfjs),
       });
       linkService.setViewer(viewer);
+      eventBus.on(
+        "annotationeditoruimanager",
+        (e: { uiManager: InkEditing }) => {
+          inkEditingRef.current = e.uiManager;
+        },
+      );
+      // A page that fails to draw stays blank: say which, and why.
+      eventBus.on(
+        "pagerendered",
+        (e: { pageNumber: number; error?: unknown }) => {
+          if (isCurrent && e.error != null) {
+            setNotice(whyPageNotShown(e.pageNumber, e.error));
+          }
+        },
+      );
       type Matches = { matchesCount: { current: number; total: number } };
       eventBus.on("updatefindmatchescount", (e: Matches) =>
         setFindText(findStatus(e.matchesCount, false)),
@@ -364,6 +440,7 @@ export function PdfWindow() {
       isCurrent = false;
       shownRef.current?.viewer.cleanup();
       shownRef.current = null;
+      inkEditingRef.current = null;
     };
   }, [doc]);
 
@@ -508,51 +585,100 @@ export function PdfWindow() {
     });
   };
 
-  /** Saves the ink into the file: pdf.js's update goes to Rust after the bytes it read. */
-  const saveInk = (): Promise<void> => {
-    window.clearTimeout(saveTimerRef.current);
-    if (doc === null || readOnly) return Promise.resolve();
+  /** Gives Rust pdf.js's update after the bytes it read; null once the file holds it. */
+  const sendInk = useEffectEvent((tail: Uint8Array): Promise<string | null> => {
     const base = baseRef.current;
     setNotice("Saving the ink…");
-    return inkTail(doc, base.size)
-      .then((tail) =>
-        commands.pdfSave({
-          token: tokenRef.current,
-          baseSize: base.size,
-          modifiedMs: base.modifiedMs,
-          tail: Array.from(tail),
-        }),
-      )
+    return commands
+      .pdfSave({
+        token: tokenRef.current,
+        baseSize: base.size,
+        modifiedMs: base.modifiedMs,
+        tail: Array.from(tail),
+      })
       .then(
         (result) => {
           if (result.status === "error") {
             setNotice(result.error.message);
-            return;
+            return result.error.message;
           }
           baseRef.current = { ...base, modifiedMs: result.data.modifiedMs };
-          doc.annotationStorage.resetModified();
           setNotice("Ink saved.");
+          return null;
         },
-        (e: unknown) => setNotice(`The ink wasn't saved: ${String(e)}`),
+        (e: unknown) => {
+          const why = `The ink wasn't saved: ${String(e)}`;
+          setNotice(why);
+          return why;
+        },
       );
-  };
-
-  // Strokes save themselves shortly after the last one, so closing the window loses none.
-  const onInkChanged = useEffectEvent(() => {
-    window.clearTimeout(saveTimerRef.current);
-    saveTimerRef.current = window.setTimeout(
-      () => void saveInk(),
-      INK_SAVE_DELAY_MS,
-    );
   });
+
+  /** Ends every drawing under way, keeping it: pdf.js gives its strokes to the document
+   * only then. */
+  const commitInk = useEffectEvent(() => {
+    const editing = inkEditingRef.current;
+    if (editing === null || doc === null) return;
+    for (let index = 0; index < doc.numPages; index++) {
+      editing.getLayer(index)?.commitOrRemove();
+    }
+  });
+
+  // Ink saves itself shortly after each change, one save at a time, so closing the window
+  // loses none.
   useEffect(() => {
     if (doc === null || readOnly) return;
-    const stop = watchInk(doc, onInkChanged);
+    const saver = new InkSaver(
+      pdfInkWriter(doc, baseRef.current.size, sendInk),
+    );
+    saverRef.current = saver;
+    let timer = 0;
+    const stop = watchInk(doc, () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => void saver.save(), INK_SAVE_DELAY_MS);
+    });
     return () => {
       stop();
-      window.clearTimeout(saveTimerRef.current);
+      window.clearTimeout(timer);
+      saverRef.current = null;
     };
   }, [doc, readOnly]);
+
+  // A drawing ends shortly after the pen lifts with no new stroke, so its strokes are
+  // saved even if the window is closed by something that can't wait (Alt+F4).
+  useEffect(() => {
+    if (!isInking) return;
+    let timer = 0;
+    const onDown = () => window.clearTimeout(timer);
+    const onUp = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(commitInk, INK_COMMIT_DELAY_MS);
+    };
+    window.addEventListener("pointerdown", onDown, true);
+    window.addEventListener("pointerup", onUp, true);
+    return () => {
+      window.removeEventListener("pointerdown", onDown, true);
+      window.removeEventListener("pointerup", onUp, true);
+      window.clearTimeout(timer);
+    };
+  }, [isInking]);
+
+  /** Closes the window once the ink is in the file; when it can't be, says why and stays
+   * open, to keep it or to close without saving. */
+  const closeAfterSaving = () => {
+    if (isClosingRef.current) return;
+    isClosingRef.current = true;
+    commitInk();
+    const saver = saverRef.current;
+    void saveThenClose(
+      () => (saver === null ? Promise.resolve(null) : saver.save()),
+      () => void commands.windowClose(),
+      (why) => {
+        isClosingRef.current = false;
+        setPrompt({ kind: "unsaved", why });
+      },
+    );
+  };
 
   const closeFind = () => {
     setIsFindShown(false);
@@ -641,7 +767,7 @@ export function PdfWindow() {
       else if (prompt !== null) setPrompt(null);
       else if (isInking) controls.toggleInk();
       else if (isFullScreen) controls.toggleFullScreen();
-      else void saveInk().then(() => commands.windowClose());
+      else closeAfterSaving();
     },
     stripShown: () => isStripShown,
     toggleStrip: () => setIsStripShown((s) => !s),
@@ -722,6 +848,8 @@ export function PdfWindow() {
       if (shown === null || readOnly) return;
       const next = !isInking;
       const { viewer, eventBus } = shown;
+      // The drawing under way goes to the document before ink stops.
+      if (!next) commitInk();
       viewer.annotationEditorMode = {
         mode: next
           ? pdfjs.AnnotationEditorType.INK
@@ -747,10 +875,11 @@ export function PdfWindow() {
           });
         }
       } else {
-        void saveInk();
+        void saverRef.current?.save();
       }
       setIsInking(next);
     },
+    deleteInk: () => inkEditingRef.current?.delete(),
     undo: () =>
       shownRef.current?.eventBus.dispatch("editingaction", {
         source: null,
@@ -798,19 +927,27 @@ export function PdfWindow() {
     return () => setActivePdf(null);
   });
 
-  // The reader's keys (Part II's "pdf" area); a text box keeps its own.
+  // The reader's keys (Part II's "pdf" area); a field keeps its own, and while inking
+  // pdf.js's ink editor answers its own (Del takes out a stroke, never the file).
   const keymap = buildKeymap(listCommands(), settings?.config.keys ?? {});
   useEffect(() => {
     const dispatcher = createDispatcher(keymap, runCommand);
     const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target;
-      const inField =
-        target instanceof HTMLInputElement && fieldKeepsKey("text", e);
-      if (dispatcher.handle(e, "pdf", inField)) e.preventDefault();
+      const ink = {
+        isInking,
+        hasSelection: inkEditingRef.current?.hasSelection ?? false,
+      };
+      if (readerSkipsKey(e, ink)) {
+        // Esc's repeats stop here; ink's keys go on to pdf.js's editor.
+        if (e.key === "Escape") e.preventDefault();
+        return;
+      }
+      const target = e.target instanceof Element ? e.target : null;
+      if (dispatcher.handle(e, "pdf", keepsOwnKeys(target))) e.preventDefault();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [keymap]);
+  }, [keymap, isInking]);
 
   const toolbar = pdfToolbar(listCommands(), isInking);
   /** Buttons that can't act here, and why: from this render's state, as `pressed`. */
@@ -871,6 +1008,7 @@ export function PdfWindow() {
         <Titlebar
           title={isMarked ? `★ ${name}` : name || "Files"}
           showsMenu={false}
+          onClose={closeAfterSaving}
         >
           <div
             className="viewer-toolbar"
@@ -941,7 +1079,24 @@ export function PdfWindow() {
             void submitPrompt(typeof text === "string" ? text : "");
           }}
         >
-          {prompt.kind === "delete" ? (
+          {prompt.kind === "unsaved" ? (
+            <>
+              <span role="alert">
+                {prompt.why} The ink drawn since the last save isn't in the
+                file.
+              </span>
+              <button
+                type="button"
+                className="button"
+                onClick={() => {
+                  setPrompt(null);
+                  void commands.windowClose();
+                }}
+              >
+                Close without saving
+              </button>
+            </>
+          ) : prompt.kind === "delete" ? (
             <>
               <span>
                 Delete “{name}” permanently? It won't go to the recycle bin.
@@ -975,7 +1130,7 @@ export function PdfWindow() {
             className="button"
             onClick={() => setPrompt(null)}
           >
-            Cancel
+            {prompt.kind === "unsaved" ? "Keep open" : "Cancel"}
           </button>
         </form>
       )}
