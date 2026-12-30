@@ -239,7 +239,7 @@ export function BookWindow() {
     renderer.setAttribute("gap", `${books.gap}%`);
     renderer.setAttribute("max-inline-size", `${measurePx(books)}px`);
     renderer.setStyles?.(bookCss(books));
-    showMarginals(view.lastLocation);
+    showMarginals(view.lastLocation ?? null);
   });
 
   /** Changes a reading setting: shown at once, and kept in `[books]`. */

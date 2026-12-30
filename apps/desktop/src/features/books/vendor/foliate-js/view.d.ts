@@ -34,7 +34,8 @@ export declare class View extends HTMLElement {
   book: FoliateBook;
   renderer: Renderer;
   isFixedLayout: boolean;
-  lastLocation: RelocateDetail | null;
+  /** Undefined until the first page shows. */
+  lastLocation?: RelocateDetail | null;
   language: { canonical?: string };
   tts: Tts | null;
   initTTS(
