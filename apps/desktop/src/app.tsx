@@ -70,6 +70,8 @@ import { setFavourites } from "./features/places/favourites";
 import { FavouritesBar } from "./features/places/favourites-bar";
 import { GoToDialog } from "./features/places/goto-dialog";
 import { RecentDialog } from "./features/places/recent-dialog";
+import { ConnectDialog } from "./features/remote/connect-dialog";
+import { ConnectionsView } from "./features/remote/connections-view";
 import { renameSourcesNow, runRenames } from "./features/rename/rename-actions";
 import { RenameDialog } from "./features/rename/rename-dialog";
 import {
@@ -574,6 +576,12 @@ export function App() {
       )}
       {overlay === "recent" && (
         <RecentDialog onGo={goToPlace} onClose={() => setOverlay(null)} />
+      )}
+      {overlay === "connect" && (
+        <ConnectDialog onClose={() => setOverlay(null)} />
+      )}
+      {overlay === "connections" && (
+        <ConnectionsView onClose={() => setOverlay(null)} />
       )}
       {menu !== null && (
         <ContextMenu

@@ -378,6 +378,12 @@ export const commands = {
 	 * time. Copy diagnostics?"); later calls, and other windows, get none.
 	 */
 	diagnosticsCrashedLastTime: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("diagnostics_crashed_last_time", undefined, options),
+	/** The saved connections, and what config.toml holds that Files left out. */
+	netConnectionsList: (options?: InvokeOptions) => typedError<NetConnectionsDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("net_connections_list", undefined, options)),
+	/** "Save and connect": keeps the connection in config.toml under a name no other has. */
+	netConnectionSave: (request: ConnectionSaveRequest_Deserialize, options?: InvokeOptions) => typedError<SavedConnectionDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("net_connection_save", { request }, options)),
+	/** Removes a saved connection and the password Credential Manager keeps for it. */
+	netConnectionRemove: (request: ConnectionRemoveRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("net_connection_remove", { request }, options)),
 };
 
 /** Events */
@@ -764,6 +770,8 @@ export type Config_Deserialize = {
 	search?: SearchConfig_Deserialize,
 	/**  `[[favourite]]` entries, in the order shown. */
 	favourite?: Favourite[],
+	/**  `[[connection]]` entries as written; files-net judges them (DESIGN 8.2). */
+	connection?: ConnectionConfig_Deserialize[],
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
 	keys?: { [key in string]: KeyBinding },
 };
@@ -795,8 +803,70 @@ export type Config_Serialize = {
 	search: SearchConfig_Serialize,
 	/**  `[[favourite]]` entries, in the order shown. */
 	favourite: Favourite[],
+	/**  `[[connection]]` entries as written; files-net judges them (DESIGN 8.2). */
+	connection: ConnectionConfig_Serialize[],
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
 	keys: { [key in string]: KeyBinding },
+};
+
+/**
+ *  A `[[connection]]` entry as written (DESIGN 8.2): a remote place kept by name. Nothing
+ *  is judged here; files-net's rules leave out an entry or option that breaks them.
+ */
+export type ConnectionConfig = ConnectionConfig_Serialize | ConnectionConfig_Deserialize;
+
+/**
+ *  A `[[connection]]` entry as written (DESIGN 8.2): a remote place kept by name. Nothing
+ *  is judged here; files-net's rules leave out an entry or option that breaks them.
+ */
+export type ConnectionConfig_Deserialize = {
+	id?: string,
+	/**  `ssh`, `smb`, `webdav` or `link`. */
+	kind?: string,
+	name?: string,
+	host?: string,
+	user?: string,
+	port?: number | null,
+	path?: string | null,
+	options?: { [key in string]: string },
+};
+
+/**
+ *  A `[[connection]]` entry as written (DESIGN 8.2): a remote place kept by name. Nothing
+ *  is judged here; files-net's rules leave out an entry or option that breaks them.
+ */
+export type ConnectionConfig_Serialize = {
+	id: string,
+	/**  `ssh`, `smb`, `webdav` or `link`. */
+	kind: string,
+	name: string,
+	host: string,
+	user: string,
+	port: number | null,
+	path: string | null,
+	options: { [key in string]: string },
+};
+
+export type ConnectionRemoveRequest = {
+	id: string,
+};
+
+export type ConnectionSaveRequest = ConnectionSaveRequest_Serialize | ConnectionSaveRequest_Deserialize;
+
+export type ConnectionSaveRequest_Deserialize = {
+	kind: string,
+	name: string,
+	host: string,
+	user: string,
+	port?: number | null,
+};
+
+export type ConnectionSaveRequest_Serialize = {
+	kind: string,
+	name: string,
+	host: string,
+	user: string,
+	port: number | null,
 };
 
 /**  `[context_menu]`: Windows menu entries pinned into Files' row menu (DESIGN 8.2, B-9). */
@@ -1726,6 +1796,20 @@ export type NameMap = {
 	underscores: string,
 };
 
+export type NetConnectionsDto = NetConnectionsDto_Serialize | NetConnectionsDto_Deserialize;
+
+export type NetConnectionsDto_Deserialize = {
+	connections: SavedConnectionDto_Deserialize[],
+	/**  Entries in config.toml that were left out, each saying why. */
+	problems: string[],
+};
+
+export type NetConnectionsDto_Serialize = {
+	connections: SavedConnectionDto_Serialize[],
+	/**  Entries in config.toml that were left out, each saying why. */
+	problems: string[],
+};
+
 /**
  *  A new file: a name of its own (New…), a type from the New submenu or New text file,
  *  or both.
@@ -2338,6 +2422,33 @@ export type RunningJob_Deserialize = {
 export type RunningJob_Serialize = {
 	word: string,
 	progress: JobProgress_Serialize,
+};
+
+/**  A saved connection as the Connect dialog and Connections… show it. */
+export type SavedConnectionDto = SavedConnectionDto_Serialize | SavedConnectionDto_Deserialize;
+
+/**  A saved connection as the Connect dialog and Connections… show it. */
+export type SavedConnectionDto_Deserialize = {
+	id: string,
+	/**  `ssh`, `smb`, `webdav` or `link`. */
+	kind: string,
+	name: string,
+	host: string,
+	user: string,
+	port?: number | null,
+	path?: string | null,
+};
+
+/**  A saved connection as the Connect dialog and Connections… show it. */
+export type SavedConnectionDto_Serialize = {
+	id: string,
+	/**  `ssh`, `smb`, `webdav` or `link`. */
+	kind: string,
+	name: string,
+	host: string,
+	user: string,
+	port: number | null,
+	path: string | null,
 };
 
 /**  `[search]`: name and content search (DESIGN Part II "Search"). */

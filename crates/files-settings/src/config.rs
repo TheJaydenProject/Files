@@ -29,6 +29,9 @@ pub struct Config {
     /// `[[favourite]]` entries, in the order shown.
     #[serde(rename = "favourite")]
     pub favourites: Vec<Favourite>,
+    /// `[[connection]]` entries as written; files-net judges them (DESIGN 8.2).
+    #[serde(rename = "connection")]
+    pub connections: Vec<ConnectionConfig>,
     /// In file order: when two lines claim one key, the first wins (DESIGN 7.6).
     pub keys: IndexMap<String, KeyBinding>,
 }
@@ -57,9 +60,26 @@ impl Default for Config {
             git: GitConfig::default(),
             search: SearchConfig::default(),
             favourites: Vec::new(),
+            connections: Vec::new(),
             keys: IndexMap::new(),
         }
     }
+}
+
+/// A `[[connection]]` entry as written (DESIGN 8.2): a remote place kept by name. Nothing
+/// is judged here; files-net's rules leave out an entry or option that breaks them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct ConnectionConfig {
+    pub id: String,
+    /// `ssh`, `smb`, `webdav` or `link`.
+    pub kind: String,
+    pub name: String,
+    pub host: String,
+    pub user: String,
+    pub port: Option<u16>,
+    pub path: Option<String>,
+    pub options: std::collections::BTreeMap<String, String>,
 }
 
 /// `[captures]`: the resident helper, and screen captures from Slice 9 (DESIGN 8.2).
@@ -508,6 +528,39 @@ pub enum KeyBinding {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn connections_read_as_written_and_none_by_default() {
+        assert!(Config::default().connections.is_empty());
+        let text = r#"
+[[connection]]
+id = "home"
+kind = "ssh"
+name = "server.example.com"
+host = "server.example.com"
+user = "me"
+port = 2222
+options = { compression = "yes" }
+
+[[connection]]
+id = "dav"
+kind = "webdav"
+host = "https://dav.example.com/files"
+"#;
+        let config: Config = toml::from_str(text).unwrap();
+        let home = &config.connections[0];
+        assert_eq!(
+            (home.id.as_str(), home.kind.as_str(), home.user.as_str()),
+            ("home", "ssh", "me")
+        );
+        assert_eq!(home.port, Some(2222));
+        assert_eq!(home.options["compression"], "yes");
+        let dav = &config.connections[1];
+        // What isn't written is blank: files-net's rules judge it.
+        assert_eq!((dav.name.as_str(), dav.user.as_str()), ("", ""));
+        assert_eq!((dav.port, dav.path.as_deref()), (None, None));
+        assert!(dav.options.is_empty());
+    }
 
     #[test]
     fn search_uses_everything_but_neither_follows_nor_groups_unless_told() {

@@ -1387,6 +1387,7 @@ dependencies = [
  "files-ipc",
  "files-jobs",
  "files-media",
+ "files-net",
  "files-settings",
  "files-shell",
  "files-vfs",
@@ -1473,6 +1474,16 @@ dependencies = [
  "files-win",
  "tempfile",
  "thiserror 2.0.24",
+]
+
+[[package]]
+name = "files-net"
+version = "0.1.0"
+dependencies = [
+ "files-core",
+ "files-win",
+ "tempfile",
+ "zeroize",
 ]
 
 [[package]]

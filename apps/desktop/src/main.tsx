@@ -26,6 +26,7 @@ import {
 import { gitControls } from "./features/panes/git-state";
 import { scaleStep } from "./features/panes/zoom";
 import { placesControls } from "./features/places/favourites";
+import { remoteControls } from "./features/remote/net-actions";
 import { renameControls } from "./features/rename/rename-actions";
 import { searchControls } from "./features/search/search-actions";
 import { sizesControls } from "./features/usage/sizes-actions";
@@ -122,6 +123,7 @@ registerAllCommands({
   rename: renameControls,
   bin: binControls,
   compare: compareControls,
+  remote: remoteControls,
 });
 
 // Vite replaces the flag at build time, so normal builds drop this branch and the file.

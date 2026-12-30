@@ -134,6 +134,9 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::diagnostics::diagnostics_copy,
             crate::diagnostics::diagnostics_window_painted,
             crate::diagnostics::diagnostics_crashed_last_time,
+            crate::commands::net::net_connections_list,
+            crate::commands::net::net_connection_save,
+            crate::commands::net::net_connection_remove,
         ])
         .events(collect_events![
             settings::SettingsChanged,

@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use toml_edit::Item;
 
-use crate::config::{Config, Favourite, KeyBinding};
+use crate::config::{Config, ConnectionConfig, Favourite, KeyBinding};
 use crate::paths::DataDir;
 use crate::store::{EditError, SettingsProblem, TomlStore, read_text};
 
@@ -109,6 +109,44 @@ impl Settings {
             entries.push(table);
         }
         self.set_configs(vec![("favourite", Item::ArrayOfTables(entries))])
+    }
+
+    /// Writes the `[[connection]]` entries, in this order, leaving out blank fields; none
+    /// removes them all.
+    pub fn set_connections(
+        &self,
+        connections: &[ConnectionConfig],
+    ) -> Result<Arc<Config>, EditError> {
+        let mut entries = toml_edit::ArrayOfTables::new();
+        for connection in connections {
+            let mut table = toml_edit::Table::new();
+            for (key, text) in [
+                ("id", &connection.id),
+                ("kind", &connection.kind),
+                ("name", &connection.name),
+                ("host", &connection.host),
+                ("user", &connection.user),
+            ] {
+                if !text.is_empty() {
+                    table.insert(key, toml_edit::value(text.as_str()));
+                }
+            }
+            if let Some(port) = connection.port {
+                table.insert("port", toml_edit::value(i64::from(port)));
+            }
+            if let Some(path) = &connection.path {
+                table.insert("path", toml_edit::value(path.as_str()));
+            }
+            if !connection.options.is_empty() {
+                let mut options = toml_edit::InlineTable::new();
+                for (name, value) in &connection.options {
+                    options.insert(name, value.as_str().into());
+                }
+                table.insert("options", toml_edit::value(options));
+            }
+            entries.push(table);
+        }
+        self.set_configs(vec![("connection", Item::ArrayOfTables(entries))])
     }
 
     /// Several settings in one save, as `set_config` changes one: none or all of them.

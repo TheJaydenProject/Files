@@ -40,6 +40,10 @@ export type Overlay =
   | "extractTo"
   /** Compress to zip or 7z… (archive.compress): the archive's name, kind and folder. */
   | "compress"
+  /** Connect… (net.dialog): a remote place, saved or typed. */
+  | "connect"
+  /** Connections…: the live connections and the saved ones. */
+  | "connections"
   | null;
 
 /** Whether the overlay is the Settings window, whose keys are the "settings" area's. */

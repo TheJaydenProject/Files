@@ -1,0 +1,158 @@
+/* Connect… and Connections…: rows of labelled fields and plain buttons, in the palette's
+   frame. */
+.connect-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 4px 16px;
+}
+
+.connect-field {
+  display: flex;
+  flex: 1 1 220px;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.connect-field-short {
+  flex: 0 1 96px;
+}
+
+.connect-input {
+  padding: 6px 10px;
+  font: inherit;
+  font-size: 14px;
+  color: var(--fg);
+  background: var(--surface);
+  border: 1px solid var(--control-border);
+  border-radius: 6px;
+}
+
+.connect-input::placeholder {
+  color: var(--muted);
+}
+
+.connect-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 0 16px;
+}
+
+.connect-button {
+  min-height: 32px;
+  padding: 0 14px;
+  font: inherit;
+  font-size: 13px;
+  color: var(--fg);
+  background: var(--surface-raised);
+  border: 1px solid var(--control-border);
+  border-radius: 6px;
+}
+
+.connect-button:focus-visible {
+  outline: 2px solid var(--cursor-outline);
+  outline-offset: 2px;
+}
+
+.connect-button:disabled {
+  color: var(--muted);
+}
+
+.connect-button:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+
+.connect-button:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.connect-button-main {
+  color: var(--cursor-row-fg);
+  background: var(--cursor-row);
+  border-color: transparent;
+}
+
+.connect-button-main:hover:not(:disabled) {
+  background: var(--cursor-row);
+  filter: brightness(1.1);
+}
+
+.connect-saved,
+.connections-list,
+.connections-problems {
+  margin: 4px 8px;
+  padding: 0;
+  list-style: none;
+  overflow-y: auto;
+}
+
+.connect-saved-item {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 32px;
+  padding: 0 8px;
+  font: inherit;
+  color: var(--fg);
+  text-align: left;
+  background: none;
+  border: none;
+  border-radius: 4px;
+}
+
+.connect-saved-item:hover {
+  background: var(--surface-hover);
+}
+
+.connect-saved-host {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.connections-row {
+  display: grid;
+  grid-template-columns: 64px minmax(80px, 1fr) minmax(80px, 1.4fr) auto auto;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 0 8px;
+}
+
+.connections-kind {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.connections-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.connections-problems li {
+  padding: 6px 8px;
+  color: var(--error);
+  font-size: 13px;
+  background: var(--problem-surface);
+  border-radius: 4px;
+}
+
+.connect-input:focus-visible,
+.connect-saved-item:focus-visible {
+  outline: 2px solid var(--cursor-outline);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .connect-button:active:not(:disabled) {
+    transform: none;
+  }
+}

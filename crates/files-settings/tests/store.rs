@@ -75,6 +75,46 @@ fn favourites_are_written_as_design_shows_and_load_back() {
 }
 
 #[test]
+fn connections_are_written_as_connection_tables_without_blank_fields() {
+    let d = tempfile::tempdir().unwrap();
+    let settings = Settings::load(DataDir::at(d.path()));
+    let mut options = std::collections::BTreeMap::new();
+    options.insert("compression".to_owned(), "yes".to_owned());
+    let list = vec![
+        files_settings::ConnectionConfig {
+            id: "home".into(),
+            kind: "ssh".into(),
+            name: "Home".into(),
+            host: "server.example.com".into(),
+            user: "me".into(),
+            port: Some(2222),
+            path: None,
+            options,
+        },
+        files_settings::ConnectionConfig {
+            id: "dav".into(),
+            kind: "webdav".into(),
+            name: "Files".into(),
+            host: "https://dav.example.com".into(),
+            user: String::new(),
+            port: None,
+            path: Some("/docs".into()),
+            options: std::collections::BTreeMap::new(),
+        },
+    ];
+    let config = settings.set_connections(&list).unwrap();
+    assert_eq!(config.connections, list);
+    let text = std::fs::read_to_string(d.path().join("config.toml")).unwrap();
+    assert!(text.contains("[[connection]]"), "{text}");
+    assert!(text.contains("port = 2222"), "{text}");
+    // What is blank isn't written.
+    assert!(!text.contains("user = \"\""), "{text}");
+    assert!(!text.contains("options = {}"), "{text}");
+    let emptied = settings.set_connections(&[]).unwrap();
+    assert!(emptied.connections.is_empty());
+}
+
+#[test]
 fn two_settings_change_in_one_save() {
     let d = tempfile::tempdir().unwrap();
     let settings = Settings::load(DataDir::at(d.path()));
