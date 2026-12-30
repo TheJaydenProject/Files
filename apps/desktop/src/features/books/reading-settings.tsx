@@ -1,4 +1,4 @@
-import { type KeyboardEvent, useRef, useState } from "react";
+import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { NO_BOOKS_SERVER } from "../../commands/books-commands";
 import {
   BOOK_SETTINGS,
@@ -7,6 +7,8 @@ import {
   type BookSetting,
   type BookValues,
   clampSetting,
+  committedNumber,
+  liveNumber,
 } from "./settings-model";
 
 /** The window's nine tabs (Part II): the settings' six groups, then the book's own. */
@@ -38,6 +40,57 @@ export interface BookProgress {
   chapter: string;
   /** 0 to 1. */
   fraction: number;
+}
+
+/**
+ * A setting's number box: what's typed stays as typed, and shows in the book once it's
+ * a whole value (the arrows and spinner give those at once); Enter or leaving the box
+ * keeps it in range and on the step (final review B-I4).
+ */
+function NumberField({
+  id,
+  name,
+  least,
+  most,
+  step,
+  value,
+  onChange,
+}: {
+  id: string;
+  name: string;
+  least: number;
+  most: number;
+  step: number;
+  value: number;
+  onChange(value: number): void;
+}) {
+  /** The text typed, while the box has the keys; null shows `value`. */
+  const [typed, setTyped] = useState<string | null>(null);
+  const commit = (text: string) => {
+    const kept = committedNumber(name, text, value);
+    setTyped(null);
+    if (kept !== value) onChange(kept);
+  };
+  return (
+    <input
+      id={id}
+      type="number"
+      min={least}
+      max={most}
+      step={step}
+      value={typed ?? String(value)}
+      onChange={(e) => {
+        const text = e.target.value;
+        setTyped(text);
+        const live = liveNumber(name, text);
+        if (live !== null && live !== value) onChange(live);
+      }}
+      onBlur={(e) => commit(e.target.value)}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") commit(e.currentTarget.value);
+      }}
+    />
+  );
 }
 
 function SettingRow({
@@ -77,16 +130,14 @@ function SettingRow({
           <span>{title}</span>
           {hint}
           <span className="book-setting-number">
-            <input
+            <NumberField
               id={id}
-              type="number"
-              min={control.least}
-              max={control.most}
+              name={name}
+              least={control.least}
+              most={control.most}
               step={control.step}
               value={Number(value)}
-              onChange={(e) =>
-                onChange(clampSetting(name, e.target.valueAsNumber))
-              }
+              onChange={onChange}
             />
             <span>
               {control.none !== undefined && value === control.least
@@ -146,6 +197,12 @@ export function ReadingSettings({
 }) {
   const [tab, setTab] = useState<TabId>("font");
   const tabsRef = useRef<HTMLDivElement>(null);
+  // Opened with A, the keys go to the selected tab, not on through the page's links.
+  useEffect(() => {
+    tabsRef.current
+      ?.querySelector<HTMLButtonElement>('[aria-selected="true"]')
+      ?.focus();
+  }, []);
   // Left and Right move between the tabs, as a tab list does.
   const onTabKey = (e: KeyboardEvent<HTMLButtonElement>) => {
     const step = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;

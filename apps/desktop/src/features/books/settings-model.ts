@@ -322,6 +322,67 @@ export function clampSetting(
   }
 }
 
+/**
+ * A number typed in a setting's box, once it's a whole value to show at once: in range
+ * and on the step, as the arrows and the spinner give it; null while it's half typed
+ * (final review B-I4: typing 150 over 100 went 50, 300, 300).
+ */
+export function liveNumber(name: string, text: string): number | null {
+  const trimmed = text.trim();
+  if (trimmed === "") return null;
+  const value = Number(trimmed);
+  if (!Number.isFinite(value)) return null;
+  return clampSetting(name, value) === value ? value : null;
+}
+
+/**
+ * What a setting's box keeps on Enter or on leaving it: the number typed, in range and
+ * on the step; an empty or unreadable box keeps `current`.
+ */
+export function committedNumber(
+  name: string,
+  text: string,
+  current: number,
+): number {
+  const value = Number(text.trim());
+  if (text.trim() === "" || !Number.isFinite(value)) return current;
+  return Number(clampSetting(name, value));
+}
+
+/**
+ * Reading-setting changes waiting to be written: a colour picker dragged, or a size
+ * stepped, is written once, its last value (final review B-12).
+ */
+export class PendingSettings {
+  readonly #values = new Map<string, string | number | boolean>();
+
+  set(key: string, value: string | number | boolean): void {
+    this.#values.set(key, value);
+  }
+
+  /**
+   * Writes what's waiting through `write`, each key once; says the first refusal (a
+   * broken config.toml keeps nothing), or null when all were kept.
+   */
+  async write(
+    write: (
+      key: string,
+      value: string | number | boolean,
+    ) => Promise<string | null>,
+  ): Promise<string | null> {
+    const waiting = [...this.#values];
+    this.#values.clear();
+    let refused: string | null = null;
+    for (const [key, value] of waiting) {
+      const why = await write(key, value);
+      refused ??= why;
+    }
+    return refused === null
+      ? null
+      : `The reading settings weren't kept: ${refused}`;
+  }
+}
+
 /** Every setting at its default. */
 export function defaultBookValues(): BookValues {
   return valuesOf({});

@@ -5,10 +5,22 @@ import { buildKeymap } from "../../commands/keymap";
 import { getCommand, listCommands, titleOf } from "../../commands/registry";
 import { Titlebar } from "../frame/titlebar";
 import { startJob } from "../ops/jobs";
+import type { KeyTarget } from "../pdf/pdf-commands";
 import { setActiveBook } from "./active-book";
-import { type BookControls, bookToolbar } from "./book-commands";
+import {
+  type BookControls,
+  bookFieldOf,
+  bookKeepsKey,
+  bookToolbar,
+  leaveStep,
+} from "./book-commands";
 import { guardSection } from "./loader";
-import { createBookView, openBook, whyBookNotOpened } from "./open-book";
+import {
+  createBookView,
+  openBook,
+  whyBookNotOpened,
+  whyPageDidNotTurn,
+} from "./open-book";
 import { ReadingSettings } from "./reading-settings";
 import {
   type BookKey,
@@ -17,6 +29,7 @@ import {
   clampSetting,
   defaultBookValues,
   measurePx,
+  PendingSettings,
   valuesOf,
 } from "./settings-model";
 import { chapterBlocks, nextChapter, ReadAloud, windowsVoice } from "./tts";
@@ -33,6 +46,12 @@ const POSITION_SAVE_DELAY_MS = 400;
 
 /** How Ctrl+= and Ctrl+- move the text size (Part II's step for `books.size`). */
 const SIZE_STEP = 10;
+
+/** Reading-setting changes are written this long after the last one (a colour dragged). */
+const SETTINGS_SAVE_DELAY_MS = 400;
+
+/** A notice in the status line goes after this long. */
+const NOTICE_MS = 6000;
 
 /** What the paginator shows above and below the pages: one element per column. */
 interface Marginals {
@@ -161,8 +180,15 @@ export function BookWindow() {
   const [isLinked, setIsLinked] = useState(false);
   const [prompt, setPrompt] = useState<Prompt | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  /** The progress line's place while it's dragged or stepped; null follows the book. */
+  const [slider, setSlider] = useState<number | null>(null);
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<View | null>(null);
+  /** Reading-setting changes not written yet, and the timer that writes them. */
+  const [pending] = useState(() => new PendingSettings());
+  const pendingTimerRef = useRef(0);
+  /** Where the keys were before Reading settings opened, to give them back after. */
+  const settingsReturnRef = useRef<HTMLElement | null>(null);
   /** The window's token for the book, for its position. */
   const tokenRef = useRef("");
   /** Where the reader is, kept across opening the book again after a rename. */
@@ -220,6 +246,7 @@ export function BookWindow() {
 
   const onRelocate = useEffectEvent((detail: RelocateDetail) => {
     setLocation(detail);
+    setSlider(null);
     cfiRef.current = detail.cfi;
     showMarginals(detail);
   });
@@ -243,15 +270,47 @@ export function BookWindow() {
     showMarginals(view.lastLocation ?? null);
   });
 
-  /** Changes a reading setting: shown at once, and kept in `[books]`. */
+  /** Writes the reading settings changed since the last write; says a refusal. */
+  const writeSettings = () => {
+    window.clearTimeout(pendingTimerRef.current);
+    void pending
+      .write((key, value) =>
+        commands
+          .settingsSet({ key, value: settingValue(value) })
+          .then((result) =>
+            result.status === "error" ? result.error.message : null,
+          ),
+      )
+      .then((refused) => {
+        if (refused !== null) setNotice(refused);
+      });
+  };
+
+  /**
+   * Changes a reading setting: shown at once, and kept in `[books]` once the changes
+   * stop for a moment (a colour picker dragged writes once).
+   */
   const setBook = (key: BookKey, value: string | number | boolean) => {
     const kept = clampSetting(`books.${key}`, value);
     setBooks((now) => ({ ...now, [key]: kept }));
-    void commands.settingsSet({
-      key: `books.${key}`,
-      value: settingValue(kept),
-    });
+    pending.set(`books.${key}`, kept);
+    window.clearTimeout(pendingTimerRef.current);
+    pendingTimerRef.current = window.setTimeout(
+      writeSettings,
+      SETTINGS_SAVE_DELAY_MS,
+    );
   };
+
+  // What's still waiting is written as the window closes.
+  const flushSettings = useEffectEvent(writeSettings);
+  useEffect(() => () => flushSettings(), []);
+
+  // A notice says its piece, then goes.
+  useEffect(() => {
+    if (notice === null) return;
+    const timer = window.setTimeout(() => setNotice(null), NOTICE_MS);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
 
   // The book: a token for this window, foliate-js laying it out, then where it was left.
   useEffect(() => {
@@ -335,6 +394,16 @@ export function BookWindow() {
     void commands.viewerShowing({ path });
   }, [isLinked, path]);
 
+  // The contents opened (F4) take the keys, at the chapter being read.
+  useEffect(() => {
+    if (!isContentsShown) return;
+    const list = document.querySelector<HTMLElement>(".book-contents");
+    const entry =
+      list?.querySelector<HTMLElement>('[aria-current="true"]') ??
+      list?.querySelector<HTMLElement>(".book-contents-entry");
+    entry?.focus();
+  }, [isContentsShown]);
+
   // The mark, as the session keeps it for the book's folder.
   useEffect(() => {
     if (path === null) return;
@@ -374,7 +443,21 @@ export function BookWindow() {
           : way === "left"
             ? view.goLeft()
             : view.goRight();
-    void turned.catch((e: unknown) => setNotice(whyBookNotOpened(e)));
+    void turned.catch((e: unknown) => setNotice(whyPageDidNotTurn(e)));
+  };
+
+  /** Goes where the progress line was dragged or stepped to; it follows the book again
+   * once the book has moved. */
+  const goToSlider = (value: number) => {
+    void viewRef.current?.goToFraction(value / 1000);
+  };
+
+  /** Closes Reading settings, giving the keys back to where they were. */
+  const closeSettings = () => {
+    setIsSettingsShown(false);
+    const back = settingsReturnRef.current;
+    settingsReturnRef.current = null;
+    if (back?.isConnected === true) back.focus();
   };
 
   const controls: BookControls = {
@@ -414,7 +497,17 @@ export function BookWindow() {
       saveViewer("book_flow", isScrolled ? "paginated" : "scrolled");
     },
     settingsShown: () => isSettingsShown,
-    toggleSettings: () => setIsSettingsShown(!isSettingsShown),
+    toggleSettings: () => {
+      if (isSettingsShown) {
+        closeSettings();
+        return;
+      }
+      settingsReturnRef.current =
+        document.activeElement instanceof HTMLElement
+          ? document.activeElement
+          : null;
+      setIsSettingsShown(true);
+    },
     isReadingAloud: () => isReading,
     readAloud: () => {
       if (isReading) {
@@ -439,6 +532,12 @@ export function BookWindow() {
         readingRef.current = null;
         setIsReading(false);
       };
+      // A voice that fails stops the reading, and says why.
+      reading.onFailed = (why) => {
+        readingRef.current = null;
+        setIsReading(false);
+        setNotice(why);
+      };
       readingRef.current = reading;
       setIsReading(true);
       void reading.start().catch((e: unknown) => {
@@ -458,10 +557,18 @@ export function BookWindow() {
         if (result.status === "ok") setIsFullScreen(result.data);
       }),
     leave: () => {
-      if (isSettingsShown) setIsSettingsShown(false);
-      else if (isReading) controls.stopReading();
-      else if (prompt !== null) setPrompt(null);
-      else if (isFullScreen) controls.toggleFullScreen();
+      const step = leaveStep({
+        prompt: prompt !== null,
+        settings: isSettingsShown,
+        contents: isContentsShown,
+        reading: isReading,
+        fullScreen: isFullScreen,
+      });
+      if (step === "prompt") setPrompt(null);
+      else if (step === "settings") closeSettings();
+      else if (step === "contents") setIsContentsShown(false);
+      else if (step === "reading") controls.stopReading();
+      else if (step === "full-screen") controls.toggleFullScreen();
       else void commands.windowClose();
     },
     isMarked: () => isMarked,
@@ -501,12 +608,15 @@ export function BookWindow() {
     },
   };
 
-  /** Deletes the book and closes the window; the job's card is the main window's. */
+  /**
+   * Deletes the book and closes the window; the job's card is the main window's. A
+   * refusal goes in the status line, not over the page (final review B-1).
+   */
   const deleteShown = async (permanently: boolean) => {
     if (path === null) return;
     const job = await startJob(
       { kind: "delete", items: { kind: "paths", paths: [path] }, permanently },
-      setProblem,
+      setNotice,
     );
     if (job !== null) void commands.windowClose();
   };
@@ -517,7 +627,7 @@ export function BookWindow() {
     if (asked?.kind !== "rename" || path === null || text === name) return;
     const renamed = await commands.opsRename({ path, name: text });
     if (renamed.status === "error") {
-      setProblem(renamed.error.message);
+      setNotice(renamed.error.message);
       return;
     }
     const next = joinPath(folderOf(path), text);
@@ -532,16 +642,16 @@ export function BookWindow() {
     return () => setActiveBook(null);
   });
 
-  // The reader's keys (Part II's "book" area), in the window and in the book's pages.
+  // The reader's keys (Part II's "book" area), in the window and in the book's pages. A
+  // box, the reading settings, the contents and the progress line keep the keys they
+  // use; Esc still steps back from any of them.
   const keymap = buildKeymap(listCommands(), settings?.config.keys ?? {});
   useEffect(() => {
     const dispatcher = createDispatcher(keymap, runCommand);
     const onKeyDown = (e: KeyboardEvent) => {
-      // A setting's box or list keeps its own keys (digits, arrows).
-      const target = e.target as { tagName?: string } | null;
-      const inField = ["INPUT", "SELECT", "TEXTAREA"].includes(
-        target?.tagName ?? "",
-      );
+      // Read by shape: a key pressed in a book's page comes from its frame's own realm.
+      const target = e.target as KeyTarget | null;
+      const inField = bookKeepsKey(bookFieldOf(target), e);
       if (dispatcher.handle(e, "book", inField)) e.preventDefault();
     };
     window.addEventListener("keydown", onKeyDown);
@@ -569,7 +679,7 @@ export function BookWindow() {
     return () => host.removeEventListener("external-link", onExternal, true);
   }, []);
 
-  const toolbar = bookToolbar(listCommands());
+  const toolbar = bookToolbar(listCommands(), isFixedLayout);
   const pressed: Record<string, boolean> = {
     "book.contents": isContentsShown,
     "book.one-column": columns === 1,
@@ -699,31 +809,30 @@ export function BookWindow() {
               }
               lastReadMs={lastReadMs}
               onChange={setBook}
-              onClose={() => setIsSettingsShown(false)}
+              onClose={closeSettings}
             />
           )}
         </div>
       </div>
       {books.progress_line && location !== null && !isFullScreen && (
+        // One element for the whole reading, so it keeps the keys as the pages turn; it
+        // moves the book only when it's dragged or stepped (final review B-7).
         <input
-          key={location.cfi}
           className="book-progress-line"
           type="range"
           min={0}
           max={1000}
-          defaultValue={Math.round(location.fraction * 1000)}
+          value={slider ?? Math.round(location.fraction * 1000)}
           aria-label="Progress: click or drag to go there"
+          aria-valuetext={`${Math.round((slider ?? location.fraction * 1000) / 10)}%`}
           title="Click or drag to go there"
-          onPointerUp={(e) =>
-            void viewRef.current?.goToFraction(
-              Number(e.currentTarget.value) / 1000,
-            )
-          }
-          onKeyUp={(e) =>
-            void viewRef.current?.goToFraction(
-              Number(e.currentTarget.value) / 1000,
-            )
-          }
+          onChange={(e) => setSlider(Number(e.currentTarget.value))}
+          onPointerUp={(e) => goToSlider(Number(e.currentTarget.value))}
+          onKeyUp={(e) => {
+            if (bookKeepsKey("slider", e.nativeEvent)) {
+              goToSlider(Number(e.currentTarget.value));
+            }
+          }}
         />
       )}
       <p className="viewer-status" role="status">

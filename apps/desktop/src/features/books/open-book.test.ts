@@ -1,7 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import type { BookToken } from "../../bindings";
 import { withNoScripts } from "./loader";
-import { openBook, ProtectedBook, whyBookNotOpened } from "./open-book";
+import {
+  openBook,
+  ProtectedBook,
+  whyBookNotOpened,
+  whyPageDidNotTurn,
+} from "./open-book";
 import { HOSTILE_CHAPTER, makeMobi } from "./test-books";
 import type { FoliateBook } from "./vendor/foliate-js/book";
 
@@ -74,5 +79,12 @@ describe("opening a book", () => {
     expect(whyBookNotOpened(new Error("No container"))).toBe(
       "This book couldn't be opened: No container",
     );
+  });
+
+  test("a page that doesn't turn says so, not that the book didn't open", () => {
+    expect(whyPageDidNotTurn(new Error("Section 9 is missing"))).toBe(
+      "The page didn't turn: Section 9 is missing",
+    );
+    expect(whyPageDidNotTurn("odd")).toBe("The page didn't turn: odd");
   });
 });

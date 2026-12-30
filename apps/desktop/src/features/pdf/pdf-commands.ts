@@ -52,6 +52,8 @@ export type KeyPress = KeyEventLike & { repeat: boolean };
 /** What a key press was aimed at, as far as the reader asks. */
 export interface KeyTarget {
   tagName?: string;
+  /** An input's kind: a range is a slider. */
+  type?: string;
   isContentEditable?: boolean;
   closest?(selector: string): unknown;
 }

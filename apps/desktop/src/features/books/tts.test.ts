@@ -1,11 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import {
   type BlockSource,
+  chapterBlocks,
+  nextChapter,
   ReadAloud,
   type SpeechEngine,
   ssmlText,
   type Utterance,
+  VOICE_MAX,
 } from "./tts";
+import type { View } from "./vendor/foliate-js/view.js";
 
 const ssml = (body: string) =>
   `<speak xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="en">${body}</speak>`;
@@ -23,6 +27,10 @@ class FakeVoice implements SpeechEngine {
     this.stops += 1;
     this.#now = null;
   }
+  /** What it's saying now. */
+  get current(): Utterance | null {
+    return this.#now;
+  }
   boundary(charIndex: number): void {
     this.#now?.onBoundary(charIndex);
   }
@@ -33,6 +41,22 @@ class FakeVoice implements SpeechEngine {
     now?.onEnd();
     await Bun.sleep(0);
   }
+  /** The voice fails with this code, as speechSynthesis's error event gives it. */
+  fail(code: string): void {
+    const now = this.#now;
+    this.#now = null;
+    now?.onError(code);
+  }
+}
+
+/** A chapter's blocks, read one after another. */
+function blocksOf(blocks: string[]): () => Promise<BlockSource> {
+  let at = -1;
+  return async () => ({
+    first: () => blocks[++at],
+    next: () => blocks[++at],
+    setMark: () => {},
+  });
 }
 
 describe("reading aloud", () => {
@@ -129,5 +153,130 @@ describe("reading aloud", () => {
     expect(reading.isReading).toBe(false);
     await voice.end();
     expect(voice.spoken).toEqual(["One."]);
+  });
+
+  test("a voice that fails stops the reading and says why", async () => {
+    const voice = new FakeVoice();
+    const reading = new ReadAloud(
+      voice,
+      blocksOf([ssml("One."), ssml("Two.")]),
+      async () => false,
+    );
+    const failures: string[] = [];
+    reading.onFailed = (why) => failures.push(why);
+    await reading.start();
+    voice.fail("synthesis-failed");
+    expect(reading.isReading).toBe(false);
+    expect(failures).toEqual([
+      "Reading aloud stopped: the voice failed (synthesis-failed).",
+    ]);
+    expect(voice.spoken).toEqual(["One."]);
+    // Stopping makes the voice report "interrupted": that's no failure.
+    await reading.start();
+    const said = voice.current;
+    reading.stop();
+    said?.onError("interrupted");
+    expect(failures).toHaveLength(1);
+  });
+
+  test("a block longer than a voice takes is said in parts, its words still shown", async () => {
+    const words = 9000;
+    const body = Array.from(
+      { length: words },
+      (_, i) => `<mark name="${i}"/>word${i % 10} `,
+    ).join("");
+    const marked: string[] = [];
+    const voice = new FakeVoice();
+    const reading = new ReadAloud(
+      voice,
+      async () => {
+        let at = -1;
+        const blocks = [ssml(body)];
+        return {
+          first: () => blocks[++at],
+          next: () => blocks[++at],
+          setMark: (name) => marked.push(name),
+        };
+      },
+      async () => false,
+    );
+    await reading.start();
+    const [first = ""] = voice.spoken;
+    expect(first.length).toBeLessThanOrEqual(VOICE_MAX);
+    // Each part ends between words.
+    expect(first.endsWith(" ")).toBe(true);
+    voice.boundary(0);
+    await voice.end();
+    const second = voice.spoken[1] ?? "";
+    expect(second.length).toBeGreaterThan(0);
+    // The second part's first word is the word after the first part's last.
+    voice.boundary(0);
+    const firstWords = first.trim().split(" ").length;
+    expect(marked).toEqual(["0", String(firstWords)]);
+    await voice.end();
+    expect(voice.spoken.join("")).toBe(ssmlText(ssml(body)).text);
+    expect(reading.isReading).toBe(false);
+  });
+
+  test("a chapter's blocks start from the page shown, or from its start", async () => {
+    const calls: string[] = [];
+    const tts = {
+      start: () => {
+        calls.push("start");
+        return "from the start";
+      },
+      from: (range: unknown) => {
+        calls.push(`from ${String(range)}`);
+        return "from the page";
+      },
+      next: () => "next",
+      setMark: (mark: string) => calls.push(`mark ${mark}`),
+    };
+    const view = {
+      initTTS: async (granularity: string) => {
+        calls.push(`init ${granularity}`);
+      },
+      tts,
+      lastLocation: { range: "the page's range" },
+    } as unknown as View;
+    const shown = await chapterBlocks(view, true);
+    expect(shown.first()).toBe("from the page");
+    const fromStart = await chapterBlocks(view, false);
+    expect(fromStart.first()).toBe("from the start");
+    expect(fromStart.next()).toBe("next");
+    shown.setMark("3");
+    expect(calls).toEqual([
+      "init sentence",
+      "from the page's range",
+      "init sentence",
+      "start",
+      "mark 3",
+    ]);
+    // A view whose speech couldn't start has nothing to read.
+    const silent = await chapterBlocks(
+      {
+        initTTS: async () => {},
+        tts: null,
+        lastLocation: null,
+      } as unknown as View,
+      true,
+    );
+    expect(silent.first()).toBeUndefined();
+  });
+
+  test("the next chapter is turned to, and the book's end says so", async () => {
+    let index = 0;
+    const view = {
+      renderer: {
+        getContents: () => [{ index }],
+        nextSection: async () => {
+          if (index < 2) index += 1;
+        },
+      },
+    } as unknown as View;
+    expect(await nextChapter(view)).toBe(true);
+    expect(await nextChapter(view)).toBe(true);
+    expect(index).toBe(2);
+    expect(await nextChapter(view)).toBe(false);
   });
 });

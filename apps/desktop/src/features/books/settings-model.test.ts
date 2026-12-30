@@ -4,8 +4,11 @@ import {
   type BookValues,
   bookCss,
   clampSetting,
+  committedNumber,
   defaultBookValues,
+  liveNumber,
   measurePx,
+  PendingSettings,
 } from "./settings-model";
 
 describe("the books reading settings", () => {
@@ -172,6 +175,63 @@ describe("the books reading settings", () => {
     );
     expect(measurePx({ ...defaultBookValues(), measure: 60, size: 150 })).toBe(
       720,
+    );
+  });
+
+  test("a number typed in a box applies once it's a whole value, not per keystroke", () => {
+    // Typing 150 over 100: 1 and 15 wait (below 50), 150 applies.
+    expect(["1", "15", "150"].map((t) => liveNumber("books.size", t))).toEqual([
+      null,
+      null,
+      150,
+    ]);
+    // Arrows and the spinner give values on the step and in range: they apply at once.
+    expect(liveNumber("books.size", "110")).toBe(110);
+    // Off the step, out of range, half typed or empty: wait for Enter or leaving.
+    for (const text of ["155", "310", "", "-", "1e"]) {
+      expect(liveNumber("books.size", text), text).toBeNull();
+    }
+    // A negative spacing can be typed: "-" waits, "-0.05" applies.
+    expect(liveNumber("books.word_spacing", "-")).toBeNull();
+    expect(liveNumber("books.word_spacing", "-0.05")).toBe(-0.05);
+    // Enter or leaving the box keeps what was typed, in range and on the step; an
+    // empty or unreadable box keeps the value it had.
+    expect(committedNumber("books.size", "305", 100)).toBe(300);
+    expect(committedNumber("books.size", "152", 100)).toBe(150);
+    expect(committedNumber("books.size", "", 120)).toBe(120);
+    expect(committedNumber("books.size", "-", 120)).toBe(120);
+  });
+
+  test("changes made quickly are written once, the last value each", async () => {
+    const writes: [string, unknown][] = [];
+    const pending = new PendingSettings();
+    // Dragging the colour picker, then a size.
+    pending.set("books.text_color", "#111111");
+    pending.set("books.text_color", "#222222");
+    pending.set("books.size", 120);
+    pending.set("books.text_color", "#333333");
+    const refused = await pending.write(async (key, value) => {
+      writes.push([key, value]);
+      return null;
+    });
+    expect(refused).toBeNull();
+    expect(writes).toEqual([
+      ["books.text_color", "#333333"],
+      ["books.size", 120],
+    ]);
+    // Nothing left to write.
+    expect(await pending.write(async () => "no")).toBeNull();
+  });
+
+  test("a change config.toml refuses is said, not dropped silently", async () => {
+    const pending = new PendingSettings();
+    pending.set("books.theme", "sepia");
+    pending.set("books.size", 130);
+    const refused = await pending.write(async (key) =>
+      key === "books.size" ? "config.toml has an error on line 3." : null,
+    );
+    expect(refused).toBe(
+      "The reading settings weren't kept: config.toml has an error on line 3.",
     );
   });
 });

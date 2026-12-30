@@ -1,4 +1,6 @@
+import type { KeyEventLike } from "../../commands/keys";
 import { type Command, registerCommand } from "../../commands/registry";
+import type { KeyTarget } from "../pdf/pdf-commands";
 
 /** What the books reader's commands ask of its window. */
 export interface BookControls {
@@ -41,6 +43,61 @@ export interface BookControls {
   toggleLink(): void;
 }
 
+/** What Esc closes first, as the window is now. */
+export function leaveStep(open: {
+  prompt: boolean;
+  settings: boolean;
+  contents: boolean;
+  reading: boolean;
+  fullScreen: boolean;
+}): "prompt" | "settings" | "contents" | "reading" | "full-screen" | "close" {
+  if (open.prompt) return "prompt";
+  if (open.settings) return "settings";
+  if (open.contents) return "contents";
+  if (open.reading) return "reading";
+  if (open.fullScreen) return "full-screen";
+  return "close";
+}
+
+/** Where a key press lands in the books reader, as far as the reader's keys go. */
+export type BookField = "text" | "slider" | "list" | null;
+
+/**
+ * A text box, a list or the reading settings keep every key; the progress line its
+ * slider's; the contents the keys that move through them and press an entry.
+ */
+export function bookFieldOf(target: KeyTarget | null): BookField {
+  if (target === null) return null;
+  const tag = (target.tagName ?? "").toUpperCase();
+  if (tag === "INPUT" && target.type === "range") return "slider";
+  if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return "text";
+  if (target.isContentEditable === true) return "text";
+  if ((target.closest?.(".book-settings") ?? null) !== null) return "text";
+  if ((target.closest?.(".book-contents") ?? null) !== null) return "list";
+  return null;
+}
+
+const SLIDER_KEYS = new Set([
+  "ArrowLeft",
+  "ArrowRight",
+  "ArrowUp",
+  "ArrowDown",
+  "Home",
+  "End",
+  "PageUp",
+  "PageDown",
+]);
+const LIST_KEYS = new Set([...SLIDER_KEYS, "Enter", " "]);
+
+/** Whether `field` keeps the key from the reader's commands (`inFields` ones still run). */
+export function bookKeepsKey(field: BookField, e: KeyEventLike): boolean {
+  const plain = !e.ctrlKey && !e.altKey && !e.metaKey;
+  if (field === "text") return true;
+  if (field === "slider") return plain && SLIDER_KEYS.has(e.key);
+  if (field === "list") return plain && LIST_KEYS.has(e.key);
+  return false;
+}
+
 /**
  * The books reader's commands (DESIGN Part II "Books"), in the reader's own key area.
  * The toolbar slots are Part II's: Previous and Next at 10.5 and 20.5, larger and
@@ -50,8 +107,15 @@ export interface BookControls {
  * numbered as the image viewer's. Space turns the page here, so Mark has no key.
  */
 export function registerBookCommands(controls: BookControls): void {
+  // Every window registers every command; only the reader's own window can run these,
+  // so the main window's palette doesn't offer them (final review I3).
   const add = (command: Omit<Command, "on" | "areas">) =>
-    registerCommand({ on: "window", areas: ["book"], ...command });
+    registerCommand({
+      on: "window",
+      areas: ["book"],
+      palette: false,
+      ...command,
+    });
 
   add({
     id: "book.previous",
@@ -112,9 +176,13 @@ export function registerBookCommands(controls: BookControls): void {
     bar: 50,
     run: () => controls.textSize("reset"),
   });
+  // Part II gives it no key; its button follows Fit while a comic or fixed-layout book
+  // is open (final review B-11).
   add({
     id: "book.zoom",
     title: "Zoom (comic and fixed-layout pages, not for a book)",
+    short: "Zoom",
+    bar: 50.5,
     run: () => controls.zoom(),
   });
   add({
@@ -190,10 +258,13 @@ export function registerBookCommands(controls: BookControls): void {
     lit: () => controls.isFullScreen(),
     run: () => controls.toggleFullScreen(),
   });
+  // Esc works from any box, list or slider too: it cancels Rename, closes the reading
+  // settings or the contents first (leaveStep).
   add({
     id: "book.leave",
     title: "Leave the book",
     keys: ["Esc"],
+    inFields: true,
     run: () => controls.leave(),
   });
   add({
@@ -247,9 +318,20 @@ export function registerBookCommands(controls: BookControls): void {
   });
 }
 
+/** Zoom is a comic's or fixed-layout book's: on the toolbar only while one is open. */
+const FIXED_LAYOUT_ONLY = new Set(["book.zoom"]);
+
 /** The books reader's toolbar: its commands with a slot, in slot order. */
-export function bookToolbar(commands: readonly Command[]): Command[] {
+export function bookToolbar(
+  commands: readonly Command[],
+  isFixedLayout: boolean,
+): Command[] {
   return commands
-    .filter((c) => c.bar !== undefined && c.areas.includes("book"))
+    .filter(
+      (c) =>
+        c.bar !== undefined &&
+        c.areas.includes("book") &&
+        (isFixedLayout || !FIXED_LAYOUT_ONLY.has(c.id)),
+    )
     .sort((a, b) => (a.bar ?? 0) - (b.bar ?? 0));
 }

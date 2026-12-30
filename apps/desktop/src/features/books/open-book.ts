@@ -27,11 +27,20 @@ export class ProtectedBook extends Error {
   }
 }
 
+/** The message of an error, or the thing itself as text. */
+function messageOf(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
 /** Why a book didn't open, in plain words. */
 export function whyBookNotOpened(e: unknown): string {
   if (e instanceof ProtectedBook) return e.message;
-  const message = e instanceof Error ? e.message : String(e);
-  return `This book couldn't be opened: ${message}`;
+  return `This book couldn't be opened: ${messageOf(e)}`;
+}
+
+/** Why a page didn't turn, for the status line (the book is still open). */
+export function whyPageDidNotTurn(e: unknown): string {
+  return `The page didn't turn: ${messageOf(e)}`;
 }
 
 /** How foliate-js makes each kind of book from what Files reads. */

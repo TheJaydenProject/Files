@@ -12,7 +12,12 @@ export interface Utterance {
   /** A word starts at this index of `text`. */
   onBoundary(charIndex: number): void;
   onEnd(): void;
+  /** The voice failed, with speechSynthesis's error code ("interrupted" after a stop). */
+  onError(code: string): void;
 }
+
+/** The most a voice takes in one utterance: Chromium's limit. */
+export const VOICE_MAX = 32767;
 
 export interface SpeechEngine {
   speak(utterance: Utterance): void;
@@ -83,6 +88,41 @@ function markAt(marks: readonly [number, string][], charIndex: number) {
   return found;
 }
 
+/** A part of a block short enough for the voice, its marks counted from its start. */
+interface Part {
+  text: string;
+  marks: [number, string][];
+}
+
+/**
+ * A block's text in parts of at most `max` characters, each ending between words where
+ * it can; a part's marks start with the word it starts in (final review B-10: a chapter
+ * that is one big element passed Chromium's limit, and the voice stopped silently).
+ */
+function partsOf(
+  text: string,
+  marks: readonly [number, string][],
+  max: number,
+): Part[] {
+  const parts: Part[] = [];
+  let start = 0;
+  while (start < text.length) {
+    let end = Math.min(text.length, start + max);
+    if (end < text.length) {
+      const space = text.lastIndexOf(" ", end - 1);
+      if (space >= start) end = space + 1;
+    }
+    const inside = marks
+      .filter(([at]) => at >= start && at < end)
+      .map(([at, name]): [number, string] => [at - start, name]);
+    const before = markAt(marks, start);
+    if (before !== null && inside[0]?.[0] !== 0) inside.unshift([0, before]);
+    parts.push({ text: text.slice(start, end), marks: inside });
+    start = end;
+  }
+  return parts;
+}
+
 /** Reads the book aloud from where the reader is, chapter after chapter. */
 export class ReadAloud {
   #engine: SpeechEngine;
@@ -95,6 +135,8 @@ export class ReadAloud {
   lang: string | undefined;
   /** Told when reading stops by itself, at the book's end. */
   onEnd: (() => void) | null = null;
+  /** Told why, when the voice fails and reading stops. */
+  onFailed: ((why: string) => void) | null = null;
 
   /**
    * `sourceOf` gives the blocks of the chapter shown now; `nextChapter` turns to the
@@ -132,17 +174,37 @@ export class ReadAloud {
       await this.#chapterDone(run);
       return;
     }
-    const source = this.#source;
     const { text, marks } = ssmlText(block);
+    this.#sayParts(run, this.#source, partsOf(text, marks, VOICE_MAX), 0);
+  }
+
+  /** Says a block's parts from `at` on, then the next block. */
+  #sayParts(
+    run: number,
+    source: BlockSource | null,
+    parts: readonly Part[],
+    at: number,
+  ): void {
+    const part = parts[at];
+    if (part === undefined) {
+      void this.#say(run, source?.next());
+      return;
+    }
     this.#engine.speak({
-      text,
+      text: part.text,
       lang: this.lang,
       onBoundary: (charIndex) => {
-        const mark = markAt(marks, charIndex);
+        const mark = markAt(part.marks, charIndex);
         if (run === this.#run && mark !== null) source?.setMark(mark);
       },
       onEnd: () => {
-        if (run === this.#run) void this.#say(run, source?.next());
+        if (run === this.#run) this.#sayParts(run, source, parts, at + 1);
+      },
+      onError: (code) => {
+        // A stop's own "interrupted" or "canceled" comes after its run has ended.
+        if (run !== this.#run) return;
+        this.stop();
+        this.onFailed?.(`Reading aloud stopped: the voice failed (${code}).`);
       },
     });
   }
@@ -199,6 +261,7 @@ export function windowsVoice(): SpeechEngine {
       if (utterance.lang !== undefined) spoken.lang = utterance.lang;
       spoken.onboundary = (e) => utterance.onBoundary(e.charIndex);
       spoken.onend = () => utterance.onEnd();
+      spoken.onerror = (e) => utterance.onError(e.error);
       speechSynthesis.speak(spoken);
     },
     stop: () => speechSynthesis.cancel(),
