@@ -30,11 +30,13 @@ pub use messages::{
     CaptureDone, CaptureEvent, CaptureKind, CaptureRequest, CaptureSettings, KeysReport,
     RecordingState,
 };
-pub use overlay::{PickerInput, PickerKey, PickerOutcome, Point, Rect, RegionPicker};
+pub use overlay::{
+    PickerInput, PickerKey, PickerOutcome, Point, Rect, RegionPicker, region_on_screen,
+};
 pub use pacing::{Pacer, drop_files};
 pub use record::{
-    Control, Ended, RecordForm, RecordTarget, RecordingStats, gif_note, preset_size, record,
-    recording_note, region_at_pointer,
+    Control, Ended, Endings, RecordForm, RecordTarget, RecordingStats, SoundTrouble, gif_note,
+    preset_size, record, recording_note, region_at_pointer,
 };
 pub use snip::take_still;
 pub use still::{capture_path, compose, save_png, save_still};

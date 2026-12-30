@@ -115,11 +115,13 @@ pub struct HotkeyStatus {
 
 /// Takes `keys` through `backend`, in place of whatever it held before: no keys lets
 /// go of everything (`captures.keys` off). `conflicts` name the holders of a key that
-/// can't be taken.
+/// can't be taken; File Explorer is named for Win+Shift+S only while
+/// `explorer_may_hold_snip`.
 pub fn register(
     backend: &mut dyn KeyBackend,
     keys: &[CaptureKey],
     conflicts: &[Conflict],
+    explorer_may_hold_snip: bool,
 ) -> HotkeyStatus {
     backend.unregister_all();
     let mut registered = Vec::new();
@@ -141,16 +143,20 @@ pub fn register(
             .iter()
             .copied()
             .filter(|key| !is_held(key))
-            .map(|key| (key, holder_of(key, conflicts)))
+            .map(|key| (key, holder_of(key, conflicts, explorer_may_hold_snip)))
             .collect(),
     }
 }
 
-/// Who holds `key`, as far as Files can tell: File Explorer holds Win+Shift+S until S is
-/// in DisabledHotkeys and it restarts; a PrtSc chord is held by the first conflict that
-/// can hold it.
-fn holder_of(key: CaptureKey, conflicts: &[Conflict]) -> Option<String> {
-    if key == CaptureKey::Snip {
+/// Who holds `key`, as far as Files can tell: File Explorer holds Win+Shift+S while it
+/// may (`explorer_may_hold_snip`); otherwise, and for a PrtSc chord, the first conflict
+/// that can hold it.
+fn holder_of(
+    key: CaptureKey,
+    conflicts: &[Conflict],
+    explorer_may_hold_snip: bool,
+) -> Option<String> {
+    if key == CaptureKey::Snip && explorer_may_hold_snip {
         return Some("File Explorer".to_owned());
     }
     conflicts
@@ -159,9 +165,52 @@ fn holder_of(key: CaptureKey, conflicts: &[Conflict]) -> Option<String> {
         .map(Conflict::holder)
 }
 
+/// Whether File Explorer may still hold Win+Shift+S: S isn't in DisabledHotkeys (the key
+/// is Explorer's own), or the running Explorer started before S was written there (it
+/// reads the list only as it starts). Times Files can't read blame no one: after a
+/// restart, a refusal is some other program's.
+pub fn explorer_may_hold_snip(
+    s_taken: bool,
+    explorer_started: Option<u64>,
+    s_written: Option<u64>,
+) -> bool {
+    if !s_taken {
+        return true;
+    }
+    matches!((explorer_started, s_written), (Some(started), Some(written)) if started < written)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn win_shift_s_is_blamed_on_explorer_only_while_it_may_hold_it() {
+        // Explorer keeps Win+Shift+S until it restarts with S in DisabledHotkeys; after
+        // that a refusal is someone else's, named when Files can tell (B-9).
+        assert_eq!(
+            holder_of(CaptureKey::Snip, &[], true),
+            Some("File Explorer".into())
+        );
+        assert_eq!(holder_of(CaptureKey::Snip, &[], false), None);
+        assert_eq!(
+            holder_of(
+                CaptureKey::Snip,
+                &[Conflict::OtherHolder("Greenshot".into())],
+                false
+            ),
+            Some("Greenshot".into())
+        );
+        // When Explorer may hold it: S not taken (its own key), or Explorer started
+        // before S was written to DisabledHotkeys; unknown blames no one.
+        assert!(explorer_may_hold_snip(false, Some(10), Some(5)));
+        assert!(explorer_may_hold_snip(true, Some(5), Some(10)));
+        assert!(
+            !explorer_may_hold_snip(true, Some(10), Some(5)),
+            "restarted since"
+        );
+        assert!(!explorer_may_hold_snip(true, None, Some(5)));
+    }
 
     /// Windows as a test sees it: chords another program holds fail, and the hook takes
     /// what it's given unless told it can't.
@@ -235,7 +284,7 @@ mod tests {
     #[test]
     fn every_key_registers_when_nothing_holds_them() {
         let mut windows = FakeBackend::default();
-        let status = register(&mut windows, &five(), &[]);
+        let status = register(&mut windows, &five(), &[], true);
         assert_eq!(status.held, five());
         assert!(status.failed.is_empty());
         assert_eq!(windows.registered, five());
@@ -249,7 +298,12 @@ mod tests {
             taken_by_others: vec![CaptureKey::Screen.chord()],
             ..FakeBackend::default()
         };
-        let status = register(&mut windows, &five(), &[Conflict::SnippingToolPrintScreen]);
+        let status = register(
+            &mut windows,
+            &five(),
+            &[Conflict::SnippingToolPrintScreen],
+            true,
+        );
         assert_eq!(windows.hooked, [CaptureKey::Screen], "the hook takes PrtSc");
         assert_eq!(status.held, five(), "held either way");
         assert!(status.failed.is_empty());
@@ -263,7 +317,7 @@ mod tests {
             ..FakeBackend::default()
         };
         let keys = CaptureKey::ALL.to_vec();
-        let status = register(&mut windows, &keys, &[Conflict::ShareXRunning]);
+        let status = register(&mut windows, &keys, &[Conflict::ShareXRunning], true);
         assert_eq!(
             status.held,
             [
@@ -286,8 +340,8 @@ mod tests {
     #[test]
     fn keys_off_unregisters_everything() {
         let mut windows = FakeBackend::default();
-        register(&mut windows, &five(), &[]);
-        let status = register(&mut windows, &[], &[]);
+        register(&mut windows, &five(), &[], true);
+        let status = register(&mut windows, &[], &[], true);
         assert_eq!(status, HotkeyStatus::default());
         assert!(windows.registered.is_empty() && windows.hooked.is_empty());
         assert_eq!(windows.released, 2, "each call starts from nothing held");

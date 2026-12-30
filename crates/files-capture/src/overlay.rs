@@ -47,6 +47,40 @@ pub enum PickerOutcome {
     Cancelled,
 }
 
+/// A region (`[x, y, width, height]`: `[captures] last`, or one main sends) as the
+/// screens can take it: clipped to the rectangle every monitor fits in, and None when it
+/// has no size or touches no monitor (DESIGN Review Focus 4: a hand-edited value never
+/// asks for a picture of its size, nor records nothing). Counted in 64 bits, so no
+/// value can overflow.
+pub fn region_on_screen(region: [i32; 4], monitors: &[[i32; 4]]) -> Option<[i32; 4]> {
+    let [x, y, width, height] = region.map(i64::from);
+    if width <= 0 || height <= 0 {
+        return None;
+    }
+    let (right, bottom) = (x + width, y + height);
+    let edges = |m: &[i32; 4]| {
+        let [mx, my, mw, mh] = m.map(i64::from);
+        (mx, my, mx + mw, my + mh)
+    };
+    let touches = monitors
+        .iter()
+        .map(edges)
+        .any(|(left, top, far_right, far_bottom)| {
+            x < far_right && right > left && y < far_bottom && bottom > top
+        });
+    if !touches {
+        return None;
+    }
+    let left = monitors.iter().map(|m| edges(m).0).min()?;
+    let top = monitors.iter().map(|m| edges(m).1).min()?;
+    let far_right = monitors.iter().map(|m| edges(m).2).max()?;
+    let far_bottom = monitors.iter().map(|m| edges(m).3).max()?;
+    let (x, y) = (x.max(left), y.max(top));
+    let (right, bottom) = (right.min(far_right), bottom.min(far_bottom));
+    let clipped = [x, y, right - x, bottom - y].map(|v| i32::try_from(v).unwrap_or(i32::MAX));
+    (right > x && bottom > y).then_some(clipped)
+}
+
 impl Rect {
     pub fn contains(&self, p: Point) -> bool {
         p.x >= self.x && p.y >= self.y && p.x < self.x + self.width && p.y < self.y + self.height
@@ -206,6 +240,29 @@ impl RegionPicker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_region_is_clipped_to_the_screens_and_refused_off_them() {
+        // Wherever a region is read ([captures] last, a request from main) it is clipped to
+        // the desktop, and one on no monitor is refused (A-M6, B-2).
+        let screens = [[0, 0, 2560, 1440], [-1920, 200, 1920, 1080]];
+        assert_eq!(
+            region_on_screen([0, 0, 192_000, 108_000], &screens),
+            Some([0, 0, 2560, 1440])
+        );
+        assert_eq!(
+            region_on_screen([-1920, 240, 640, 480], &screens),
+            Some([-1920, 240, 640, 480])
+        );
+        assert_eq!(
+            region_on_screen([-1920, 0, 640, 100], &screens),
+            None,
+            "in the desktop's rectangle but on no monitor"
+        );
+        assert_eq!(region_on_screen([5_000, 5_000, 640, 480], &screens), None);
+        assert_eq!(region_on_screen([0, 0, 0, 480], &screens), None, "no size");
+        assert_eq!(region_on_screen([0, 0, 640, 480], &[]), None, "no screens");
+    }
 
     const SCREEN: Rect = Rect {
         x: 0,

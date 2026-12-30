@@ -58,29 +58,70 @@ pub fn save_still(frame: &Frame, folder: &Path, now: LocalTime) -> Result<(PathB
 
 /// Saves `png` under `folder` as `save_still` does.
 pub fn save_png(png: &[u8], folder: &Path, now: LocalTime) -> Result<(PathBuf, u64), String> {
-    for _ in 0..NAME_TRIES {
-        let path = capture_path(folder, now, "png", &|p| p.exists());
-        if let Some(month) = path.parent() {
-            std::fs::create_dir_all(month)
-                .map_err(|e| format!("{} couldn't be made: {e}", month.display()))?;
-        }
-        let file = std::fs::OpenOptions::new()
+    save_png_with(png, folder, now, &|file, png| {
+        use std::io::Write;
+        file.write_all(png).and_then(|()| file.sync_all())
+    })
+}
+
+/// `save_png`, writing through `write`: the PNG goes to a partial of its own first and is
+/// moved to its name once written, never over a file, so a failed write (a full disk)
+/// leaves nothing under the capture's name, nor anything at all (A-M1).
+pub(crate) fn save_png_with(
+    png: &[u8],
+    folder: &Path,
+    now: LocalTime,
+    write: &dyn Fn(&mut std::fs::File, &[u8]) -> std::io::Result<()>,
+) -> Result<(PathBuf, u64), String> {
+    let first = capture_path(folder, now, "png", &|p| p.exists());
+    if let Some(month) = first.parent() {
+        std::fs::create_dir_all(month)
+            .map_err(|e| format!("{} couldn't be made: {e}", month.display()))?;
+    }
+    let saved = |e: std::io::Error| format!("{} couldn't be saved: {e}", first.display());
+    let mut partial = None;
+    for n in 0..NAME_TRIES {
+        let candidate = if n == 0 {
+            first.with_extension("png.files-partial")
+        } else {
+            first.with_extension(format!("png.{n}.files-partial"))
+        };
+        match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(&path);
-        match file {
-            Ok(mut file) => {
-                use std::io::Write;
-                file.write_all(png)
-                    .and_then(|()| file.sync_all())
-                    .map_err(|e| format!("{} couldn't be saved: {e}", path.display()))?;
-                return Ok((path, png.len() as u64));
+            .open(&candidate)
+        {
+            Ok(file) => {
+                partial = Some((candidate, file));
+                break;
             }
-            // Another capture took the name since it was looked at: the next one.
+            // Another capture's partial: the next name.
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(format!("{} couldn't be saved: {e}", path.display())),
+            Err(e) => return Err(saved(e)),
         }
     }
+    let Some((partial, mut file)) = partial else {
+        return Err("No free name was found for the capture.".into());
+    };
+    if let Err(e) = write(&mut file, png) {
+        drop(file);
+        let _ = std::fs::remove_file(&partial);
+        return Err(saved(e));
+    }
+    drop(file);
+    for _ in 0..NAME_TRIES {
+        let path = capture_path(folder, now, "png", &|p| p.exists());
+        match files_win::move_path(&partial, &path) {
+            Ok(()) => return Ok((path, png.len() as u64)),
+            // Another capture took the name since it was looked at: the next one.
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => {
+                let _ = std::fs::remove_file(&partial);
+                return Err(saved(e));
+            }
+        }
+    }
+    let _ = std::fs::remove_file(&partial);
     Err("No free name was found for the capture.".into())
 }
 
@@ -122,6 +163,46 @@ mod tests {
             minute,
             second,
         }
+    }
+
+    /// Every file under `root`, however deep.
+    fn files_under(root: &Path) -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir(root).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                found.extend(files_under(&path));
+            } else {
+                found.push(path);
+            }
+        }
+        found
+    }
+
+    #[test]
+    fn a_still_that_fails_to_write_leaves_nothing_under_its_name() {
+        // A full disk mid-write: the half-written PNG never sits under the capture's name;
+        // it goes to a partial first, removed when the write fails (A-M1).
+        let dir = tempfile::tempdir().unwrap();
+        let failed = save_png_with(b"\x89PNG\r\n\x1a\n", dir.path(), at(10, 0, 0), &|_, _| {
+            Err(std::io::Error::other("the disk is full"))
+        })
+        .unwrap_err();
+        assert!(failed.contains("the disk is full"), "{failed}");
+        assert_eq!(files_under(dir.path()), Vec::<PathBuf>::new());
+        // A write that works lands under the capture's name, and nothing else is left.
+        let (path, bytes) = save_png_with(
+            b"\x89PNG\r\n\x1a\n",
+            dir.path(),
+            at(10, 0, 0),
+            &|file, png| {
+                use std::io::Write;
+                file.write_all(png)
+            },
+        )
+        .unwrap();
+        assert_eq!(bytes, 8);
+        assert_eq!(files_under(dir.path()), [path]);
     }
 
     #[test]

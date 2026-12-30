@@ -15,7 +15,8 @@ use crate::conflicts::conflicts;
 use crate::hotkeys::{self, CaptureKey, Chord, KeyBackend};
 use crate::link::{HelperCalls, HelperEnd, TrayItem};
 use crate::messages::{
-    CaptureEvent, CaptureKind, CaptureRequest, CaptureSettings, KeysReport, RecordingState,
+    CaptureDone, CaptureEvent, CaptureKind, CaptureRequest, CaptureSettings, KeysReport,
+    RecordingState,
 };
 use crate::record::{Control, RecordForm, RecordingStats, record};
 use crate::snip::{pick_recording, take_still};
@@ -49,16 +50,84 @@ pub struct HelperOptions {
 /// How long the helper waits for the taskbar at sign-in, a second at a time.
 const TRAY_TRIES: u32 = 60;
 
-/// The keys a helper takes under `settings`: none unless it `takes_keys` and the keys
-/// are on; Win+Shift+S only with the snip switch.
+/// The keys a helper takes under `settings`: none unless it `takes_keys`; the PrtSc keys
+/// with the keys on, and Win+Shift+S with the snip switch whatever the keys do, since
+/// Explorer no longer answers it while S is in DisabledHotkeys (A-5).
 pub fn wanted_keys(settings: &CaptureSettings, takes_keys: bool) -> Vec<CaptureKey> {
-    if !takes_keys || !settings.keys {
+    if !takes_keys {
         return Vec::new();
     }
     CaptureKey::ALL
         .into_iter()
-        .filter(|key| *key != CaptureKey::Snip || settings.snip)
+        .filter(|key| {
+            if *key == CaptureKey::Snip {
+                settings.snip
+            } else {
+                settings.keys
+            }
+        })
         .collect()
+}
+
+/// What the helper does about a tray pick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reaction {
+    /// A tray choice: main's when one is connected, else done alone.
+    Tray(TrayItem),
+    /// Whether the tray holds Win+E now: main hears.
+    Held(bool),
+    /// Apply the capture settings: new ones main pushed, or the same `again` once a new
+    /// taskbar is up (Explorer restarted), when keys the old Explorer held may be free.
+    ApplySettings {
+        again: bool,
+    },
+    /// A capture key (its id) was pressed.
+    Key(i32),
+    /// Windows is ending the session: a recording is kept, then the helper ends.
+    EndSession,
+    Nothing,
+}
+
+/// The helper's reaction to `pick`.
+pub fn reaction(pick: TrayPick) -> Reaction {
+    match pick {
+        TrayPick::Default | TrayPick::Item(0) => Reaction::Tray(TrayItem::Show),
+        TrayPick::Item(1) => Reaction::Tray(TrayItem::NewWindow),
+        TrayPick::Item(2) => Reaction::Tray(TrayItem::Exit),
+        TrayPick::WinE => Reaction::Tray(TrayItem::WinE),
+        TrayPick::WinEHeld(held) => Reaction::Held(held),
+        TrayPick::Wake => Reaction::ApplySettings { again: false },
+        TrayPick::TaskbarCreated => Reaction::ApplySettings { again: true },
+        TrayPick::Hotkey(id) => Reaction::Key(id),
+        TrayPick::EndSession => Reaction::EndSession,
+        TrayPick::Item(_) => Reaction::Nothing,
+    }
+}
+
+/// How long an exit waits for a recording to be finished and kept, as main's "Stop it and
+/// exit" does.
+const EXIT_WAIT: Duration = Duration::from_secs(15);
+/// How long the end of the session waits: Windows ends the program a few seconds after.
+const END_SESSION_WAIT: Duration = Duration::from_secs(4);
+/// What main hears when a capture it asked for can't start now.
+const BUSY: &str = "Another capture is running. Try again once it ends.";
+/// What main hears when a capture failed in a way Files didn't foresee.
+const UNEXPECTED: &str = "The capture stopped unexpectedly.";
+
+/// Whether File Explorer may still hold Win+Shift+S, read from DisabledHotkeys, when that
+/// was last written, and when the shell's Explorer started (B-9).
+fn explorer_holds_snip() -> bool {
+    const ADVANCED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
+    let s_taken = files_win::hkcu_get(ADVANCED, "DisabledHotkeys")
+        .ok()
+        .flatten()
+        .and_then(|value| value.as_text())
+        .is_some_and(|letters| letters.to_ascii_uppercase().contains('S'));
+    hotkeys::explorer_may_hold_snip(
+        s_taken,
+        files_win::shell_started(),
+        files_win::hkcu_key_written(ADVANCED),
+    )
 }
 
 /// The capture a key starts; recordings come with their own task.
@@ -81,9 +150,28 @@ pub fn request_for_key(key: CaptureKey) -> Option<CaptureRequest> {
 /// The longest wait a request may ask for before its capture.
 const LONGEST_DELAY_MS: u32 = 2_000;
 
+/// Who asks for a capture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asker {
+    /// A capture key: a repeat or a double press is dropped quietly.
+    Key,
+    /// Main (a palette command): told when it can't start now.
+    Main,
+}
+
+/// What became of a capture asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    Taken,
+    /// A recording was asked for while one runs: it stopped (and is kept).
+    StoppedRecording,
+    Dropped,
+    Busy,
+}
+
 /// Where captures are asked for, by keys and by main: one runs at a time, on the worker
-/// thread; one asked for while another runs is dropped (a key held down, a double
-/// press), except that asking for a recording while one runs stops it.
+/// thread; one asked for while another runs is dropped (a key held down, a double press)
+/// or, for main, answered busy; asking for a recording while one runs stops it.
 #[derive(Clone)]
 struct Captures {
     requests: Arc<Mutex<mpsc::Sender<CaptureRequest>>>,
@@ -93,16 +181,23 @@ struct Captures {
 }
 
 impl Captures {
-    fn ask(&self, request: CaptureRequest) {
+    fn ask(&self, request: CaptureRequest, asker: Asker) -> Asked {
+        let refused = match asker {
+            Asker::Key => Asked::Dropped,
+            Asker::Main => Asked::Busy,
+        };
         if self.busy.swap(true, Ordering::SeqCst) {
-            if request.kind.is_recording() {
+            if request.kind.is_recording() && lock(&self.recording).is_some() {
                 self.stop_recording();
+                return Asked::StoppedRecording;
             }
-            return;
+            return refused;
         }
         if lock(&self.requests).send(request).is_err() {
             self.busy.store(false, Ordering::SeqCst);
+            return refused;
         }
+        Asked::Taken
     }
 
     /// Stops the running recording, keeping it.
@@ -111,7 +206,32 @@ impl Captures {
             let _ = controls.send(Control::Stop);
         }
     }
+
+    /// Every exit's last step (A-1): stops a running recording, then waits at most
+    /// `longest` for it to be finished and kept, and for any capture running to end and
+    /// tell main. True when nothing runs now.
+    fn finish_for_exit(&self, longest: Duration) -> bool {
+        self.stop_recording();
+        let until = std::time::Instant::now() + longest;
+        while self.busy.load(Ordering::SeqCst) {
+            if std::time::Instant::now() >= until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        true
+    }
 }
+
+/// One capture as the captures thread runs it.
+type Runner = dyn Fn(
+        &CaptureRequest,
+        &CaptureSettings,
+        &Captures,
+        &HelperEnd,
+    ) -> Result<Option<CaptureDone>, String>
+    + Send
+    + Sync;
 
 /// Runs the captures asked for, one after another, telling main how each ended; the
 /// folder and recording settings are the ones in force as each starts.
@@ -120,6 +240,29 @@ fn run_captures(
     captures: Captures,
     end: HelperEnd,
     settings: Arc<Mutex<Pending>>,
+) {
+    run_captures_with(
+        asked,
+        captures,
+        end,
+        settings,
+        Arc::new(|request, now, captures, end| match request.kind {
+            CaptureKind::Mp4 => record_as(RecordForm::Mp4, request, now, captures, end),
+            CaptureKind::Gif => record_as(RecordForm::Gif, request, now, captures, end),
+            _ => take_still(request, &now.folder),
+        }),
+    );
+}
+
+/// `run_captures` through `runner`. A fault inside a capture never ends the thread: every
+/// later capture would be dropped, and main would believe a recording still runs, so busy
+/// clears and main hears both (A-M12).
+fn run_captures_with(
+    asked: mpsc::Receiver<CaptureRequest>,
+    captures: Captures,
+    end: HelperEnd,
+    settings: Arc<Mutex<Pending>>,
+    runner: Arc<Runner>,
 ) {
     std::thread::Builder::new()
         .name("captures".into())
@@ -131,15 +274,18 @@ fn run_captures(
                     )));
                 }
                 let now = lock(&settings).settings.clone();
-                let ended = match request.kind {
-                    CaptureKind::Mp4 => record_as(RecordForm::Mp4, &request, &now, &captures, &end),
-                    CaptureKind::Gif => record_as(RecordForm::Gif, &request, &now, &captures, &end),
-                    _ => take_still(&request, &now.folder),
-                };
-                let ended = match ended {
-                    Ok(Some(done)) => Some(CaptureEvent::Done(done)),
-                    Ok(None) => None,
-                    Err(reason) => Some(CaptureEvent::Failed(reason)),
+                let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    runner(&request, &now, &captures, &end)
+                }));
+                let ended = match ran {
+                    Ok(Ok(Some(done))) => Some(CaptureEvent::Done(done)),
+                    Ok(Ok(None)) => None,
+                    Ok(Err(reason)) => Some(CaptureEvent::Failed(reason)),
+                    Err(_) => {
+                        *lock(&captures.recording) = None;
+                        end.send_recording(RecordingState::default());
+                        Some(CaptureEvent::Failed(UNEXPECTED.to_owned()))
+                    }
                 };
                 if let Some(ended) = ended {
                     end.send_capture(&ended);
@@ -157,7 +303,7 @@ fn record_as(
     settings: &CaptureSettings,
     captures: &Captures,
     end: &HelperEnd,
-) -> Result<Option<crate::messages::CaptureDone>, String> {
+) -> Result<Option<CaptureDone>, String> {
     let Some(target) = pick_recording(request, settings.follow_window)? else {
         return Ok(None);
     };
@@ -245,7 +391,9 @@ pub fn run_helper(options: HelperOptions) -> i32 {
                 };
                 quitter.wake();
             }),
-            on_capture: Arc::new(move |request| from_main.ask(request)),
+            on_capture: Arc::new(move |request| {
+                (from_main.ask(request, Asker::Main) == Asked::Busy).then(|| BUSY.to_owned())
+            }),
             on_stop_recording: Arc::new(move || stop_from_main.stop_recording()),
         },
     );
@@ -259,67 +407,73 @@ pub fn run_helper(options: HelperOptions) -> i32 {
     let mut keys = WindowsKeys::new(quitter.window());
     // The settings it started with, applied once the tray's thread runs its messages.
     quitter.wake();
-    let mut holds_win_e = false;
-    tray.run(|pick| {
-        let item = match pick {
-            TrayPick::Default | TrayPick::Item(0) => TrayItem::Show,
-            TrayPick::Item(1) => TrayItem::NewWindow,
-            TrayPick::Item(2) => TrayItem::Exit,
-            TrayPick::WinE => TrayItem::WinE,
-            TrayPick::WinEHeld(held) => {
-                holds_win_e = held;
-                end.send_held(held);
-                return;
+    let (mut holds_win_e, mut holds_snip) = (false, false);
+    tray.run(|pick| match reaction(pick) {
+        Reaction::Tray(item) => {
+            if !end.send(item) {
+                act_alone(item, &options, quitter, holds_win_e || holds_snip);
             }
-            TrayPick::Wake => {
-                let settings = {
-                    let mut pending = lock(&pending);
-                    if !pending.is_new {
-                        return;
-                    }
-                    pending.is_new = false;
-                    pending.settings.clone()
-                };
-                let wanted = wanted_keys(&settings, options.takes_keys);
-                let found = if wanted.is_empty() {
-                    Vec::new()
-                } else {
-                    conflicts()
-                };
-                let status = hotkeys::register(&mut keys, &wanted, &found);
-                end.send_keys(&KeysReport {
-                    held: status.held,
-                    failed: status.failed,
-                    conflicts: found,
-                });
-                return;
-            }
-            TrayPick::Hotkey(id) => {
-                if let Some(request) = WindowsKeys::key_of(id).and_then(request_for_key) {
-                    captures.ask(request);
-                }
-                return;
-            }
-            TrayPick::Item(_) => return,
-        };
-        if !end.send(item) {
-            act_alone(item, &options, quitter, holds_win_e);
         }
+        Reaction::Held(held) => {
+            holds_win_e = held;
+            end.send_held(held);
+        }
+        Reaction::ApplySettings { again } => {
+            let settings = {
+                let mut pending = lock(&pending);
+                if !pending.is_new && !again {
+                    return;
+                }
+                pending.is_new = false;
+                pending.settings.clone()
+            };
+            let wanted = wanted_keys(&settings, options.takes_keys);
+            let found = if wanted.is_empty() {
+                Vec::new()
+            } else {
+                conflicts()
+            };
+            let explorer_may_hold = wanted.contains(&CaptureKey::Snip) && explorer_holds_snip();
+            let status = hotkeys::register(&mut keys, &wanted, &found, explorer_may_hold);
+            holds_snip = status.held.contains(&CaptureKey::Snip);
+            end.send_keys(&KeysReport {
+                held: status.held,
+                failed: status.failed,
+                conflicts: found,
+            });
+        }
+        Reaction::Key(id) => {
+            if let Some(request) = WindowsKeys::key_of(id).and_then(request_for_key) {
+                captures.ask(request, Asker::Key);
+            }
+        }
+        Reaction::EndSession => {
+            // Windows ends the program soon after this returns: the recording is kept
+            // first, and the keys go before the wait, since a hook on a thread that waits
+            // slows every key press.
+            keys.unregister_all();
+            captures.finish_for_exit(END_SESSION_WAIT);
+            quitter.quit();
+        }
+        Reaction::Nothing => {}
     });
+    // Every exit ends here (main's, Exit Files with no main, the session's end): the keys
+    // go, then a running recording is finished and kept (A-1).
     keys.unregister_all();
+    captures.finish_for_exit(EXIT_WAIT);
     0
 }
 
 /// No main is connected: the helper starts one, or for Exit Files ends itself, unless it
-/// holds Win+E, which Explorer then doesn't answer.
-fn act_alone(item: TrayItem, options: &HelperOptions, quitter: TrayQuitter, holds_win_e: bool) {
+/// holds Win+E or Win+Shift+S, which Explorer then doesn't answer.
+fn act_alone(item: TrayItem, options: &HelperOptions, quitter: TrayQuitter, holds_a_key: bool) {
     let mut main = Command::new(&options.files_exe);
     main.creation_flags(NO_WINDOW);
     match item {
         TrayItem::Show => drop(main.spawn()),
         TrayItem::NewWindow => drop(main.arg("--new-window").spawn()),
         TrayItem::WinE => drop(main.arg("--win-e").spawn()),
-        TrayItem::Exit if holds_win_e => {}
+        TrayItem::Exit if holds_a_key => {}
         TrayItem::Exit => quitter.quit(),
     }
 }
@@ -422,7 +576,170 @@ mod tests {
             keys: false,
             ..CaptureSettings::default()
         };
-        assert_eq!(wanted_keys(&snip_off, true), [], "keys off takes snip too");
+        // With S in DisabledHotkeys only Files answers Win+Shift+S, whatever the PrtSc
+        // keys do (A-5).
+        assert_eq!(
+            wanted_keys(&snip_off, true),
+            [CaptureKey::Snip],
+            "the snip key stays held with the capture keys off"
+        );
+        assert_eq!(wanted_keys(&snip_off, false), []);
+    }
+
+    fn still() -> CaptureRequest {
+        CaptureRequest {
+            kind: CaptureKind::Screen,
+            region: None,
+            delay_ms: 0,
+            size: None,
+        }
+    }
+
+    fn captures() -> (Captures, mpsc::Receiver<CaptureRequest>) {
+        let (requests, asked) = mpsc::channel();
+        let captures = Captures {
+            requests: Arc::new(Mutex::new(requests)),
+            busy: Arc::new(AtomicBool::new(false)),
+            recording: Arc::new(Mutex::new(None)),
+        };
+        (captures, asked)
+    }
+
+    #[test]
+    fn exit_waits_for_a_running_recording_to_be_kept() {
+        // Every exit (tray Exit with no main, main's exit, sign-out) stops a running
+        // recording and waits for it to be finished and kept (A-1, B-C1).
+        let (captures, _asked) = captures();
+        let (controls, heard) = mpsc::channel();
+        captures.busy.store(true, Ordering::SeqCst);
+        *lock(&captures.recording) = Some(controls);
+        let recorder = {
+            let captures = captures.clone();
+            std::thread::spawn(move || {
+                assert_eq!(heard.recv().unwrap(), Control::Stop);
+                // Finishing the file takes a moment; then the capture ends.
+                std::thread::sleep(Duration::from_millis(50));
+                *lock(&captures.recording) = None;
+                captures.busy.store(false, Ordering::SeqCst);
+            })
+        };
+        assert!(
+            captures.finish_for_exit(Duration::from_secs(5)),
+            "kept before exiting"
+        );
+        recorder.join().unwrap();
+        assert!(
+            captures.finish_for_exit(Duration::from_millis(1)),
+            "nothing runs: at once"
+        );
+        // One that never finishes: the exit goes on once the wait is over.
+        let (controls, _never) = mpsc::channel();
+        captures.busy.store(true, Ordering::SeqCst);
+        *lock(&captures.recording) = Some(controls);
+        assert!(!captures.finish_for_exit(Duration::from_millis(30)));
+    }
+
+    #[test]
+    fn a_capture_asked_for_while_another_runs_is_answered() {
+        // Main hears "busy" instead of nothing; a key's repeat or double press stays
+        // quiet; a recording asked for while one runs stops it (A-M12).
+        let (captures, asked) = captures();
+        assert_eq!(captures.ask(still(), Asker::Main), Asked::Taken);
+        assert_eq!(asked.try_recv().unwrap(), still());
+        assert_eq!(captures.ask(still(), Asker::Main), Asked::Busy);
+        assert_eq!(captures.ask(still(), Asker::Key), Asked::Dropped);
+        let (controls, heard) = mpsc::channel();
+        *lock(&captures.recording) = Some(controls);
+        let mp4 = CaptureRequest {
+            kind: CaptureKind::Mp4,
+            ..still()
+        };
+        assert_eq!(captures.ask(mp4, Asker::Key), Asked::StoppedRecording);
+        assert_eq!(heard.try_recv().unwrap(), Control::Stop);
+        assert!(asked.try_recv().is_err(), "nothing else was queued");
+    }
+
+    #[test]
+    fn a_capture_that_panics_clears_busy_and_tells_main() {
+        // A fault on the captures thread mustn't drop every later capture, nor leave main
+        // believing a recording runs (A-M12).
+        let name = format!(
+            r"\\.\pipe\io.github.thejaydenproject.files.test-panic-{}",
+            std::process::id()
+        );
+        let end = HelperEnd::serve(&name, crate::link::HelperCalls::default()).unwrap();
+        let (ended, hear_ended) = mpsc::channel();
+        let (states, hear_state) = mpsc::channel();
+        let _main = crate::link::MainEnd::connect(
+            &name,
+            crate::link::MainCalls {
+                on_capture: Box::new(move |event| ended.send(event).unwrap()),
+                on_recording: Box::new(move |state| states.send(state).unwrap()),
+                ..crate::link::MainCalls::default()
+            },
+        )
+        .unwrap();
+        let (captures, asked) = captures();
+        let settings = Arc::new(Mutex::new(Pending {
+            settings: CaptureSettings::default(),
+            is_new: false,
+        }));
+        let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = Arc::clone(&runs);
+        run_captures_with(
+            asked,
+            captures.clone(),
+            end,
+            settings,
+            Arc::new(move |_, _, _, _| {
+                assert!(counted.fetch_add(1, Ordering::SeqCst) > 0, "a driver fault");
+                Ok(None)
+            }),
+        );
+        assert_eq!(captures.ask(still(), Asker::Main), Asked::Taken);
+        let wait = Duration::from_secs(5);
+        assert_eq!(
+            hear_state.recv_timeout(wait).unwrap(),
+            RecordingState::default(),
+            "main hears no recording runs"
+        );
+        assert_eq!(
+            hear_ended.recv_timeout(wait).unwrap(),
+            CaptureEvent::Failed("The capture stopped unexpectedly.".into())
+        );
+        let deadline = std::time::Instant::now() + wait;
+        while captures.busy.load(Ordering::SeqCst) {
+            assert!(std::time::Instant::now() < deadline, "busy never cleared");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(captures.ask(still(), Asker::Main), Asked::Taken);
+        while runs.load(Ordering::SeqCst) < 2 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the next one never ran"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_new_taskbar_takes_the_keys_again_and_sign_out_ends_the_helper() {
+        // Explorer restarted (TaskbarCreated): keys it held before may be free now (A-4).
+        assert_eq!(
+            reaction(TrayPick::TaskbarCreated),
+            Reaction::ApplySettings { again: true }
+        );
+        assert_eq!(
+            reaction(TrayPick::Wake),
+            Reaction::ApplySettings { again: false }
+        );
+        // Signing out or a restart (WM_ENDSESSION): a recording is kept first (A-1).
+        assert_eq!(reaction(TrayPick::EndSession), Reaction::EndSession);
+        assert_eq!(reaction(TrayPick::Item(2)), Reaction::Tray(TrayItem::Exit));
+        assert_eq!(reaction(TrayPick::Default), Reaction::Tray(TrayItem::Show));
+        assert_eq!(reaction(TrayPick::WinEHeld(true)), Reaction::Held(true));
+        assert_eq!(reaction(TrayPick::Hotkey(101)), Reaction::Key(101));
+        assert_eq!(reaction(TrayPick::Item(7)), Reaction::Nothing);
     }
 
     #[test]

@@ -52,31 +52,96 @@ const LONGEST_NAP: Duration = Duration::from_millis(4);
 /// nothing plays) is made up with silence.
 const SOUND_SLACK_100NS: i64 = 3_000_000;
 
-/// One sound track being recorded: what it delivers, and how much it has written.
+/// One sound track being recorded: what it delivers, each part with when it was heard
+/// (100 ns units of `qpc_now_100ns`), and how much it has written.
 struct Track {
     _capture: SoundCapture,
     format: AudioFormat,
-    chunks: mpsc::Receiver<Vec<i16>>,
+    microphone: bool,
+    chunks: mpsc::Receiver<(Vec<i16>, i64)>,
     written_frames: i64,
+    /// Its capture ended by itself: the device changed or went away.
+    stopped: bool,
 }
 
 impl Track {
-    fn start(source: SoundSource) -> Option<Track> {
+    /// Starts capturing `source`; why it can't, in words for the note.
+    fn start(source: SoundSource) -> Result<Track, String> {
         let (send, chunks) = mpsc::channel();
-        let capture = SoundCapture::start(source, move |samples| {
-            let _ = send.send(samples.to_vec());
+        let capture = SoundCapture::start(source, move |samples, heard_at| {
+            let _ = send.send((samples.to_vec(), heard_at));
         })
-        .ok()?;
-        Some(Track {
+        .map_err(|e| sound_failure(&e))?;
+        Ok(Track {
             format: capture.format,
             _capture: capture,
+            microphone: source == SoundSource::Microphone,
             chunks,
             written_frames: 0,
+            stopped: false,
         })
     }
 
     fn time_100ns(&self) -> i64 {
         self.written_frames * 10_000_000 / i64::from(self.format.sample_rate.max(1))
+    }
+
+    /// The frames written by `at_100ns` of the recording.
+    fn frames_at(&self, at_100ns: i64) -> i64 {
+        at_100ns * i64::from(self.format.sample_rate) / 10_000_000
+    }
+}
+
+/// Why a sound track couldn't start, in words for the note.
+fn sound_failure(e: &std::io::Error) -> String {
+    const NOT_FOUND: i32 = 0x8007_0490_u32 as i32;
+    const ACCESS_DENIED: i32 = 0x8007_0005_u32 as i32;
+    const DEVICE_INVALIDATED: i32 = 0x8889_0004_u32 as i32;
+    match e.raw_os_error() {
+        Some(NOT_FOUND) => "no sound device is on".to_owned(),
+        Some(ACCESS_DENIED) => "Windows' privacy settings don't let apps use it".to_owned(),
+        Some(DEVICE_INVALIDATED) => "its device went away".to_owned(),
+        _ => e.to_string().trim_end_matches('.').to_owned(),
+    }
+}
+
+/// Where a part of sound goes in its track.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+struct Placement {
+    /// Frames at its start left out: heard before the first frame, or over sound already
+    /// written.
+    skip: usize,
+    /// Frames of silence written before it: nothing was heard there.
+    silence: usize,
+}
+
+/// Places `frames` frames of sound heard at `heard_100ns` in a track that has written
+/// `written` frames since the first frame (at `first_frame_100ns`), at `rate`: by when it
+/// was heard, not by the samples counted, so the sound keeps to the picture (A-11).
+/// Differences under 10 ms are jitter, left alone.
+fn place_chunk(
+    heard_100ns: i64,
+    first_frame_100ns: i64,
+    written: i64,
+    frames: usize,
+    rate: u32,
+) -> Placement {
+    let since_first = i128::from(heard_100ns) - i128::from(first_frame_100ns);
+    let position = since_first * i128::from(rate) / 10_000_000;
+    let gap = position - i128::from(written);
+    let tolerance = i128::from(rate / 100);
+    if gap > tolerance {
+        Placement {
+            skip: 0,
+            silence: usize::try_from(gap).unwrap_or(usize::MAX),
+        }
+    } else if gap < -tolerance {
+        Placement {
+            skip: usize::try_from(-gap).unwrap_or(usize::MAX).min(frames),
+            silence: 0,
+        }
+    } else {
+        Placement::default()
     }
 }
 
@@ -180,13 +245,22 @@ pub fn record(
     }
     let partial_path = path.with_extension(format!("{extension}.files-partial"));
     let mut partial = Partial(Some(partial_path.clone()));
+    let mut endings = Endings::default();
     let mut output = match form {
         RecordForm::Mp4 => {
-            let mut tracks: Vec<Track> = Track::start(SoundSource::System).into_iter().collect();
-            if settings.audio_two_tracks
-                && let Some(microphone) = Track::start(SoundSource::Microphone)
-            {
-                tracks.push(microphone);
+            let mut sources = vec![SoundSource::System];
+            if settings.audio_two_tracks {
+                sources.push(SoundSource::Microphone);
+            }
+            let mut tracks = Vec::new();
+            for source in sources {
+                match Track::start(source) {
+                    Ok(track) => tracks.push(track),
+                    Err(why) => endings.sound.push(SoundTrouble::NotStarted {
+                        microphone: source == SoundSource::Microphone,
+                        why,
+                    }),
+                }
             }
             let formats: Vec<AudioFormat> = tracks.iter().map(|t| t.format).collect();
             let video = VideoFormat {
@@ -196,6 +270,13 @@ pub fn record(
                 bitrate: plan.bitrate_bps,
             };
             let sink = Mp4Sink::create(&partial_path, video, &formats, Some(&gpu)).map_err(text)?;
+            // A track the encoder refused is left out, and the note says why (A-6).
+            for (place, why) in sink.refused_audio() {
+                endings.sound.push(SoundTrouble::NotStarted {
+                    microphone: tracks.get(*place).is_some_and(|t| t.microphone),
+                    why: why.clone(),
+                });
+            }
             Output::Mp4 { sink, tracks }
         }
         RecordForm::Gif => Output::Gif {
@@ -213,8 +294,13 @@ pub fn record(
     })
     .ok();
     let mut pacer: Option<Pacer> = None;
+    // When the first frame came, on the clock sound is stamped with.
+    let mut first_frame_100ns = 0i64;
     let mut last: Option<GpuTexture> = None;
-    let mut ended = None;
+    let window = match target {
+        RecordTarget::Window { hwnd, .. } => Some(hwnd),
+        RecordTarget::Region(_) => None,
+    };
     let kept = loop {
         let mut stop = None;
         while let Ok(control) = controls.try_recv() {
@@ -241,66 +327,129 @@ pub fn record(
         if let Some(keep) = stop {
             break keep;
         }
-        if feed.has_ended() {
-            ended = Some(if matches!(target, RecordTarget::Window { .. }) {
+        let ended_as = || {
+            if window.is_some() {
                 Ended::WindowClosed
             } else {
                 Ended::DisplayChanged
-            });
+            }
+        };
+        if feed.has_ended() {
+            endings.ended = Some(ended_as());
             break true;
         }
-        if feed.take_new(&gpu).map_err(text)? {
-            last = feed.frame(&gpu, &mut composer).map_err(text)?;
-            if let Output::Gif { fresh, .. } = &mut output {
-                *fresh = true;
-            }
-        }
-        let Some(frame) = last.as_ref() else {
-            std::thread::sleep(LONGEST_NAP);
-            continue;
-        };
-        // The clock starts with the first frame, so the file starts with a picture.
-        let pacer = pacer.get_or_insert_with(|| Pacer::new(fps, Instant::now()));
-        let due = pacer.due(Instant::now());
-        match &mut output {
-            Output::Mp4 { sink, tracks } => {
-                for n in due {
-                    sink.push_texture(frame, pacer.timestamp(n)).map_err(text)?;
+        let stepped = (|| -> Result<Option<Duration>, String> {
+            if feed.take_new(&gpu).map_err(text)? {
+                last = feed.frame(&gpu, &mut composer).map_err(text)?;
+                if let Output::Gif { fresh, .. } = &mut output {
+                    *fresh = true;
                 }
-                let picture_time = pacer.timestamp(pacer.written());
-                for (index, track) in tracks.iter_mut().enumerate() {
-                    while let Ok(chunk) = track.chunks.try_recv() {
-                        if pacer.is_paused() {
-                            continue;
+            }
+            let Some(frame) = last.as_ref() else {
+                return Ok(None);
+            };
+            // The clock starts with the first frame, so the file starts with a picture.
+            let pacer = pacer.get_or_insert_with(|| {
+                first_frame_100ns = files_win::qpc_now_100ns();
+                Pacer::new(fps, Instant::now())
+            });
+            let due = pacer.due(Instant::now());
+            match &mut output {
+                Output::Mp4 { sink, tracks } => {
+                    for n in due {
+                        sink.push_texture(frame, pacer.timestamp(n)).map_err(text)?;
+                    }
+                    let picture_time = pacer.timestamp(pacer.written());
+                    let paused_100ns =
+                        i64::try_from(pacer.paused_for().as_nanos() / 100).unwrap_or(i64::MAX);
+                    for (index, track) in tracks.iter_mut().enumerate() {
+                        let channels = track.format.channels.max(1) as usize;
+                        loop {
+                            let (chunk, heard_at) = match track.chunks.try_recv() {
+                                Ok(part) => part,
+                                Err(mpsc::TryRecvError::Empty) => break,
+                                Err(mpsc::TryRecvError::Disconnected) => {
+                                    if !track.stopped {
+                                        track.stopped = true;
+                                        endings.sound.push(SoundTrouble::Stopped {
+                                            microphone: track.microphone,
+                                            at_ms: u64::try_from(picture_time / 10_000)
+                                                .unwrap_or(0),
+                                        });
+                                    }
+                                    break;
+                                }
+                            };
+                            if pacer.is_paused() {
+                                continue;
+                            }
+                            // A device that gives no time is taken as heard just now.
+                            let place = if heard_at > 0 {
+                                place_chunk(
+                                    heard_at.saturating_sub(paused_100ns),
+                                    first_frame_100ns,
+                                    track.written_frames,
+                                    chunk.len() / channels,
+                                    track.format.sample_rate,
+                                )
+                            } else {
+                                Placement::default()
+                            };
+                            // Never more silence than the picture has time for.
+                            let room = (track.frames_at(picture_time) - track.written_frames).max(0)
+                                as usize;
+                            let silence = place.silence.min(room);
+                            if silence > 0 {
+                                let quiet = vec![0i16; silence * channels];
+                                sink.push_audio(index, &quiet, track.time_100ns())
+                                    .map_err(text)?;
+                                track.written_frames += silence as i64;
+                            }
+                            let heard = chunk.get(place.skip * channels..).unwrap_or_default();
+                            if !heard.is_empty() {
+                                sink.push_audio(index, heard, track.time_100ns())
+                                    .map_err(text)?;
+                                track.written_frames += (heard.len() / channels) as i64;
+                            }
                         }
-                        sink.push_audio(index, &chunk, track.time_100ns())
-                            .map_err(text)?;
-                        track.written_frames +=
-                            chunk.len() as i64 / i64::from(track.format.channels.max(1));
+                        let behind = picture_time - track.time_100ns();
+                        if !pacer.is_paused() && behind > SOUND_SLACK_100NS {
+                            let frames = track.frames_at(behind).max(0);
+                            let silence = vec![0i16; frames as usize * channels];
+                            sink.push_audio(index, &silence, track.time_100ns())
+                                .map_err(text)?;
+                            track.written_frames += frames;
+                        }
                     }
-                    let behind = picture_time - track.time_100ns();
-                    if !pacer.is_paused() && behind > SOUND_SLACK_100NS {
-                        let frames = behind * i64::from(track.format.sample_rate) / 10_000_000;
-                        let silence =
-                            vec![0i16; frames.max(0) as usize * track.format.channels as usize];
-                        sink.push_audio(index, &silence, track.time_100ns())
-                            .map_err(text)?;
-                        track.written_frames += frames.max(0);
+                }
+                Output::Gif { gif, fresh } => {
+                    for _ in due {
+                        if std::mem::take(fresh) {
+                            let picture = gpu.download(frame).map_err(text)?;
+                            gif.push(&picture.pixels).map_err(media)?;
+                        } else {
+                            gif.repeat();
+                        }
                     }
                 }
             }
-            Output::Gif { gif, fresh } => {
-                for _ in due {
-                    if std::mem::take(fresh) {
-                        let picture = gpu.download(frame).map_err(text)?;
-                        gif.push(&picture.pixels).map_err(media)?;
-                    } else {
-                        gif.repeat();
-                    }
+            Ok(Some(pacer.wait(Instant::now())))
+        })();
+        match stepped {
+            Ok(Some(wait)) => std::thread::sleep(wait.min(LONGEST_NAP)),
+            Ok(None) => std::thread::sleep(LONGEST_NAP),
+            // Once something is recorded, an error (a full disk, a GPU reset) ends the
+            // recording there and keeps it (A-2); a window that closed meanwhile says so.
+            Err(why) if pacer.is_some() => {
+                if window.is_some_and(|hwnd| files_win::window_bounds(hwnd).is_none()) {
+                    endings.ended = Some(ended_as());
+                } else {
+                    endings.early = Some(why);
                 }
+                break true;
             }
+            Err(why) => return Err(why),
         }
-        std::thread::sleep(pacer.wait(Instant::now()).min(LONGEST_NAP));
     };
     drop(bar);
     if let Some(pacer) = &pacer {
@@ -313,22 +462,19 @@ pub fn record(
         // Abort, or nothing came to record: nothing is kept (Partial deletes the file).
         return Ok(None);
     }
-    let (kind, mut note) = match output {
-        Output::Mp4 { sink, tracks } => {
-            drop(tracks);
-            sink.finish().map_err(text)?;
-            (CaptureKind::Mp4, recording_note(&plan, ended))
-        }
-        Output::Gif { gif, .. } => {
-            let bytes = gif.finish().map_err(media)?;
-            (
-                CaptureKind::Gif,
-                gif_note(bytes, settings.gif_offer_mb, ended),
-            )
-        }
+    let finished = finish_and_keep(output, &mut partial, &path)?;
+    let mut note = match finished.kind {
+        CaptureKind::Mp4 => recording_note(&plan, &endings),
+        _ => gif_note(
+            finished.gif_bytes.unwrap_or(0),
+            settings.gif_offer_mb,
+            &endings,
+        ),
     };
-    let path = keep_as(&partial_path, &path).map_err(text)?;
-    partial.0 = None;
+    if let Some(words) = finished.note {
+        note = Some(note.map_or(words.clone(), |n| format!("{n} {words}")));
+    }
+    let path = finished.path;
     let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
     if settings.copy_recordings
         && let Err(e) = files_win::clipboard_set(&[(
@@ -342,7 +488,7 @@ pub fn record(
     keep_awake_after(awake, settings.keep_awake);
     Ok(Some(CaptureDone {
         path,
-        kind,
+        kind: finished.kind,
         bytes,
         region: match target {
             RecordTarget::Region(r) => Some([r.x, r.y, r.width, r.height]),
@@ -350,6 +496,60 @@ pub fn record(
         },
         note,
     }))
+}
+
+/// A finished recording, kept.
+struct Kept {
+    path: PathBuf,
+    kind: CaptureKind,
+    /// A GIF's size as written, for its MP4 offer.
+    gif_bytes: Option<u64>,
+    /// Why it isn't under the name it was given.
+    note: Option<String>,
+}
+
+/// Finishes `output` and moves it from its partial to `wanted` (or the next free name).
+/// Once finished it is never deleted: a move that fails (an antivirus holding the new
+/// file) leaves it under the partial's name, and the note says so (A-2).
+fn finish_and_keep(output: Output, partial: &mut Partial, wanted: &Path) -> Result<Kept, String> {
+    let (kind, gif_bytes) = match output {
+        Output::Mp4 { sink, tracks } => {
+            drop(tracks);
+            sink.finish().map_err(|e| e.to_string())?;
+            (CaptureKind::Mp4, None)
+        }
+        Output::Gif { gif, .. } => (
+            CaptureKind::Gif,
+            Some(gif.finish().map_err(|e| e.to_string())?),
+        ),
+    };
+    let finished = partial
+        .0
+        .take()
+        .ok_or("The recording's file was lost before it was finished.")?;
+    let name = |path: &Path| {
+        path.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    Ok(match keep_as(&finished, wanted) {
+        Ok(path) => Kept {
+            path,
+            kind,
+            gif_bytes,
+            note: None,
+        },
+        Err(e) => Kept {
+            note: Some(format!(
+                "It couldn't be named {}: {e}. It is kept as {}.",
+                name(wanted),
+                name(&finished)
+            )),
+            path: finished,
+            kind,
+            gif_bytes,
+        },
+    })
 }
 
 /// Moves the finished `partial` to `wanted`, or the next free name beside it; never over
@@ -433,16 +633,75 @@ pub fn region_at_pointer(size: (i32, i32), pointer: Point, monitor: Rect) -> Rec
     }
 }
 
-/// Why a recording ended early, in words for its note.
-fn ended_words(ended: Option<Ended>) -> Option<&'static str> {
-    match ended? {
-        Ended::WindowClosed => Some("The window closed, so the recording ended there."),
-        Ended::DisplayChanged => Some("The display changed, so the recording ended there."),
+/// How a recording went, for its note: why it ended before it was stopped, the error
+/// that ended it early, and sound that couldn't start or stopped.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Endings {
+    pub ended: Option<Ended>,
+    pub early: Option<String>,
+    pub sound: Vec<SoundTrouble>,
+}
+
+/// Sound an MP4 lacks, and why (A-M14, A-6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SoundTrouble {
+    /// The track couldn't start: no device, Windows' privacy settings, or the encoder
+    /// refused it.
+    NotStarted { microphone: bool, why: String },
+    /// Its device changed or went away `at_ms` into the recording.
+    Stopped { microphone: bool, at_ms: u64 },
+}
+
+impl SoundTrouble {
+    fn words(&self) -> String {
+        let whose = |microphone: bool| {
+            if microphone {
+                "The microphone"
+            } else {
+                "The PC's sound"
+            }
+        };
+        match self {
+            SoundTrouble::NotStarted { microphone, why } => {
+                format!("{} wasn't recorded: {why}.", whose(*microphone))
+            }
+            SoundTrouble::Stopped { microphone, at_ms } => {
+                let tenths = at_ms / 100;
+                format!(
+                    "{} stopped at {}:{:02}.{}, when its device changed or went away.",
+                    whose(*microphone),
+                    tenths / 600,
+                    tenths % 600 / 10,
+                    tenths % 10
+                )
+            }
+        }
+    }
+}
+
+impl Endings {
+    /// Its sentences, in order: why it ended, the error, then the sound.
+    fn words(&self) -> Vec<String> {
+        let mut parts = Vec::new();
+        parts.extend(self.ended.map(|ended| {
+            match ended {
+                Ended::WindowClosed => "The window closed, so the recording ended there.",
+                Ended::DisplayChanged => "The display changed, so the recording ended there.",
+            }
+            .to_owned()
+        }));
+        parts.extend(
+            self.early
+                .as_ref()
+                .map(|why| format!("It stopped early: {why}.")),
+        );
+        parts.extend(self.sound.iter().map(SoundTrouble::words));
+        parts
     }
 }
 
 /// What the finished-recording note adds to where the file went.
-pub fn recording_note(plan: &RecordingPlan, ended: Option<Ended>) -> Option<String> {
+pub fn recording_note(plan: &RecordingPlan, endings: &Endings) -> Option<String> {
     let mut parts = Vec::new();
     if plan.scaled_down {
         parts.push(format!(
@@ -450,14 +709,14 @@ pub fn recording_note(plan: &RecordingPlan, ended: Option<Ended>) -> Option<Stri
             plan.width, plan.height
         ));
     }
-    parts.extend(ended_words(ended).map(str::to_owned));
+    parts.extend(endings.words());
     (!parts.is_empty()).then(|| parts.join(" "))
 }
 
 /// What a finished GIF's note adds: why it ended early, and the MP4 offer for one over
 /// `captures.gif_offer_mb`.
-pub fn gif_note(bytes: u64, offer_mb: u32, ended: Option<Ended>) -> Option<String> {
-    let mut parts: Vec<String> = ended_words(ended).map(str::to_owned).into_iter().collect();
+pub fn gif_note(bytes: u64, offer_mb: u32, endings: &Endings) -> Option<String> {
+    let mut parts = endings.words();
     if files_media::offers_mp4(bytes, offer_mb) {
         parts.push(format!(
             "It is {:.1} MB; \"As MP4 instead\" swaps it for a smaller MP4.",
@@ -487,12 +746,14 @@ mod tests {
         rect_of(primary.rect)
     }
 
-    /// Records `target` for `seconds` into a temp folder, then stops: the file and stats.
+    /// Records `target` for `seconds` into a temp folder, then stops: the file, the stats,
+    /// and the folder, which goes (with the recording of the screen) when the caller
+    /// drops it (A-M10).
     fn record_for(
         target: RecordTarget,
         seconds: u64,
         max_fps: u32,
-    ) -> (CaptureDone, RecordingStats) {
+    ) -> (CaptureDone, RecordingStats, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let settings = CaptureSettings {
             folder: dir.path().to_path_buf(),
@@ -518,11 +779,9 @@ mod tests {
         )
         .unwrap()
         .unwrap();
-        // Kept past the folder's removal for the asserts on what it held.
         let info = files_win::media_info(&done.path).unwrap();
         assert!(info.frames > 0);
-        std::mem::forget(dir);
-        (done, stats)
+        (done, stats, dir)
     }
 
     // E-5 and NFR-9, for the owner on the reference PC: it records the primary screen for
@@ -532,7 +791,7 @@ mod tests {
     #[test]
     #[ignore]
     fn records_1440p60_without_drops() {
-        let (done, stats) = record_for(RecordTarget::Region(primary()), 60, 60);
+        let (done, stats, _dir) = record_for(RecordTarget::Region(primary()), 60, 60);
         let share = stats.late as f64 / stats.frames.max(1) as f64;
         eprintln!(
             "{}: {} frames, {} late ({:.3} %)",
@@ -632,7 +891,7 @@ mod tests {
     #[test]
     #[ignore]
     fn display_change_finishes_a_playable_file() {
-        let (done, _) = record_for(RecordTarget::Region(primary()), 20, 60);
+        let (done, _, _dir) = record_for(RecordTarget::Region(primary()), 20, 60);
         assert_eq!(
             done.note.as_deref(),
             Some("The display changed, so the recording ended there.")
@@ -698,7 +957,7 @@ mod tests {
         let left: Vec<_> = std::fs::read_dir(month).unwrap().flatten().collect();
         assert_eq!(left.len(), 1, "{left:?}");
         let mp4 = dir.path().join("check.mp4");
-        assert!(files_media::gif_to_mp4(&done.path, &mp4).unwrap() >= 1);
+        assert!(files_media::gif_to_mp4(&done.path, &mp4).unwrap().frames >= 1);
     }
 
     const SCREEN: Rect = Rect {
@@ -759,15 +1018,23 @@ mod tests {
         assert!(!partial.exists());
     }
 
+    fn ended(why: Ended) -> Endings {
+        Endings {
+            ended: Some(why),
+            ..Endings::default()
+        }
+    }
+
     #[test]
     fn a_big_gif_offers_an_mp4() {
+        let none = Endings::default();
         assert_eq!(
-            gif_note(9 * 1024 * 1024, 8, None).as_deref(),
+            gif_note(9 * 1024 * 1024, 8, &none).as_deref(),
             Some("It is 9.0 MB; \"As MP4 instead\" swaps it for a smaller MP4.")
         );
-        assert_eq!(gif_note(8 * 1024 * 1024, 8, None), None, "over, not at");
+        assert_eq!(gif_note(8 * 1024 * 1024, 8, &none), None, "over, not at");
         assert_eq!(
-            gif_note(1024, 8, Some(Ended::WindowClosed)).as_deref(),
+            gif_note(1024, 8, &ended(Ended::WindowClosed)).as_deref(),
             Some("The window closed, so the recording ended there.")
         );
     }
@@ -777,30 +1044,249 @@ mod tests {
         let plain = RecordingPlan {
             width: 1920,
             height: 1080,
+            picture_width: 1920,
+            picture_height: 1080,
             fps: 60,
             bitrate_bps: 12_441_600,
             scaled_down: false,
         };
-        assert_eq!(recording_note(&plain, None), None);
+        assert_eq!(recording_note(&plain, &Endings::default()), None);
         let wide = RecordingPlan {
             width: 4096,
             height: 1316,
+            picture_width: 4096,
+            picture_height: 1316,
             scaled_down: true,
             ..plain
         };
         assert_eq!(
-            recording_note(&wide, None).as_deref(),
+            recording_note(&wide, &Endings::default()).as_deref(),
             Some("It was scaled down to 4096 × 1316, the most H.264 hardware encoders take.")
         );
         assert_eq!(
-            recording_note(&plain, Some(Ended::WindowClosed)).as_deref(),
+            recording_note(&plain, &ended(Ended::WindowClosed)).as_deref(),
             Some("The window closed, so the recording ended there.")
         );
         assert_eq!(
-            recording_note(&wide, Some(Ended::DisplayChanged)).as_deref(),
+            recording_note(&wide, &ended(Ended::DisplayChanged)).as_deref(),
             Some(
                 "It was scaled down to 4096 × 1316, the most H.264 hardware encoders take. The display changed, so the recording ended there."
             )
         );
+    }
+
+    #[test]
+    fn a_recording_cut_short_by_an_error_says_so() {
+        // A full disk or a GPU reset after the first frame ends the recording there, and
+        // what was recorded is kept (A-2).
+        let plan = files_media::plan(
+            SourceSize {
+                width: 1280,
+                height: 720,
+            },
+            60.0,
+            60,
+        );
+        let early = Endings {
+            early: Some("the disk is full".into()),
+            ..Endings::default()
+        };
+        assert_eq!(
+            recording_note(&plan, &early).as_deref(),
+            Some("It stopped early: the disk is full.")
+        );
+        assert_eq!(
+            gif_note(1024, 8, &early).as_deref(),
+            Some("It stopped early: the disk is full.")
+        );
+    }
+
+    #[test]
+    fn sound_that_couldnt_start_or_stopped_is_said() {
+        // An MP4 without the sound someone expects says why (A-M14, A-6).
+        let plan = files_media::plan(
+            SourceSize {
+                width: 1280,
+                height: 720,
+            },
+            60.0,
+            60,
+        );
+        let with = |sound: Vec<SoundTrouble>| Endings {
+            sound,
+            ..Endings::default()
+        };
+        assert_eq!(
+            recording_note(
+                &plan,
+                &with(vec![SoundTrouble::NotStarted {
+                    microphone: false,
+                    why: "no sound device is on".into()
+                }])
+            )
+            .as_deref(),
+            Some("The PC's sound wasn't recorded: no sound device is on.")
+        );
+        assert_eq!(
+            recording_note(
+                &plan,
+                &with(vec![
+                    SoundTrouble::Stopped {
+                        microphone: true,
+                        at_ms: 42_000
+                    },
+                    SoundTrouble::NotStarted {
+                        microphone: false,
+                        why: "the MP4 encoder doesn't take 96 kHz with 8 channels".into()
+                    },
+                ])
+            )
+            .as_deref(),
+            Some(
+                "The microphone stopped at 0:42.0, when its device changed or went away. The PC's sound wasn't recorded: the MP4 encoder doesn't take 96 kHz with 8 channels."
+            )
+        );
+    }
+
+    #[test]
+    fn sound_heard_before_the_first_frame_is_left_out_and_gaps_are_silence() {
+        // Windows stamps each chunk with when it was heard: the track starts with the
+        // first frame and keeps to that clock, not to the samples counted (A-11).
+        const RATE: u32 = 48_000;
+        let ms = |n: i64| n * 10_000;
+        let place = |heard: i64, written: i64, frames: usize| {
+            place_chunk(ms(heard), ms(1_100), written, frames, RATE)
+        };
+        // Heard 100 ms before the first frame: those 4,800 frames are left out.
+        assert_eq!(
+            place(1_000, 0, 9_600),
+            Placement {
+                skip: 4_800,
+                silence: 0
+            }
+        );
+        // Wholly before it: all of it.
+        assert_eq!(
+            place(0, 0, 480),
+            Placement {
+                skip: 480,
+                silence: 0
+            }
+        );
+        // Right after what was written: no gap.
+        assert_eq!(
+            place(1_200, 4_800, 480),
+            Placement {
+                skip: 0,
+                silence: 0
+            }
+        );
+        // Loopback said nothing for 250 ms (nothing played): that is filled with silence.
+        assert_eq!(
+            place(1_450, 4_800, 480),
+            Placement {
+                skip: 0,
+                silence: 12_000
+            }
+        );
+        // A few milliseconds of jitter isn't a gap.
+        assert_eq!(
+            place(1_203, 4_800, 480),
+            Placement {
+                skip: 0,
+                silence: 0
+            }
+        );
+    }
+
+    #[test]
+    fn a_finished_recording_that_cant_take_its_name_stays_as_its_partial() {
+        // finish() worked but the move to its name failed (an antivirus holding the new
+        // file): the finished file stays under the partial's name, never deleted (A-2).
+        let dir = tempfile::tempdir().unwrap();
+        let partial_path = dir.path().join("clip.gif.files-partial");
+        let mut gif = GifWriter::new(&partial_path, 16, 16, 10).unwrap();
+        gif.push(&[90; 16 * 16 * 4]).unwrap();
+        let mut partial = Partial(Some(partial_path.clone()));
+        // Its name is in a folder that isn't there, so the move fails.
+        let wanted = dir.path().join("gone").join("clip.gif");
+        let kept =
+            finish_and_keep(Output::Gif { gif, fresh: false }, &mut partial, &wanted).unwrap();
+        drop(partial);
+        assert_eq!(kept.path, partial_path);
+        assert!(partial_path.exists(), "the finished GIF is kept");
+        assert!(
+            kept.note
+                .as_deref()
+                .is_some_and(|n| n.starts_with("It couldn't be named clip.gif:")
+                    && n.ends_with("It is kept as clip.gif.files-partial.")),
+            "{:?}",
+            kept.note
+        );
+        // When the move works, the file has its name and nothing else is left.
+        let partial_path = dir.path().join("b.gif.files-partial");
+        let mut gif = GifWriter::new(&partial_path, 16, 16, 10).unwrap();
+        gif.push(&[90; 16 * 16 * 4]).unwrap();
+        let mut partial = Partial(Some(partial_path.clone()));
+        let kept = finish_and_keep(
+            Output::Gif { gif, fresh: false },
+            &mut partial,
+            &dir.path().join("b.gif"),
+        )
+        .unwrap();
+        drop(partial);
+        assert_eq!(kept.path, dir.path().join("b.gif"));
+        assert_eq!(kept.note, None);
+        assert!(!partial_path.exists());
+    }
+
+    // Ignored: it shows a window of its own on the second monitor (never the primary) and
+    // records it as a GIF (no sound), then closes it after a second and a half: record()'s
+    // own path for a followed window that closes keeps the file and says so (A-14). `cargo
+    // test -p files-capture a_followed_window_closing -- --ignored`.
+    #[test]
+    #[ignore]
+    fn a_followed_window_closing_keeps_the_gif_and_says_so() {
+        files_win::use_physical_pixels();
+        let Some(window) = files_win::TestWindow::on_second_monitor([0x40, 0xA0, 0x60]) else {
+            eprintln!("skipped: the test needs a second monitor");
+            return;
+        };
+        let start = rect_of(files_win::window_bounds(window.hwnd()).unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let settings = CaptureSettings {
+            folder: dir.path().to_path_buf(),
+            gif_fps: 10,
+            copy_recordings: false,
+            ..CaptureSettings::default()
+        };
+        let (controls, heard) = mpsc::channel();
+        let target = RecordTarget::Window {
+            hwnd: window.hwnd(),
+            start,
+        };
+        let recording = std::thread::spawn(move || {
+            let mut stats = RecordingStats::default();
+            record(
+                target,
+                RecordForm::Gif,
+                &settings,
+                heard,
+                controls,
+                &|_| {},
+                &mut stats,
+            )
+        });
+        window.pump(Duration::from_millis(1_500));
+        drop(window);
+        let done = recording.join().unwrap().unwrap().unwrap();
+        assert_eq!(
+            done.note.as_deref(),
+            Some("The window closed, so the recording ended there.")
+        );
+        assert_eq!(&std::fs::read(&done.path).unwrap()[..6], b"GIF89a");
+        let month = done.path.parent().unwrap();
+        let left: Vec<_> = std::fs::read_dir(month).unwrap().flatten().collect();
+        assert_eq!(left.len(), 1, "nothing unfinished beside it: {left:?}");
     }
 }

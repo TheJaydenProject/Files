@@ -70,6 +70,11 @@ impl Pacer {
         self.paused_at.is_some()
     }
 
+    /// How long the pauses that ended took, together.
+    pub fn paused_for(&self) -> Duration {
+        self.paused_for
+    }
+
     /// How long until the next frame is due, from `now`.
     pub fn wait(&self, now: Instant) -> Duration {
         if self.paused_at.is_some() {

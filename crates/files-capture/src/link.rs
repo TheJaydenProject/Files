@@ -74,8 +74,9 @@ pub struct HelperCalls {
     pub on_hold: Arc<dyn Fn(bool) + Send + Sync>,
     /// Main pushes the capture settings (on connecting, and after every change).
     pub on_settings: Arc<dyn Fn(CaptureSettings) + Send + Sync>,
-    /// Main asks for a capture (a palette command).
-    pub on_capture: Arc<dyn Fn(CaptureRequest) + Send + Sync>,
+    /// Main asks for a capture (a palette command); why it can't be taken now (another
+    /// runs), which main hears as how the capture ended.
+    pub on_capture: Arc<dyn Fn(CaptureRequest) -> Option<String> + Send + Sync>,
     /// Main asks the running recording to stop, keeping it ("Stop it and exit").
     pub on_stop_recording: Arc<dyn Fn() + Send + Sync>,
 }
@@ -86,8 +87,35 @@ impl Default for HelperCalls {
             on_exit: Arc::new(|| {}),
             on_hold: Arc::new(|_| {}),
             on_settings: Arc::new(|_| {}),
-            on_capture: Arc::new(|_| {}),
+            on_capture: Arc::new(|_| None),
             on_stop_recording: Arc::new(|| {}),
+        }
+    }
+}
+
+/// What a main that connects is told first: whether a recording runs, the keys held, and
+/// how captures ended while no main was connected, with their regions for "the last
+/// region" (B-C1, B-1).
+#[derive(Default)]
+struct Replay {
+    recording: RecordingState,
+    keys: Option<KeysReport>,
+    missed: Vec<CaptureEvent>,
+}
+
+/// The most capture ends kept for a main to come; older ones go first.
+const MOST_MISSED: usize = 20;
+
+/// A capture's end as the message main hears (`capture.done`, `capture.failed`).
+fn capture_message(event: &CaptureEvent) -> Message {
+    match event {
+        CaptureEvent::Done(done) => message(
+            0,
+            "capture.done",
+            serde_json::to_value(done).unwrap_or_default(),
+        ),
+        CaptureEvent::Failed(reason) => {
+            message(0, "capture.failed", serde_json::json!({ "reason": reason }))
         }
     }
 }
@@ -98,6 +126,8 @@ impl Default for HelperCalls {
 pub struct HelperEnd {
     /// The main connected now, and its process.
     main: Arc<Mutex<Option<(Peer, u32)>>>,
+    /// What the next main to connect is told first. Locked after `main`, never before.
+    replay: Arc<Mutex<Replay>>,
 }
 
 impl HelperEnd {
@@ -107,6 +137,7 @@ impl HelperEnd {
         let mut listener = files_win::pipe_server(pipe)?;
         let end = HelperEnd::default();
         let (connected, pipe) = (Arc::clone(&end.main), pipe.to_owned());
+        let replay = Arc::clone(&end.replay);
         thread::spawn(move || {
             loop {
                 if let Ok(client) = listener.accept() {
@@ -133,8 +164,11 @@ impl HelperEnd {
                                 }
                             }
                             "capture.start" => {
-                                if let Ok(request) = serde_json::from_value(m.body) {
-                                    (calls.on_capture)(request);
+                                if let Ok(request) = serde_json::from_value(m.body)
+                                    && let Some(reason) = (calls.on_capture)(request)
+                                {
+                                    let refused = CaptureEvent::Failed(reason);
+                                    let _ = peer.send(&capture_message(&refused));
                                 }
                             }
                             "recording.stop" => (calls.on_stop_recording)(),
@@ -145,7 +179,26 @@ impl HelperEnd {
                             let _ = gone.send(());
                         },
                     );
-                    *lock(&connected) = Some((peer, main_pid));
+                    {
+                        // Told under the lock that send_* take first, so nothing sent
+                        // meanwhile lands before it or is lost.
+                        let mut main = lock(&connected);
+                        let mut told = lock(&replay);
+                        let mut first = vec![message(
+                            0,
+                            "recording.state",
+                            serde_json::to_value(told.recording).unwrap_or_default(),
+                        )];
+                        if let Some(keys) = &told.keys {
+                            first.push(message(0, "capture.keys", keys.to_json()));
+                        }
+                        first.extend(told.missed.drain(..).map(|event| capture_message(&event)));
+                        drop(told);
+                        for sent in &first {
+                            let _ = peer.send(sent);
+                        }
+                        *main = Some((peer, main_pid));
+                    }
                     let _ = hear_gone.recv();
                     *lock(&connected) = None;
                 }
@@ -177,28 +230,41 @@ impl HelperEnd {
         )
     }
 
-    /// Tells main which capture keys the helper holds (`capture.keys`).
+    /// Tells main which capture keys the helper holds (`capture.keys`); a main that
+    /// connects later hears the last report.
     pub fn send_keys(&self, report: &KeysReport) -> bool {
+        lock(&self.replay).keys = Some(report.clone());
         self.send_message(&message(0, "capture.keys", report.to_json()), false)
     }
 
-    /// Tells main how a capture ended (`capture.done`, `capture.failed`).
+    /// Tells main how a capture ended (`capture.done`, `capture.failed`); with no main
+    /// connected, the next one to connect hears it (B-1).
     pub fn send_capture(&self, event: &CaptureEvent) -> bool {
-        let sent = match event {
-            CaptureEvent::Done(done) => message(
-                0,
-                "capture.done",
-                serde_json::to_value(done).unwrap_or_default(),
-            ),
-            CaptureEvent::Failed(reason) => {
-                message(0, "capture.failed", serde_json::json!({ "reason": reason }))
-            }
-        };
-        self.send_message(&sent, false)
+        let main = lock(&self.main);
+        if let Some((peer, _)) = main.as_ref()
+            && peer.send(&capture_message(event)).is_ok()
+        {
+            return true;
+        }
+        let mut replay = lock(&self.replay);
+        if replay.missed.len() >= MOST_MISSED {
+            replay.missed.remove(0);
+        }
+        replay.missed.push(event.clone());
+        false
     }
 
-    /// Tells main whether a recording runs, and is paused (`recording.state`).
+    /// Lets go of the main connected now, as a helper that ends does.
+    pub fn disconnect(&self) {
+        if let Some((peer, _)) = lock(&self.main).as_ref() {
+            peer.close();
+        }
+    }
+
+    /// Tells main whether a recording runs, and is paused (`recording.state`); a main
+    /// that connects later hears it first.
     pub fn send_recording(&self, state: RecordingState) -> bool {
+        lock(&self.replay).recording = state;
         self.send_message(
             &message(
                 0,
@@ -314,8 +380,13 @@ impl MainEnd {
         Ok(MainEnd { peer, helper_pid })
     }
 
-    /// Asks the helper for a capture.
+    /// Asks the helper for a capture. The region picker takes the keyboard: the helper may
+    /// bring its window to the front, which a palette command gave main the right to do,
+    /// not the helper (A-13).
     pub fn start_capture(&self, request: &CaptureRequest) -> io::Result<()> {
+        if self.helper_pid != 0 {
+            files_win::allow_set_foreground(self.helper_pid);
+        }
         let body = serde_json::to_value(request).map_err(io::Error::other)?;
         self.peer.send(&message(1, "capture.start", body))
     }
@@ -386,6 +457,9 @@ pub struct SupervisorCalls {
     pub on_recording: Arc<dyn Fn(RecordingState) + Send + Sync>,
     /// The helper stopped answering and another was started.
     pub on_restart: Arc<dyn Fn() + Send + Sync>,
+    /// The helper went (its link closed, or it was ended for not answering): what it said
+    /// of a recording or its keys no longer holds (B-I1).
+    pub on_gone: Arc<dyn Fn() + Send + Sync>,
 }
 
 impl Default for SupervisorCalls {
@@ -397,6 +471,7 @@ impl Default for SupervisorCalls {
             on_capture: Arc::new(|_| {}),
             on_recording: Arc::new(|_| {}),
             on_restart: Arc::new(|| {}),
+            on_gone: Arc::new(|| {}),
         }
     }
 }
@@ -490,6 +565,7 @@ pub fn supervise(launch: HelperLaunch, calls: SupervisorCalls) -> Supervisor {
                         let _ = files_win::terminate_process(end.helper_pid());
                     }
                     *lock(&watching.link) = None;
+                    (calls.on_gone)();
                     if !watching.stopped.load(Ordering::SeqCst) {
                         (calls.on_restart)();
                     }
@@ -509,12 +585,13 @@ fn connect_or_start(
 ) -> Option<MainEnd> {
     let connect = || {
         let (pongs, closed) = (Arc::clone(shared), Arc::clone(shared));
-        let (tray, held, keys, captured, recording) = (
+        let (tray, held, keys, captured, recording, gone) = (
             Arc::clone(&calls.on_tray),
             Arc::clone(&calls.on_held),
             Arc::clone(&calls.on_keys),
             Arc::clone(&calls.on_capture),
             Arc::clone(&calls.on_recording),
+            Arc::clone(&calls.on_gone),
         );
         MainEnd::connect(
             &launch.pipe,
@@ -525,7 +602,10 @@ fn connect_or_start(
                 on_keys: Box::new(move |report| keys(report)),
                 on_capture: Box::new(move |event| captured(event)),
                 on_recording: Box::new(move |state| recording(state)),
-                on_closed: Box::new(move || drop(lock(&closed.link).take())),
+                on_closed: Box::new(move || {
+                    drop(lock(&closed.link).take());
+                    gone();
+                }),
             },
         )
     };
@@ -722,7 +802,10 @@ mod tests {
         let helper = HelperEnd::serve(
             &name,
             HelperCalls {
-                on_capture: Arc::new(move |request| lock(&asked).send(request).unwrap()),
+                on_capture: Arc::new(move |request| {
+                    lock(&asked).send(request).unwrap();
+                    None
+                }),
                 ..HelperCalls::default()
             },
         )
@@ -752,11 +835,14 @@ mod tests {
             region: Some([-1920, 40, 640, 480]),
             note: None,
         });
+        // Once main counts as connected: an end sent before that waits for the next main,
+        // so sending it again would be heard twice.
         let deadline = Instant::now() + wait;
-        while !helper.send_capture(&done) {
+        while !helper.send_held(false) {
             assert!(Instant::now() < deadline, "main never counted as connected");
             thread::sleep(Duration::from_millis(10));
         }
+        assert!(helper.send_capture(&done));
         assert_eq!(hear_ended.recv_timeout(wait).unwrap(), done);
         let failed = CaptureEvent::Failed("Windows gave no picture of it in time.".into());
         assert!(helper.send_capture(&failed));
@@ -795,11 +881,128 @@ mod tests {
             assert!(Instant::now() < deadline, "main never counted as connected");
             thread::sleep(Duration::from_millis(10));
         }
-        assert_eq!(hear_state.recv_timeout(wait).unwrap(), paused);
+        // A main that connects may first hear the state as it stood then.
+        let mut heard = hear_state.recv_timeout(wait).unwrap();
+        if heard != paused {
+            heard = hear_state.recv_timeout(wait).unwrap();
+        }
+        assert_eq!(heard, paused);
         main.stop_recording().unwrap();
         hear_stop
             .recv_timeout(wait)
             .expect("the helper hears the stop");
+    }
+
+    #[test]
+    fn a_capture_the_helper_cant_take_is_answered_as_failed() {
+        // A palette capture asked for while another runs: main hears why (A-M12).
+        let name = pipe("busy");
+        let busy = "Another capture is running. Try again once it ends.";
+        let _helper = HelperEnd::serve(
+            &name,
+            HelperCalls {
+                on_capture: Arc::new(move |_| Some(busy.to_owned())),
+                ..HelperCalls::default()
+            },
+        )
+        .unwrap();
+        let (ended, hear_ended) = mpsc::channel();
+        let main = MainEnd::connect(
+            &name,
+            MainCalls {
+                on_capture: Box::new(move |event| ended.send(event).unwrap()),
+                ..MainCalls::default()
+            },
+        )
+        .unwrap();
+        let still = CaptureRequest {
+            kind: CaptureKind::Screen,
+            region: None,
+            delay_ms: 0,
+            size: None,
+        };
+        main.start_capture(&still).unwrap();
+        assert_eq!(
+            hear_ended.recv_timeout(Duration::from_secs(5)).unwrap(),
+            CaptureEvent::Failed(busy.into())
+        );
+    }
+
+    #[test]
+    fn a_main_that_connects_later_hears_what_it_missed() {
+        // A main started during a recording, or after captures ended with no window open,
+        // hears the recording, the keys held, and how those captures ended (with their
+        // regions, for "the last region") (B-C1, B-1).
+        let name = pipe("missed");
+        let helper = HelperEnd::serve(&name, HelperCalls::default()).unwrap();
+        let running = RecordingState {
+            running: true,
+            paused: false,
+        };
+        assert!(!helper.send_recording(running), "no main yet");
+        let report = KeysReport {
+            held: vec![CaptureKey::Screen],
+            failed: Vec::new(),
+            conflicts: Vec::new(),
+        };
+        assert!(!helper.send_keys(&report));
+        let done = CaptureEvent::Done(CaptureDone {
+            path: r"C:\Users\me\Pictures\Captures\2026-12\2026-12-30 10-00-00.png".into(),
+            kind: CaptureKind::Region,
+            bytes: 1,
+            region: Some([0, 0, 640, 480]),
+            note: None,
+        });
+        assert!(!helper.send_capture(&done));
+        let (states, hear_state) = mpsc::channel();
+        let (keys, hear_keys) = mpsc::channel();
+        let (ended, hear_ended) = mpsc::channel();
+        let _main = MainEnd::connect(
+            &name,
+            MainCalls {
+                on_recording: Box::new(move |state| states.send(state).unwrap()),
+                on_keys: Box::new(move |report| keys.send(report).unwrap()),
+                on_capture: Box::new(move |event| ended.send(event).unwrap()),
+                ..MainCalls::default()
+            },
+        )
+        .unwrap();
+        let wait = Duration::from_secs(5);
+        assert_eq!(hear_state.recv_timeout(wait).unwrap(), running);
+        assert_eq!(hear_keys.recv_timeout(wait).unwrap(), report);
+        assert_eq!(hear_ended.recv_timeout(wait).unwrap(), done);
+    }
+
+    #[test]
+    fn main_hears_when_the_helper_goes() {
+        // A helper that dies mid-recording (a driver reset, Task Manager) mustn't leave
+        // main believing a recording runs: main hears the link close (B-I1).
+        let name = pipe("gone");
+        let helper = HelperEnd::serve(&name, HelperCalls::default()).unwrap();
+        let (gone, hear_gone) = mpsc::channel();
+        let gone = Mutex::new(gone);
+        let supervisor = supervise(
+            HelperLaunch {
+                files_exe: PathBuf::from("no-such-files.exe"),
+                pipe: name.clone(),
+            },
+            SupervisorCalls {
+                on_gone: Arc::new(move || {
+                    let _ = lock(&gone).send(());
+                }),
+                ..SupervisorCalls::default()
+            },
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !supervisor.is_connected() {
+            assert!(Instant::now() < deadline, "main never connected");
+            thread::sleep(Duration::from_millis(10));
+        }
+        helper.disconnect();
+        hear_gone
+            .recv_timeout(Duration::from_secs(5))
+            .expect("main hears the helper went");
+        supervisor.stop(false);
     }
 
     #[test]

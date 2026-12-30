@@ -6,6 +6,19 @@ use crate::hotkeys::CaptureKey;
 /// Where Windows keeps "Use the Print screen key to open screen capture".
 const KEYBOARD: &str = r"Control Panel\Keyboard";
 const SNIPPING: &str = "PrintScreenKeyForSnippingEnabled";
+/// Capture tools that take PrtSc chords for themselves while they run: each program's
+/// file name, and the name people know it by (ShareX is a conflict of its own).
+const CAPTURE_TOOLS: [(&str, &str); 9] = [
+    ("Greenshot.exe", "Greenshot"),
+    ("Lightshot.exe", "Lightshot"),
+    ("Snagit32.exe", "Snagit"),
+    ("SnagitCapture.exe", "Snagit"),
+    ("PicPick.exe", "PicPick"),
+    ("flameshot.exe", "Flameshot"),
+    ("Monosnap.exe", "Monosnap"),
+    ("Screenpresso.exe", "Screenpresso"),
+    ("Gyazo.exe", "Gyazo"),
+];
 
 /// Something that holds, or may hold, a capture key.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -14,7 +27,7 @@ pub enum Conflict {
     SnippingToolPrintScreen,
     /// ShareX is running and may hold the PrtSc keys.
     ShareXRunning,
-    /// Another program holds a key.
+    /// Another capture tool is running and may hold a key.
     OtherHolder(String),
 }
 
@@ -37,7 +50,7 @@ impl Conflict {
                     .to_owned()
             }
             Conflict::OtherHolder(name) => {
-                format!("{name} holds the key. Close it, or change its keys.")
+                format!("{name} is running and may hold the key. Turn off its hotkeys, or quit it.")
             }
         }
     }
@@ -85,6 +98,18 @@ pub fn conflicts_in(registry_prefix: &str, processes: &[String]) -> Vec<Conflict
         .any(|name| name.eq_ignore_ascii_case("ShareX.exe"))
     {
         found.push(Conflict::ShareXRunning);
+    }
+    // Other capture tools running, each named once, in the order they were found.
+    for process in processes {
+        let tool = CAPTURE_TOOLS
+            .iter()
+            .find(|(exe, _)| process.eq_ignore_ascii_case(exe))
+            .map(|(_, name)| Conflict::OtherHolder((*name).to_owned()));
+        if let Some(tool) = tool
+            && !found.contains(&tool)
+        {
+            found.push(tool);
+        }
     }
     found
 }
@@ -160,7 +185,7 @@ mod tests {
         assert_eq!(found[1].holder(), "ShareX");
         assert_eq!(
             Conflict::OtherHolder("Greenshot".into()).fix(),
-            "Greenshot holds the key. Close it, or change its keys."
+            "Greenshot is running and may hold the key. Turn off its hotkeys, or quit it."
         );
         let kinds: Vec<&str> = found.iter().map(Conflict::kind).collect();
         assert_eq!(kinds, ["snipping-tool", "sharex"]);
@@ -179,6 +204,25 @@ mod tests {
             conflicts_in(&empty.0, &names(&["SHAREX.EXE"])),
             [Conflict::ShareXRunning]
         );
+    }
+
+    #[test]
+    fn capture_tools_that_are_running_are_named() {
+        // A key no one could be named for read "held by another program" with no fix
+        // (B-9): a known capture tool that is running is named, with how to fix it.
+        let empty = Sandbox::new("tools");
+        assert_eq!(
+            conflicts_in(&empty.0, &names(&["Greenshot.exe", "explorer.exe"])),
+            [Conflict::OtherHolder("Greenshot".into())]
+        );
+        assert_eq!(
+            conflicts_in(&empty.0, &names(&["SNAGIT32.EXE", "Lightshot.exe"])),
+            [
+                Conflict::OtherHolder("Snagit".into()),
+                Conflict::OtherHolder("Lightshot".into())
+            ]
+        );
+        assert!(conflicts_in(&empty.0, &names(&["notepad.exe"])).is_empty());
     }
 
     #[test]

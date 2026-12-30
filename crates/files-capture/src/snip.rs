@@ -12,7 +12,9 @@ use files_media::Frame;
 use files_win::{ClipFormat, OverlayEvent, OverlayKey, OverlayPicture, OverlayView};
 
 use crate::messages::{CaptureDone, CaptureKind, CaptureRequest};
-use crate::overlay::{PickerInput, PickerKey, PickerOutcome, Point, Rect, RegionPicker};
+use crate::overlay::{
+    PickerInput, PickerKey, PickerOutcome, Point, Rect, RegionPicker, region_on_screen,
+};
 use crate::record::{RecordTarget, region_at_pointer};
 use crate::still::{compose, save_png};
 
@@ -25,13 +27,8 @@ pub fn take_still(request: &CaptureRequest, folder: &Path) -> Result<Option<Capt
             let window = files_win::foreground_window().ok_or("No window is in front.")?;
             (frame_of(files_win::grab_window(window, false))?, None)
         }
-        (CaptureKind::Region, Some([x, y, width, height])) => {
-            let region = Rect {
-                x,
-                y,
-                width,
-                height,
-            };
+        (CaptureKind::Region, Some(given)) => {
+            let region = region_given(given)?;
             (screens_in(region)?, Some(region))
         }
         (CaptureKind::Region, None) => {
@@ -89,6 +86,27 @@ fn screen_under_pointer() -> Result<Frame, String> {
     frame_of(files_win::grab_monitor(under.handle, false))
 }
 
+/// A region a request gives (the last region again), clipped to the monitors there are
+/// now; why not, when it has no size or is on none of them (B-I4).
+fn region_given(given: [i32; 4]) -> Result<Rect, String> {
+    let monitors: Vec<[i32; 4]> = files_win::monitors()
+        .map_err(|e| e.to_string())?
+        .iter()
+        .map(|m| {
+            let r = rect_of(m.rect);
+            [r.x, r.y, r.width, r.height]
+        })
+        .collect();
+    let [x, y, width, height] =
+        region_on_screen(given, &monitors).ok_or("The region has no size, or is on no monitor.")?;
+    Ok(Rect {
+        x,
+        y,
+        width,
+        height,
+    })
+}
+
 /// The part `region` of the screens, from a frame of each monitor it touches.
 fn screens_in(region: Rect) -> Result<Frame, String> {
     let monitors = files_win::monitors().map_err(|e| e.to_string())?;
@@ -116,13 +134,8 @@ pub fn pick_recording(
     request: &CaptureRequest,
     follow_window: bool,
 ) -> Result<Option<RecordTarget>, String> {
-    if let Some([x, y, width, height]) = request.region {
-        return Ok(Some(RecordTarget::Region(Rect {
-            x,
-            y,
-            width,
-            height,
-        })));
+    if let Some(given) = request.region {
+        return Ok(Some(RecordTarget::Region(region_given(given)?)));
     }
     if let Some([width, height]) = request.size {
         let monitors = files_win::monitors().map_err(|e| e.to_string())?;
