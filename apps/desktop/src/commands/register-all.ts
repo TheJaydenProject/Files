@@ -11,6 +11,10 @@ import {
   registerJsonTreeCommands,
 } from "../features/editor/json-keys";
 import {
+  registerTerminalCommands,
+  type TerminalControls,
+} from "../features/terminal/terminal-commands";
+import {
   registerViewerCommands,
   type ViewerControls,
 } from "../features/viewer/viewer-commands";
@@ -89,6 +93,7 @@ export interface AllControls {
   editor: EditorControls;
   jsonTree: JsonTreeControls;
   bytes: ByteControls;
+  terminal: TerminalControls;
 }
 
 /** The main window's whole registry, as the app and the parity suite build it. */
@@ -120,4 +125,5 @@ export function registerAllCommands(controls: AllControls): void {
   registerEditorCommands(controls.editor);
   registerJsonTreeCommands(controls.jsonTree);
   registerByteCommands(controls.bytes);
+  registerTerminalCommands(controls.terminal);
 }

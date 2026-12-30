@@ -27,6 +27,7 @@ pub struct Config {
     pub git: GitConfig,
     pub search: SearchConfig,
     pub editor: EditorConfig,
+    pub terminal: TerminalConfig,
     /// `[[favourite]]` entries, in the order shown.
     #[serde(rename = "favourite")]
     pub favourites: Vec<Favourite>,
@@ -58,10 +59,62 @@ impl Default for Config {
             git: GitConfig::default(),
             search: SearchConfig::default(),
             editor: EditorConfig::default(),
+            terminal: TerminalConfig::default(),
             favourites: Vec::new(),
             keys: IndexMap::new(),
         }
     }
+}
+
+/// `[terminal]`: the embedded terminal (DESIGN 8.2, 7.8).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct TerminalConfig {
+    pub shell: TerminalShell,
+    /// The shell's full path when it isn't on PATH; empty means "From PATH".
+    pub program: String,
+    /// Text size in px (Ctrl+wheel changes it, Ctrl+0 sets it back).
+    pub size: u32,
+    /// Close the terminal when its shell exits.
+    pub close: bool,
+    /// The shell's history: `person`, `off`, or a full path.
+    #[serde(deserialize_with = "a_history_setting")]
+    #[specta(type = String)]
+    pub history: String,
+}
+
+fn a_history_setting<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let history = String::deserialize(d)?;
+    if history == "person" || history == "off" || std::path::Path::new(&history).is_absolute() {
+        Ok(history)
+    } else {
+        Err(serde::de::Error::custom(
+            "terminal history is person, off or a full path",
+        ))
+    }
+}
+
+impl Default for TerminalConfig {
+    fn default() -> Self {
+        Self {
+            shell: TerminalShell::Auto,
+            program: String::new(),
+            size: 14,
+            close: true,
+            history: "person".to_owned(),
+        }
+    }
+}
+
+/// Which shell a new terminal runs: `auto` is the first found of pwsh, powershell, cmd.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "lowercase")]
+pub enum TerminalShell {
+    #[default]
+    Auto,
+    Pwsh,
+    Powershell,
+    Cmd,
 }
 
 /// `[captures]`: the resident helper, and screen captures from Slice 9 (DESIGN 8.2).
@@ -622,6 +675,32 @@ pub enum KeyBinding {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_keys_have_designs_defaults_and_checks() {
+        let terminal = Config::default().terminal;
+        assert_eq!(terminal.shell, TerminalShell::Auto);
+        assert_eq!(
+            (terminal.program.as_str(), terminal.size, terminal.close),
+            ("", 14, true)
+        );
+        assert_eq!(terminal.history, "person");
+        let read = |text: &str| toml::from_str::<Config>(text).map(|c| c.terminal);
+        let set = read("[terminal]\nshell = \"pwsh\"\nhistory = 'C:\\h\\history.txt'\n").unwrap();
+        assert_eq!(set.shell, TerminalShell::Pwsh);
+        assert_eq!(set.history, r"C:\h\history.txt");
+        assert_eq!(
+            read("[terminal]\nhistory = \"off\"\n").unwrap().history,
+            "off"
+        );
+        // DESIGN 7.8's settings checks: four shells; history is person, off or a full path.
+        assert!(read("[terminal]\nshell = \"bash\"\n").is_err());
+        let relative = read("[terminal]\nhistory = \"history.txt\"\n").unwrap_err();
+        assert!(
+            relative.to_string().contains("person, off or a full path"),
+            "{relative}"
+        );
+    }
 
     #[test]
     fn editor_keys_have_part_twos_defaults() {

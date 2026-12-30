@@ -110,6 +110,8 @@ pub struct AppState {
     pub editors: commands::editor::Editors,
     /// The editor's byte view: each file's edits over its bytes.
     pub byte_files: commands::editor_bytes::ByteFiles,
+    /// The terminals' shells (Ctrl+J).
+    pub terminals: commands::terminal::Terminals,
 }
 
 impl AppState {
@@ -407,6 +409,7 @@ pub fn run(cli: cli::Cli) {
             usages: commands::sizes::Usages::default(),
             editors: commands::editor::Editors::default(),
             byte_files: commands::editor_bytes::ByteFiles::default(),
+            terminals: commands::terminal::Terminals::default(),
         })
         .on_window_event(|window, event| match event {
             // Closed by the user; Exit closes windows without asking, and keeps them all.

@@ -42,6 +42,8 @@ test("menu_items_follow_registry_order: the main menu in Part II's order and gro
     "Compare the two panes…",
     "Sync the two panes…",
     "|",
+    "Show or hide the terminal",
+    "Open terminal here",
     "Open in text editor",
     "|",
     "Copy Files",

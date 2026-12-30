@@ -29,6 +29,7 @@ files-jobs.workspace = true
 files-media.workspace = true
 files-settings.workspace = true
 files-shell.workspace = true
+files-terminal.workspace = true
 files-text.workspace = true
 files-vfs.workspace = true
 files-win.workspace = true

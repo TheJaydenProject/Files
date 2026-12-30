@@ -360,6 +360,17 @@ export const commands = {
 	bytesCopyAs: (request: BytesCopyAsRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("bytes_copy_as", { request }, options)),
 	/** Leaves a file's byte view, dropping its unsaved edits. */
 	bytesClose: (request: BytesPathRequest, options?: InvokeOptions) => __TAURI_INVOKE<void>("bytes_close", { request }, options),
+	/**
+	 * Starts a shell (`[terminal] shell`, `program`) for the panel; its output arrives on
+	 * `channel`. Returns the terminal's id.
+	 */
+	terminalOpen: (request: TerminalOpenRequest, channel: Channel<TerminalEvent_Serialize>, options?: InvokeOptions) => typedError<number, IpcError_Serialize>(__TAURI_INVOKE("terminal_open", { request, channel }, options)),
+	/** What was typed in the panel, for the shell. */
+	terminalWrite: (request: TerminalWriteRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("terminal_write", { request }, options)),
+	/** The panel's new size, in characters. */
+	terminalResize: (request: TerminalResizeRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("terminal_resize", { request }, options)),
+	/** Ends the shell and closes its console (the panel closed, or a new shell replaces it). */
+	terminalClose: (request: TerminalCloseRequest, options?: InvokeOptions) => __TAURI_INVOKE<void>("terminal_close", { request }, options),
 	/** A folder's entries for the editor's folder pane. */
 	editorFolderList: (request: FolderListRequest, options?: InvokeOptions) => typedError<FolderEntry[], IpcError_Serialize>(__TAURI_INVOKE("editor_folder_list", { request }, options)),
 	/**
@@ -902,6 +913,7 @@ export type Config_Deserialize = {
 	git?: GitConfig_Deserialize,
 	search?: SearchConfig_Deserialize,
 	editor?: EditorConfig_Deserialize,
+	terminal?: TerminalConfig_Deserialize,
 	/**  `[[favourite]]` entries, in the order shown. */
 	favourite?: Favourite[],
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
@@ -934,6 +946,7 @@ export type Config_Serialize = {
 	git: GitConfig_Serialize,
 	search: SearchConfig_Serialize,
 	editor: EditorConfig_Serialize,
+	terminal: TerminalConfig_Serialize,
 	/**  `[[favourite]]` entries, in the order shown. */
 	favourite: Favourite[],
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
@@ -3384,6 +3397,78 @@ export type TakeoverState_Serialize = {
 	trayHoldsWinE: boolean,
 	/**  The tray has Win+E now: Explorer let go of it (after "Restart File Explorer"). */
 	winEHeld: boolean,
+};
+
+export type TerminalCloseRequest = {
+	id: number,
+};
+
+/**  `[terminal]`: the embedded terminal (DESIGN 8.2, 7.8). */
+export type TerminalConfig = TerminalConfig_Serialize | TerminalConfig_Deserialize;
+
+/**  `[terminal]`: the embedded terminal (DESIGN 8.2, 7.8). */
+export type TerminalConfig_Deserialize = {
+	shell?: TerminalShell,
+	/**  The shell's full path when it isn't on PATH; empty means "From PATH". */
+	program?: string,
+	/**  Text size in px (Ctrl+wheel changes it, Ctrl+0 sets it back). */
+	size?: number,
+	/**  Close the terminal when its shell exits. */
+	close?: boolean,
+	/**  The shell's history: `person`, `off`, or a full path. */
+	history?: string,
+};
+
+/**  `[terminal]`: the embedded terminal (DESIGN 8.2, 7.8). */
+export type TerminalConfig_Serialize = {
+	shell: TerminalShell,
+	/**  The shell's full path when it isn't on PATH; empty means "From PATH". */
+	program: string,
+	/**  Text size in px (Ctrl+wheel changes it, Ctrl+0 sets it back). */
+	size: number,
+	/**  Close the terminal when its shell exits. */
+	close: boolean,
+	/**  The shell's history: `person`, `off`, or a full path. */
+	history: string,
+};
+
+/**  What a terminal sends its window. */
+export type TerminalEvent = TerminalEvent_Serialize | TerminalEvent_Deserialize;
+
+/**  What a terminal sends its window. */
+export type TerminalEvent_Deserialize = 
+/**  What the shell printed, as base64. */
+{ kind: "output"; data: string } | 
+/**  The shell ended (its exit code, when Windows could tell). */
+{ kind: "exit"; code?: number | null };
+
+/**  What a terminal sends its window. */
+export type TerminalEvent_Serialize = 
+/**  What the shell printed, as base64. */
+{ kind: "output"; data: string } | 
+/**  The shell ended (its exit code, when Windows could tell). */
+{ kind: "exit"; code: number | null };
+
+export type TerminalOpenRequest = {
+	/**  The active pane's folder; a place that isn't a folder on this PC starts at home. */
+	cwd: string,
+	cols: number,
+	rows: number,
+};
+
+export type TerminalResizeRequest = {
+	id: number,
+	cols: number,
+	rows: number,
+};
+
+/**  Which shell a new terminal runs: `auto` is the first found of pwsh, powershell, cmd. */
+export type TerminalShell = "auto" | "pwsh" | "powershell" | "cmd";
+
+export type TerminalWriteRequest = {
+	id: number,
+	/**  What was typed, as the terminal sends it (keys as escape sequences). */
+	data: string,
 };
 
 export type Theme = "dark" | "light" | "system";

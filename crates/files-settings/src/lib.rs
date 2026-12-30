@@ -13,8 +13,8 @@ pub use config::{
     ADMIN_MINUTES, AdminConfig, BytesWidth, CapturesConfig, Config, ContextMenuConfig, DateStyle,
     DeletingConfig, EditorConfig, ExplorerConfig, Favourite, FoldersConfig, GitConfig, KeyBinding,
     LookConfig, Material, NewMenuConfig, PastedPicturesConfig, PictureType, PicturesConfig,
-    PinnedEntry, SearchConfig, SizesConfig, Theme, ThumbsConfig, TreeConfig, UndoConfig,
-    UpdateCheck, UpdatesConfig, ViewerConfig, WinEOpens, WindowConfig,
+    PinnedEntry, SearchConfig, SizesConfig, TerminalConfig, TerminalShell, Theme, ThumbsConfig,
+    TreeConfig, UndoConfig, UpdateCheck, UpdatesConfig, ViewerConfig, WinEOpens, WindowConfig,
 };
 pub use paths::{APP_ID, DataDir};
 pub use settings::{Settings, SettingsEvent};

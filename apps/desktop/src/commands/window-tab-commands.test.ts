@@ -50,6 +50,10 @@ beforeEach(() => {
     rename: inert,
     bin: inert,
     compare: inert,
+    editor: inert,
+    jsonTree: inert,
+    bytes: inert,
+    terminal: inert,
   } as AllControls);
 });
 

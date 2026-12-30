@@ -26,6 +26,7 @@ pub mod search;
 pub mod settings;
 pub mod shell_menu;
 pub mod sizes;
+pub mod terminal;
 pub mod tray;
 pub mod tree;
 pub mod viewer;

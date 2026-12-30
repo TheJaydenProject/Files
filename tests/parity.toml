@@ -1597,6 +1597,7 @@ slice = 5
 [[menu]]
 menu = "pane"
 item = "Open terminal here / in folder under cursor"
+files = "Open terminal here"
 slice = 8
 
 [[menu]]
