@@ -1,5 +1,6 @@
 import { beforeEach, expect, test } from "bun:test";
 import { buildKeymap } from "../../commands/keymap";
+import { formatSequence, parseSequence } from "../../commands/keys";
 import {
   getCommand,
   listCommands,
@@ -72,6 +73,43 @@ test("the editor's file and tab keys run its commands (Part II)", () => {
   }
   // None of them works in the main window, whose keys mean other things there.
   expect(map.lookup("main", "Ctrl+S")).toBeUndefined();
+});
+
+test("every editor key Part II lists runs an editor command (parity rows)", async () => {
+  const parity = Bun.TOML.parse(
+    await Bun.file(
+      new URL("../../../../../tests/parity.toml", import.meta.url),
+    ).text(),
+  ) as { key: { area: string; keys: string; slice: number }[] };
+  const rows = parity.key.filter((r) => r.area === "editor");
+  expect(rows.length).toBeGreaterThan(20);
+  const map = keymap();
+  const unbound = rows
+    .filter(
+      (r) =>
+        map.lookup("editor", formatSequence(parseSequence(r.keys))) ===
+        undefined,
+    )
+    .map((r) => r.keys);
+  expect(unbound).toEqual([]);
+});
+
+test("the folder pane's keys and toggles act on the window", () => {
+  const map = keymap();
+  const want: [string, string][] = [
+    ["Alt+E", "editor.folder-pane"],
+    ["Alt+O", "editor.open-folder"],
+    ["Ctrl+Shift+N", "editor.find-file"],
+    ["Ctrl+Shift+F", "editor.search-folder"],
+    ["Ctrl+H", "editor.hidden-files"],
+    ["Ctrl+Shift+E", "editor.switch-focus"],
+  ];
+  for (const [keys, id] of want) {
+    expect(`${keys} ${map.lookup("editor", keys)}`).toBe(`${keys} ${id}`);
+  }
+  void getCommand("editor.folder-pane")?.run({ area: "editor" });
+  void getCommand("editor.switch-focus")?.run({ area: "editor" });
+  expect(calls).toEqual(["togglePane", "switchFocus"]);
 });
 
 test("find, wrap, minimap, text size and the settings have their keys", () => {

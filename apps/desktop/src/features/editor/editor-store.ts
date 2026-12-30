@@ -29,11 +29,14 @@ export interface Tab {
   topLine: number;
   /** Size and last change when read or saved, which Alt+F watches. */
   stamp: { size: number; modifiedMs: number } | null;
+  /** The file kind's format mode (Alt+T, the first chip): JSON tree, Markdown styling. */
+  formatOn: boolean;
 }
 
 /** What the bar under the tabs asks. */
 export type Prompt =
   | { kind: "open"; text: string }
+  | { kind: "open-folder"; text: string }
   | { kind: "save-as"; text: string }
   | { kind: "go-to"; text: string }
   | { kind: "unsaved"; which: CloseWhich; ids: number[] }
@@ -69,6 +72,17 @@ export interface EditorStore {
   vimOverrides: Readonly<Record<string, number | boolean>>;
   /** The vimrc's lines Files can't do, listed (Review Focus 5). */
   vimProblems: readonly { line?: number; text: string }[];
+  /** The folder pane's folder; null until a file or Alt+O gives one. */
+  paneRoot: string | null;
+  /** Ctrl+H in the folder pane. */
+  paneHidden: boolean;
+  /** Ctrl+Shift+N's box, and Ctrl+Shift+F's search in the folder pane's place. */
+  finderOpen: boolean;
+  searchOpen: boolean;
+  /** Alt+I. */
+  inspectorShown: boolean;
+  /** Ctrl+Shift+V (in place of the text) or Ctrl+K V (beside it). */
+  preview: { toSide: boolean } | null;
 }
 
 /** `[editor]` as it applies: config.toml's, with the vimrc's and `:set`'s on top. */
@@ -92,6 +106,12 @@ let store: EditorStore = {
   settingsOpen: false,
   vimOverrides: {},
   vimProblems: [],
+  paneRoot: null,
+  paneHidden: false,
+  finderOpen: false,
+  searchOpen: false,
+  inspectorShown: false,
+  preview: null,
 };
 const listeners = new Set<() => void>();
 

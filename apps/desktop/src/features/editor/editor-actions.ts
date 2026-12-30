@@ -251,6 +251,7 @@ function tabOf(
     totalLines: 0,
     topLine: 0,
     stamp: null,
+    formatOn: false,
   };
 }
 
@@ -320,6 +321,7 @@ export function newText(): void {
     totalLines: 0,
     topLine: 0,
     stamp: null,
+    formatOn: false,
   };
   const state = makeState(tab, "", 0);
   states.set(tab.id, state);
@@ -446,6 +448,7 @@ function refill(tab: Tab, opened: OpenedText_Serialize, toEnd: boolean): void {
     ...tabOf(tab.id, tab.path, opened, tab.cursor),
     topLine: tab.topLine,
     stamp: tab.stamp,
+    formatOn: tab.formatOn,
   };
   if (fresh.isText) {
     const text = opened.text ?? "";
@@ -595,4 +598,38 @@ export async function followOnce(): Promise<void> {
 /** Gives the text area the keyboard. */
 export function focusText(): void {
   view?.focus();
+}
+
+/** Whether the text area has the keyboard. */
+export function isTextFocused(): boolean {
+  return view?.hasFocus ?? false;
+}
+
+/** Opens `path` and puts the cursor at `line` and `column` (from 1), as a search found. */
+export async function openAt(
+  path: string,
+  line: number,
+  column: number,
+): Promise<void> {
+  await openPaths([path]);
+  const tab = activeTab();
+  if (
+    tab === undefined ||
+    view === null ||
+    tab.path?.toLowerCase() !== path.toLowerCase()
+  ) {
+    return;
+  }
+  if (!tab.isText) {
+    jumpTo(line - 1);
+    return;
+  }
+  const doc = view.state.doc;
+  const at = doc.line(Math.min(Math.max(1, line), doc.lines));
+  const pos = Math.min(at.to, at.from + Math.max(0, column - 1));
+  view.dispatch({
+    selection: { anchor: pos },
+    effects: EditorView.scrollIntoView(pos, { y: "center" }),
+  });
+  view.focus();
 }

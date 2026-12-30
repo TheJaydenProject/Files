@@ -16,8 +16,10 @@ import {
   followOnce,
   goTo,
   insertTime,
+  isTextFocused,
   isWrapped,
   newText,
+  openAt,
   openPaths,
   reload,
   save,
@@ -38,7 +40,9 @@ import {
   useEditorStore,
 } from "./editor-store";
 import { keptTabs } from "./editor-tabs";
-import { indentLabel } from "./setup";
+import { FileFinder, FolderSearch } from "./finder";
+import { FolderPane, folderOf } from "./folder-pane";
+import { indentLabel, wrapsFor } from "./setup";
 import { languageOf, statusParts } from "./status";
 import { defineExCommands, loadVimrc } from "./vim-mode";
 import "./editor.css";
@@ -107,7 +111,117 @@ const controls: EditorWindowControls = {
   toggleMinimap,
   openSettings: () => setStore({ settingsOpen: true }),
   textSize: changeTextSize,
+  paneShown: () => getStore().paneShown,
+  togglePane: () => {
+    const paneShown = !getStore().paneShown;
+    setStore({ paneShown, searchOpen: false });
+    if (paneShown) ensurePaneRoot();
+    else focusText();
+  },
+  openFolder: () =>
+    setStore({
+      prompt: { kind: "open-folder", text: getStore().paneRoot ?? "" },
+    }),
+  findFile: () => {
+    if (ensurePaneRoot()) setStore({ finderOpen: true });
+  },
+  searchFolder: () => {
+    if (ensurePaneRoot()) setStore({ searchOpen: true, paneShown: true });
+  },
+  showsHidden: () => getStore().paneHidden,
+  toggleHidden: () => setStore({ paneHidden: !getStore().paneHidden }),
+  switchFocus: () => {
+    const side = document.querySelector<HTMLElement>(
+      ".editor-search input, .editor-folder-tree, .editor-inspector",
+    );
+    if (isTextFocused() && side !== null) side.focus();
+    else focusText();
+  },
+  isFormatOn: () => activeTab()?.formatOn ?? false,
+  toggleFormat: () => {
+    const tab = activeTab();
+    if (tab !== undefined && hasFormatMode(tab)) {
+      updateTab(tab.id, { formatOn: !tab.formatOn });
+    }
+  },
+  markdownPreview: (toSide) => {
+    const shown = getStore().preview;
+    setStore({
+      preview: shown !== null && shown.toSide === toSide ? null : { toSide },
+    });
+  },
+  copyJsonPath: () => {},
+  inspectorShown: () => getStore().inspectorShown,
+  toggleInspector: () =>
+    setStore({ inspectorShown: !getStore().inspectorShown }),
 };
+
+/** JSON, JSONL and Markdown have a format mode: the JSON tree, Markdown's styling. */
+function hasFormatMode(tab: Tab): boolean {
+  return ["json", "jsonl", "markdown"].includes(languageOf(tab.name));
+}
+
+/** The folder pane's folder, from the file shown when none was opened; false for none. */
+function ensurePaneRoot(): boolean {
+  if (getStore().paneRoot !== null) return true;
+  const path = activeTab()?.path ?? null;
+  if (path === null) {
+    setStore({
+      prompt: { kind: "open-folder", text: "" },
+    });
+    return false;
+  }
+  setStore({ paneRoot: folderOf(path) });
+  return true;
+}
+
+/** The bar between the folder pane and the text: drag it, or Left and Right on it. */
+function PaneResizer(props: { width: number }) {
+  const { width } = props;
+  const clampWidth = (w: number) => Math.min(640, Math.max(160, Math.round(w)));
+  return (
+    // biome-ignore lint/a11y/useSemanticElements: a focusable splitter has no element of its own.
+    <div
+      className="editor-resizer"
+      role="separator"
+      aria-orientation="vertical"
+      aria-label="Folder pane width"
+      aria-valuenow={width}
+      aria-valuemin={160}
+      aria-valuemax={640}
+      tabIndex={0}
+      onPointerDown={(e) => {
+        const startX = e.clientX;
+        e.currentTarget.setPointerCapture(e.pointerId);
+        const move = (m: PointerEvent) =>
+          setStore({ paneWidth: clampWidth(width + m.clientX - startX) });
+        const stop = () => {
+          window.removeEventListener("pointermove", move);
+          window.removeEventListener("pointerup", stop);
+        };
+        window.addEventListener("pointermove", move);
+        window.addEventListener("pointerup", stop);
+      }}
+      onKeyDown={(e) => {
+        const step =
+          e.key === "ArrowLeft" ? -16 : e.key === "ArrowRight" ? 16 : 0;
+        if (step === 0) return;
+        e.preventDefault();
+        setStore({ paneWidth: clampWidth(width + step) });
+      }}
+    />
+  );
+}
+
+/** A problem to show under the tabs (a stable function, for effects that take it). */
+function showProblem(message: string): void {
+  setStore({ problem: message });
+}
+
+function openFromPane(path: string): void {
+  setStore({ finderOpen: false });
+  void openPaths([path]);
+}
 
 /** The answer to the close question: save every changed tab, or let them go, then close. */
 async function closeWindow(saveFirst: boolean): Promise<void> {
@@ -147,6 +261,16 @@ function PromptBar(props: { prompt: Prompt; tabs: readonly Tab[] }) {
       }
     } else if (prompt.kind === "go-to") {
       void goTo(text);
+    } else if (prompt.kind === "open-folder") {
+      const folder = text.trim().replace(/\\+$/, "") || text.trim();
+      setStore({ prompt: null });
+      if (folder !== "") {
+        setStore({
+          paneRoot: /^[a-z]:$/i.test(folder) ? `${folder}\\` : folder,
+          paneShown: true,
+          searchOpen: false,
+        });
+      }
     }
   };
   if (prompt.kind === "unsaved") {
@@ -243,12 +367,13 @@ function PromptBar(props: { prompt: Prompt; tabs: readonly Tab[] }) {
       </div>
     );
   }
-  const label =
-    prompt.kind === "open"
-      ? "Open a file"
-      : prompt.kind === "save-as"
-        ? "Save as"
-        : "Go to a line, 50% or @byte";
+  const labels: Record<string, string> = {
+    open: "Open a file",
+    "open-folder": "Open a folder in the folder pane",
+    "save-as": "Save as",
+    "go-to": "Go to a line, 50% or @byte",
+  };
+  const label = labels[prompt.kind] ?? "";
   return (
     <form
       className="editor-prompt"
@@ -279,9 +404,9 @@ function PromptBar(props: { prompt: Prompt; tabs: readonly Tab[] }) {
       <button type="submit" className="button">
         {prompt.kind === "save-as"
           ? "Save"
-          : prompt.kind === "open"
-            ? "Open"
-            : "Go"}
+          : prompt.kind === "go-to"
+            ? "Go"
+            : "Open"}
       </button>
       <button type="button" className="button" onClick={cancel}>
         Cancel
@@ -428,10 +553,74 @@ export function EditorWindow() {
     return () => window.clearInterval(timer);
   }, [store.isFollowing]);
 
+  // The folder pane's folder, from the first file shown when none was opened.
+  const firstPath = store.tabs.find((t) => t.path !== null)?.path ?? null;
+  useEffect(() => {
+    if (getStore().paneRoot === null && firstPath !== null) {
+      setStore({ paneRoot: folderOf(firstPath) });
+    }
+  }, [firstPath]);
+
   const tab = store.tabs.find((t) => t.id === store.activeId);
   const textSize = store.config?.text_size ?? 13;
   const status =
     tab === undefined ? { left: "", right: "" } : statusOf(tab, store);
+  const language = tab === undefined ? "text" : languageOf(tab.name);
+  const applied =
+    store.config === null ? null : { ...store.config, ...store.vimOverrides };
+  const isFormatOn = tab?.formatOn ?? false;
+  // The chips at the right of the tab row (Part II): the file kind's format mode, then
+  // Wrap, Folder pane, Minimap, and Settings, which never glows.
+  const chips: {
+    id: string;
+    label: string;
+    title: string;
+    lit: boolean | null;
+  }[] = [
+    ...(language === "json" || language === "jsonl"
+      ? [
+          {
+            id: "editor.json-tree",
+            label: "JSON tree",
+            title: "JSON tree (Alt+T)",
+            lit: isFormatOn,
+          },
+        ]
+      : language === "markdown"
+        ? [
+            {
+              id: "editor.json-tree",
+              label: "Markdown",
+              title: "Markdown (Alt+T)",
+              lit: isFormatOn,
+            },
+          ]
+        : []),
+    {
+      id: "editor.wrap",
+      label: "Wrap",
+      title: "Wrap lines (Alt+Z)",
+      lit: applied !== null && wrapsFor(applied, language),
+    },
+    {
+      id: "editor.folder-pane",
+      label: "Folder pane",
+      title: "Folder pane (Alt+E)",
+      lit: store.paneShown,
+    },
+    {
+      id: "editor.minimap",
+      label: "Minimap",
+      title: "Minimap (Alt+M)",
+      lit: applied?.minimap ?? false,
+    },
+    {
+      id: "editor.settings",
+      label: "Settings",
+      title: "Editor settings (Ctrl+,)",
+      lit: null,
+    },
+  ];
   return (
     <div className="editor">
       <Titlebar
@@ -477,6 +666,24 @@ export function EditorWindow() {
             </div>
           ))}
         </div>
+        <div
+          className="editor-chips"
+          role="toolbar"
+          aria-label="Editor toggles"
+        >
+          {chips.map((chip) => (
+            <button
+              key={chip.id}
+              type="button"
+              className="editor-chip"
+              aria-pressed={chip.lit === null ? undefined : chip.lit}
+              title={chip.title}
+              onClick={() => runCommand(chip.id)}
+            >
+              {chip.label}
+            </button>
+          ))}
+        </div>
       </div>
       {store.prompt !== null && (
         <PromptBar prompt={store.prompt} tabs={store.tabs} />
@@ -519,6 +726,40 @@ export function EditorWindow() {
         <p className="editor-note">{tab.note}</p>
       )}
       <div className="editor-body">
+        {store.paneShown && store.paneRoot !== null && (
+          <>
+            {store.searchOpen ? (
+              <div className="editor-side" style={{ width: store.paneWidth }}>
+                <FolderSearch
+                  root={store.paneRoot}
+                  hidden={store.paneHidden}
+                  onOpenAt={(path, line, column) =>
+                    void openAt(path, line, column)
+                  }
+                  onClose={() => {
+                    setStore({ searchOpen: false });
+                    focusText();
+                  }}
+                />
+              </div>
+            ) : (
+              <FolderPane
+                root={store.paneRoot}
+                hidden={store.paneHidden}
+                width={store.paneWidth}
+                current={tab?.path ?? null}
+                onOpen={openFromPane}
+                onFind={() => setStore({ finderOpen: true })}
+                onClose={() => {
+                  setStore({ paneShown: false });
+                  focusText();
+                }}
+                onProblem={showProblem}
+              />
+            )}
+            <PaneResizer width={store.paneWidth} />
+          </>
+        )}
         <div
           ref={hostRef}
           className="editor-host"
@@ -555,6 +796,17 @@ export function EditorWindow() {
           <span className="editor-status-right">{status.right}</span>
         )}
       </p>
+      {store.finderOpen && store.paneRoot !== null && (
+        <FileFinder
+          root={store.paneRoot}
+          hidden={store.paneHidden}
+          onOpen={openFromPane}
+          onClose={() => {
+            setStore({ finderOpen: false });
+            focusText();
+          }}
+        />
+      )}
       {store.settingsOpen && store.config !== null && (
         <EditorSettings
           config={store.config}

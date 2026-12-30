@@ -24,6 +24,21 @@ export interface EditorControls {
   toggleMinimap(): void;
   openSettings(): void;
   textSize(how: "bigger" | "smaller" | "reset"): void;
+  paneShown(): boolean;
+  togglePane(): void;
+  openFolder(): void;
+  findFile(): void;
+  searchFolder(): void;
+  showsHidden(): boolean;
+  toggleHidden(): void;
+  switchFocus(): void;
+  /** The file kind's format mode: the JSON tree (JSON, JSONL) or Markdown's styling. */
+  isFormatOn(): boolean;
+  toggleFormat(): void;
+  markdownPreview(toSide: boolean): void;
+  copyJsonPath(): void;
+  inspectorShown(): boolean;
+  toggleInspector(): void;
 }
 
 /**
@@ -190,5 +205,77 @@ export function registerEditorCommands(controls: EditorControls): void {
     title: "Text at its normal size",
     keys: ["Ctrl+0"],
     run: () => controls.textSize("reset"),
+  });
+  add({
+    id: "editor.folder-pane",
+    title: "Folder pane",
+    keys: ["Alt+E"],
+    lit: () => controls.paneShown(),
+    run: () => controls.togglePane(),
+  });
+  add({
+    id: "editor.open-folder",
+    title: "Open folder…",
+    keys: ["Alt+O"],
+    run: () => controls.openFolder(),
+  });
+  add({
+    id: "editor.find-file",
+    title: "Find a file by name",
+    keys: ["Ctrl+Shift+N"],
+    run: () => controls.findFile(),
+  });
+  add({
+    id: "editor.search-folder",
+    title: "Search in the folder",
+    keys: ["Ctrl+Shift+F"],
+    run: () => controls.searchFolder(),
+  });
+  add({
+    id: "editor.hidden-files",
+    title: "Hidden files in the folder pane",
+    keys: ["Ctrl+H"],
+    lit: () => controls.showsHidden(),
+    run: () => controls.toggleHidden(),
+  });
+  add({
+    id: "editor.switch-focus",
+    title: "Switch between the panes and the text",
+    keys: ["Ctrl+Shift+E"],
+    run: () => controls.switchFocus(),
+  });
+  add({
+    id: "editor.json-tree",
+    title: "JSON tree mode",
+    keys: ["Alt+T"],
+    lit: () => controls.isFormatOn(),
+    run: () => controls.toggleFormat(),
+  });
+  text({
+    id: "editor.markdown-preview",
+    title: "Markdown preview",
+    keys: ["Ctrl+Shift+V"],
+    run: () => controls.markdownPreview(false),
+  });
+  text({
+    id: "editor.markdown-side",
+    title: "Markdown preview to the side",
+    keys: ["Ctrl+K V"],
+    run: () => controls.markdownPreview(true),
+  });
+  registerCommand({
+    id: "editor.copy-json-path",
+    on: "window",
+    areas: ["editor", "jsontree"],
+    title: "Copy JSON path",
+    keys: ["Ctrl+Shift+C"],
+    run: () => controls.copyJsonPath(),
+  });
+  add({
+    id: "editor.inspector",
+    title: "Inspector",
+    keys: ["Alt+I"],
+    lit: () => controls.inspectorShown(),
+    run: () => controls.toggleInspector(),
   });
 }

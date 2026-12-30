@@ -321,6 +321,20 @@ export const commands = {
 	editorMarkUnsaved: (request: EditorUnsavedRequest, options?: InvokeOptions) => __TAURI_INVOKE<void>("editor_mark_unsaved", { request }, options),
 	/** Reads the vimrc `[editor] vimrc` names; None when it names none. */
 	editorVimrc: (options?: InvokeOptions) => typedError<VimrcText | null, IpcError_Serialize>(__TAURI_INVOKE("editor_vimrc", undefined, options)),
+	/** A folder's entries for the editor's folder pane. */
+	editorFolderList: (request: FolderListRequest, options?: InvokeOptions) => typedError<FolderEntry[], IpcError_Serialize>(__TAURI_INVOKE("editor_folder_list", { request }, options)),
+	/**
+	 * Ctrl+Shift+N in the editor: files under the folder pane's folder by name; a newer
+	 * find stops this one.
+	 */
+	editorFindFiles: (request: FindFilesRequest, options?: InvokeOptions) => typedError<string[], IpcError_Serialize>(__TAURI_INVOKE("editor_find_files", { request }, options)),
+	/**
+	 * Ctrl+Shift+F in the editor: the text in the files under the folder pane's folder; a
+	 * newer search, or editor_search_stop, stops this one.
+	 */
+	editorSearchFolder: (request: SearchFolderRequest, options?: InvokeOptions) => typedError<FolderHit[], IpcError_Serialize>(__TAURI_INVOKE("editor_search_folder", { request }, options)),
+	/** Stops the editor's search in the folder. */
+	editorSearchStop: (options?: InvokeOptions) => __TAURI_INVOKE<void>("editor_search_stop", undefined, options),
 	/** What the last count in `folder` says of its caps, once: shown under the pane. */
 	sizesNote: (request: SizesNoteRequest, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("sizes_note", { request }, options),
 	/**
@@ -1294,6 +1308,12 @@ export type FileStamp = {
 	modifiedMs: number,
 };
 
+export type FindFilesRequest = {
+	root: string,
+	text: string,
+	hidden: boolean,
+};
+
 /**  One finished job, as Finished jobs lists it (DESIGN Part II `ops.finished`). */
 export type FinishedJob = FinishedJob_Serialize | FinishedJob_Deserialize;
 
@@ -1327,6 +1347,25 @@ export type FinishedJob_Serialize = {
 	failed: string | null,
 	/**  The first item, quoted, and how many more. */
 	summary: string,
+};
+
+/**  One entry of a folder in the pane. */
+export type FolderEntry = {
+	name: string,
+	isDir: boolean,
+};
+
+/**  One file holding the text searched for, at its first match. */
+export type FolderHit = {
+	path: string,
+	line: number,
+	column: number,
+	preview: string,
+};
+
+export type FolderListRequest = {
+	path: string,
+	hidden: boolean,
 };
 
 export type FolderMarksRequest = {
@@ -2681,6 +2720,14 @@ export type SearchConfig_Serialize = {
 	follow: boolean,
 	/**  `search.by_folder`: results are grouped by the folder they're in. */
 	by_folder: boolean,
+};
+
+export type SearchFolderRequest = {
+	root: string,
+	text: string,
+	matchCase: boolean,
+	regex: boolean,
+	hidden: boolean,
 };
 
 export type SearchRequest = {
