@@ -33,6 +33,7 @@ import {
   folderAskNow,
   gifAskNow,
   rememberCapture,
+  saveCapturesFolder,
   trimAskNow,
 } from "./features/capture/capture-actions";
 import { CapturesFolderDialog } from "./features/capture/captures-folder-dialog";
@@ -571,6 +572,7 @@ export function App() {
       {overlay === "captureFolder" && folderAsk !== null && (
         <CapturesFolderDialog
           ask={folderAsk}
+          save={saveCapturesFolder}
           onClose={() => setOverlay(null)}
         />
       )}

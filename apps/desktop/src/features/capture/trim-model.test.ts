@@ -1,14 +1,108 @@
 import { expect, test } from "bun:test";
 import {
+  capturesFolderChoice,
   clickRange,
   clockText,
+  fileAwayItems,
   fileAwayTitle,
   gifHeader,
   gifHeightFor,
+  gifWidthProblem,
   keyframeWarning,
+  parseSeconds,
+  secondsText,
+  trimAnnouncement,
   trimHeader,
   validateTrim,
 } from "./trim-model";
+
+test("a typed time is taken as typed, to the millisecond", () => {
+  expect(parseSeconds("1.55")).toBe(1_550);
+  expect(parseSeconds(" 2 ")).toBe(2_000);
+  expect(parseSeconds("0")).toBe(0);
+  expect(parseSeconds("")).toBeNull();
+  expect(parseSeconds("abc")).toBeNull();
+  // And a time set by a click shows as it is, not rounded to a tenth.
+  expect(secondsText(1_550)).toBe("1.55");
+  expect(secondsText(4_000)).toBe("4");
+  expect(secondsText(4_033)).toBe("4.033");
+});
+
+test("the trim's live region speaks once for each kind of message", () => {
+  const rule =
+    "Start must be before the end, at least 0.1 s apart, within 0:04.0";
+  expect(trimAnnouncement(null, null)).toBe("");
+  expect(trimAnnouncement(rule, null)).toBe(rule);
+  // The warning names the start, which changes with every keystroke; what the live
+  // region says doesn't, so it is said once.
+  const at = (start: string) =>
+    trimAnnouncement(
+      null,
+      `Start at ${start} is not a key frame, so it is re-encoded.`,
+    );
+  expect(at("0:01.5")).toBe(at("0:01.6"));
+  expect(at("0:01.5")).toBe(
+    "The start is not a key frame, so the trim is re-encoded.",
+  );
+});
+
+test("the GIF width's message fits what was typed", () => {
+  const whole = "The width is a whole number of pixels, at least 1.";
+  expect(gifWidthProblem("", 1280, 720)).toBe("Type a width.");
+  expect(gifWidthProblem("0", 1280, 720)).toBe(whole);
+  expect(gifWidthProblem("12.5", 1280, 720)).toBe(whole);
+  expect(gifWidthProblem("5000", 1280, 720)).toBe(
+    "A GIF is at most 4096 pixels a side.",
+  );
+  // A tall recording: its height passes 4096 before its width does.
+  expect(gifWidthProblem("4000", 1000, 2000)).toBe(
+    "A GIF is at most 4096 pixels a side.",
+  );
+  expect(gifWidthProblem("640", 1280, 720)).toBeNull();
+});
+
+test("the captures folder takes a full path, quotes and all", () => {
+  const own = "C:\\Users\\me\\Pictures\\Captures";
+  const full = { problem: "Type a full path, such as D:\\Shots." };
+  expect(capturesFolderChoice('"D:\\Shots"', own)).toEqual({
+    folder: "D:\\Shots",
+  });
+  expect(capturesFolderChoice("  D:/Shots  ", own)).toEqual({
+    folder: "D:/Shots",
+  });
+  expect(capturesFolderChoice("\\\\server\\share\\Shots", own)).toEqual({
+    folder: "\\\\server\\share\\Shots",
+  });
+  // Empty, or Files' own typed out, is Files' own: it follows a moved Pictures.
+  expect(capturesFolderChoice("  ", own)).toEqual({ folder: "" });
+  expect(capturesFolderChoice(`"${own}"`, own)).toEqual({ folder: "" });
+  for (const relative of ["Shots", "D:Shots", "\\Shots", ".\\Shots", '""x']) {
+    expect(capturesFolderChoice(relative, own)).toEqual(full);
+  }
+});
+
+test("file away keeps the captures chosen as it opened, by their paths", () => {
+  const source = (path: string, name: string) => ({
+    path,
+    name,
+    isDir: false,
+    modifiedMs: 1,
+  });
+  // Paths, not the listing's generation: a capture landing while the dialog is open
+  // starts a new listing, and "Try again" must still find these.
+  expect(
+    fileAwayItems([
+      source("C:\\P\\Captures\\2026-12\\a.png", "a.png"),
+      source("C:\\P\\Captures\\2026-12\\b.mp4", "b.mp4"),
+    ]),
+  ).toEqual({
+    kind: "paths",
+    paths: [
+      "C:\\P\\Captures\\2026-12\\a.png",
+      "C:\\P\\Captures\\2026-12\\b.mp4",
+    ],
+  });
+});
 
 test("times read as Rust writes them", () => {
   expect(clockText(0)).toBe("0:00.0");
@@ -27,6 +121,9 @@ test("validateTrim rules", () => {
   expect(validateTrim(-100, 1_000, 4_000)).toBe(rule);
   expect(validateTrim(1_000, 1_100, 4_000)).toBeNull();
   expect(validateTrim(0, 4_000, 4_000)).toBeNull();
+  // A field that isn't a number (empty, or letters) breaks the rule too.
+  expect(validateTrim(null, 1_000, 4_000)).toBe(rule);
+  expect(validateTrim(0, null, 4_000)).toBe(rule);
 });
 
 test("the header says what is trimmed, in Part II's words", () => {

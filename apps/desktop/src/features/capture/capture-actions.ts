@@ -14,10 +14,11 @@ import { endNote, notify } from "../notifications/notes";
 import { canMakeIn } from "../ops/ops-actions";
 import { activePane } from "../panes/active-pane";
 import { CAPTURES_ADDRESS } from "../panes/crumbs";
-import type { TrimRange } from "./trim-model";
+import { fileAwayItems, type TrimRange } from "./trim-model";
 
 /** What the file-away dialog files: the chosen captures, how many, and where to start. */
 export interface FileAwayAsk {
+  /** The captures chosen as the dialog opened, by path (fileAwayItems). */
   items: Items;
   count: number;
   /** The other pane's folder, when it is one: a likely place to file them. */
@@ -63,7 +64,7 @@ async function openFileAway(): Promise<void> {
   }
   const other = frameControls.otherPlace();
   fileAwayAsk = {
-    items,
+    items: fileAwayItems(chosen.data),
     count: chosen.data.length,
     folder: other !== null && canMakeIn(other) ? other : "",
   };

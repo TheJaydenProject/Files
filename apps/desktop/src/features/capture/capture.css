@@ -28,8 +28,18 @@
   cursor: pointer;
 }
 
-.capture-frame[aria-pressed="true"] {
+.capture-frame[data-inside] {
   border-color: var(--cursor-row);
+}
+
+/* Read by screen readers only: the trim dialog's live region. */
+.capture-live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .capture-frame:focus-visible {

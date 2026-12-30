@@ -3,7 +3,7 @@ import { useModalDialog } from "../../components/use-modal-dialog";
 import "../palette/palette.css";
 import "./capture.css";
 import { makeGifOf, type RecordingAsk } from "./capture-actions";
-import { gifHeader, gifHeightFor } from "./trim-model";
+import { gifHeader, gifHeightFor, gifWidthProblem } from "./trim-model";
 
 interface GifDialogProps {
   ask: RecordingAsk;
@@ -26,19 +26,19 @@ export function GifDialog({ ask, fps, onClose }: GifDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const widthRef = useRef<HTMLInputElement>(null);
   const { info } = ask;
-  const [width, setWidth] = useState(Math.min(info.width, FIRST_WIDTH));
+  const firstWidth = Math.min(info.width, FIRST_WIDTH);
+  // The field keeps what was typed (it can be emptied to type afresh); `width` is the
+  // last width that can be made, which the header shows.
+  const [widthText, setWidthText] = useState(String(firstWidth));
+  const [width, setWidth] = useState(firstWidth);
   const [rate, setRate] = useState(RATES.includes(fps) ? fps : 15);
   useModalDialog(dialogRef, widthRef);
 
   const height = gifHeightFor(info.width, info.height, width);
-  const fits =
-    Number.isInteger(width) &&
-    width >= 1 &&
-    width <= LARGEST_SIDE &&
-    height <= LARGEST_SIDE;
+  const problem = gifWidthProblem(widthText, info.width, info.height);
 
   const make = () => {
-    if (!fits) return;
+    if (problem !== null) return;
     void makeGifOf(ask, width, height, rate);
     onClose();
   };
@@ -76,8 +76,14 @@ export function GifDialog({ ask, fps, onClose }: GifDialogProps) {
             min={1}
             max={LARGEST_SIDE}
             step={1}
-            value={width}
-            onChange={(e) => setWidth(Math.round(Number(e.target.value)))}
+            value={widthText}
+            onChange={(e) => {
+              const text = e.target.value;
+              setWidthText(text);
+              if (gifWidthProblem(text, info.width, info.height) === null) {
+                setWidth(Number(text));
+              }
+            }}
           />
         </label>
         <label className="capture-field">
@@ -95,14 +101,14 @@ export function GifDialog({ ask, fps, onClose }: GifDialogProps) {
         </label>
       </div>
       <p id="gif-problem" className="palette-empty" role="alert">
-        {fits ? "" : `A GIF is at most ${LARGEST_SIDE} pixels a side.`}
+        {problem ?? ""}
       </p>
       <div className="capture-buttons">
         <button
           type="button"
           className="button"
           data-default
-          disabled={!fits}
+          disabled={problem !== null}
           onClick={make}
         >
           Make the GIF

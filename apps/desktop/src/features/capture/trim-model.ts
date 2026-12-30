@@ -1,5 +1,6 @@
-// The trim and GIF dialogs' words and rules (DESIGN Part II `captures.trim`,
-// `captures.gif`).
+// The capture dialogs' words and rules (DESIGN Part II `captures.trim`, `captures.gif`,
+// `captures.fileAway`, `captures.folder`).
+import type { Items_Deserialize as Items, RenameSource } from "../../bindings";
 
 export interface TrimRange {
   startMs: number;
@@ -21,13 +22,47 @@ export function clockText(ms: number): string {
     : `${minutes}:${seconds}.${tenth}`;
 }
 
-/** Why a trim can't be made, in the dialog's words; null when it can. */
+/** A time typed in seconds, to the millisecond; null when it isn't a number. */
+export function parseSeconds(text: string): number | null {
+  const trimmed = text.trim();
+  if (trimmed === "") return null;
+  const value = Number(trimmed);
+  return Number.isFinite(value) ? Math.round(value * 1000) : null;
+}
+
+/** `ms` as the time fields show it, in seconds and as exact as it is: "1.55", "4". */
+export function secondsText(ms: number): string {
+  return String(Math.round(ms) / 1000);
+}
+
+/**
+ * What the trim dialog's live region says: the rule as it reads (it changes only with
+ * the recording), and the key-frame warning in words that don't name the start, so a
+ * screen reader says each once rather than at every keystroke.
+ */
+export function trimAnnouncement(
+  problem: string | null,
+  warning: string | null,
+): string {
+  if (problem !== null) return problem;
+  if (warning !== null) {
+    return "The start is not a key frame, so the trim is re-encoded.";
+  }
+  return "";
+}
+
+/**
+ * Why a trim can't be made, in the dialog's words; null when it can. A null time is a
+ * field that isn't a number.
+ */
 export function validateTrim(
-  startMs: number,
-  endMs: number,
+  startMs: number | null,
+  endMs: number | null,
   durationMs: number,
 ): string | null {
   const fits =
+    startMs !== null &&
+    endMs !== null &&
     startMs >= 0 &&
     startMs < endMs &&
     endMs - startMs >= SHORTEST_MS &&
@@ -83,6 +118,39 @@ export function fileAwayTitle(count: number): string {
   return `File away ${count} capture${count === 1 ? "" : "s"}`;
 }
 
+/**
+ * What file away acts on: the captures chosen as the dialog opened, by their paths. A
+ * capture landing while it is open starts a new listing, and "Try again" must still
+ * find them.
+ */
+export function fileAwayItems(sources: readonly RenameSource[]): Items {
+  return { kind: "paths", paths: sources.map((source) => source.path) };
+}
+
+/**
+ * The captures folder as typed (`captures.folder`): one pair of surrounding quotes, as
+ * Copy as path adds, taken off; empty, or Files' own path typed out, is Files' own ("",
+ * which follows a moved Pictures); anything else must be a full path.
+ */
+export function capturesFolderChoice(
+  text: string,
+  own: string,
+): { folder: string } | { problem: string } {
+  let folder = text.trim();
+  if (folder.length >= 2 && folder.startsWith('"') && folder.endsWith('"')) {
+    folder = folder.slice(1, -1).trim();
+  }
+  if (folder === "" || folder.toLowerCase() === own.toLowerCase()) {
+    return { folder: "" };
+  }
+  const isFull =
+    /^[A-Za-z]:[\\/]/.test(folder) ||
+    /^[\\/]{2}[^\\/]+[\\/]+[^\\/]+/.test(folder);
+  return isFull
+    ? { folder }
+    : { problem: "Type a full path, such as D:\\Shots." };
+}
+
 /** The GIF's height for `width`, keeping the recording's shape. */
 export function gifHeightFor(
   sourceWidth: number,
@@ -93,6 +161,26 @@ export function gifHeightFor(
     1,
     Math.round((sourceHeight * width) / Math.max(1, sourceWidth)),
   );
+}
+
+/** The largest GIF side the dialog makes, as Rust's gif_beside allows. */
+const LARGEST_GIF_SIDE = 4096;
+
+/** Why the typed GIF width can't be made, in the dialog's words; null when it can. */
+export function gifWidthProblem(
+  text: string,
+  sourceWidth: number,
+  sourceHeight: number,
+): string | null {
+  if (text.trim() === "") return "Type a width.";
+  const width = Number(text);
+  if (!Number.isInteger(width) || width < 1) {
+    return "The width is a whole number of pixels, at least 1.";
+  }
+  const height = gifHeightFor(sourceWidth, sourceHeight, width);
+  return width > LARGEST_GIF_SIDE || height > LARGEST_GIF_SIDE
+    ? `A GIF is at most ${LARGEST_GIF_SIDE} pixels a side.`
+    : null;
 }
 
 /** "Making a GIF of clip.mp4, 640 × 360, 15 fps". */

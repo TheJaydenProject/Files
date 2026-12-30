@@ -2,24 +2,25 @@ import { type KeyboardEvent, useRef, useState } from "react";
 import { useModalDialog } from "../../components/use-modal-dialog";
 import "../palette/palette.css";
 import "./capture.css";
-import {
-  chooseFolder,
-  type FolderAsk,
-  saveCapturesFolder,
-} from "./capture-actions";
+import { chooseFolder, type FolderAsk } from "./capture-actions";
+import { capturesFolderChoice } from "./trim-model";
 
 interface CapturesFolderDialogProps {
   ask: FolderAsk;
+  /** Keeps `folder` as `captures.folder` ("" for Files' own); the refusal's words. */
+  save(folder: string): Promise<string | null>;
   onClose(): void;
 }
 
 /**
  * Captures folder… (DESIGN Part II `captures.folder`): where snips and recordings go,
  * typed or chosen, with "Files' own: <path>" (Captures in your Pictures folder) to go
- * back to the default; empty is Files' own too.
+ * back to the default; empty is Files' own too. A typed folder must be a full path;
+ * the quotes of Copy as path are taken off.
  */
 export function CapturesFolderDialog({
   ask,
+  save,
   onClose,
 }: CapturesFolderDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
@@ -28,10 +29,13 @@ export function CapturesFolderDialog({
   const [error, setError] = useState<string | null>(null);
   useModalDialog(dialogRef, inputRef);
 
-  const save = async () => {
-    // Files' own path typed out is kept as Files' own: it follows a moved Pictures.
-    const kept = folder.trim() === ask.own ? "" : folder;
-    const refusal = await saveCapturesFolder(kept);
+  const keep = async () => {
+    const choice = capturesFolderChoice(folder, ask.own);
+    if ("problem" in choice) {
+      setError(choice.problem);
+      return;
+    }
+    const refusal = await save(choice.folder);
     if (refusal === null) onClose();
     else setError(refusal);
   };
@@ -53,7 +57,7 @@ export function CapturesFolderDialog({
     if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
     if (e.target instanceof HTMLButtonElement) return;
     e.preventDefault();
-    void save();
+    void keep();
   };
 
   return (
@@ -108,7 +112,7 @@ export function CapturesFolderDialog({
           type="button"
           className="button"
           data-default
-          onClick={() => void save()}
+          onClick={() => void keep()}
         >
           Save
         </button>

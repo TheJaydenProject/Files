@@ -7,7 +7,9 @@ import {
   clickRange,
   clockText,
   keyframeWarning,
-  type TrimRange,
+  parseSeconds,
+  secondsText,
+  trimAnnouncement,
   trimHeader,
   validateTrim,
 } from "./trim-model";
@@ -17,27 +19,29 @@ interface TrimDialogProps {
   onClose(): void;
 }
 
-/** Seconds as the fields show them, to a tenth. */
-const seconds = (ms: number) => Math.round(ms / 100) / 10;
-
 /**
  * Trim the recording… (DESIGN Part II `captures.trim`): the key frames as a filmstrip,
- * "Click to start, Shift+click to end", the start and end to a tenth of a second, the
- * rule when they don't fit, and the warning when the start isn't a key frame (that trim
- * is encoded again; one from a key frame is copied as stored).
+ * "Click to start, Shift+click to end", the start and end in seconds as typed, the rule
+ * when they don't fit, and the warning when the start isn't a key frame (that trim is
+ * encoded again; one from a key frame is copied as stored).
  */
 export function TrimDialog({ ask, onClose }: TrimDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const startRef = useRef<HTMLInputElement>(null);
   const { info } = ask;
-  const [range, setRange] = useState<TrimRange>({
-    startMs: 0,
-    endMs: info.durationMs,
-  });
+  // The fields keep what was typed; the trim takes exactly that.
+  const [startText, setStartText] = useState(secondsText(0));
+  const [endText, setEndText] = useState(secondsText(info.durationMs));
   useModalDialog(dialogRef, startRef);
 
+  const startMs = parseSeconds(startText);
+  const endMs = parseSeconds(endText);
+  const range = {
+    startMs: startMs ?? 0,
+    endMs: endMs ?? info.durationMs,
+  };
   const stripTimes = info.filmstrip.map((f) => f.tsMs);
-  const problem = validateTrim(range.startMs, range.endMs, info.durationMs);
+  const problem = validateTrim(startMs, endMs, info.durationMs);
   const warning =
     problem === null ? keyframeWarning(range.startMs, info.keyframesMs) : null;
 
@@ -78,33 +82,39 @@ export function TrimDialog({ ask, onClose }: TrimDialogProps) {
         )}
       </h2>
       <fieldset className="capture-strip" aria-label="Key frames">
-        {info.filmstrip.map((frame, index) => (
-          <button
-            key={frame.tsMs}
-            type="button"
-            className="capture-frame"
-            aria-pressed={
-              frame.tsMs >= range.startMs && frame.tsMs < range.endMs
-            }
-            aria-label={`Key frame at ${clockText(frame.tsMs)}`}
-            title={clockText(frame.tsMs)}
-            onClick={(e) =>
-              setRange(
-                clickRange(
+        {info.filmstrip.map((frame, index) => {
+          const isInside =
+            frame.tsMs >= range.startMs && frame.tsMs < range.endMs;
+          return (
+            <button
+              key={frame.tsMs}
+              type="button"
+              className="capture-frame"
+              data-inside={isInside ? "" : undefined}
+              aria-label={`Key frame at ${clockText(frame.tsMs)}${isInside ? ", in the trim" : ""}`}
+              aria-keyshortcuts="Enter Shift+Enter"
+              title={clockText(frame.tsMs)}
+              onClick={(e) => {
+                const next = clickRange(
                   range,
                   stripTimes,
                   info.durationMs,
                   index,
                   e.shiftKey,
-                ),
-              )
-            }
-          >
-            <img src={frame.picture} alt="" />
-          </button>
-        ))}
+                );
+                setStartText(secondsText(next.startMs));
+                setEndText(secondsText(next.endMs));
+              }}
+            >
+              <img src={frame.picture} alt="" />
+            </button>
+          );
+        })}
       </fieldset>
-      <p className="capture-note">Click to start, Shift+click to end</p>
+      <p className="capture-note">
+        Click to start, Shift+click to end; on a key frame, Enter starts and
+        Shift+Enter ends.
+      </p>
       <div className="capture-fields">
         <label className="capture-field">
           Start (s)
@@ -112,15 +122,10 @@ export function TrimDialog({ ask, onClose }: TrimDialogProps) {
             ref={startRef}
             type="number"
             min={0}
-            max={seconds(info.durationMs)}
+            max={info.durationMs / 1000}
             step={0.1}
-            value={seconds(range.startMs)}
-            onChange={(e) =>
-              setRange({
-                ...range,
-                startMs: Math.round(Number(e.target.value) * 1000),
-              })
-            }
+            value={startText}
+            onChange={(e) => setStartText(e.target.value)}
           />
         </label>
         <label className="capture-field">
@@ -128,20 +133,18 @@ export function TrimDialog({ ask, onClose }: TrimDialogProps) {
           <input
             type="number"
             min={0}
-            max={seconds(info.durationMs)}
+            max={info.durationMs / 1000}
             step={0.1}
-            value={seconds(range.endMs)}
-            onChange={(e) =>
-              setRange({
-                ...range,
-                endMs: Math.round(Number(e.target.value) * 1000),
-              })
-            }
+            value={endText}
+            onChange={(e) => setEndText(e.target.value)}
           />
         </label>
       </div>
-      <p id="trim-problem" className="palette-empty" role="alert">
+      <p id="trim-problem" className="palette-empty">
         {problem ?? warning ?? ""}
+      </p>
+      <p className="capture-live" role="status">
+        {trimAnnouncement(problem, warning)}
       </p>
       <div className="capture-buttons">
         <button
