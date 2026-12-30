@@ -100,6 +100,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::commands::readers::reader_first,
             crate::commands::readers::pdf_open,
             crate::commands::readers::pdf_save,
+            crate::commands::readers::pdf_position,
             window::window_toggle_full_screen,
             listing::listing_row_of_name,
             sizes::sizes_calculate,

@@ -106,6 +106,8 @@ pub struct AppState {
     pub size_walks: commands::sizes::SizeWalks,
     /// Each tab's disk-usage view.
     pub usages: commands::sizes::Usages,
+    /// Where each PDF and book was left (reading.toml).
+    pub reading: commands::readers::Reading,
 }
 
 impl AppState {
@@ -158,6 +160,7 @@ impl AppState {
         // Changes from the last half second would otherwise be lost.
         self.windows.flush();
         self.recents_saver.flush();
+        self.reading.flush();
         // Closing the pipe ends the elevated helper, if it runs.
         self.admin.turn_off();
     }
@@ -348,6 +351,20 @@ pub fn run(cli: cli::Cli) {
             tracing::warn!(error = %e, "the recent folders weren't saved");
         }
     });
+    let (reading_store, reading_problem) = files_settings::ReadingStore::load(settings.dir());
+    if let Some(problem) = reading_problem {
+        tracing::warn!(problem = %problem, "the reading positions start afresh");
+    }
+    let reading_dir = settings.clone();
+    let reading = commands::readers::Reading::new(
+        reading_store,
+        commands::readers::READING_SAVE_EVERY,
+        move |r: &files_settings::ReadingStore| {
+            if let Err(e) = files_settings::save_reading(reading_dir.dir(), r) {
+                tracing::warn!(error = %e, "the reading positions weren't saved");
+            }
+        },
+    );
     let admin = commands::admin::new_helper(settings.config().admin.minutes);
     let jobs = commands::ops::new_queue();
     jobs.set_elevator(admin.clone());
@@ -401,6 +418,7 @@ pub fn run(cli: cli::Cli) {
             marks: commands::viewer::Marks::default(),
             size_walks: commands::sizes::SizeWalks::default(),
             usages: commands::sizes::Usages::default(),
+            reading,
         })
         .on_window_event(|window, event| match event {
             // Closed by the user; Exit closes windows without asking, and keeps them all.

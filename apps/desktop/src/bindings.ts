@@ -246,10 +246,12 @@ export const commands = {
 	viewerSetDefaultApp: (on: boolean, options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("viewer_set_default_app", { on }, options)),
 	/** What this reader window opened at. */
 	readerFirst: (options?: InvokeOptions) => typedError<ReaderFile, IpcError_Serialize>(__TAURI_INVOKE("reader_first", undefined, options)),
-	/** Opens a PDF for this window's page. */
-	pdfOpen: (request: PathRequest, options?: InvokeOptions) => typedError<DocToken, IpcError_Serialize>(__TAURI_INVOKE("pdf_open", { request }, options)),
+	/** Opens a PDF for this window's page, with where it was left. */
+	pdfOpen: (request: PathRequest, options?: InvokeOptions) => typedError<DocToken_Serialize, IpcError_Serialize>(__TAURI_INVOKE("pdf_open", { request }, options)),
 	/** Saves the ink drawn in this window's PDF into the file. */
 	pdfSave: (request: PdfSaveRequest, options?: InvokeOptions) => typedError<PdfSaved, IpcError_Serialize>(__TAURI_INVOKE("pdf_save", { request }, options)),
+	/** Keeps where this window's PDF is now, for the next time it opens. */
+	pdfPosition: (request: PdfPositionRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("pdf_position", { request }, options)),
 	/** The viewer's Full screen, on or off; whether it's full screen now. */
 	windowToggleFullScreen: (options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("window_toggle_full_screen", undefined, options)),
 	/** Where `name` is in the tab's rows: a linked viewer's picture, for the cursor. */
@@ -886,7 +888,13 @@ export type DiagnosticsInfo_Serialize = {
  *  A document opened for a window's page: where it reads the bytes, how many there are,
  *  and whether anything may be saved into it.
  */
-export type DocToken = {
+export type DocToken = DocToken_Serialize | DocToken_Deserialize;
+
+/**
+ *  A document opened for a window's page: where it reads the bytes, how many there are,
+ *  and whether anything may be saved into it.
+ */
+export type DocToken_Deserialize = {
 	token: string,
 	/**  `http://files-file.localhost/<token>`, read with HTTP ranges. */
 	url: string,
@@ -898,6 +906,28 @@ export type DocToken = {
 	 *  (Typed as the number it is in JavaScript; f64 would let it be null.)
 	 */
 	modifiedMs: number,
+	/**  Where this PDF was left last time (reading.toml). */
+	resume?: PdfPos | null,
+};
+
+/**
+ *  A document opened for a window's page: where it reads the bytes, how many there are,
+ *  and whether anything may be saved into it.
+ */
+export type DocToken_Serialize = {
+	token: string,
+	/**  `http://files-file.localhost/<token>`, read with HTTP ranges. */
+	url: string,
+	size: number,
+	/**  Ink can't be saved here (Part II Gotcha 4). */
+	readOnly: boolean,
+	/**
+	 *  When the file last changed, in ms since 1970: a save checks no one else changed it.
+	 *  (Typed as the number it is in JavaScript; f64 would let it be null.)
+	 */
+	modifiedMs: number,
+	/**  Where this PDF was left last time (reading.toml). */
+	resume: PdfPos | null,
 };
 
 /**  A drag of files over the window, told to its page. */
@@ -1979,6 +2009,19 @@ export type PathRequest = {
 	path: string,
 };
 
+/**  Where a PDF was left: its page, how far down it (a fraction), its columns and zoom. */
+export type PdfPos = {
+	page: number,
+	scroll: number | null,
+	columns: number,
+	zoom: PdfZoom,
+};
+
+export type PdfPositionRequest = {
+	token: string,
+	pos: PdfPos,
+};
+
 export type PdfSaveRequest = {
 	token: string,
 	/**  How many bytes pdf.js read: the saved file starts with them. */
@@ -1992,6 +2035,12 @@ export type PdfSaveRequest = {
 export type PdfSaved = {
 	modifiedMs: number,
 };
+
+/**
+ *  A PDF's zoom: `"fit"` to the window, or a scale (1 is 100 %), in the file and over
+ *  IPC alike.
+ */
+export type PdfZoom = ZoomWord | number | null;
 
 export type PictureRequest = PictureRequest_Serialize | PictureRequest_Deserialize;
 
@@ -3298,6 +3347,9 @@ export type WindowNewRequest_Serialize = {
 export type WindowStateChanged = {
 	maximized: boolean,
 };
+
+/**  The one word a zoom may be instead of a number. */
+export type ZoomWord = "fit";
 
 /* Tauri Specta runtime */
 async function typedError<T, E>(result: Promise<T>): Promise<{ status: "ok"; data: T } | { status: "error"; error: E }> {

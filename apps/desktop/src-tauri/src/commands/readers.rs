@@ -3,15 +3,73 @@
 
 use std::io::ErrorKind;
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
 use files_core::{ErrorCode, IpcError};
+use files_settings::{BookPos, PdfPos, ReadingStore};
 use serde::{Deserialize, Serialize};
 use tauri::Manager;
 
 use crate::AppState;
+use crate::coalesce::Coalescer;
 use crate::commands::ops::full_path;
 use crate::commands::viewer::PathRequest;
 use crate::protocols::FileTokens;
+
+/// reading.toml is written at most this often, however fast the pages turn.
+pub const READING_SAVE_EVERY: Duration = Duration::from_secs(2);
+
+/// Where each PDF and book was left (reading.toml), kept here and written in the
+/// background.
+pub struct Reading {
+    store: Mutex<ReadingStore>,
+    saver: Coalescer<ReadingStore>,
+}
+
+impl Reading {
+    pub fn new(
+        store: ReadingStore,
+        every: Duration,
+        write: impl Fn(&ReadingStore) + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            store: Mutex::new(store),
+            saver: Coalescer::new(every, write),
+        }
+    }
+
+    pub fn pdf(&self, path: &Path) -> Option<PdfPos> {
+        self.lock().pdf(&path.display().to_string())
+    }
+
+    pub fn book(&self, path: &Path) -> Option<BookPos> {
+        self.lock().book(&path.display().to_string())
+    }
+
+    pub fn set_pdf(&self, path: &Path, pos: PdfPos, now_ms: i64) {
+        let mut store = self.lock();
+        store.set_pdf(&path.display().to_string(), pos, now_ms);
+        // SIMPLIFICATION: the whole store goes to the writer, at most 2,000 short entries
+        // (300 KB); a writer that read the shared store would save the copy.
+        self.saver.save(store.clone());
+    }
+
+    pub fn set_book(&self, path: &Path, pos: BookPos, now_ms: i64) {
+        let mut store = self.lock();
+        store.set_book(&path.display().to_string(), pos, now_ms);
+        self.saver.save(store.clone());
+    }
+
+    /// Writes what's waiting now (Files is exiting).
+    pub fn flush(&self) {
+        self.saver.flush();
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, ReadingStore> {
+        self.store.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
 
 /// Which reader a document opens in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,6 +161,8 @@ pub struct DocToken {
     /// (Typed as the number it is in JavaScript; f64 would let it be null.)
     #[specta(type = u32)]
     pub modified_ms: i64,
+    /// Where this PDF was left last time (reading.toml).
+    pub resume: Option<PdfPos>,
 }
 
 /// A file's modified time in ms since 1970 (0 when Windows doesn't say).
@@ -132,6 +192,7 @@ pub fn doc_token(tokens: &FileTokens, window: &str, path: &Path) -> Result<DocTo
         size: meta.len(),
         read_only: is_read_only(path),
         modified_ms: modified_ms(&meta),
+        resume: None,
     })
 }
 
@@ -224,7 +285,7 @@ pub fn pdf_save(
     Ok(PdfSaved { modified_ms })
 }
 
-/// Opens a PDF for this window's page.
+/// Opens a PDF for this window's page, with where it was left.
 #[tauri::command(async)]
 pub fn pdf_open(
     window: tauri::Window,
@@ -232,7 +293,32 @@ pub fn pdf_open(
     request: PathRequest,
 ) -> Result<DocToken, IpcError> {
     let path = full_path(&request.path)?;
-    doc_token(&state.file_tokens, window.label(), &path)
+    let mut doc = doc_token(&state.file_tokens, window.label(), &path)?;
+    doc.resume = state.reading.pdf(&path);
+    Ok(doc)
+}
+
+#[derive(Debug, Deserialize, specta::Type)]
+pub struct PdfPositionRequest {
+    pub token: String,
+    pub pos: PdfPos,
+}
+
+/// Keeps where this window's PDF is now, for the next time it opens.
+#[tauri::command(async)]
+pub fn pdf_position(
+    window: tauri::Window,
+    state: tauri::State<'_, AppState>,
+    request: PdfPositionRequest,
+) -> Result<(), IpcError> {
+    let path = state
+        .file_tokens
+        .path(window.label(), &request.token)
+        .ok_or_else(|| IpcError::new(ErrorCode::NotFound, "This PDF isn't open here any more."))?;
+    state
+        .reading
+        .set_pdf(&path, request.pos, crate::commands::places::now_ms());
+    Ok(())
 }
 
 /// Windows' code for a write-protected disk.
@@ -274,8 +360,43 @@ fn is_archive_copy(path: &Path) -> bool {
 mod tests {
     use std::path::PathBuf;
 
+    use files_settings::PdfZoom;
+
     use super::*;
     use crate::protocols::FileTokens;
+
+    fn left_at(page: u32) -> PdfPos {
+        PdfPos {
+            page,
+            scroll: 0.25,
+            columns: 2,
+            zoom: PdfZoom::FIT,
+        }
+    }
+
+    #[test]
+    fn positions_are_kept_by_path_and_written_once_for_many_changes() {
+        use std::sync::{Arc, Mutex};
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let sink = written.clone();
+        // Long enough that only the flush writes: the test never waits on a clock.
+        let reading = Reading::new(
+            ReadingStore::default(),
+            std::time::Duration::from_secs(60),
+            move |r: &ReadingStore| {
+                sink.lock().unwrap().push(r.pdf(r"C:\books\manual.pdf"));
+            },
+        );
+        for page in 1..=3 {
+            reading.set_pdf(Path::new(r"C:\books\manual.pdf"), left_at(page), 1_000);
+        }
+        assert_eq!(
+            reading.pdf(Path::new(r"c:\BOOKS\manual.pdf")),
+            Some(left_at(3))
+        );
+        reading.flush();
+        assert_eq!(*written.lock().unwrap(), vec![Some(left_at(3))]);
+    }
 
     #[test]
     fn a_pdf_is_read_through_a_token_good_in_its_window_only() {

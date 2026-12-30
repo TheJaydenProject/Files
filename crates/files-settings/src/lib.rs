@@ -3,6 +3,7 @@
 
 mod config;
 mod paths;
+mod reading;
 mod settings;
 mod state;
 mod store;
@@ -17,6 +18,7 @@ pub use config::{
     UpdatesConfig, ViewerConfig, WinEOpens, WindowConfig,
 };
 pub use paths::{APP_ID, DataDir};
+pub use reading::{BookPos, PdfPos, PdfZoom, READING_KEPT, ReadingStore, ZoomWord, save_reading};
 pub use settings::{Settings, SettingsEvent};
 pub use state::{
     Flags, FrameState, PaletteState, PaneState, RecentFolder, RecentState, STATE_VERSION,

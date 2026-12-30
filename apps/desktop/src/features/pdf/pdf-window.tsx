@@ -28,6 +28,7 @@ import {
 } from "./pdf-grid";
 import { loadViewerLib, pdfAssets, pdfjs } from "./pdf-lib";
 import { fetchSource, openPdf, whyNotOpened } from "./pdf-load";
+import { fractionDown, positionOf, type Resume, resumeOf } from "./pdf-resume";
 import { PdfStrip } from "./pdf-strip";
 import {
   allText,
@@ -77,6 +78,49 @@ const CHIPS = 6;
 /** Ink is saved this long after the last stroke, so a drawing saves once, not per line. */
 const INK_SAVE_DELAY_MS = 600;
 
+/** Where the reader is goes to Rust this long after the pages stop moving; Rust writes
+ * reading.toml at most every 2 s. */
+const POSITION_SAVE_DELAY_MS = 400;
+
+/** The zoom that fits `columns` pages to a row in the stage; null before they have a size. */
+function fittedScale(
+  viewer: PDFViewer,
+  stage: HTMLElement,
+  columns: Columns,
+  cover: boolean,
+): number | null {
+  // pdf.js starts with no scale, and its page views have no size until it has one.
+  if (!(viewer.currentScale > 0)) viewer.currentScale = 1;
+  const views = Array.from({ length: viewer.pagesCount }, (_, i) => {
+    const view = viewer.getPageView(i) as {
+      viewport: { width: number; height: number };
+    };
+    return view.viewport;
+  });
+  const sizes = sizesAtFullScale(views, viewer.currentScale);
+  if (sizes === null) return null;
+  const room = {
+    width: stage.clientWidth - 2 * PAGE_GAP,
+    height: stage.clientHeight - 2 * PAGE_GAP,
+  };
+  const fitted = fitZoom(sizes, columns, cover, room);
+  return fitted > 0 ? fitted : null;
+}
+
+/** Where `page` is in the stage's scrolled pages, and how tall. */
+function pageBox(
+  stage: HTMLElement,
+  page: number,
+): { top: number; height: number } | null {
+  const view = stage.querySelector<HTMLElement>(
+    `.page[data-page-number="${page}"]`,
+  );
+  if (view === null) return null;
+  const box = view.getBoundingClientRect();
+  const top = box.top - stage.getBoundingClientRect().top + stage.scrollTop;
+  return { top, height: box.height };
+}
+
 function runCommand(id: string): void {
   const command = getCommand(id);
   if (command === undefined) return;
@@ -125,6 +169,11 @@ function selectShownText(stage: HTMLElement): void {
  */
 export function PdfWindow() {
   const [settings, setSettings] = useState<SettingsDto_Serialize | null>(null);
+  /** The settings have been asked for: the document opens after, so where it was left
+   * wins over the settings' columns. */
+  const [isSettled, setIsSettled] = useState(false);
+  /** Where the PDF was left, until the pages are laid out and it's shown. */
+  const resumeRef = useRef<Resume | null>(null);
   /** The file the window opened; a rename changes `path`, not the open document. */
   const [opened, setOpened] = useState<string | null>(null);
   const [path, setPath] = useState<string | null>(null);
@@ -176,16 +225,19 @@ export function PdfWindow() {
 
   // What this window shows, and the settings the reader starts from.
   useEffect(() => {
-    void commands.settingsGet().then((result) => {
-      if (result.status !== "ok") return;
-      const viewer = result.data.config.viewer;
-      setSettings(result.data);
-      setColumns(columnsOf(viewer.pdf_columns));
-      setCover(viewer.pdf_cover);
-      setKeepsZoom(viewer.keep_zoom);
-      setIsContentsShown(viewer.pdf_toc);
-      setContentsWidth(viewer.pdf_toc_width);
-    });
+    void commands
+      .settingsGet()
+      .then((result) => {
+        if (result.status !== "ok") return;
+        const viewer = result.data.config.viewer;
+        setSettings(result.data);
+        setColumns(columnsOf(viewer.pdf_columns));
+        setCover(viewer.pdf_cover);
+        setKeepsZoom(viewer.keep_zoom);
+        setIsContentsShown(viewer.pdf_toc);
+        setContentsWidth(viewer.pdf_toc_width);
+      })
+      .finally(() => setIsSettled(true));
     void commands.readerFirst().then((result) => {
       if (result.status === "ok") {
         setOpened(result.data.path);
@@ -197,9 +249,10 @@ export function PdfWindow() {
     });
   }, []);
 
-  // The document: a token for this window, then pdf.js reading it in parts.
+  // The document: a token for this window, then pdf.js reading it in parts, then where
+  // it was left.
   useEffect(() => {
-    if (opened === null) return;
+    if (opened === null || !isSettled) return;
     let isCurrent = true;
     let opening: ReturnType<typeof openPdf> | null = null;
     void commands.pdfOpen({ path: opened }).then((result) => {
@@ -215,6 +268,7 @@ export function PdfWindow() {
         modifiedMs: result.data.modifiedMs,
       };
       setReadOnly(result.data.readOnly);
+      const saved = result.data.resume;
       opening = openPdf(
         pdfjs,
         fetchSource(() => urlRef.current, result.data.size),
@@ -229,7 +283,14 @@ export function PdfWindow() {
       );
       opening.done.then(
         (loaded) => {
-          if (isCurrent) setDoc(loaded);
+          if (!isCurrent) return;
+          const resume = resumeOf(saved, loaded.numPages);
+          resumeRef.current = resume;
+          if (resume !== null) {
+            setColumns(resume.columns);
+            setZoom(resume.zoom);
+          }
+          setDoc(loaded);
         },
         (e: unknown) => {
           if (isCurrent) setProblem(whyNotOpened(e));
@@ -240,7 +301,7 @@ export function PdfWindow() {
       isCurrent = false;
       void opening?.task.destroy();
     };
-  }, [opened]);
+  }, [opened, isSettled]);
 
   // pdf.js's viewer over the stage, for as long as the document is open.
   useEffect(() => {
@@ -306,7 +367,8 @@ export function PdfWindow() {
     };
   }, [doc]);
 
-  // The layout: columns, the cover alone, and the zoom, fitted to the stage when "fit".
+  // The layout: columns, the cover alone, and the zoom, fitted to the stage when "fit";
+  // then, the first time, where the PDF was left.
   useEffect(() => {
     void layoutVersion;
     const shown = shownRef.current;
@@ -315,27 +377,48 @@ export function PdfWindow() {
     const { viewer, scrollModes } = shown;
     const wanted = columns === 1 ? scrollModes.vertical : scrollModes.wrapped;
     if (viewer.scrollMode !== wanted) viewer.scrollMode = wanted;
-    if (zoom !== "fit") {
-      viewer.currentScale = zoom;
-      return;
-    }
-    // pdf.js starts with no scale, and its page views have no size until it has one.
-    if (!(viewer.currentScale > 0)) viewer.currentScale = 1;
-    const views = Array.from({ length: viewer.pagesCount }, (_, i) => {
-      const view = viewer.getPageView(i) as {
-        viewport: { width: number; height: number };
-      };
-      return view.viewport;
-    });
-    const sizes = sizesAtFullScale(views, viewer.currentScale);
-    if (sizes === null) return;
-    const room = {
-      width: stage.clientWidth - 2 * PAGE_GAP,
-      height: stage.clientHeight - 2 * PAGE_GAP,
-    };
-    const fitted = fitZoom(sizes, columns, cover, room);
-    if (fitted > 0) viewer.currentScale = fitted;
+    const scale =
+      zoom === "fit" ? fittedScale(viewer, stage, columns, cover) : zoom;
+    if (scale !== null) viewer.currentScale = scale;
+    const resume = resumeRef.current;
+    if (resume === null) return;
+    resumeRef.current = null;
+    const box = pageBox(stage, resume.page);
+    if (box !== null) stage.scrollTop = box.top + resume.scroll * box.height;
   }, [columns, cover, zoom, layoutVersion]);
+
+  // Where the reader is, kept for next time once the pages stop moving.
+  const savePosition = useEffectEvent(() => {
+    const stage = stageRef.current;
+    // Not before the pages are shown where they were left: that would overwrite it.
+    if (stage === null || shownRef.current === null) return;
+    if (resumeRef.current !== null) return;
+    const box = pageBox(stage, page);
+    const scroll =
+      box === null ? 0 : fractionDown(box.top, box.height, stage.scrollTop);
+    void commands.pdfPosition({
+      token: tokenRef.current,
+      pos: positionOf(page, scroll, columns, zoom),
+    });
+  });
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (stage === null || doc === null) return;
+    // `columns` and `zoom` are kept as they change, as well as on scrolling.
+    void columns;
+    void zoom;
+    let timer = 0;
+    const later = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(savePosition, POSITION_SAVE_DELAY_MS);
+    };
+    stage.addEventListener("scroll", later, { passive: true });
+    later();
+    return () => {
+      stage.removeEventListener("scroll", later);
+      window.clearTimeout(timer);
+    };
+  }, [doc, columns, zoom]);
 
   // A fitted zoom follows the window's size, unless the zoom is kept (K).
   useEffect(() => {
