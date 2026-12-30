@@ -5,6 +5,7 @@ import { buildKeymap } from "../../commands/keymap";
 import { type Area, getCommand, listCommands } from "../../commands/registry";
 import { Titlebar } from "../frame/titlebar";
 import { type EditorWindowControls, setActiveEditor } from "./active-editor";
+import { hasJsonTree, jsonTreeControls } from "./active-json-tree";
 import { BigFileView } from "./big-file-view";
 import {
   activate,
@@ -27,6 +28,7 @@ import {
   save,
   saveTab,
   stepTabBy,
+  textAndCursor,
   toggleMinimap,
   toggleWrap,
 } from "./editor-actions";
@@ -44,6 +46,8 @@ import {
 import { keptTabs } from "./editor-tabs";
 import { FileFinder, FolderSearch } from "./finder";
 import { FolderPane, folderOf } from "./folder-pane";
+import { JsonTree } from "./json-tree";
+import { pathAt } from "./json-tree-model";
 import { MarkdownPreview } from "./markdown-preview";
 import { indentLabel, wrapsFor } from "./setup";
 import { languageOf, statusParts } from "./status";
@@ -146,6 +150,13 @@ const controls: EditorWindowControls = {
     if (tab !== undefined && hasFormatMode(tab)) {
       updateTab(tab.id, { formatOn: !tab.formatOn });
       reconfigureTab(tab.id);
+      refreshPreview();
+      // The JSON tree takes the keyboard when it shows; the text when it goes.
+      requestAnimationFrame(() => {
+        const tree = document.querySelector<HTMLElement>(".editor-tree");
+        if (tree !== null) tree.focus();
+        else focusText();
+      });
     }
   },
   markdownPreview: (toSide) => {
@@ -161,7 +172,29 @@ const controls: EditorWindowControls = {
     if (preview !== null) refreshPreview();
     else focusText();
   },
-  copyJsonPath: () => {},
+  copyJsonPath: () => {
+    const tab = activeTab();
+    const language = tab === undefined ? "" : languageOf(tab.name);
+    if (language !== "json" && language !== "jsonl") {
+      setStore({ problem: "Copy JSON path works in a JSON or JSONL file." });
+      return;
+    }
+    if (hasJsonTree()) {
+      jsonTreeControls.copy("path");
+      return;
+    }
+    const now = textAndCursor();
+    if (now === null) return;
+    const path = pathAt(now.text, language === "jsonl", now.cursor);
+    if (path === null) {
+      setStore({ problem: "The cursor is in no JSON value." });
+      return;
+    }
+    void commands.editorClipboardSet({ text: path }).then((result) => {
+      if (result.status === "error")
+        setStore({ problem: result.error.message });
+    });
+  },
   inspectorShown: () => getStore().inspectorShown,
   toggleInspector: () =>
     setStore({ inspectorShown: !getStore().inspectorShown }),
@@ -579,6 +612,10 @@ export function EditorWindow() {
   const language = tab === undefined ? "text" : languageOf(tab.name);
   const isPreviewing =
     store.preview !== null && tab?.isText === true && language === "markdown";
+  const isTree =
+    tab?.formatOn === true &&
+    !tab.isBinary &&
+    (language === "json" || language === "jsonl");
   const applied =
     store.config === null ? null : { ...store.config, ...store.vimOverrides };
   const isFormatOn = tab?.formatOn ?? false;
@@ -779,9 +816,18 @@ export function EditorWindow() {
           hidden={
             tab === undefined ||
             !tab.isText ||
+            isTree ||
             (isPreviewing && store.preview?.toSide === false)
           }
         />
+        {isTree && tab !== undefined && (
+          <JsonTree
+            text={tab.isText ? store.previewText : null}
+            path={tab.path}
+            isLines={language === "jsonl"}
+            showsPictures={applied?.pictures ?? true}
+          />
+        )}
         {isPreviewing && tab !== undefined && (
           <MarkdownPreview
             text={store.previewText}
@@ -791,6 +837,7 @@ export function EditorWindow() {
         {tab !== undefined &&
           !tab.isText &&
           !tab.isBinary &&
+          !isTree &&
           tab.path !== null && (
             <BigFileView
               path={tab.path}

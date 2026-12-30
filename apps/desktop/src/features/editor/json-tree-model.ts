@@ -1,0 +1,424 @@
+// The JSON tree of a JSON or JSONL text the editor holds (Part II "Text editor": JSON and
+// JSONL parse into a collapsible tree). Only open containers are read, and every edit
+// is a change to the text, so the editor's undo and redo take it back.
+
+export type JsonKind =
+  "object" | "array" | "string" | "number" | "bool" | "null";
+
+export interface JsonRow {
+  /** `items.1.k`; a JSONL record's starts with its number. */
+  path: string;
+  /** A member's key, or `[3]` for an element or a record. */
+  key: string;
+  kind: JsonKind;
+  preview: string;
+  /** A container's keys or items. */
+  count: number | null;
+  depth: number;
+  /** The value. */
+  from: number;
+  to: number;
+  /** The member: its key (if any) and value; a record: its whole line. */
+  memberFrom: number;
+  memberTo: number;
+  keyFrom: number | null;
+  keyTo: number | null;
+  /** The members before and after it in its container. */
+  prev: [number, number] | null;
+  next: [number, number] | null;
+  isRecord: boolean;
+}
+
+/** One text change, in positions of the text before it. */
+export interface Change {
+  from: number;
+  to: number;
+  insert: string;
+}
+
+/** A container shows at most this many children; the rest wait for the byte view. */
+const MOST_CHILDREN = 10_000;
+const PREVIEW = 160;
+
+const isSpace = (c: number) => c === 32 || c === 9 || c === 10 || c === 13;
+
+function skipSpace(text: string, at: number): number {
+  let i = at;
+  while (i < text.length && isSpace(text.charCodeAt(i))) i++;
+  return i;
+}
+
+/** Just after the string whose opening quote is at `at`. */
+function stringEnd(text: string, at: number): number {
+  let i = at + 1;
+  while (i < text.length) {
+    const c = text.charCodeAt(i);
+    if (c === 92) i += 2;
+    else if (c === 34) return i + 1;
+    else i++;
+  }
+  return text.length;
+}
+
+/** Just after the value starting at `at`. */
+function valueEnd(text: string, at: number): number {
+  const c = text.charCodeAt(at);
+  if (c === 34) return stringEnd(text, at);
+  if (c === 123 || c === 91) {
+    let depth = 0;
+    let i = at;
+    while (i < text.length) {
+      const d = text.charCodeAt(i);
+      if (d === 34) {
+        i = stringEnd(text, i);
+        continue;
+      }
+      if (d === 123 || d === 91) depth++;
+      else if (d === 125 || d === 93) {
+        depth--;
+        if (depth === 0) return i + 1;
+      }
+      i++;
+    }
+    return text.length;
+  }
+  let i = at;
+  while (i < text.length) {
+    const d = text.charCodeAt(i);
+    if (d === 44 || d === 125 || d === 93 || isSpace(d)) break;
+    i++;
+  }
+  return i;
+}
+
+interface Child {
+  key: string | null;
+  keyFrom: number | null;
+  keyTo: number | null;
+  from: number;
+  to: number;
+}
+
+function decodeKey(raw: string): string {
+  try {
+    const value: unknown = JSON.parse(raw);
+    return typeof value === "string" ? value : raw;
+  } catch {
+    return raw.slice(1, -1);
+  }
+}
+
+/** The children of the container whose `{` or `[` is at `at`. */
+function childrenAt(text: string, at: number): Child[] {
+  const isObject = text.charCodeAt(at) === 123;
+  const out: Child[] = [];
+  let i = at + 1;
+  while (i < text.length) {
+    i = skipSpace(text, i);
+    const c = text.charCodeAt(i);
+    if (c === 125 || c === 93 || Number.isNaN(c)) break;
+    if (c === 44) {
+      i++;
+      continue;
+    }
+    let key: string | null = null;
+    let keyFrom: number | null = null;
+    let keyTo: number | null = null;
+    if (isObject) {
+      keyFrom = i;
+      keyTo = stringEnd(text, i);
+      key = decodeKey(text.slice(keyFrom, keyTo));
+      i = skipSpace(text, keyTo);
+      if (text.charCodeAt(i) === 58) i++;
+      i = skipSpace(text, i);
+    }
+    const to = valueEnd(text, i);
+    out.push({ key, keyFrom, keyTo, from: i, to });
+    // A broken text that doesn't move on ends the list.
+    if (to <= i) break;
+    i = to;
+  }
+  return out;
+}
+
+function headOf(
+  text: string,
+  from: number,
+  to: number,
+): { kind: JsonKind; preview: string } {
+  const c = text.charCodeAt(from);
+  if (c === 123) return { kind: "object", preview: "{...}" };
+  if (c === 91) return { kind: "array", preview: "[...]" };
+  const kind: JsonKind =
+    c === 34
+      ? "string"
+      : c === 116 || c === 102
+        ? "bool"
+        : c === 110
+          ? "null"
+          : "number";
+  const raw = text.slice(from, Math.min(to, from + PREVIEW));
+  return { kind, preview: to - from > PREVIEW ? `${raw}…` : raw };
+}
+
+function makeRow(
+  text: string,
+  child: Child,
+  index: number,
+  depth: number,
+  prefix: string,
+  neighbours: { prev: Child | undefined; next: Child | undefined },
+): JsonRow {
+  const step = child.key ?? String(index);
+  const { kind, preview } = headOf(text, child.from, child.to);
+  const member = (c: Child | undefined): [number, number] | null =>
+    c === undefined ? null : [c.keyFrom ?? c.from, c.to];
+  return {
+    path: prefix === "" ? step : `${prefix}.${step}`,
+    key: child.key ?? `[${index}]`,
+    kind,
+    preview,
+    count:
+      kind === "object" || kind === "array"
+        ? childrenAt(text, child.from).length
+        : null,
+    depth,
+    from: child.from,
+    to: child.to,
+    memberFrom: child.keyFrom ?? child.from,
+    memberTo: child.to,
+    keyFrom: child.keyFrom,
+    keyTo: child.keyTo,
+    prev: member(neighbours.prev),
+    next: member(neighbours.next),
+    isRecord: false,
+  };
+}
+
+/** The rows the tree shows: the top level, and under each open container its children. */
+export function flattenJson(
+  text: string,
+  isLines: boolean,
+  open: ReadonlySet<string>,
+): JsonRow[] {
+  const rows: JsonRow[] = [];
+  const visit = (at: number, depth: number, prefix: string) => {
+    const children = childrenAt(text, at).slice(0, MOST_CHILDREN);
+    children.forEach((child, i) => {
+      const row = makeRow(text, child, i, depth, prefix, {
+        prev: children[i - 1],
+        next: children[i + 1],
+      });
+      rows.push(row);
+      if (row.count !== null && open.has(row.path)) {
+        visit(child.from, depth + 1, row.path);
+      }
+    });
+  };
+  if (!isLines) {
+    const start = skipSpace(text, text.charCodeAt(0) === 0xfeff ? 1 : 0);
+    const c = text.charCodeAt(start);
+    if (c === 123 || c === 91) visit(start, 0, "");
+    return rows;
+  }
+  let record = 0;
+  let lineStart = 0;
+  while (lineStart < text.length) {
+    const newline = text.indexOf("\n", lineStart);
+    const lineEnd = newline < 0 ? text.length : newline + 1;
+    const from = skipSpace(text, lineStart);
+    if (from < lineEnd && from < text.length) {
+      const to = valueEnd(text, from);
+      const child: Child = { key: null, keyFrom: null, keyTo: null, from, to };
+      const row = makeRow(text, child, record, 0, "", {
+        prev: undefined,
+        next: undefined,
+      });
+      rows.push({
+        ...row,
+        memberFrom: lineStart,
+        memberTo: lineEnd,
+        isRecord: true,
+      });
+      if (row.count !== null && open.has(row.path)) visit(from, 1, row.path);
+      record++;
+    }
+    if (rows.length > MOST_CHILDREN * 10) break;
+    lineStart = lineEnd;
+  }
+  return rows;
+}
+
+/** The tree's line for a row (Part II): `[26]: {...} 5 keys`, `name: "files"`. */
+export function labelOf(row: JsonRow): string {
+  const one = row.kind === "object" ? "key" : "item";
+  const count =
+    row.count === null
+      ? ""
+      : ` ${row.count} ${one}${row.count === 1 ? "" : "s"}`;
+  return `${row.key}: ${row.preview}${count}`;
+}
+
+/** dd: the member goes, with the comma between it and a neighbour. */
+export function removeChange(text: string, row: JsonRow): Change {
+  if (row.isRecord)
+    return { from: row.memberFrom, to: row.memberTo, insert: "" };
+  if (row.next !== null) {
+    return { from: row.memberFrom, to: row.next[0], insert: "" };
+  }
+  if (row.prev !== null) {
+    return { from: row.prev[1], to: row.memberTo, insert: "" };
+  }
+  void text;
+  return { from: row.memberFrom, to: row.memberTo, insert: "" };
+}
+
+/** o and O: a new member after or before the row (`"": null` in an object, `null` else). */
+export function addChange(
+  text: string,
+  row: JsonRow,
+  where: "after" | "before",
+): Change {
+  if (row.isRecord) {
+    const at = where === "after" ? row.memberTo : row.memberFrom;
+    const needsBreak = where === "after" && !text.slice(0, at).endsWith("\n");
+    return { from: at, to: at, insert: needsBreak ? "\n{}\n" : "{}\n" };
+  }
+  const member = row.keyFrom === null ? "null" : '"": null';
+  return where === "after"
+    ? { from: row.memberTo, to: row.memberTo, insert: `, ${member}` }
+    : { from: row.memberFrom, to: row.memberFrom, insert: `${member}, ` };
+}
+
+/** K and J: the member swaps places with the one before or after it. */
+export function moveChange(
+  text: string,
+  row: JsonRow,
+  step: 1 | -1,
+): Change[] | null {
+  const other = step === 1 ? row.next : row.prev;
+  if (other === null || row.isRecord) return null;
+  const mine = text.slice(row.memberFrom, row.memberTo);
+  const theirs = text.slice(other[0], other[1]);
+  return [
+    { from: row.memberFrom, to: row.memberTo, insert: theirs },
+    { from: other[0], to: other[1], insert: mine },
+  ];
+}
+
+/** r: the member's key, written as JSON. */
+export function renameChange(row: JsonRow, key: string): Change {
+  return {
+    from: row.keyFrom ?? row.from,
+    to: row.keyTo ?? row.from,
+    insert: JSON.stringify(key),
+  };
+}
+
+/** i: the value replaced; null when what was typed isn't JSON. */
+export function valueChange(row: JsonRow, value: string): Change | null {
+  try {
+    JSON.parse(value);
+  } catch {
+    return null;
+  }
+  return { from: row.from, to: row.to, insert: value.trim() };
+}
+
+/**
+ * The paths of the containers at or under `under` ("" for all), at most `limit`: what
+ * zR (all) and zO (all below) open.
+ */
+export function containerPaths(
+  text: string,
+  isLines: boolean,
+  under: string,
+  limit = 5000,
+): string[] {
+  const found: string[] = [];
+  const everything = new Set<string>();
+  // Opening level by level: each pass opens the containers the last one showed.
+  for (let depth = 0; depth < 64 && found.length < limit; depth++) {
+    const rows = flattenJson(text, isLines, everything);
+    let added = 0;
+    for (const row of rows) {
+      if (row.count === null || everything.has(row.path)) continue;
+      const isUnder =
+        under === "" || row.path === under || row.path.startsWith(`${under}.`);
+      const leadsThere = under.startsWith(`${row.path}.`);
+      if (!isUnder && !leadsThere) continue;
+      everything.add(row.path);
+      if (isUnder) found.push(row.path);
+      added++;
+      if (found.length >= limit) break;
+    }
+    if (added === 0) break;
+  }
+  return found;
+}
+
+/** The path of the deepest member holding `offset`, within the container at `at`. */
+function descend(
+  text: string,
+  at: number,
+  prefix: string,
+  offset: number,
+): string {
+  const c = text.charCodeAt(at);
+  if (c !== 123 && c !== 91) return prefix;
+  const children = childrenAt(text, at);
+  for (let i = 0; i < children.length; i++) {
+    const child = children[i];
+    if (child === undefined) continue;
+    if (offset < (child.keyFrom ?? child.from) || offset > child.to) continue;
+    const step = child.key ?? String(i);
+    const path = prefix === "" ? step : `${prefix}.${step}`;
+    return offset > child.from ? descend(text, child.from, path, offset) : path;
+  }
+  return prefix;
+}
+
+/** Ctrl+Shift+C in the text: the path of the node at `offset`, or null outside any. */
+export function pathAt(
+  text: string,
+  isLines: boolean,
+  offset: number,
+): string | null {
+  if (!isLines) {
+    const start = skipSpace(text, text.charCodeAt(0) === 0xfeff ? 1 : 0);
+    const path = descend(text, start, "", offset);
+    return path === "" ? null : path;
+  }
+  let record = 0;
+  let lineStart = 0;
+  while (lineStart <= offset && lineStart < text.length) {
+    const newline = text.indexOf("\n", lineStart);
+    const lineEnd = newline < 0 ? text.length : newline + 1;
+    const from = skipSpace(text, lineStart);
+    const isRecord = from < lineEnd;
+    if (offset < lineEnd) {
+      return isRecord ? descend(text, from, String(record), offset) : null;
+    }
+    if (isRecord) record++;
+    lineStart = lineEnd;
+  }
+  return null;
+}
+
+/** yy, ym, yk and Y: the node's text, its member, its key or its path. */
+export function copyText(
+  text: string,
+  row: JsonRow,
+  what: "node" | "member" | "key" | "path",
+): string {
+  switch (what) {
+    case "node":
+      return text.slice(row.from, row.to);
+    case "member":
+      return text.slice(row.memberFrom, row.memberTo).trim();
+    case "key":
+      return row.keyFrom === null ? row.key.slice(1, -1) : row.key;
+    case "path":
+      return row.path;
+  }
+}

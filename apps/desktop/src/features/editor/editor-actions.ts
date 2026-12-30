@@ -2,6 +2,7 @@
 // follow a growing file. CodeMirror's view is one for the window; each text tab keeps
 // its own state, swapped into the view when the tab shows.
 
+import { redo, undo } from "@codemirror/commands";
 import {
   findNext as findNextMatch,
   findPrevious as findPreviousMatch,
@@ -103,7 +104,31 @@ function onUpdate(state: EditorState, docChanged: boolean): void {
     ),
     caret: caretOf(state),
   });
-  if (docChanged && getStore().preview !== null) schedulePreview();
+  const needsText = getStore().preview !== null || tab.formatOn;
+  if (docChanged && needsText) schedulePreview();
+}
+
+/** The JSON tree's edits: changes to the text shown, which undo takes back. */
+export function applyChanges(
+  changes: readonly { from: number; to: number; insert: string }[],
+): boolean {
+  const tab = activeTab();
+  if (view === null || tab === undefined || !tab.isText) return false;
+  if (tab.readOnly) {
+    setStore({ problem: tab.note ?? "This file opened read-only." });
+    return false;
+  }
+  view.dispatch({ changes: [...changes] });
+  refreshPreview();
+  return true;
+}
+
+/** u and Ctrl+R in the JSON tree: the text's own undo and redo. */
+export function historyStep(way: "undo" | "redo"): void {
+  if (view === null) return;
+  if (way === "undo") undo(view);
+  else redo(view);
+  refreshPreview();
 }
 
 let previewTimer = 0;
@@ -251,7 +276,7 @@ export function activate(id: number | null): void {
   }
   view.setState(state);
   setStore({ caret: caretOf(state) });
-  if (getStore().preview !== null) refreshPreview();
+  if (getStore().preview !== null || tab?.formatOn === true) refreshPreview();
   const shown = view;
   requestAnimationFrame(() => {
     shown.requestMeasure();
@@ -629,6 +654,15 @@ export async function followOnce(): Promise<void> {
 /** Gives the text area the keyboard. */
 export function focusText(): void {
   view?.focus();
+}
+
+/** The text shown and the cursor in it, now (Copy JSON path in the text). */
+export function textAndCursor(): { text: string; cursor: number } | null {
+  if (view === null || activeTab()?.isText !== true) return null;
+  return {
+    text: view.state.doc.toString(),
+    cursor: view.state.selection.main.head,
+  };
 }
 
 /** Whether the text area has the keyboard. */

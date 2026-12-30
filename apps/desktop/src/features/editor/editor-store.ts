@@ -83,7 +83,7 @@ export interface EditorStore {
   inspectorShown: boolean;
   /** Ctrl+Shift+V (in place of the text) or Ctrl+K V (beside it). */
   preview: { toSide: boolean } | null;
-  /** The text the preview shows: the Markdown tab's, a moment after each change. */
+  /** The text the preview or the JSON tree shows: the tab's, a moment after each change. */
   previewText: string;
 }
 

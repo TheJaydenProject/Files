@@ -326,6 +326,18 @@ export const commands = {
 	 * window (DESIGN 7.2); None for a path that isn't a picture file.
 	 */
 	editorPreviewUrls: (request: PreviewUrlsRequest, options?: InvokeOptions) => __TAURI_INVOKE<(string | null)[]>("editor_preview_urls", { request }, options),
+	/** The clipboard's text, for the JSON tree's paste (p, P). */
+	editorClipboardGet: (options?: InvokeOptions) => typedError<string | null, IpcError_Serialize>(__TAURI_INVOKE("editor_clipboard_get", undefined, options)),
+	/** Puts text on the clipboard (the JSON tree's yy, ym, yk, Y; Copy JSON path). */
+	editorClipboardSet: (request: ClipboardTextRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("editor_clipboard_set", { request }, options)),
+	/** A JSON file too big to edit, as a tree: one container's children at a time. */
+	editorJsonChildren: (request: JsonChildrenRequest_Deserialize, options?: InvokeOptions) => typedError<NodeView_Serialize[], IpcError_Serialize>(__TAURI_INVOKE("editor_json_children", { request }, options)),
+	/** A node's path in a big JSON file's tree (Copy JSON path). */
+	editorJsonPath: (request: JsonNodeRequest, options?: InvokeOptions) => typedError<string, IpcError_Serialize>(__TAURI_INVOKE("editor_json_path", { request }, options)),
+	/** A node's value as written, in a big JSON file (Enter, a picture, yy). */
+	editorJsonValue: (request: JsonNodeRequest, options?: InvokeOptions) => typedError<string, IpcError_Serialize>(__TAURI_INVOKE("editor_json_value", { request }, options)),
+	/** The picture a JSON string holds (base64 or a data: URL), if it holds one. */
+	editorFindPicture: (request: FindPictureRequest, options?: InvokeOptions) => __TAURI_INVOKE<JsonPicture | null>("editor_find_picture", { request }, options),
 	/** A folder's entries for the editor's folder pane. */
 	editorFolderList: (request: FolderListRequest, options?: InvokeOptions) => typedError<FolderEntry[], IpcError_Serialize>(__TAURI_INVOKE("editor_folder_list", { request }, options)),
 	/**
@@ -687,6 +699,10 @@ export type ClipboardCopyRequest_Serialize = {
  *  greyed with nothing to paste (Part II).
  */
 export type ClipboardHolds = "files" | "picture" | "nothing";
+
+export type ClipboardTextRequest = {
+	text: string,
+};
 
 /**  One cell's value, for the column in the same place of the request's list. */
 export type ColumnValue = 
@@ -1319,6 +1335,12 @@ export type FindFilesRequest = {
 	hidden: boolean,
 };
 
+export type FindPictureRequest = {
+	value: string,
+	/**  The node's path, for the label over the picture. */
+	path: string,
+};
+
 /**  One finished job, as Finished jobs lists it (DESIGN Part II `ops.finished`). */
 export type FinishedJob = FinishedJob_Serialize | FinishedJob_Deserialize;
 
@@ -1418,6 +1440,16 @@ export type FoldersConfig_Serialize = {
 	dates: DateStyle,
 	/**  A double click on empty space goes up a folder. */
 	up_on_double_click: boolean,
+};
+
+/**  A picture a string holds. */
+export type FoundPicture = {
+	/**  `image/png`, `image/jpeg`, `image/gif` or `image/webp`. */
+	mime: string,
+	width: number,
+	height: number,
+	/**  The decoded picture's size in bytes. */
+	bytes: number,
 };
 
 export type FrameState = FrameState_Serialize | FrameState_Deserialize;
@@ -1749,6 +1781,38 @@ export type JobSummary = {
 	itemsDone: number,
 	itemsSkipped: number,
 	bytesDone: number,
+};
+
+export type JsonChildrenRequest = JsonChildrenRequest_Serialize | JsonChildrenRequest_Deserialize;
+
+export type JsonChildrenRequest_Deserialize = {
+	path: string,
+	/**  None for the top level. */
+	node?: number | null,
+	first: number,
+	count: number,
+};
+
+export type JsonChildrenRequest_Serialize = {
+	path: string,
+	/**  None for the top level. */
+	node: number | null,
+	first: number,
+	count: number,
+};
+
+/**  What a value is. */
+export type JsonKind = "object" | "array" | "string" | "number" | "bool" | "null";
+
+export type JsonNodeRequest = {
+	path: string,
+	node: number | null,
+};
+
+/**  A picture inside a JSON string, and the label Part II puts over it. */
+export type JsonPicture = {
+	picture: FoundPicture,
+	label: string,
 };
 
 /**
@@ -2112,6 +2176,33 @@ export type NoBinSides_Deserialize = {
 export type NoBinSides_Serialize = {
 	left: string | null,
 	right: string | null,
+};
+
+/**  One child as the tree shows it. */
+export type NodeView = NodeView_Serialize | NodeView_Deserialize;
+
+/**  One child as the tree shows it. */
+export type NodeView_Deserialize = {
+	node: number | null,
+	/**  A member's key, or `[26]` for an element or a record. */
+	key: string,
+	kind: JsonKind,
+	/**  A value as written (cut short), or `{...}` and `[...]` for containers. */
+	preview: string,
+	/**  A container's keys or items, when counted. */
+	childCount?: number | null,
+};
+
+/**  One child as the tree shows it. */
+export type NodeView_Serialize = {
+	node: number | null,
+	/**  A member's key, or `[26]` for an element or a record. */
+	key: string,
+	kind: JsonKind,
+	/**  A value as written (cut short), or `{...}` and `[...]` for containers. */
+	preview: string,
+	/**  A container's keys or items, when counted. */
+	childCount: number | null,
 };
 
 /**  What a job is to do. */

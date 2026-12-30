@@ -29,6 +29,7 @@ pub struct Editors {
     pending: Mutex<Vec<String>>,
     indexes: Mutex<HashMap<String, Arc<LineIndex>>>,
     unsaved: AtomicBool,
+    json: Mutex<JsonTrees>,
 }
 
 impl Editors {
@@ -402,6 +403,160 @@ pub fn editor_vimrc(state: tauri::State<'_, AppState>) -> Result<Option<VimrcTex
     }))
 }
 
+/// Text as the clipboard keeps it (CF_UNICODETEXT): UTF-16, ending in a NUL.
+fn text_to_clip(text: &str) -> Vec<u8> {
+    text.encode_utf16()
+        .chain(std::iter::once(0))
+        .flat_map(u16::to_le_bytes)
+        .collect()
+}
+
+/// The clipboard's text, up to its NUL.
+fn clip_to_text(bytes: &[u8]) -> String {
+    let units: Vec<u16> = bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u16::from_le_bytes(*pair))
+        .take_while(|&unit| unit != 0)
+        .collect();
+    String::from_utf16_lossy(&units)
+}
+
+/// The clipboard's text, for the JSON tree's paste (p, P).
+#[tauri::command(async)]
+pub fn editor_clipboard_get() -> Result<Option<String>, IpcError> {
+    Ok(files_win::clipboard_get(files_win::ClipFormat::Text)?.map(|b| clip_to_text(&b)))
+}
+
+#[derive(Debug, Deserialize, specta::Type)]
+pub struct ClipboardTextRequest {
+    pub text: String,
+}
+
+/// Puts text on the clipboard (the JSON tree's yy, ym, yk, Y; Copy JSON path).
+#[tauri::command(async)]
+pub fn editor_clipboard_set(request: ClipboardTextRequest) -> Result<(), IpcError> {
+    files_win::clipboard_set(&[(files_win::ClipFormat::Text, text_to_clip(&request.text))])?;
+    Ok(())
+}
+
+/// The trees of JSON files too big to edit, by path, each read again when its file
+/// changes size.
+#[derive(Default)]
+pub struct JsonTrees(HashMap<String, (u64, files_text::JsonIndex)>);
+
+impl JsonTrees {
+    fn tree(&mut self, path: &Path) -> std::io::Result<&mut files_text::JsonIndex> {
+        let key = path.display().to_string().to_lowercase();
+        let size = std::fs::metadata(path)?.len();
+        let stale = self.0.get(&key).is_none_or(|(s, _)| *s != size);
+        if stale {
+            self.0
+                .insert(key.clone(), (size, files_text::JsonIndex::open(path)?));
+        }
+        Ok(&mut self.0.get_mut(&key).expect("just put there").1)
+    }
+
+    fn children(
+        &mut self,
+        path: &Path,
+        node: Option<files_text::NodeId>,
+        first: u32,
+        count: u32,
+    ) -> std::io::Result<Vec<files_text::NodeView>> {
+        let tree = self.tree(path)?;
+        let node = node.unwrap_or_else(|| tree.root());
+        tree.children(node, first, count)
+    }
+
+    fn path(&self, path: &Path, node: files_text::NodeId) -> String {
+        let key = path.display().to_string().to_lowercase();
+        self.0
+            .get(&key)
+            .map(|(_, tree)| tree.path_of(node))
+            .unwrap_or_default()
+    }
+
+    fn value(&mut self, path: &Path, node: files_text::NodeId) -> std::io::Result<String> {
+        self.tree(path)?.value_text(node, 64 << 20)
+    }
+}
+
+#[derive(Debug, Deserialize, specta::Type)]
+pub struct JsonChildrenRequest {
+    pub path: String,
+    /// None for the top level.
+    #[specta(type = Option<f64>)]
+    pub node: Option<u64>,
+    pub first: u32,
+    pub count: u32,
+}
+
+/// A JSON file too big to edit, as a tree: one container's children at a time.
+#[tauri::command(async)]
+pub fn editor_json_children(
+    state: tauri::State<'_, AppState>,
+    request: JsonChildrenRequest,
+) -> Result<Vec<files_text::NodeView>, IpcError> {
+    let path = disk_path(&request.path)?;
+    lock(&state.editors.json)
+        .children(&path, request.node, request.first, request.count.min(5_000))
+        .map_err(|e| about(&path, e))
+}
+
+#[derive(Debug, Deserialize, specta::Type)]
+pub struct JsonNodeRequest {
+    pub path: String,
+    #[specta(type = f64)]
+    pub node: u64,
+}
+
+/// A node's path in a big JSON file's tree (Copy JSON path).
+#[tauri::command(async)]
+pub fn editor_json_path(
+    state: tauri::State<'_, AppState>,
+    request: JsonNodeRequest,
+) -> Result<String, IpcError> {
+    let path = disk_path(&request.path)?;
+    Ok(lock(&state.editors.json).path(&path, request.node))
+}
+
+/// A node's value as written, in a big JSON file (Enter, a picture, yy).
+#[tauri::command(async)]
+pub fn editor_json_value(
+    state: tauri::State<'_, AppState>,
+    request: JsonNodeRequest,
+) -> Result<String, IpcError> {
+    let path = disk_path(&request.path)?;
+    lock(&state.editors.json)
+        .value(&path, request.node)
+        .map_err(|e| about(&path, e))
+}
+
+#[derive(Debug, Deserialize, specta::Type)]
+pub struct FindPictureRequest {
+    pub value: String,
+    /// The node's path, for the label over the picture.
+    pub path: String,
+}
+
+/// A picture inside a JSON string, and the label Part II puts over it.
+#[derive(Debug, Clone, Serialize, specta::Type)]
+pub struct JsonPicture {
+    pub picture: files_text::FoundPicture,
+    pub label: String,
+}
+
+/// The picture a JSON string holds (base64 or a data: URL), if it holds one.
+#[tauri::command(async)]
+pub fn editor_find_picture(request: FindPictureRequest) -> Option<JsonPicture> {
+    let text = request.value.trim().trim_matches('"');
+    let picture = files_text::find_pictures(text)?;
+    let label = files_text::picture_label(&request.path, &picture);
+    Some(JsonPicture { picture, label })
+}
+
 /// Whether the Markdown preview may show `path`: a picture that is a file.
 fn previewable(path: &Path) -> bool {
     let is_picture = path
@@ -438,12 +593,39 @@ pub fn editor_preview_urls(
 
 /// A closed editor window's indexes go.
 pub fn forget(app: &tauri::AppHandle) {
-    lock(&app.state::<AppState>().editors.indexes).clear();
+    let editors = &app.state::<AppState>().editors;
+    lock(&editors.indexes).clear();
+    lock(&editors.json).0.clear();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clipboard_text_goes_both_ways_as_utf16() {
+        let bytes = text_to_clip("é😀\n");
+        assert_eq!(bytes.len() % 2, 0);
+        assert_eq!(&bytes[bytes.len() - 2..], [0, 0], "ends in a NUL");
+        assert_eq!(clip_to_text(&bytes), "é😀\n");
+        // What follows the NUL isn't text.
+        let mut padded = text_to_clip("ab");
+        padded.extend_from_slice(&[0x41, 0x00]);
+        assert_eq!(clip_to_text(&padded), "ab");
+    }
+
+    #[test]
+    fn a_big_json_files_tree_reads_level_by_level() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("big.json");
+        std::fs::write(&path, r#"{"a":{"b":[1,2]}}"#).unwrap();
+        let mut trees = JsonTrees::default();
+        let top = trees.children(&path, None, 0, 10).unwrap();
+        assert_eq!(top[0].label(), "a: {...} 1 key");
+        let b = trees.children(&path, Some(top[0].node), 0, 10).unwrap();
+        let items = trees.children(&path, Some(b[0].node), 0, 10).unwrap();
+        assert_eq!(trees.path(&path, items[1].node), "a.b.1");
+    }
 
     #[test]
     fn the_preview_shows_only_pictures_that_are_files() {

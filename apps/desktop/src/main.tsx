@@ -8,6 +8,7 @@ import { archiveControls } from "./features/archive/archive-actions";
 import { binControls } from "./features/bin/bin-actions";
 import { compareControls } from "./features/compare/compare-actions";
 import { EDITOR_LABEL, editorControls } from "./features/editor/active-editor";
+import { jsonTreeControls } from "./features/editor/active-json-tree";
 import { frameControls } from "./features/frame/active-frame";
 import { windowTabControls } from "./features/frame/active-window-tabs";
 import { openNewWindow } from "./features/frame/new-window";
@@ -124,6 +125,7 @@ registerAllCommands({
   bin: binControls,
   compare: compareControls,
   editor: editorControls,
+  jsonTree: jsonTreeControls,
 });
 
 // Vite replaces the flag at build time, so normal builds drop this branch and the file.

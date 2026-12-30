@@ -3,6 +3,10 @@ import {
   registerEditorCommands,
 } from "../features/editor/editor-commands";
 import {
+  type JsonTreeControls,
+  registerJsonTreeCommands,
+} from "../features/editor/json-keys";
+import {
   registerViewerCommands,
   type ViewerControls,
 } from "../features/viewer/viewer-commands";
@@ -79,6 +83,7 @@ export interface AllControls {
   bin: BinControls;
   compare: CompareControls;
   editor: EditorControls;
+  jsonTree: JsonTreeControls;
 }
 
 /** The main window's whole registry, as the app and the parity suite build it. */
@@ -108,4 +113,5 @@ export function registerAllCommands(controls: AllControls): void {
   registerBinCommands(controls.bin);
   registerCompareCommands(controls.compare);
   registerEditorCommands(controls.editor);
+  registerJsonTreeCommands(controls.jsonTree);
 }
