@@ -50,6 +50,8 @@ export type Overlay =
   | "smb"
   /** A changed host key Files blocked: both keys and Forget the old key. */
   | "keyChanged"
+  /** Books folder… (books.folder): where the Books shelf reads its books. */
+  | "booksFolder"
   | null;
 
 /** Whether the overlay is the Settings window, whose keys are the "settings" area's. */

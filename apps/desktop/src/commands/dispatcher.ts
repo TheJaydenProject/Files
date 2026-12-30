@@ -60,8 +60,10 @@ export function createDispatcher(
       const sequence = started === null ? keys : `${started.keys} ${keys}`;
       const id = keymap.lookup(area, sequence);
       if (id !== undefined) {
-        // While typing, only commands that ask for it fire; the field keeps the key.
-        if (inField && !keymap.inFields(id)) return false;
+        // While typing, only commands that ask for it fire; the field keeps the key. A
+        // sequence the field let begin (the editor keeps letters, not Ctrl+K) is the
+        // commands' to finish: its second key isn't typing.
+        if (inField && started === null && !keymap.inFields(id)) return false;
         run(id);
         return true;
       }

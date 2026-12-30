@@ -24,11 +24,14 @@ pub struct Config {
     pub thumbs: ThumbsConfig,
     pub pictures: PicturesConfig,
     pub viewer: ViewerConfig,
+    pub books: BooksConfig,
     pub sizes: SizesConfig,
     pub git: GitConfig,
     pub search: SearchConfig,
     pub cache: CacheConfig,
     pub net: NetConfig,
+    pub editor: EditorConfig,
+    pub terminal: TerminalConfig,
     /// `[[favourite]]` entries, in the order shown.
     #[serde(rename = "favourite")]
     pub favourites: Vec<Favourite>,
@@ -60,11 +63,14 @@ impl Default for Config {
             thumbs: ThumbsConfig::default(),
             pictures: PicturesConfig::default(),
             viewer: ViewerConfig::default(),
+            books: BooksConfig::default(),
             sizes: SizesConfig::default(),
             git: GitConfig::default(),
             search: SearchConfig::default(),
             cache: CacheConfig::default(),
             net: NetConfig::default(),
+            editor: EditorConfig::default(),
+            terminal: TerminalConfig::default(),
             favourites: Vec::new(),
             connections: Vec::new(),
             keys: IndexMap::new(),
@@ -86,6 +92,57 @@ pub struct ConnectionConfig {
     pub port: Option<u16>,
     pub path: Option<String>,
     pub options: std::collections::BTreeMap<String, String>,
+}
+
+/// `[terminal]`: the embedded terminal (DESIGN 8.2, 7.8).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct TerminalConfig {
+    pub shell: TerminalShell,
+    /// The shell's full path when it isn't on PATH; empty means "From PATH".
+    pub program: String,
+    /// Text size in px (Ctrl+wheel changes it, Ctrl+0 sets it back).
+    pub size: u32,
+    /// Close the terminal when its shell exits.
+    pub close: bool,
+    /// The shell's history: `person`, `off`, or a full path.
+    #[serde(deserialize_with = "a_history_setting")]
+    #[specta(type = String)]
+    pub history: String,
+}
+
+fn a_history_setting<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let history = String::deserialize(d)?;
+    if history == "person" || history == "off" || std::path::Path::new(&history).is_absolute() {
+        Ok(history)
+    } else {
+        Err(serde::de::Error::custom(
+            "terminal history is person, off or a full path",
+        ))
+    }
+}
+
+impl Default for TerminalConfig {
+    fn default() -> Self {
+        Self {
+            shell: TerminalShell::Auto,
+            program: String::new(),
+            size: 14,
+            close: true,
+            history: "person".to_owned(),
+        }
+    }
+}
+
+/// Which shell a new terminal runs: `auto` is the first found of pwsh, powershell, cmd.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "lowercase")]
+pub enum TerminalShell {
+    #[default]
+    Auto,
+    Pwsh,
+    Powershell,
+    Cmd,
 }
 
 /// `[captures]`: the resident helper, and screen captures from Slice 9 (DESIGN 8.2).
@@ -183,8 +240,7 @@ impl Default for PicturesConfig {
     }
 }
 
-/// `[viewer]`: the image viewer (DESIGN 8.2, FR-11). The PDF and book keys come with
-/// their slices.
+/// `[viewer]`: the image viewer and the readers (DESIGN 8.2, FR-11, FR-12, FR-13).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(default)]
 pub struct ViewerConfig {
@@ -193,6 +249,23 @@ pub struct ViewerConfig {
     pub strip_rows: u32,
     /// A new picture keeps the zoom and position (`K`), until toggled.
     pub keep_zoom: bool,
+    /// The PDF reader's contents sidebar is open (`F4`).
+    pub pdf_toc: bool,
+    /// The contents show the whole bookmark tree open, not just its top.
+    pub pdf_toc_full: bool,
+    /// The contents sidebar's width, in pixels.
+    pub pdf_toc_width: u32,
+    /// Pages to a row in the PDF reader: 1 to 5 (the reader clamps a hand edit).
+    pub pdf_columns: u32,
+    /// Page 1 alone on the first row, so spreads pair as in a printed book (`B`).
+    pub pdf_cover: bool,
+    /// Ink's colour, as `#rrggbb`.
+    pub ink_color: String,
+    /// Ink's line width, in points.
+    pub ink_width: f64,
+    pub book_flow: BookFlow,
+    /// Columns of a paginated book: 1 or 2.
+    pub book_columns: u32,
 }
 
 impl Default for ViewerConfig {
@@ -201,8 +274,108 @@ impl Default for ViewerConfig {
             strip_size: 96,
             strip_rows: 1,
             keep_zoom: false,
+            pdf_toc: false,
+            pdf_toc_full: false,
+            pdf_toc_width: 280,
+            pdf_columns: 1,
+            pdf_cover: false,
+            ink_color: "#e5484d".to_owned(),
+            ink_width: 2.0,
+            book_flow: BookFlow::Paginated,
+            book_columns: 1,
         }
     }
+}
+
+/// `[books]`: the books folder and server, and Part II's reading settings (DESIGN 8.2,
+/// FR-13). The reader keeps each number in its range and step and each choice among its
+/// own (the catalog in apps/desktop's books settings-model.ts); unknown keys are kept.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct BooksConfig {
+    /// Where the Books shelf reads; empty is Files' own, `<data folder>\books`.
+    pub folder: String,
+    /// The books' server (Q-4): not set up yet.
+    pub server: String,
+    /// `book`, `serif` or `sans`.
+    pub font: String,
+    /// `book` or `cascadia`.
+    pub mono: String,
+    /// Text size, 50 to 300 %.
+    pub size: u32,
+    pub weight: u32,
+    /// The smallest text, in pixels; 0 is none.
+    pub min_size: u32,
+    pub line_height: f64,
+    /// Space between paragraphs, in em.
+    pub paragraph: f64,
+    /// First-line indent, in em.
+    pub indent: f64,
+    pub word_spacing: f64,
+    pub letter_spacing: f64,
+    /// Top and bottom margins, in pixels.
+    pub margin: u32,
+    /// Side margins, in % of the page's width.
+    pub gap: u32,
+    /// Line length, in characters.
+    pub measure: u32,
+    /// `book`, `justify` or `left`.
+    pub align: String,
+    pub hyphenate: bool,
+    pub chapter_title: bool,
+    pub page_progress: bool,
+    pub progress_line: bool,
+    /// `files`, `light`, `sepia`, `dark` or `custom` ("Your own").
+    pub theme: String,
+    pub text_color: String,
+    pub page_color: String,
+    /// `keep`, `fit` or `replace`.
+    pub book_colors: String,
+    pub invert_pictures: bool,
+    /// `keep` or `override`.
+    pub styles: String,
+}
+
+impl Default for BooksConfig {
+    fn default() -> Self {
+        Self {
+            folder: String::new(),
+            server: String::new(),
+            font: "book".to_owned(),
+            mono: "book".to_owned(),
+            size: 100,
+            weight: 400,
+            min_size: 0,
+            line_height: 1.5,
+            paragraph: 1.0,
+            indent: 1.5,
+            word_spacing: 0.0,
+            letter_spacing: 0.0,
+            margin: 48,
+            gap: 6,
+            measure: 72,
+            align: "book".to_owned(),
+            hyphenate: true,
+            chapter_title: true,
+            page_progress: true,
+            progress_line: true,
+            theme: "files".to_owned(),
+            text_color: "#1b1b1b".to_owned(),
+            page_color: "#fdfcf8".to_owned(),
+            book_colors: "keep".to_owned(),
+            invert_pictures: false,
+            styles: "keep".to_owned(),
+        }
+    }
+}
+
+/// How a book flows: page by page, or one long scroll (`S`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "lowercase")]
+pub enum BookFlow {
+    #[default]
+    Paginated,
+    Scrolled,
 }
 
 /// `[sizes]`: folder sizes (DESIGN 8.2, FR-8, B-34).
@@ -302,6 +475,110 @@ impl Default for CacheConfig {
     }
 }
 
+/// `[editor]`: the text editor (DESIGN 8.2; every key and range: Part II "Editor
+/// settings"). Values out of range are clamped where they are used.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct EditorConfig {
+    /// Indent with spaces (`expandtab`/`et`).
+    pub expandtab: bool,
+    /// Spaces per indent (`shiftwidth`/`sw`), 1 to 16.
+    pub shiftwidth: u32,
+    /// A tab's width (`tabstop`/`ts`), 1 to 16.
+    pub tabstop: u32,
+    pub softtabstop: u32,
+    /// Find a file's indent when it opens.
+    pub detect_indent: bool,
+    pub number: bool,
+    pub relativenumber: bool,
+    pub cursorline: bool,
+    /// Wrap lines (`Alt+Z`).
+    pub wrap: bool,
+    /// Wrap Markdown.
+    pub wrap_prose: bool,
+    /// Show tabs and trailing spaces, drawn as `listchars` says.
+    pub list: bool,
+    pub listchars: String,
+    pub ignorecase: bool,
+    pub smartcase: bool,
+    /// The minimap (`Alt+M`).
+    pub minimap: bool,
+    /// Pictures found in JSON's base64 are drawn.
+    pub pictures: bool,
+    /// Text size in px, 8 to 32 (`Ctrl+=`, `Ctrl+-`, `Ctrl+0`).
+    pub text_size: u32,
+    pub font: String,
+    /// Vim keys.
+    pub vim: bool,
+    /// One character.
+    pub leader: String,
+    /// Your vimrc's path; lines Files can't do are listed, not ignored silently.
+    pub vimrc: String,
+    /// Enter on a text file in a pane opens it in Files' editor.
+    pub enter: bool,
+    /// Files up to this many MB (8 to 1024) are edited; bigger ones open read-only.
+    pub bound: u32,
+    pub trim_on_save: bool,
+    pub final_newline: bool,
+    /// A new file's line ends: `LF` or `CRLF`.
+    pub new_eol: String,
+    /// The byte view inserts into files up to this many GiB (1 to 4096).
+    pub bytes_copy: u32,
+    /// Bytes a row: 8, 16, 24, 32 or "fit".
+    pub byteswidth: BytesWidth,
+    /// Bytes grouped by 1, 2, 4 or 8.
+    pub bytesgroup: u32,
+    /// `hex` or `decimal`.
+    pub bytesoffset: String,
+    /// The side column: `ascii`, `latin1`, `utf8`, `utf16le` or `utf16be`.
+    pub bytestext: String,
+    pub bytesupper: bool,
+    pub bytescolours: bool,
+    /// `;`-separated `.desc` files the inspector decodes protobuf with.
+    pub protobuf_descriptors: String,
+}
+
+impl Default for EditorConfig {
+    fn default() -> Self {
+        Self {
+            expandtab: true,
+            shiftwidth: 4,
+            tabstop: 4,
+            softtabstop: 0,
+            detect_indent: true,
+            number: true,
+            relativenumber: false,
+            cursorline: true,
+            wrap: false,
+            wrap_prose: true,
+            list: true,
+            listchars: "tab:→ ,trail:·".to_owned(),
+            ignorecase: false,
+            smartcase: true,
+            minimap: true,
+            pictures: true,
+            text_size: 13,
+            font: "system".to_owned(),
+            vim: true,
+            leader: ",".to_owned(),
+            vimrc: String::new(),
+            enter: true,
+            bound: 64,
+            trim_on_save: false,
+            final_newline: false,
+            new_eol: "LF".to_owned(),
+            bytes_copy: 64,
+            byteswidth: BytesWidth::Count(16),
+            bytesgroup: 1,
+            bytesoffset: "hex".to_owned(),
+            bytestext: "ascii".to_owned(),
+            bytesupper: false,
+            bytescolours: true,
+            protobuf_descriptors: String::new(),
+        }
+    }
+}
+
 /// `[net]`: remote places (DESIGN 8.2).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(default)]
@@ -314,6 +591,14 @@ impl Default for NetConfig {
     fn default() -> Self {
         Self { cache: true }
     }
+}
+
+/// `byteswidth`: a number of bytes a row, or a word (`"fit"`: as many as the window shows).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(untagged)]
+pub enum BytesWidth {
+    Count(u32),
+    Word(String),
 }
 
 /// How often Files looks for a new version.
@@ -661,6 +946,59 @@ host = "https://dav.example.com/files"
     }
 
     #[test]
+    fn terminal_keys_have_designs_defaults_and_checks() {
+        let terminal = Config::default().terminal;
+        assert_eq!(terminal.shell, TerminalShell::Auto);
+        assert_eq!(
+            (terminal.program.as_str(), terminal.size, terminal.close),
+            ("", 14, true)
+        );
+        assert_eq!(terminal.history, "person");
+        let read = |text: &str| toml::from_str::<Config>(text).map(|c| c.terminal);
+        let set = read("[terminal]\nshell = \"pwsh\"\nhistory = 'C:\\h\\history.txt'\n").unwrap();
+        assert_eq!(set.shell, TerminalShell::Pwsh);
+        assert_eq!(set.history, r"C:\h\history.txt");
+        assert_eq!(
+            read("[terminal]\nhistory = \"off\"\n").unwrap().history,
+            "off"
+        );
+        // DESIGN 7.8's settings checks: four shells; history is person, off or a full path.
+        assert!(read("[terminal]\nshell = \"bash\"\n").is_err());
+        let relative = read("[terminal]\nhistory = \"history.txt\"\n").unwrap_err();
+        assert!(
+            relative.to_string().contains("person, off or a full path"),
+            "{relative}"
+        );
+    }
+
+    #[test]
+    fn editor_keys_have_part_twos_defaults() {
+        let editor = Config::default().editor;
+        assert!(editor.expandtab && editor.detect_indent && editor.number && editor.vim);
+        assert_eq!(
+            (editor.shiftwidth, editor.tabstop, editor.softtabstop),
+            (4, 4, 0)
+        );
+        assert_eq!(
+            (editor.text_size, editor.bound, editor.bytes_copy),
+            (13, 64, 64)
+        );
+        assert_eq!(
+            (editor.leader.as_str(), editor.new_eol.as_str()),
+            (",", "LF")
+        );
+        assert_eq!(editor.listchars, "tab:→ ,trail:·");
+        assert_eq!(editor.byteswidth, BytesWidth::Count(16));
+        assert!(!editor.wrap && editor.wrap_prose && editor.minimap && editor.pictures);
+        let text = "[editor]\ntext_size = 15\nwrap = true\nbyteswidth = \"fit\"\n";
+        let config: Config = toml::from_str(text).unwrap();
+        assert_eq!(config.editor.text_size, 15);
+        assert!(config.editor.wrap);
+        assert_eq!(config.editor.byteswidth, BytesWidth::Word("fit".to_owned()));
+        assert_eq!(config.editor.tabstop, 4);
+    }
+
+    #[test]
     fn search_uses_everything_but_neither_follows_nor_groups_unless_told() {
         let search = Config::default().search;
         assert!(search.everything);
@@ -702,6 +1040,44 @@ host = "https://dav.example.com/files"
         assert!(!config.pictures.open_in_viewer);
         assert!(config.viewer.keep_zoom);
         assert_eq!(config.viewer.strip_size, 96);
+    }
+
+    #[test]
+    fn the_readers_start_with_one_column_no_contents_and_red_ink_unless_told() {
+        let viewer = Config::default().viewer;
+        assert!(!viewer.pdf_toc && !viewer.pdf_toc_full && !viewer.pdf_cover);
+        assert_eq!((viewer.pdf_toc_width, viewer.pdf_columns), (280, 1));
+        assert_eq!(viewer.ink_color, "#e5484d");
+        assert_eq!(viewer.ink_width, 2.0);
+        assert_eq!(viewer.book_flow, BookFlow::Paginated);
+        assert_eq!(viewer.book_columns, 1);
+        let text = "[viewer]\npdf_columns = 3\npdf_cover = true\nbook_flow = \"scrolled\"\n";
+        let config: Config = toml::from_str(text).unwrap();
+        assert_eq!(config.viewer.pdf_columns, 3);
+        assert!(config.viewer.pdf_cover);
+        assert_eq!(config.viewer.book_flow, BookFlow::Scrolled);
+        assert_eq!(config.viewer.strip_size, 96);
+    }
+
+    #[test]
+    fn the_books_reading_settings_start_at_part_iis_defaults() {
+        let books = Config::default().books;
+        assert_eq!((books.folder.as_str(), books.server.as_str()), ("", ""));
+        assert_eq!((books.font.as_str(), books.mono.as_str()), ("book", "book"));
+        assert_eq!((books.size, books.weight, books.min_size), (100, 400, 0));
+        assert_eq!((books.paragraph, books.indent), (1.0, 1.5));
+        assert_eq!((books.margin, books.gap, books.measure), (48, 6, 72));
+        assert_eq!(books.theme, "files");
+        assert!(books.hyphenate && books.chapter_title && books.page_progress);
+        assert!(!books.invert_pictures);
+        // Values set by hand are read as written (the reader keeps each in its range);
+        // the keys not given keep their defaults.
+        let text = "[books]\nsize = 120\ntheme = \"sepia\"\nline_height = 1.8\n";
+        let config: Config = toml::from_str(text).unwrap();
+        assert_eq!(config.books.size, 120);
+        assert_eq!(config.books.theme, "sepia");
+        assert_eq!(config.books.line_height, 1.8);
+        assert_eq!(config.books.weight, 400);
     }
 
     #[test]

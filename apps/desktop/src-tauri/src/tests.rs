@@ -35,6 +35,19 @@ fn the_window_gets_only_the_permissions_it_uses() {
 }
 
 #[test]
+fn the_editor_window_gets_the_apps_ipc() {
+    // The editor is one window labelled `editor` (DESIGN FR-14): without IPC its tabs
+    // could neither open nor save a file.
+    let caps: serde_json::Value =
+        serde_json::from_str(include_str!("../capabilities/main.json")).expect("main.json");
+    let windows = caps["windows"].as_array().expect("a list of windows");
+    assert!(
+        windows.contains(&serde_json::json!("editor")),
+        "{windows:?}"
+    );
+}
+
+#[test]
 fn cache_folder_matches_the_app_identifier() {
     // The cache sits next to the WebView2 profile, which Tauri names after this identifier,
     // and the uninstaller removes that one folder (DESIGN 8.1). If they drift, uninstalling

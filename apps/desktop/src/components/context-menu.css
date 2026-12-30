@@ -47,6 +47,15 @@
   white-space: nowrap;
 }
 
+/* Why a greyed item can't act, on a line of its own under its title. */
+.context-menu-why {
+  display: block;
+  max-width: 280px;
+  padding-bottom: 4px;
+  font-size: 12px;
+  white-space: normal;
+}
+
 /* A toggle's tick; the column is there even while off, so the titles line up. */
 .context-menu-check {
   flex: none;

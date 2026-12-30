@@ -6,6 +6,10 @@
 use files_desktop_lib::cli;
 
 fn main() {
+    // Before anything loads a library: none comes from the folder Files started in.
+    if let Err(e) = files_win::restrict_dll_search() {
+        eprintln!("Files couldn't restrict where libraries load from: {e}");
+    }
     let mut io = cli::ConsoleIo::default();
     let cli = match cli::parse_or_print(std::env::args_os(), &mut io) {
         Ok(cli) => cli,

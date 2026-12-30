@@ -43,6 +43,17 @@ pub(crate) fn magic(head: &[u8]) -> Option<Magic> {
     }
 }
 
+/// Whether the file at `path` is a zip, as its first bytes say (an EPUB or comic book must
+/// be one); false when it can't be read.
+pub fn is_zip(path: &std::path::Path) -> bool {
+    use std::io::Read;
+    let mut head = [0u8; 4];
+    std::fs::File::open(path)
+        .and_then(|mut file| file.read_exact(&mut head))
+        .is_ok()
+        && magic(&head) == Some(Magic::Zip)
+}
+
 /// The names Enter opens as a folder. RAR isn't among them until Files reads it.
 const ARCHIVE_ENDINGS: &[&str] = &[
     ".zip", ".7z", ".tar", ".gz", ".tgz", ".xz", ".txz", ".zst", ".tzst", ".bz2", ".tbz2", ".tbz",
@@ -94,6 +105,21 @@ mod tests {
         ] {
             assert!(!is_archive_name(name), "{name}");
         }
+    }
+
+    #[test]
+    fn only_a_zip_is_a_zip() {
+        let d = tempfile::tempdir().unwrap();
+        let zip = d.path().join("book.epub");
+        std::fs::write(&zip, b"PK\x03\x04 the rest of a zip").unwrap();
+        assert!(is_zip(&zip));
+        let gz = d.path().join("packed.epub");
+        std::fs::write(&gz, b"\x1F\x8B\x08\x00 compressed").unwrap();
+        assert!(!is_zip(&gz));
+        let short = d.path().join("short.cbz");
+        std::fs::write(&short, b"PK").unwrap();
+        assert!(!is_zip(&short));
+        assert!(!is_zip(&d.path().join("gone.epub")));
     }
 
     #[test]

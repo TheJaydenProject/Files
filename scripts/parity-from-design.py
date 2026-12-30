@@ -121,6 +121,14 @@ ITEM_SPLITS: dict[str, list[str]] = {
         "Reconnect",
     ],
     "Map/Disconnect drive": ["Map to a drive letter…", "Disconnect drive"],
+    # A books pane's five items, one line in Part II.
+    "Sync books / Connect the books' server / Books folder… / Upload again / Delete here": [
+        "Sync books",
+        "Connect the books' server",
+        "Books folder…",
+        "Upload again",
+        "Delete here",
+    ],
 }
 
 # Items in another slice than their menu's: (menu, item pattern, slice).
@@ -141,7 +149,7 @@ MENU_SLICES: list[tuple[str, str, int]] = [
     ),
     ("main", r"Show or hide the terminal|Open terminal here|Open in text editor", 8),
     ("pane", r"Extract here.*|Compress to zip or 7z…|search items", 6),
-    ("pane", r"Sync books.*", 10),
+    ("pane", r"Sync books|Connect the books' server|Books folder…|Upload again|Delete here", 10),
     ("pane", r"all 13 capture commands", 9),
     ("pane", r"Keep the pane's zoom|Larger tiles|Smaller tiles|size items.*|View", 5),
     ("pane", r"Edit|Edit and upload|Copy to other pane|Reconnect", 7),
@@ -172,6 +180,11 @@ MENU_WORDING: dict[tuple[str, str], str] = {
     ): "Always show folder sizes on local disks",
     # Part II's line names the pane's size items by their Stop.
     ("pane", "size items including Stop calculating folder sizes"): "Stop calculating folder sizes",
+    # Part II folds the pane's two terminal items into one line; Files has an item for each.
+    ("pane", "Open terminal here / in folder under cursor"): "Open terminal here",
+    # Slice 6's words, as tests/parity.toml has kept them.
+    ("pane", "Extract here / to a folder of its name / to… / to the other pane"): "Extract here",
+    ("pane", "search items"): "Search everywhere",
 }
 
 # Dialog groups and the slice each comes in, then the dialogs that differ.
@@ -212,6 +225,12 @@ DIALOG_COMMANDS: dict[str, str] = {
     "smb.signin": "smb.sign-in",
     "smb.map": "smb.map",
     "smb.ask": "smb.disconnect",
+    # Slice 6's, as tests/parity.toml has kept them.
+    "rename.dialog": "rename.rules",
+    "archive.compress": "archive.compress",
+    "archive.extractTo": "archive.extract-to",
+    "archive.password": "archive.password",
+    "books.folder": "books.folder",
 }
 
 MODIFIERS = {"Ctrl", "Alt", "Shift", "Win"}

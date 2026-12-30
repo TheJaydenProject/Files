@@ -26,10 +26,17 @@ pub fn build_window(
         .ok_or("tauri.conf.json has no window labelled main")?;
     label.clone_into(&mut config.label);
     let is_dark = starts_dark(look.theme, files_win::apps_use_light_theme);
-    let window = tauri::WebviewWindowBuilder::from_config(handle, &config)?
+    let mut builder = tauri::WebviewWindowBuilder::from_config(handle, &config)?
         .initialization_script(look_script(is_dark, look.material))
-        .background_color(webview_background(is_dark, look.material))
-        .build()?;
+        .background_color(webview_background(is_dark, look.material));
+    // A viewer or reader shows its document and nothing else: a link in a PDF or book
+    // can't turn the window into a web page with no way back (final review I4).
+    if crate::commands::readers::is_document_window(label) {
+        builder = builder
+            .on_navigation(|url| stays_in_app(url.as_str()))
+            .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny);
+    }
+    let window = builder.build()?;
     crate::commands::dragdrop::take_drops(&window);
     if let Some(place) = place {
         restore(&window, place);
@@ -38,6 +45,15 @@ pub fn build_window(
     // Shown last, so it never appears in the wrong place or without its material.
     window.show()?;
     Ok(())
+}
+
+/// Whether a document window may go to `url`: Files' own pages only (the app's origin,
+/// or the dev server's while developing).
+pub fn stays_in_app(url: &str) -> bool {
+    ["http://tauri.localhost/", "http://localhost:1420/"]
+        .iter()
+        .any(|origin| url.starts_with(origin))
+        || url == "http://tauri.localhost"
 }
 
 /// Puts the window back where it was, onto a monitor that still exists if its old one
@@ -123,6 +139,31 @@ pub fn front_window(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
     windows
         .remove("main")
         .or_else(|| windows.into_values().next())
+}
+
+/// Whether only viewers and readers are open (a first launch for a PDF or book): Files'
+/// own windows are still to come.
+pub fn only_documents_open<'a>(labels: impl IntoIterator<Item = &'a str>) -> bool {
+    labels
+        .into_iter()
+        .all(crate::commands::readers::is_document_window)
+}
+
+/// Brings Files itself forward (a later launch, the tray's Show): last time's windows
+/// first when only a reader or viewer is open, as a first launch for a PDF or book
+/// leaves it (final review F39), then the front window.
+pub fn show_files(app: &tauri::AppHandle) {
+    if only_documents_open(app.webview_windows().keys().map(String::as_str)) {
+        let state = app.state::<crate::AppState>();
+        let look = state.settings.config().look.clone();
+        for (label, place) in state.windows.starts().iter().rev() {
+            if let Err(e) = build_window(app, label, &look, place.as_ref()) {
+                tracing::warn!(error = %e, window = label, "a window from last time didn't open");
+                state.windows.forget(label);
+            }
+        }
+    }
+    bring_forward(app);
 }
 
 /// Brings Files to the front for a launch it was handed (DESIGN §7.3): the front window,
@@ -256,6 +297,37 @@ fn background(is_dark: bool) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reader_or_viewer_never_leaves_files_own_pages() {
+        for allowed in [
+            "http://tauri.localhost/",
+            "http://tauri.localhost/index.html",
+            "http://tauri.localhost",
+            "http://localhost:1420/",
+        ] {
+            assert!(stays_in_app(allowed), "{allowed}");
+        }
+        // A link in a PDF or book, or a page served by Files' own protocols.
+        for refused in [
+            "https://example.com/",
+            "http://tauri.localhost.example.com/",
+            "file:///C:/Windows/notepad.exe",
+            "javascript:alert(1)",
+            "http://files-file.localhost/0123456789abcdef0123456789abcdef",
+            "about:blank",
+        ] {
+            assert!(!stays_in_app(refused), "{refused}");
+        }
+    }
+
+    #[test]
+    fn files_own_windows_come_back_when_only_readers_are_open() {
+        assert!(only_documents_open(["pdf-1"]));
+        assert!(only_documents_open(["pdf-1", "book-2", "viewer-3"]));
+        assert!(!only_documents_open(["pdf-1", "main"]));
+        assert!(!only_documents_open(["files-2"]));
+    }
 
     #[test]
     fn follow_windows_starts_in_windows_own_mode() {

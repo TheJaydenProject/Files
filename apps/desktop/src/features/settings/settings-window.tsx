@@ -14,6 +14,7 @@ import { LookSection } from "./sections/look-section";
 import { CopyingSection, RemoteSection } from "./sections/remote-section";
 import { SearchSection } from "./sections/search-section";
 import { SettingsFileSection } from "./sections/settings-file-section";
+import { TerminalSection } from "./sections/terminal-section";
 import { WindowSection } from "./sections/window-section";
 import { WindowsSection } from "./sections/windows-section";
 import {
@@ -82,6 +83,7 @@ export function SettingsWindow({
     window: SECTION_ROWS.window.some(isShown),
     keys: keyRows.length > 0,
     file: isShown(ROW_WORDS.file),
+    terminal: SECTION_ROWS.terminal.some(isShown),
     windows: SECTION_ROWS.windows.some(isShown),
     git: SECTION_ROWS.git.some(isShown),
     search: SECTION_ROWS.search.some(isShown),
@@ -173,7 +175,12 @@ export function SettingsWindow({
       {settings !== null && shows.file && (
         <SettingsFileSection file={settings.file} onOpenFolder={onOpenFolder} />
       )}
-      {shows.windows && <WindowsSection isShown={isShown} />}
+      {sectionProps !== null && shows.terminal && (
+        <TerminalSection {...sectionProps} />
+      )}
+      {shows.windows && (
+        <WindowsSection isShown={isShown} section={sectionProps} />
+      )}
       {sectionProps !== null && shows.git && <GitSection {...sectionProps} />}
       {sectionProps !== null && shows.search && (
         <SearchSection {...sectionProps} />

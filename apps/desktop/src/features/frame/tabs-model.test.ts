@@ -198,6 +198,7 @@ test("a tab is titled by the last part of its folder", () => {
   expect(tabTitle(String.raw`zip://C:\x\a.zip|docs\deep`)).toBe("deep");
   expect(tabTitle(String.raw`zip://C:\x\a.zip|`)).toBe("a.zip");
   expect(tabTitle("bin://Recycle Bin")).toBe("Recycle Bin");
+  expect(tabTitle("books://Books")).toBe("Books");
 });
 
 test("a tab leaving for the other pane isn't remembered as closed", () => {

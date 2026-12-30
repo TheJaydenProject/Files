@@ -98,6 +98,8 @@ pub struct AppState {
     pub duplicates: commands::index::FoundDuplicates,
     /// Documents opened for a window's pages (the `files-file` protocol), by token.
     pub file_tokens: protocols::FileTokens,
+    /// Books whose files a book window reads (the `files-content` protocol), by token.
+    pub content_tokens: protocols::ContentTokens,
     /// The image viewer windows open, and what each opened at.
     pub viewers: commands::viewer::Viewers,
     /// Pictures marked in a viewer (Space), per folder, for the session.
@@ -108,6 +110,18 @@ pub struct AppState {
     pub usages: commands::sizes::Usages,
     /// Remote places: live connections, trusted host keys, questions waiting.
     pub net: commands::net::Net,
+    /// Files waiting for the editor window, and big files' line indexes.
+    pub editors: commands::editor::Editors,
+    /// The editor's byte view: each file's edits over its bytes.
+    pub byte_files: commands::editor_bytes::ByteFiles,
+    /// The terminals' shells (Ctrl+J).
+    pub terminals: commands::terminal::Terminals,
+    /// Where each PDF and book was left (reading.toml); the Books shelf reads it too.
+    pub reading: Arc<commands::readers::Reading>,
+    /// What reading.toml left out as it loaded, said once by the first window that asks.
+    pub reading_problem: Mutex<Option<String>>,
+    /// The PDF readers asked to close, saving their ink first.
+    pub reader_closes: commands::readers::ReaderCloses,
 }
 
 impl AppState {
@@ -160,6 +174,7 @@ impl AppState {
         // Changes from the last half second would otherwise be lost.
         self.windows.flush();
         self.recents_saver.flush();
+        self.reading.flush();
         // Closing the pipe ends the elevated helper, if it runs.
         self.admin.turn_off();
     }
@@ -278,6 +293,8 @@ pub fn run(cli: cli::Cli) {
     // Off the start's path: only the first toast needs it.
     let cache = dir.cache();
     std::thread::spawn(move || commands::ops::register_for_toasts(&cache));
+    // Links this Files switched on before files.text: existed get it (final review A-M10).
+    std::thread::spawn(commands::links::repair_links);
     let settings = Arc::new(Settings::load(dir));
     for problem in settings.problems() {
         tracing::warn!(%problem, "settings file has a problem; using defaults");
@@ -353,6 +370,26 @@ pub fn run(cli: cli::Cli) {
             tracing::warn!(error = %e, "the recent folders weren't saved");
         }
     });
+    let (reading_store, reading_problem) = files_settings::ReadingStore::load(settings.dir());
+    if let Some(problem) = &reading_problem {
+        tracing::warn!(problem = %problem, "some reading positions were left out");
+    }
+    let reading_problem = reading_problem.map(|p| format!("reading.toml: {}", p.message));
+    let reading_dir = settings.clone();
+    let reading = Arc::new(commands::readers::Reading::new(
+        reading_store,
+        commands::readers::READING_SAVE_EVERY,
+        move |r: &files_settings::ReadingStore| {
+            if let Err(e) = files_settings::save_reading(reading_dir.dir(), r) {
+                tracing::warn!(error = %e, "the reading positions weren't saved");
+            }
+        },
+    ));
+    panes.use_reading(Arc::clone(&reading));
+    panes.set_books_folder(commands::readers::books_folder(
+        settings.dir(),
+        &settings.config().books,
+    ));
     let admin = commands::admin::new_helper(settings.config().admin.minutes);
     let jobs = commands::ops::new_queue();
     jobs.set_elevator(admin.clone());
@@ -363,6 +400,7 @@ pub fn run(cli: cli::Cli) {
         .register_asynchronous_uri_scheme_protocol("files-icon", protocols::serve_icon)
         .register_asynchronous_uri_scheme_protocol("files-thumb", protocols::serve_thumb)
         .register_asynchronous_uri_scheme_protocol("files-file", protocols::serve_file)
+        .register_asynchronous_uri_scheme_protocol("files-content", protocols::serve_content)
         .manage(AppState {
             settings: settings.clone(),
             panes,
@@ -402,31 +440,53 @@ pub fn run(cli: cli::Cli) {
             hashes: std::sync::OnceLock::new(),
             duplicates: commands::index::FoundDuplicates::default(),
             file_tokens: protocols::FileTokens::default(),
+            content_tokens: protocols::ContentTokens::default(),
             viewers: commands::viewer::Viewers::default(),
             marks: commands::viewer::Marks::default(),
             size_walks: commands::sizes::SizeWalks::default(),
             usages: commands::sizes::Usages::default(),
             net,
+            editors: commands::editor::Editors::default(),
+            byte_files: commands::editor_bytes::ByteFiles::default(),
+            terminals: commands::terminal::Terminals::default(),
+            reading,
+            reading_problem: Mutex::new(reading_problem),
+            reader_closes: commands::readers::ReaderCloses::default(),
         })
         .on_window_event(|window, event| match event {
             // Closed by the user; Exit closes windows without asking, and keeps them all.
             tauri::WindowEvent::CloseRequested { api, .. } => {
+                // The editor with unsaved changes asks first; its answer closes it again.
+                if window.label() == commands::editor::EDITOR
+                    && commands::editor::ask_before_closing(window.app_handle())
+                {
+                    api.prevent_close();
+                    return;
+                }
+                // A PDF reader saves its ink first: its page closes it once saved.
+                if commands::readers::hold_close(window) {
+                    api.prevent_close();
+                    return;
+                }
                 let state = window.state::<AppState>();
                 let is_last = window.app_handle().webview_windows().len() <= 1;
-                // A viewer just closes: it never hides to the tray, nor keeps a layout.
-                let is_viewer = window.label().starts_with("viewer-");
+                // A viewer, a reader or the editor just closes: it never hides to the tray,
+                // nor keeps a layout (the editor keeps its tabs itself).
+                let is_viewer = commands::readers::is_document_window(window.label())
+                    || window.label() == commands::editor::EDITOR;
                 // close_to_tray: the last window hides, and Files runs on in the tray.
                 if !is_viewer && commands::tray::hides_to_tray(&state, is_last) {
                     api.prevent_close();
                     commands::tray::hide_to_tray(window, &state);
                     return;
                 }
-                // The last window closing quits Files: with jobs running, it asks first.
-                let running = state.running_jobs.list().len();
+                // The last window closing quits Files: with jobs running, an editor's
+                // unsaved changes or a program in a terminal, it asks first.
+                let busy = commands::app::busy(&state);
                 let confirmed = state.quit_anyway.load(std::sync::atomic::Ordering::SeqCst);
-                if commands::app::asks_before_quitting(is_last, running, confirmed) {
+                if commands::app::asks_before_quitting(is_last, busy, confirmed) {
                     api.prevent_close();
-                    commands::app::ask_before_quitting(window, running);
+                    commands::app::ask_before_quitting(window, busy);
                 } else if !is_viewer {
                     state.windows.close(window.label());
                 }
@@ -436,8 +496,16 @@ pub fn run(cli: cli::Cli) {
                 let state = window.state::<AppState>();
                 state.size_walks.stop_quiet_window(window.label());
                 state.panes.close_window(window.label());
+                // Its terminals' shells end with it: none runs on, hidden.
+                state.terminals.close_window(window.label());
                 state.file_tokens.forget_window(window.label());
+                state.content_tokens.forget_window(window.label());
+                state.reader_closes.forget(window.label());
                 commands::viewer::forget(window.app_handle(), window.label());
+                if window.label() == commands::editor::EDITOR {
+                    commands::editor::forget(window.app_handle());
+                    state.byte_files.clear();
+                }
                 state.max_buttons.forget(window.label());
                 let mut zones = state.drop_zones.lock().unwrap_or_else(PoisonError::into_inner);
                 zones.remove(window.label());
@@ -469,8 +537,20 @@ pub fn run(cli: cli::Cli) {
             commands::net::tell_question_ends(app.handle());
             // Sorting by Type follows the names the Type column shows (the shell's).
             files_vfs::use_type_names(files_shell::type_name_of);
+            // The Books shelf sorts by what its Title, Author and Progress columns show.
+            let shelf = app.state::<AppState>().panes.shelf();
+            files_vfs::use_book_keys(move |path, size, modified_ms| {
+                shelf.sort_keys(path, size, modified_ms)
+            });
             commands::admin::tell_windows(app.handle());
             let look = settings.config().look.clone();
+            // A first launch for a PDF or book opens only its reader: last time's windows
+            // stay as they were, for the next launch that asks for Files.
+            let starts = if cli::opens_only_its_reader(&first_launch) {
+                Vec::new()
+            } else {
+                starts
+            };
             // The main window opens last, so it ends up in front with the keys.
             for (label, place) in starts.iter().rev() {
                 let built = window::build_window(app.handle(), label, &look, place.as_ref());
@@ -499,6 +579,32 @@ pub fn run(cli: cli::Cli) {
                         app.handle(),
                         std::path::Path::new(&file),
                         Some("main"),
+                    );
+                }
+                cli::LaunchAction::OpenText(file) => {
+                    let cwd = std::env::current_dir().unwrap_or_default();
+                    let file = cli::resolve_folder(file, &cwd);
+                    commands::editor::open_in_editor(app.handle(), vec![file]);
+                }
+                // Its reader alone, where Windows puts a new window.
+                cli::LaunchAction::OpenPdf(file) => {
+                    let cwd = std::env::current_dir().unwrap_or_default();
+                    let file = cli::resolve_folder(file, &cwd);
+                    commands::readers::open_reader(
+                        app.handle(),
+                        commands::readers::ReaderKind::Pdf,
+                        std::path::Path::new(&file),
+                        None,
+                    );
+                }
+                cli::LaunchAction::OpenBook(file) => {
+                    let cwd = std::env::current_dir().unwrap_or_default();
+                    let file = cli::resolve_folder(file, &cwd);
+                    commands::readers::open_reader(
+                        app.handle(),
+                        commands::readers::ReaderKind::Book,
+                        std::path::Path::new(&file),
+                        None,
                     );
                 }
                 // --update with no Files running ended before the app was built.
@@ -608,6 +714,13 @@ fn broadcast(handle: &tauri::AppHandle, settings: &Settings, event: &SettingsEve
                 .state::<AppState>()
                 .panes
                 .set_git(config.git.show, config.git.clean);
+            handle
+                .state::<AppState>()
+                .panes
+                .set_books_folder(commands::readers::books_folder(
+                    settings.dir(),
+                    &config.books,
+                ));
             handle
                 .state::<AppState>()
                 .admin

@@ -2,8 +2,8 @@
 # script's tables and run it again. CURRENT_SLICE and PENDING_SLICES are the values
 # to edit here; parity.test.ts checks every row whose slice is at most CURRENT_SLICE
 # and not pending (a slice built out of order that hasn't landed yet).
-CURRENT_SLICE = 7
-PENDING_SLICES = []
+CURRENT_SLICE = 10
+PENDING_SLICES = [9]
 
 [[key]]
 area = "main"
@@ -1549,7 +1549,27 @@ slice = 6
 
 [[menu]]
 menu = "pane"
-item = "Sync books / Connect the books' server / Books folder… / Upload again / Delete here"
+item = "Sync books"
+slice = 10
+
+[[menu]]
+menu = "pane"
+item = "Connect the books' server"
+slice = 10
+
+[[menu]]
+menu = "pane"
+item = "Books folder…"
+slice = 10
+
+[[menu]]
+menu = "pane"
+item = "Upload again"
+slice = 10
+
+[[menu]]
+menu = "pane"
+item = "Delete here"
 slice = 10
 
 [[menu]]
@@ -1612,6 +1632,7 @@ slice = 5
 [[menu]]
 menu = "pane"
 item = "Open terminal here / in folder under cursor"
+files = "Open terminal here"
 slice = 8
 
 [[menu]]
@@ -1977,6 +1998,7 @@ slice = 9
 
 [[dialog]]
 dialog = "books.folder"
+command = "books.folder"
 slice = 10
 
 [[dialog]]

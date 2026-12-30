@@ -1,4 +1,10 @@
-import { useEffect, useState, useSyncExternalStore } from "react";
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import {
   commands,
   events,
@@ -28,6 +34,8 @@ import {
 import { CompressDialog } from "./features/archive/compress-dialog";
 import { ExtractToDialog } from "./features/archive/extract-to-dialog";
 import { PasswordDialog } from "./features/archive/password-dialog";
+import { booksFolderOfferNow } from "./features/books/books-actions";
+import { BooksFolderDialog } from "./features/books/books-folder-dialog";
 import { CompareOverlay } from "./features/compare/compare-view";
 import { DiagnosticsPage } from "./features/diagnostics/diagnostics-page";
 import { Frame } from "./features/frame/frame";
@@ -64,6 +72,7 @@ import {
   paletteItems,
 } from "./features/palette/palette-model";
 import { activePane } from "./features/panes/active-pane";
+import { BOOKS_ADDRESS } from "./features/panes/crumbs";
 import { listenForDrags } from "./features/panes/drag";
 import { setGitConfig } from "./features/panes/git-state";
 import { setFavourites } from "./features/places/favourites";
@@ -95,6 +104,7 @@ import {
 } from "./features/settings/problems";
 import { SettingsWindow } from "./features/settings/settings-window";
 import { keySheetRows } from "./features/settings/shortcuts-model";
+import { useTerminal } from "./features/terminal/terminal-store";
 import { setSizesConfig } from "./features/usage/sizes-actions";
 import { setWindowScale } from "./look";
 import { closeMenu, getMenu, openMenu, subscribeMenu } from "./menu";
@@ -104,6 +114,9 @@ import {
   setOverlay,
   subscribeOverlay,
 } from "./overlay";
+
+// xterm.js loads with the first terminal, not with the window.
+const TerminalPanel = lazy(() => import("./features/terminal/terminal-panel"));
 
 const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
 const NO_FAVOURITES: readonly Favourite[] = [];
@@ -206,6 +219,9 @@ export function App() {
   const compressAsk = overlay === "compress" ? compressAskNow() : null;
   const smbAsk = overlay === "smb" ? smbAskNow() : null;
   const keyChange = overlay === "keyChanged" ? keyChangeNow() : null;
+  // The folder Books folder... offers, worked out as it opened (the shelf fills the pane).
+  const booksFolderShown =
+    overlay === "booksFolder" ? booksFolderOfferNow() : "";
 
   // The palette's last commands, from state.toml.
   useEffect(() => {
@@ -361,8 +377,13 @@ export function App() {
       setLeftPartials(found);
       setOverlay("partials");
     });
+    // Places in PDFs and books that reading.toml couldn't read, said once (the file as
+    // it was is kept as reading.toml.broken).
+    void commands.readingProblem().then((problem) => {
+      if (problem !== null) notify(problem);
+    });
     const asked = events.quitAsked.listen((e) => {
-      void askToConfirm(quitQuestion(e.payload.jobs)).then((isWanted) => {
+      void askToConfirm(quitQuestion(e.payload)).then((isWanted) => {
         if (isWanted) void commands.appQuitAnyway();
       });
     });
@@ -434,6 +455,7 @@ export function App() {
   const noticeSeconds = settings?.config.window.notice_seconds;
   useEffect(() => setNoticeSeconds(noticeSeconds), [noticeSeconds]);
   const problems = settings?.problems ?? [];
+  const terminal = useTerminal();
 
   return (
     <div className="window">
@@ -487,6 +509,14 @@ export function App() {
               treeFilter={`${settings?.config.folders.hidden ?? false}:${settings?.config.folders.system ?? false}:${settings?.config.git.show ?? true}:${settings?.config.git.clean ?? false}`}
             />
           ))}
+        {terminal.start.count > 0 && (
+          <Suspense fallback={null}>
+            <TerminalPanel
+              size={settings?.config.terminal.size ?? 14}
+              closesOnExit={settings?.config.terminal.close ?? true}
+            />
+          </Suspense>
+        )}
       </main>
       {overlay === "palette" && (
         <Palette
@@ -544,6 +574,19 @@ export function App() {
         <DiagnosticsPage
           onClose={() => setOverlay(null)}
           onOpenLogFolder={() => runCommand("app.open-log-folder")}
+        />
+      )}
+      {overlay === "booksFolder" && (
+        <BooksFolderDialog
+          shown={booksFolderShown}
+          onDone={() => {
+            setOverlay(null);
+            // A shelf open now reads the folder it reads from now.
+            if (activePane()?.address() === BOOKS_ADDRESS) {
+              goToPlace(BOOKS_ADDRESS);
+            }
+          }}
+          onClose={() => setOverlay(null)}
         />
       )}
       {overlay === "partials" && (

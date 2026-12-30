@@ -4,7 +4,7 @@ members = ["crates/*", "apps/desktop/src-tauri", "apps/handoff", "tests/fault"]
 
 [workspace.package]
 edition = "2024"
-license = "MIT OR Apache-2.0"
+license = "GPL-3.0-or-later"
 publish = false
 rust-version = "1.100"
 
@@ -19,6 +19,8 @@ files-media = { path = "crates/files-media" }
 files-net = { path = "crates/files-net" }
 files-settings = { path = "crates/files-settings" }
 files-shell = { path = "crates/files-shell" }
+files-terminal = { path = "crates/files-terminal" }
+files-text = { path = "crates/files-text" }
 files-vfs = { path = "crates/files-vfs" }
 files-win = { path = "crates/files-win" }
 fd-lock = "4.0"

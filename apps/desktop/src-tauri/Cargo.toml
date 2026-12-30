@@ -17,6 +17,8 @@ path = "src/main.rs"
 tauri-build = { version = "2.6", features = [] }
 
 [dependencies]
+# The byte view's reads and edits cross IPC as base64 (a JSON number array is 4x larger).
+base64 = "0.23"
 clap = { version = "4.5", features = ["derive"] }
 files-capture.workspace = true
 files-core.workspace = true
@@ -28,6 +30,8 @@ files-media.workspace = true
 files-net.workspace = true
 files-settings.workspace = true
 files-shell.workspace = true
+files-terminal.workspace = true
+files-text.workspace = true
 files-vfs.workspace = true
 files-win.workspace = true
 # Tokens for the files-file protocol (DESIGN 7.2); the version tauri itself builds.
@@ -53,7 +57,6 @@ minisign = "0.7"
 tauri = { version = "2.13", features = ["test"] }
 tempfile.workspace = true
 tiny_http = "0.12"
-base64 = "0.23"
 # Archives for the archive tests, as files-archive reads them; AES for the password ones.
 zip = { version = "9.10", default-features = false, features = ["aes-crypto", "deflate-flate2-zlib-rs"] }
 # files-net's WebDAV test server, which the remote job tests drive LinkSide against
