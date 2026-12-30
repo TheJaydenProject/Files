@@ -112,7 +112,7 @@ pub use region_overlay::{
 };
 pub use registry::{
     RegValue, hkcu_delete_key_if_empty, hkcu_delete_tree, hkcu_delete_value, hkcu_get,
-    hkcu_key_exists, hkcu_key_written, hkcu_set,
+    hkcu_key_exists, hkcu_key_written, hkcu_set, test_sandbox,
 };
 pub use seek::{disk_of, seek_penalty};
 pub use shared_memory::SharedMemory;

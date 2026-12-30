@@ -34,7 +34,7 @@ mod tests {
 
     #[test]
     fn run_value_points_at_this_exe() {
-        let root = RegRoot::sandbox(&format!("login-{}", std::process::id()));
+        let root = RegRoot::sandbox("login");
         let exe = Path::new(r"C:\Users\me\AppData\Local\Files\files.exe");
         set_helper_at_login(&root, exe, true).unwrap();
         assert_eq!(

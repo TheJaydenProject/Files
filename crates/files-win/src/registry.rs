@@ -2,15 +2,28 @@
 //! read and written raw, with their type, so a value put back is the value that was there.
 
 use std::io;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Once, OnceLock};
 
-use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, FILETIME, WIN32_ERROR};
+use windows::Win32::Foundation::{
+    ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_ITEMS, ERROR_SUCCESS, FILETIME, WIN32_ERROR,
+};
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_EXPAND_SZ, REG_OPTION_NON_VOLATILE,
     REG_SZ, REG_VALUE_TYPE, RRF_NOEXPAND, RRF_RT_ANY, RegCloseKey, RegCreateKeyExW,
-    RegDeleteKeyValueW, RegDeleteKeyW, RegDeleteTreeW, RegGetValueW, RegOpenKeyExW,
+    RegDeleteKeyValueW, RegDeleteKeyW, RegDeleteTreeW, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW,
     RegQueryInfoKeyW, RegSetValueExW,
 };
-use windows_core::PCWSTR;
+use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
+use windows_core::{PCWSTR, PWSTR};
+
+/// The key tests' sandboxes share. Tests never remove it: removing it while it looked
+/// empty raced with another test making its sandbox there (error 1018, a key marked for
+/// deletion), in this process or another worktree's.
+const TEST_SANDBOXES: &str = r"Software\TheJaydenProject\Files\Test";
+
+/// A day in FILETIME's 100 ns units.
+const DAY: u64 = 24 * 60 * 60 * 10_000_000;
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
@@ -286,34 +299,126 @@ pub fn hkcu_key_exists(key: &str) -> bool {
     true
 }
 
+/// The names of the keys directly under HKCU\`key`; none when it isn't there.
+fn subkeys(key: &str) -> io::Result<Vec<String>> {
+    let key = wide(key);
+    let mut opened = HKEY::default();
+    // SAFETY: `key` is NUL-terminated; a key opened is closed by `Key`.
+    let found = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(key.as_ptr()),
+            None,
+            KEY_READ,
+            &mut opened,
+        )
+    };
+    if found == ERROR_FILE_NOT_FOUND {
+        return Ok(Vec::new());
+    }
+    checked(found)?;
+    let opened = Key(opened);
+    let mut names = Vec::new();
+    // Key names are at most 255 characters.
+    let mut name = [0u16; 256];
+    for index in 0u32.. {
+        let mut len = name.len() as u32;
+        // SAFETY: the key is open for reading; `name` is a live buffer of `len` characters.
+        let status = unsafe {
+            RegEnumKeyExW(
+                opened.0,
+                index,
+                Some(PWSTR(name.as_mut_ptr())),
+                &raw mut len,
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+        if status == ERROR_NO_MORE_ITEMS {
+            break;
+        }
+        checked(status)?;
+        names.push(String::from_utf16_lossy(&name[..len as usize]));
+    }
+    Ok(names)
+}
+
+/// Removes the keys directly under HKCU\`parent` last written more than a day before
+/// `now` (a FILETIME), with everything in them.
+fn remove_keys_older_than_a_day(parent: &str, now: u64) -> io::Result<()> {
+    for name in subkeys(parent)? {
+        let key = format!(r"{parent}\{name}");
+        if hkcu_key_written(&key).is_some_and(|written| now.saturating_sub(written) > DAY) {
+            hkcu_delete_tree(&key)?;
+        }
+    }
+    Ok(())
+}
+
+/// A key of its own for a test to write in, under HKCU\Software\TheJaydenProject\Files\Test:
+/// `<name>-<process id>-<when this process made its first>-<count>`, so sandboxes made at
+/// once, in one process or in many, never share a key, and a dead process with the same
+/// id can't have left one there. Remove it with `hkcu_delete_tree` and nothing more: the
+/// key above it is shared. A process's first call clears the sandboxes runs that crashed
+/// left more than a day ago.
+pub fn test_sandbox(name: &str) -> String {
+    static SWEPT: Once = Once::new();
+    static STAMP: OnceLock<String> = OnceLock::new();
+    static MADE: AtomicU64 = AtomicU64::new(0);
+    // SAFETY: GetSystemTimeAsFileTime only returns the time.
+    let now = unsafe { GetSystemTimeAsFileTime() };
+    let now = (u64::from(now.dwHighDateTime) << 32) | u64::from(now.dwLowDateTime);
+    SWEPT.call_once(|| {
+        // Best effort: another process may be sweeping the same key at once, and what it
+        // leaves is swept next time. A live test's sandbox is never a day old.
+        let _ = remove_keys_older_than_a_day(TEST_SANDBOXES, now);
+    });
+    let stamp = STAMP.get_or_init(|| format!("{}-{now:x}", std::process::id()));
+    let count = MADE.fetch_add(1, Ordering::Relaxed);
+    format!(r"{TEST_SANDBOXES}\{name}-{stamp}-{count}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// A key of the test's own under ...\Files\Test, removed however the test ends, with
-    /// the parents it leaves empty, so no test run leaves keys in the registry.
+    /// A key of the test's own, removed however the test ends.
     struct Sandbox(String);
 
     impl Sandbox {
         fn new(test: &str) -> Sandbox {
-            Sandbox(format!(
-                r"Software\TheJaydenProject\Files\Test\{test}-{}",
-                std::process::id()
-            ))
+            Sandbox(test_sandbox(test))
         }
     }
 
     impl Drop for Sandbox {
         fn drop(&mut self) {
             let _ = hkcu_delete_tree(&self.0);
-            for parent in [
-                r"Software\TheJaydenProject\Files\Test",
-                r"Software\TheJaydenProject\Files",
-                r"Software\TheJaydenProject",
-            ] {
-                let _ = hkcu_delete_key_if_empty(parent);
-            }
         }
+    }
+
+    #[test]
+    fn every_sandbox_has_a_key_of_its_own() {
+        let (first, second) = (test_sandbox("same"), test_sandbox("same"));
+        assert_ne!(first, second);
+        assert!(
+            first.starts_with(r"Software\TheJaydenProject\Files\Test\same-"),
+            "{first}"
+        );
+    }
+
+    #[test]
+    fn only_keys_left_more_than_a_day_ago_are_swept() {
+        let guard = Sandbox::new("sweep");
+        let left = format!(r"{}\left", guard.0);
+        hkcu_set(&left, "x", &RegValue::string("x")).unwrap();
+        let written = hkcu_key_written(&left).unwrap();
+        remove_keys_older_than_a_day(&guard.0, written + DAY).unwrap();
+        assert!(hkcu_key_exists(&left), "a day old to the tick: kept");
+        remove_keys_older_than_a_day(&guard.0, written + DAY + 1).unwrap();
+        assert!(!hkcu_key_exists(&left), "older than a day: gone");
     }
 
     #[test]
