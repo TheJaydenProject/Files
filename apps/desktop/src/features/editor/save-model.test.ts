@@ -6,6 +6,7 @@ import {
   needsWrite,
   saveChanges,
   saveRefusal,
+  saveRequest,
   serialQueue,
 } from "./save-model";
 import { textToSave } from "./status";
@@ -94,6 +95,33 @@ test("an unchanged text is never written again over its own file", () => {
     }),
   ).toBe(false);
   expect(needsWrite({ ...tab, path: null }, String.raw`C:\a.txt`)).toBe(true);
+});
+
+test("a save carries the file as read, and asks before replacing another", () => {
+  const stamp = { size: 3, modifiedMs: 100 };
+  const tab = { path: String.raw`C:\a.txt`, stamp };
+  // Its own file: Rust compares it with the file as it is now.
+  expect(saveRequest(tab, String.raw`c:\A.TXT`)).toEqual({
+    expected: stamp,
+    replace: true,
+  });
+  // Overwrite chosen: nothing to compare with.
+  expect(saveRequest(tab, String.raw`C:\a.txt`, "overwrite")).toEqual({
+    expected: null,
+    replace: true,
+  });
+  // Save as onto another name: a file there waits for Replace.
+  expect(saveRequest(tab, String.raw`C:\b.txt`)).toEqual({
+    expected: null,
+    replace: false,
+  });
+  expect(saveRequest(tab, String.raw`C:\b.txt`, "replace")).toEqual({
+    expected: null,
+    replace: true,
+  });
+  expect(
+    saveRequest({ path: null, stamp: null }, String.raw`C:\new.txt`),
+  ).toEqual({ expected: null, replace: false });
 });
 
 test("Save with encoding takes the names people write", () => {

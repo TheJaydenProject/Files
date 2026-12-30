@@ -8,6 +8,8 @@ export interface EditorControls {
   save(asNew: boolean): void;
   /** Asks for an encoding, then saves the text in it (the tab keeps it after). */
   saveWithEncoding(): void;
+  /** Asks for an encoding, then reads the file again in it. */
+  reopenWithEncoding(): void;
   reload(): void;
   insertTime(): void;
   close(which: CloseWhich): void;
@@ -94,6 +96,11 @@ export function registerEditorCommands(controls: EditorControls): void {
     id: "editor.save-with-encoding",
     title: "Save with encoding…",
     run: () => controls.saveWithEncoding(),
+  });
+  text({
+    id: "editor.reopen-with-encoding",
+    title: "Reopen with encoding…",
+    run: () => controls.reopenWithEncoding(),
   });
   add({
     id: "editor.reload",

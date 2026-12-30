@@ -2,6 +2,9 @@
 
 /// Extensions of text: prose, data, logs, settings and source code. Scripts are here too:
 /// Enter shows a script rather than running it (Open with… or the Windows menu runs it).
+/// Pages, tables and solutions (.html, .csv, .sln, .csproj) aren't: their own programs
+/// (the browser, the spreadsheet, the IDE) are what Enter means for them, and Edit (F3)
+/// still opens them here.
 const TEXT_EXTENSIONS: &[&str] = &[
     "txt",
     "text",
@@ -11,7 +14,6 @@ const TEXT_EXTENSIONS: &[&str] = &[
     "adoc",
     "org",
     "log",
-    "csv",
     "tsv",
     "json",
     "jsonl",
@@ -34,8 +36,6 @@ const TEXT_EXTENSIONS: &[&str] = &[
     "editorconfig",
     "reg",
     "inf",
-    "html",
-    "htm",
     "xhtml",
     "css",
     "scss",
@@ -122,9 +122,7 @@ const TEXT_EXTENSIONS: &[&str] = &[
     "gitattributes",
     "dockerignore",
     "npmrc",
-    "csproj",
     "vcxproj",
-    "sln",
     "props",
     "targets",
     "manifest",
@@ -197,6 +195,19 @@ mod tests {
             "Makefile.exe",
         ] {
             assert!(!is_text_name(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn files_with_strong_programs_of_their_own_open_in_them() {
+        // A page opens in the browser, a table in the spreadsheet, a solution in the IDE
+        // (the editor still opens them with Edit, F3).
+        for name in ["page.html", "page.htm", "table.csv", "app.sln", "app.csproj"] {
+            assert!(!is_text_name(name), "{name}");
+        }
+        // Scripts and registry files stay in the editor: safer to show than to run.
+        for name in ["run.ps1", "setup.bat", "keys.reg", "hotkeys.ahk", "tool.vbs"] {
+            assert!(is_text_name(name), "{name}");
         }
     }
 }

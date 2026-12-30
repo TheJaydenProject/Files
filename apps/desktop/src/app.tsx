@@ -360,7 +360,7 @@ export function App() {
       setOverlay("partials");
     });
     const asked = events.quitAsked.listen((e) => {
-      void askToConfirm(quitQuestion(e.payload.jobs)).then((isWanted) => {
+      void askToConfirm(quitQuestion(e.payload)).then((isWanted) => {
         if (isWanted) void commands.appQuitAnyway();
       });
     });

@@ -174,6 +174,17 @@ test("Save with encoding… is in the palette, for the text", () => {
   expect(calls).toEqual(["saveWithEncoding"]);
 });
 
+test("Reopen with encoding… is in the palette, for the text", () => {
+  const command = getCommand("editor.reopen-with-encoding");
+  expect(
+    command === undefined
+      ? "missing"
+      : `${titleOf(command, { area: "editor" })} ${command.areas.join(",")}`,
+  ).toBe("Reopen with encoding… editor");
+  void command?.run({ area: "editor" });
+  expect(calls).toEqual(["reopenWithEncoding"]);
+});
+
 test("Ctrl+Shift+P opens the editor's own palette in each of its areas", () => {
   const map = keymap();
   for (const area of ["editor", "bytes", "jsontree"] as const) {

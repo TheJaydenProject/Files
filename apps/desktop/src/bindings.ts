@@ -302,16 +302,25 @@ export const commands = {
 	 * are left out, and a choice of folders only is refused.
 	 */
 	editorShow: (request: ItemsRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("editor_show", { request }, options)),
+	/**
+	 * The window asks once it listens for files: what it starts with, and from now on
+	 * files come to it as they're opened.
+	 */
 	editorSession: (options?: InvokeOptions) => __TAURI_INVOKE<EditorSession_Serialize>("editor_session", undefined, options),
 	/** Keeps the editor's tabs and folder pane for next launch. */
 	editorKeep: (request: EditorState_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("editor_keep", { request }, options)),
-	/** A file for the editor (and F5's reload). */
-	editorOpen: (request: EditorPathRequest, options?: InvokeOptions) => typedError<OpenedText_Serialize, IpcError_Serialize>(__TAURI_INVOKE("editor_open", { request }, options)),
+	/**
+	 * A file for the editor (and F5's reload, and Reopen with encoding…). A copy of a file
+	 * inside an archive opens read-only: edits can't go back into the archive.
+	 */
+	editorOpen: (request: EditorOpenRequest_Deserialize, options?: InvokeOptions) => typedError<OpenedText_Serialize, IpcError_Serialize>(__TAURI_INVOKE("editor_open", { request }, options)),
 	/**
 	 * Saves a tab: its text in the encoding and line ends it came with, written beside the
-	 * file first and swapped in whole, so a failed save leaves the old file as it was.
+	 * file first and swapped in whole, so a failed save leaves the old file as it was. A
+	 * file changed by another program since the tab read it, or a name Save as finds
+	 * taken, waits for the person's answer instead (final review C1, C2).
 	 */
-	editorSave: (request: EditorSaveRequest, options?: InvokeOptions) => typedError<FileStamp, IpcError_Serialize>(__TAURI_INVOKE("editor_save", { request }, options)),
+	editorSave: (request: EditorSaveRequest_Deserialize, options?: InvokeOptions) => typedError<SaveOutcome, IpcError_Serialize>(__TAURI_INVOKE("editor_save", { request }, options)),
 	/** A file's size and last change (Alt+F follows a growing file by these). */
 	editorStamp: (request: EditorPathRequest, options?: InvokeOptions) => typedError<FileStamp, IpcError_Serialize>(__TAURI_INVOKE("editor_stamp", { request }, options)),
 	editorLines: (request: EditorLinesRequest, options?: InvokeOptions) => typedError<EditorLines, IpcError_Serialize>(__TAURI_INVOKE("editor_lines", { request }, options)),
@@ -332,6 +341,12 @@ export const commands = {
 	editorClipboardSet: (request: ClipboardTextRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("editor_clipboard_set", { request }, options)),
 	/** A JSON file too big to edit, as a tree: one container's children at a time. */
 	editorJsonChildren: (request: JsonChildrenRequest_Deserialize, options?: InvokeOptions) => typedError<NodeView_Serialize[], IpcError_Serialize>(__TAURI_INVOKE("editor_json_children", { request }, options)),
+	/**
+	 * How many children a big JSON file's top level has (its records, for JSONL), so the
+	 * row after a page can say "5000 of N shown" (final review I12). Counting reads the
+	 * whole file, so it uses a tree of its own: the shown tree keeps answering meanwhile.
+	 */
+	editorJsonTotal: (request: EditorPathRequest, options?: InvokeOptions) => typedError<number | null, IpcError_Serialize>(__TAURI_INVOKE("editor_json_total", { request }, options)),
 	/** A node's path in a big JSON file's tree (Copy JSON path). */
 	editorJsonPath: (request: JsonNodeRequest, options?: InvokeOptions) => typedError<string, IpcError_Serialize>(__TAURI_INVOKE("editor_json_path", { request }, options)),
 	/** A node's value as written, in a big JSON file (Enter, a picture, yy). */
@@ -352,8 +367,11 @@ export const commands = {
 	bytesFillZero: (request: BytesRangeRequest, options?: InvokeOptions) => typedError<BytesInfo, IpcError_Serialize>(__TAURI_INVOKE("bytes_fill_zero", { request }, options)),
 	/** Saves the byte view's edits to the file (Ctrl+S in the byte view). */
 	bytesSave: (request: BytesPathRequest, options?: InvokeOptions) => typedError<BytesInfo, IpcError_Serialize>(__TAURI_INVOKE("bytes_save", { request }, options)),
-	/** Save range as…: the range's bytes, as edited, in a file of their own. */
-	bytesSaveRange: (request: BytesSaveRangeRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("bytes_save_range", { request }, options)),
+	/**
+	 * Save range as… (and the byte view's Save as): the range's bytes, as edited, in a
+	 * file of their own; a name that's taken waits for Replace it? (final review C2).
+	 */
+	bytesSaveRange: (request: BytesSaveRangeRequest, options?: InvokeOptions) => typedError<SaveOutcome, IpcError_Serialize>(__TAURI_INVOKE("bytes_save_range", { request }, options)),
 	/** F7 and Shift+F7 after Compare with…: the next or previous byte where the two differ. */
 	bytesNextDifference: (request: BytesDifferenceRequest, options?: InvokeOptions) => typedError<number | null, IpcError_Serialize>(__TAURI_INVOKE("bytes_next_difference", { request }, options)),
 	/** Copy as…: the selection, as a paste-ready literal, on the clipboard. */
@@ -361,8 +379,8 @@ export const commands = {
 	/** Leaves a file's byte view, dropping its unsaved edits. */
 	bytesClose: (request: BytesPathRequest, options?: InvokeOptions) => __TAURI_INVOKE<void>("bytes_close", { request }, options),
 	/**
-	 * Starts a shell (`[terminal] shell`, `program`) for the panel; its output arrives on
-	 * `channel`. Returns the terminal's id.
+	 * Starts a shell (`[terminal] shell`, `program`) for the panel of `window`; its output
+	 * arrives on `channel`. Returns the terminal's id, which only that window reaches.
 	 */
 	terminalOpen: (request: TerminalOpenRequest, channel: Channel<TerminalEvent_Serialize>, options?: InvokeOptions) => typedError<number, IpcError_Serialize>(__TAURI_INVOKE("terminal_open", { request, channel }, options)),
 	/** What was typed in the panel, for the shell. */
@@ -377,6 +395,11 @@ export const commands = {
 	terminalResize: (request: TerminalResizeRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("terminal_resize", { request }, options)),
 	/** Ends the shell and closes its console (the panel closed, or a new shell replaces it). */
 	terminalClose: (request: TerminalCloseRequest, options?: InvokeOptions) => __TAURI_INVOKE<void>("terminal_close", { request }, options),
+	/**
+	 * Opens a web link the terminal showed, in the browser, once the person said yes in
+	 * Files' own question.
+	 */
+	terminalOpenLink: (request: TerminalLinkRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("terminal_open_link", { request }, options)),
 	/** A folder's entries for the editor's folder pane. */
 	editorFolderList: (request: FolderListRequest, options?: InvokeOptions) => typedError<FolderEntry[], IpcError_Serialize>(__TAURI_INVOKE("editor_folder_list", { request }, options)),
 	/**
@@ -447,7 +470,10 @@ export const commands = {
 	explorerRestart: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("explorer_restart", undefined, options)),
 	/** The link waiting for this window, if any; taking it leaves none. */
 	linkPending: (options?: InvokeOptions) => __TAURI_INVOKE<LinkAnswer | null>("link_pending", undefined, options),
-	/** Whether `files-app://` links open this Files now. */
+	/**
+	 * Whether Files' links open Files now: all of them, so the switch shows off when one
+	 * is missing (final review A-M10).
+	 */
 	linksRegistered: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("links_registered", undefined, options),
 	/**
 	 * "Register Files links": registers `files-app://` and `files.viewer:` for this Files,
@@ -725,6 +751,8 @@ export type BytesSaveRangeRequest = {
 	offset: number | null,
 	len: number | null,
 	target: string,
+	/**  Replace chosen: a file already under `target` may go. */
+	replace: boolean,
 };
 
 /**  `byteswidth`: a number of bytes a row, or a word (`"fit"`: as many as the window shows). */
@@ -1277,16 +1305,62 @@ export type EditorOpenFiles = {
 	paths: string[],
 };
 
+export type EditorOpenRequest = EditorOpenRequest_Serialize | EditorOpenRequest_Deserialize;
+
+export type EditorOpenRequest_Deserialize = {
+	path: string,
+	/**  Reopen with encoding…: the encoding to read the file in; None for the one found. */
+	encoding?: string | null,
+};
+
+export type EditorOpenRequest_Serialize = {
+	path: string,
+	/**  Reopen with encoding…: the encoding to read the file in; None for the one found. */
+	encoding: string | null,
+};
+
 export type EditorPathRequest = {
 	path: string,
 };
 
-export type EditorSaveRequest = {
+export type EditorSaveRequest = EditorSaveRequest_Serialize | EditorSaveRequest_Deserialize;
+
+export type EditorSaveRequest_Deserialize = {
 	path: string,
 	text: string,
 	encoding: string,
 	bom: boolean,
 	eol: Eol,
+	/**
+	 *  The file as the tab last read or saved it: a file that differs now was changed by
+	 *  another program, and the save asks first. None: write whatever is there (a new
+	 *  text, Save as, or Overwrite chosen).
+	 */
+	expected?: FileStamp | null,
+	/**
+	 *  Whether a file already under the name may be replaced: the tab's own file, or
+	 *  Replace chosen; false for Save as onto a name, which asks first when it's taken.
+	 */
+	replace: boolean,
+};
+
+export type EditorSaveRequest_Serialize = {
+	path: string,
+	text: string,
+	encoding: string,
+	bom: boolean,
+	eol: Eol,
+	/**
+	 *  The file as the tab last read or saved it: a file that differs now was changed by
+	 *  another program, and the save asks first. None: write whatever is there (a new
+	 *  text, Save as, or Overwrite chosen).
+	 */
+	expected: FileStamp | null,
+	/**
+	 *  Whether a file already under the name may be replaced: the tab's own file, or
+	 *  Replace chosen; false for Save as onto a name, which asks first when it's taken.
+	 */
+	replace: boolean,
 };
 
 /**  What the editor window starts with: the tabs saved last time and files waiting for it. */
@@ -2396,6 +2470,11 @@ export type OpenedText_Deserialize = {
 	/**  Why it opened read-only, in a sentence. */
 	note?: string | null,
 	size: number,
+	/**
+	 *  The file's last change when it was read (ms since 1970): with `size`, what a save
+	 *  checks to find the file changed by another program meanwhile.
+	 */
+	modifiedMs: number,
 	isBinary: boolean,
 	/**  How the text indents (`detect_indent` decides whether the editor uses it). */
 	indent: Indent,
@@ -2416,6 +2495,11 @@ export type OpenedText_Serialize = {
 	/**  Why it opened read-only, in a sentence. */
 	note: string | null,
 	size: number,
+	/**
+	 *  The file's last change when it was read (ms since 1970): with `size`, what a save
+	 *  checks to find the file changed by another program meanwhile.
+	 */
+	modifiedMs: number,
 	isBinary: boolean,
 	/**  How the text indents (`detect_indent` decides whether the editor uses it). */
 	indent: Indent,
@@ -2694,9 +2778,16 @@ ratio: number } |
  */
 { kind: "names"; renames: NameMap[]; more: number; moving: boolean };
 
-/**  Sent to a window when quitting would stop jobs still running: it asks first. */
+/**
+ *  Sent to a window when quitting would stop jobs still running, lose an editor's
+ *  unsaved changes or end a program running in a terminal: it asks first.
+ */
 export type QuitAsked = {
 	jobs: number,
+	/**  The text editor holds unsaved changes. */
+	unsaved: boolean,
+	/**  Terminals running a program now. */
+	programs: number,
 };
 
 /**  Which files a checksum job reads. */
@@ -2936,6 +3027,15 @@ export type RunningJob_Serialize = {
 	word: string,
 	progress: JobProgress_Serialize,
 };
+
+/**  What a save did, or why it waits for an answer. */
+export type SaveOutcome = 
+/**  Saved: the file as it is now. */
+{ kind: "saved"; stamp: FileStamp } | 
+/**  Not saved: another program changed the file since the tab read it (as it is now). */
+{ kind: "changed"; stamp: FileStamp } | 
+/**  Not saved: Save as names a file that is there already. */
+{ kind: "exists" };
 
 /**  `[search]`: name and content search (DESIGN Part II "Search"). */
 export type SearchConfig = SearchConfig_Serialize | SearchConfig_Deserialize;
@@ -3482,6 +3582,10 @@ export type TerminalEvent_Serialize =
 export type TerminalGoToRequest = {
 	id: number,
 	folder: string,
+};
+
+export type TerminalLinkRequest = {
+	url: string,
 };
 
 export type TerminalOpenRequest = {

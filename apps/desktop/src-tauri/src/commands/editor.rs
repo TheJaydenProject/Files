@@ -27,15 +27,91 @@ pub const EDITOR: &str = "editor";
 #[derive(Default)]
 pub struct Editors {
     pending: Mutex<Vec<String>>,
-    indexes: Mutex<HashMap<String, Arc<LineIndex>>>,
+    /// The editor window listens for files now (it asked for its session).
+    listening: AtomicBool,
+    indexes: IndexCache<LineIndex>,
     unsaved: AtomicBool,
     json: Mutex<JsonTrees>,
 }
 
 impl Editors {
     /// Whether closing the editor window waits for the person's answer.
-    fn holds_window(&self) -> bool {
+    pub(crate) fn holds_window(&self) -> bool {
         self.unsaved.load(Ordering::SeqCst)
+    }
+
+    /// Files to open: back to send to the window when it listens; else kept for it.
+    fn deliver(&self, paths: Vec<String>) -> Option<Vec<String>> {
+        // Under the lock listen() takes: no file slips between kept and sent.
+        let mut pending = lock(&self.pending);
+        if self.listening.load(Ordering::SeqCst) {
+            return Some(paths);
+        }
+        pending.extend(paths);
+        None
+    }
+
+    /// The window listens from now on: the files kept for it.
+    fn listen(&self) -> Vec<String> {
+        let mut pending = lock(&self.pending);
+        self.listening.store(true, Ordering::SeqCst);
+        std::mem::take(&mut *pending)
+    }
+
+    /// The window closed: files wait for the next one.
+    fn stop_listening(&self) {
+        self.listening.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Indexes by file, each built again when its file's size changed, and built once
+/// however many ask at the same moment (final review I1).
+struct IndexCache<T> {
+    entries: Mutex<HashMap<String, (u64, Arc<T>)>>,
+    building: Mutex<()>,
+}
+
+impl<T> Default for IndexCache<T> {
+    fn default() -> Self {
+        Self {
+            entries: Mutex::new(HashMap::new()),
+            building: Mutex::new(()),
+        }
+    }
+}
+
+impl<T> IndexCache<T> {
+    fn get_or_build(
+        &self,
+        key: &str,
+        size: u64,
+        build: impl FnOnce() -> std::io::Result<T>,
+    ) -> std::io::Result<Arc<T>> {
+        if let Some(index) = self.cached(key, size) {
+            return Ok(index);
+        }
+        // One build at a time: whoever waited takes what the first one built.
+        // SIMPLIFICATION: one lock for every file; two big files opening at once wait for
+        // each other's index (seconds), where a lock per file would let both build.
+        let _building = lock(&self.building);
+        if let Some(index) = self.cached(key, size) {
+            return Ok(index);
+        }
+        let index = Arc::new(build()?);
+        lock(&self.entries).insert(key.to_owned(), (size, Arc::clone(&index)));
+        Ok(index)
+    }
+
+    /// The index built for `key` at `size`, if there is one.
+    fn cached(&self, key: &str, size: u64) -> Option<Arc<T>> {
+        lock(&self.entries)
+            .get(key)
+            .filter(|(built_for, _)| *built_for == size)
+            .map(|(_, index)| Arc::clone(index))
+    }
+
+    fn clear(&self) {
+        lock(&self.entries).clear();
     }
 }
 
@@ -88,16 +164,19 @@ pub struct EditorOpenFiles {
 /// Opens `paths` as tabs: in the editor window when it's open (brought forward), else in
 /// a new one beside the window in front.
 pub fn open_in_editor(app: &tauri::AppHandle, paths: Vec<String>) {
+    let state = app.state::<AppState>();
     if let Some(window) = app.get_webview_window(EDITOR) {
-        let event = EditorOpenFiles { paths };
-        if let Err(e) = event.emit_to(app, EventTarget::webview_window(EDITOR)) {
-            tracing::warn!(error = %e, "the editor wasn't told of the files to open");
+        // A window still loading takes the files with its session (final review M6).
+        if let Some(paths) = state.editors.deliver(paths) {
+            let event = EditorOpenFiles { paths };
+            if let Err(e) = event.emit_to(app, EventTarget::webview_window(EDITOR)) {
+                tracing::warn!(error = %e, "the editor wasn't told of the files to open");
+            }
         }
         let _ = window.unminimize();
         let _ = window.set_focus();
         return;
     }
-    let state = app.state::<AppState>();
     lock(&state.editors.pending).extend(paths);
     let place = crate::window::front_window(app).and_then(|w| crate::commands::viewer::near(&w));
     let look = state.settings.config().look.clone();
@@ -137,10 +216,12 @@ pub struct EditorSession {
     pub open: Vec<String>,
 }
 
+/// The window asks once it listens for files: what it starts with, and from now on
+/// files come to it as they're opened.
 #[tauri::command(async)]
 pub fn editor_session(state: tauri::State<'_, AppState>) -> EditorSession {
     let saved = files_settings::State::load(state.settings.dir()).0.editor;
-    let open = std::mem::take(&mut *lock(&state.editors.pending));
+    let open = state.editors.listen();
     EditorSession { saved, open }
 }
 
@@ -161,15 +242,36 @@ pub struct EditorPathRequest {
     pub path: String,
 }
 
-/// A file for the editor (and F5's reload).
+#[derive(Debug, Deserialize, specta::Type)]
+pub struct EditorOpenRequest {
+    pub path: String,
+    /// Reopen with encoding…: the encoding to read the file in; None for the one found.
+    pub encoding: Option<String>,
+}
+
+/// A file for the editor (and F5's reload, and Reopen with encoding…). A copy of a file
+/// inside an archive opens read-only: edits can't go back into the archive.
 #[tauri::command(async)]
 pub fn editor_open(
     state: tauri::State<'_, AppState>,
-    request: EditorPathRequest,
+    request: EditorOpenRequest,
 ) -> Result<OpenedText, IpcError> {
     let path = disk_path(&request.path)?;
+    // A save of this file stopped between its two renames is undone first.
+    if let Ok(target) = through_links(&path)
+        && let Err(e) = recover_interrupted_save(&target)
+    {
+        tracing::warn!(error = %e, "a stopped save of the file couldn't be undone");
+    }
     let bound = u64::from(state.settings.config().editor.bound.clamp(8, 1024)) << 20;
-    files_text::open_text(&path, bound).map_err(|e| about(&path, e))
+    let mut opened =
+        files_text::open_text_as(&path, files_text::editing_limit(bound), request.encoding.as_deref())
+            .map_err(|e| about(&path, e))?;
+    if let Some(note) = archive_copy_note(&path) {
+        opened.read_only = true;
+        opened.note = Some(note);
+    }
+    Ok(opened)
 }
 
 /// The path the editor reads and writes `text` through: its `\\?\` form, so a file named
@@ -198,10 +300,17 @@ pub struct EditorSaveRequest {
     pub encoding: String,
     pub bom: bool,
     pub eol: Eol,
+    /// The file as the tab last read or saved it: a file that differs now was changed by
+    /// another program, and the save asks first. None: write whatever is there (a new
+    /// text, Save as, or Overwrite chosen).
+    pub expected: Option<FileStamp>,
+    /// Whether a file already under the name may be replaced: the tab's own file, or
+    /// Replace chosen; false for Save as onto a name, which asks first when it's taken.
+    pub replace: bool,
 }
 
 /// A file's size and last change, after a save or when followed.
-#[derive(Debug, Clone, Serialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct FileStamp {
     #[specta(type = u32)]
@@ -210,7 +319,36 @@ pub struct FileStamp {
     pub modified_ms: i64,
 }
 
-fn stamp_of(path: &Path) -> std::io::Result<FileStamp> {
+/// What a save did, or why it waits for an answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum SaveOutcome {
+    /// Saved: the file as it is now.
+    Saved { stamp: FileStamp },
+    /// Not saved: another program changed the file since the tab read it (as it is now).
+    Changed { stamp: FileStamp },
+    /// Not saved: Save as names a file that is there already.
+    Exists,
+}
+
+/// Whether a save may write: None to write; else why it waits for the person's answer.
+/// `now` is the file under the name (None: no file there).
+fn save_check(
+    now: Option<&FileStamp>,
+    expected: Option<&FileStamp>,
+    replace: bool,
+) -> Option<SaveOutcome> {
+    let now = now?;
+    if !replace {
+        return Some(SaveOutcome::Exists);
+    }
+    match expected {
+        Some(then) if then != now => Some(SaveOutcome::Changed { stamp: now.clone() }),
+        _ => None,
+    }
+}
+
+pub(crate) fn stamp_of(path: &Path) -> std::io::Result<FileStamp> {
     let meta = std::fs::metadata(path)?;
     let modified_ms = meta
         .modified()
@@ -224,38 +362,133 @@ fn stamp_of(path: &Path) -> std::io::Result<FileStamp> {
 }
 
 /// Saves a tab: its text in the encoding and line ends it came with, written beside the
-/// file first and swapped in whole, so a failed save leaves the old file as it was.
+/// file first and swapped in whole, so a failed save leaves the old file as it was. A
+/// file changed by another program since the tab read it, or a name Save as finds
+/// taken, waits for the person's answer instead (final review C1, C2).
 #[tauri::command(async)]
-pub fn editor_save(request: EditorSaveRequest) -> Result<FileStamp, IpcError> {
+pub fn editor_save(request: EditorSaveRequest) -> Result<SaveOutcome, IpcError> {
     let path = disk_path(&request.path)?;
     let bytes =
         files_text::prepare_save(&request.text, &request.encoding, request.bom, request.eol)
             .map_err(|e| {
                 IpcError::new(
                     ErrorCode::Invalid,
-                    format!("Not saved: {e}. Save it as UTF-8 to keep every character."),
+                    format!(
+                        "Not saved: {e}. Save with encoding… saves it in another one (UTF-8 keeps every character)."
+                    ),
                 )
             })?;
+    let target = through_links(&path).map_err(|e| about(&path, e))?;
+    recover_interrupted_save(&target).map_err(|e| about(&path, e))?;
+    let now = match stamp_of(&target) {
+        Ok(stamp) => Some(stamp),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(about(&path, e)),
+    };
+    if let Some(wait) = save_check(now.as_ref(), request.expected.as_ref(), request.replace) {
+        return Ok(wait);
+    }
     write_document(&path, &bytes).map_err(|e| about(&path, e))?;
-    stamp_of(&path).map_err(|e| about(&path, e))
+    let stamp = stamp_of(&target).map_err(|e| about(&path, e))?;
+    Ok(SaveOutcome::Saved { stamp })
 }
 
-/// Writes `bytes` to `<name>.files-partial` beside `path`, flushed to disk, then puts it
-/// in `path`'s place in one step, which keeps the file's attributes and permissions.
-pub(crate) fn write_document(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let name = path
+/// The temporary file and the backup a save of `target` makes beside it: short names of
+/// their own (so the user's own `<name>.files-partial` is never touched, and a name of
+/// 250 characters still saves), the same for the same file in any build of Files
+/// (FNV-1a over the name as Windows compares it), so a save stopped between
+/// ReplaceFileW's two renames is found again when the file is next opened or saved.
+pub(crate) fn save_names(target: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    let name = target
         .file_name()
-        .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))?
+        .unwrap_or_default()
         .to_string_lossy()
-        .into_owned();
-    let beside = |suffix: &str| path.with_file_name(format!("{name}.{suffix}"));
-    let (partial, old) = (beside("files-partial"), beside("files-old"));
-    let written = std::fs::File::create(&partial).and_then(|mut file| {
-        file.write_all(bytes)?;
-        file.sync_all()
-    });
-    if let Err(e) = written.and_then(|()| files_win::replace_file(&partial, path, &old)) {
+        .to_lowercase();
+    let mut hash: u32 = 0x811c_9dc5;
+    for byte in name.bytes() {
+        hash ^= u32::from(byte);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    (
+        target.with_file_name(format!("~files-{hash:08x}.tmp")),
+        target.with_file_name(format!("~files-{hash:08x}.old")),
+    )
+}
+
+/// ReplaceFileW is two renames. Stopped between them (a crash, or antivirus holding the
+/// new file: ERROR_UNABLE_TO_MOVE_REPLACEMENT_2), no file is left under the name, only
+/// the backup (the old text) and the temporary (the new): the old file goes back, as
+/// files-settings does for its own files.
+pub(crate) fn recover_interrupted_save(target: &Path) -> std::io::Result<()> {
+    let (partial, old) = save_names(target);
+    if target.try_exists()? || !old.try_exists()? || !partial.try_exists()? {
+        return Ok(());
+    }
+    std::fs::rename(&old, target)?;
+    let _ = std::fs::remove_file(&partial);
+    Ok(())
+}
+
+/// After a swap that failed: the old file goes back when the name was left empty, and
+/// the new text is never deleted while the name is empty (it's all there is of the file
+/// then).
+fn undo_failed_swap(target: &Path, partial: &Path, old: &Path) {
+    if !target.try_exists().unwrap_or(true)
+        && old.try_exists().unwrap_or(false)
+        && let Err(e) = std::fs::rename(old, target)
+    {
+        tracing::warn!(error = %e, "the file's old copy couldn't go back under its name");
+    }
+    if target.try_exists().unwrap_or(false) {
+        let _ = std::fs::remove_file(partial);
+    }
+}
+
+/// The file a save of `path` writes: a symbolic link's target, so the link stays a link
+/// (ReplaceFileW would put a plain file in its place).
+fn through_links(path: &Path) -> std::io::Result<std::path::PathBuf> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => std::fs::canonicalize(path),
+        _ => Ok(path.to_path_buf()),
+    }
+}
+
+/// Writes `bytes` in `path`'s place: see write_document_with.
+pub(crate) fn write_document(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_document_with(path, |file| file.write_all(bytes))
+}
+
+/// Writes what `write` puts in a short temporary file beside `path` (through a symbolic
+/// link, beside its target), flushed to disk, then puts it in the file's place in one
+/// step, which keeps the file's attributes and permissions. A save stopped earlier is
+/// undone first; a failed swap puts the old file back.
+pub(crate) fn write_document_with(
+    path: &Path,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let target = through_links(path)?;
+    recover_interrupted_save(&target)?;
+    let (partial, old) = save_names(&target);
+    // A temporary left by a save that never reached the swap holds nothing kept.
+    if let Err(e) = std::fs::remove_file(&partial)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(e);
+    }
+    let written = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&partial)
+        .and_then(|mut file| {
+            write(&mut file)?;
+            file.sync_all()
+        });
+    if let Err(e) = written {
         let _ = std::fs::remove_file(&partial);
+        return Err(e);
+    }
+    if let Err(e) = files_win::replace_file(&partial, &target, &old) {
+        undo_failed_swap(&target, &partial, &old);
         return Err(e);
     }
     // ReplaceFileW kept the old file as a backup; the new one is safely in place now.
@@ -297,14 +530,11 @@ pub struct EditorLines {
 fn index_of(state: &AppState, path: &Path) -> Result<Arc<LineIndex>, IpcError> {
     let key = path.display().to_string().to_lowercase();
     let size = std::fs::metadata(path).map_err(|e| about(path, e))?.len();
-    if let Some(index) = lock(&state.editors.indexes).get(&key)
-        && index.len() == size
-    {
-        return Ok(Arc::clone(index));
-    }
-    let index = Arc::new(LineIndex::build(path).map_err(|e| about(path, e))?);
-    lock(&state.editors.indexes).insert(key, Arc::clone(&index));
-    Ok(index)
+    state
+        .editors
+        .indexes
+        .get_or_build(&key, size, || LineIndex::build(path))
+        .map_err(|e| about(path, e))
 }
 
 #[tauri::command(async)]
@@ -550,6 +780,17 @@ impl JsonTrees {
     }
 }
 
+/// How many children a big JSON file's top level has (its records, for JSONL), so the
+/// row after a page can say "5000 of N shown" (final review I12). Counting reads the
+/// whole file, so it uses a tree of its own: the shown tree keeps answering meanwhile.
+#[tauri::command(async)]
+pub fn editor_json_total(request: EditorPathRequest) -> Result<Option<u32>, IpcError> {
+    let path = disk_path(&request.path)?;
+    let mut tree = files_text::JsonIndex::open(&path).map_err(|e| about(&path, e))?;
+    let root = tree.root();
+    tree.child_total(root).map_err(|e| about(&path, e))
+}
+
 #[derive(Debug, Deserialize, specta::Type)]
 pub struct JsonChildrenRequest {
     pub path: String,
@@ -661,13 +902,30 @@ pub fn editor_preview_urls(
 /// A closed editor window's indexes go.
 pub fn forget(app: &tauri::AppHandle) {
     let editors = &app.state::<AppState>().editors;
-    lock(&editors.indexes).clear();
+    editors.indexes.clear();
     lock(&editors.json).0.clear();
+    editors.stop_listening();
+}
+
+/// Why a file opened from inside an archive opens read-only: it's a copy in Files'
+/// folder of archive copies, and edits can't reach the archive (final review, ruled).
+fn archive_copy_note(path: &Path) -> Option<String> {
+    let folder = files_win::verbatim(&crate::commands::listing::archive_copies());
+    let inside = format!("{}\\", folder.display()).to_lowercase();
+    path.display()
+        .to_string()
+        .to_lowercase()
+        .starts_with(&inside)
+        .then(|| {
+            "Opened read-only: it's a copy of a file inside an archive, and edits can't be saved back into the archive."
+                .to_owned()
+        })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::listing::archive_copies;
 
     #[test]
     fn clipboard_text_goes_both_ways_as_utf16() {
@@ -753,6 +1011,59 @@ mod tests {
     }
 
     #[test]
+    fn an_index_is_built_once_however_many_ask_at_once() {
+        let cache = IndexCache::<u32>::default();
+        let builds = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    cache
+                        .get_or_build("big.log", 10, || {
+                            builds.fetch_add(1, Ordering::SeqCst);
+                            std::thread::sleep(std::time::Duration::from_millis(100));
+                            Ok(7)
+                        })
+                        .unwrap()
+                });
+            }
+        });
+        assert_eq!(builds.load(Ordering::SeqCst), 1);
+        // The file grew: built again.
+        let again = cache.get_or_build("big.log", 11, || Ok(8)).unwrap();
+        assert_eq!(*again, 8);
+    }
+
+    #[test]
+    fn files_opened_while_the_editor_loads_wait_for_it() {
+        let editors = Editors::default();
+        lock(&editors.pending).push("first.txt".into());
+        assert_eq!(editors.deliver(vec!["a.txt".into()]), None, "kept for the window");
+        assert_eq!(editors.listen(), ["first.txt", "a.txt"]);
+        assert_eq!(
+            editors.deliver(vec!["b.txt".into()]),
+            Some(vec!["b.txt".to_owned()]),
+            "the window listens: sent"
+        );
+        // The window closed: the next files wait for the next window.
+        editors.stop_listening();
+        assert_eq!(editors.deliver(vec!["c.txt".into()]), None);
+        assert_eq!(editors.listen(), ["c.txt"]);
+    }
+
+    #[test]
+    fn a_copy_out_of_an_archive_opens_read_only() {
+        let copy = archive_copies().join("0123456789abcdef").join("notes.txt");
+        let note = archive_copy_note(&files_win::verbatim(&copy));
+        assert_eq!(
+            note.as_deref(),
+            Some(
+                "Opened read-only: it's a copy of a file inside an archive, and edits can't be saved back into the archive."
+            )
+        );
+        assert_eq!(archive_copy_note(Path::new(r"\\?\C:\work\notes.txt")), None);
+    }
+
+    #[test]
     fn unsaved_changes_hold_the_window_until_let_go() {
         let editors = Editors::default();
         assert!(!editors.holds_window());
@@ -792,6 +1103,142 @@ mod tests {
             .collect();
         names.sort();
         assert_eq!(names, ["fresh.md", "notes.txt"]);
+    }
+
+    #[test]
+    fn a_save_asks_when_the_file_changed_or_the_name_is_taken() {
+        let stamp = |size, modified_ms| FileStamp { size, modified_ms };
+        let then = stamp(10, 1_000);
+        let now = stamp(12, 2_000);
+        // Nothing under the name: written.
+        assert_eq!(save_check(None, Some(&then), false), None);
+        // The tab's own file, as it read it: written.
+        assert_eq!(save_check(Some(&then), Some(&then), true), None);
+        // Changed by another program meanwhile: asked first.
+        assert_eq!(
+            save_check(Some(&now), Some(&then), true),
+            Some(SaveOutcome::Changed { stamp: now.clone() })
+        );
+        // Overwrite chosen (nothing to compare with): written.
+        assert_eq!(save_check(Some(&now), None, true), None);
+        // Save as onto a file that's there: Replace it? first.
+        assert_eq!(save_check(Some(&then), None, false), Some(SaveOutcome::Exists));
+    }
+
+    #[test]
+    fn saving_over_a_file_changed_elsewhere_waits_for_an_answer() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("notes.txt");
+        std::fs::write(&path, "theirs").unwrap();
+        let request = |expected, replace| EditorSaveRequest {
+            path: path.display().to_string(),
+            text: "mine".into(),
+            encoding: "UTF-8".into(),
+            bom: false,
+            eol: Eol::Lf,
+            expected,
+            replace,
+        };
+        let read_then = FileStamp {
+            size: 3,
+            modified_ms: 1,
+        };
+        assert_eq!(
+            editor_save(request(Some(read_then), true)).unwrap(),
+            SaveOutcome::Changed {
+                stamp: stamp_of(&path).unwrap()
+            }
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "theirs");
+        // Save as onto it: asked first too, and nothing written.
+        assert_eq!(editor_save(request(None, false)).unwrap(), SaveOutcome::Exists);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "theirs");
+        // Overwrite or Replace chosen: written.
+        let saved = editor_save(request(None, true)).unwrap();
+        assert_eq!(
+            saved,
+            SaveOutcome::Saved {
+                stamp: stamp_of(&path).unwrap()
+            }
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "mine");
+    }
+
+    #[test]
+    fn a_save_never_touches_the_users_files_named_like_its_own() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("notes.txt");
+        std::fs::write(&path, "old").unwrap();
+        std::fs::write(d.path().join("notes.txt.files-partial"), "my own").unwrap();
+        std::fs::write(d.path().join("notes.txt.files-old"), "mine too").unwrap();
+        write_document(&path, b"new").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        assert_eq!(
+            std::fs::read(d.path().join("notes.txt.files-partial")).unwrap(),
+            b"my own"
+        );
+        assert_eq!(
+            std::fs::read(d.path().join("notes.txt.files-old")).unwrap(),
+            b"mine too"
+        );
+        // The names beside it are short: a name of 250 characters saves.
+        let long = d.path().join(format!("{}.txt", "n".repeat(246)));
+        std::fs::write(&long, "old").unwrap();
+        write_document(&long, b"new").unwrap();
+        assert_eq!(std::fs::read(&long).unwrap(), b"new");
+        let (partial, old) = save_names(&long);
+        for beside in [&partial, &old] {
+            let name = beside.file_name().unwrap().to_string_lossy().into_owned();
+            assert!(name.starts_with("~files-") && name.len() < 24, "{name}");
+        }
+        // The same file always gets the same names, so a stopped save is found again.
+        assert_eq!(save_names(&long), (partial, old));
+    }
+
+    #[test]
+    fn a_save_stopped_between_its_renames_is_undone() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("notes.txt");
+        let (partial, old) = save_names(&path);
+        // Stopped there: no file under the name, the old text in the backup.
+        std::fs::write(&old, "the old text").unwrap();
+        std::fs::write(&partial, "the new text").unwrap();
+        recover_interrupted_save(&path).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"the old text");
+        assert!(!old.exists() && !partial.exists());
+        // A swap that failed with the name left empty: the old file goes back.
+        std::fs::rename(&path, &old).unwrap();
+        std::fs::write(&partial, "the new text").unwrap();
+        undo_failed_swap(&path, &partial, &old);
+        assert_eq!(std::fs::read(&path).unwrap(), b"the old text");
+        // No old file to put back: the new text is never deleted while the name is empty.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&partial, "the new text").unwrap();
+        undo_failed_swap(&path, &partial, &old);
+        assert_eq!(std::fs::read(&partial).unwrap(), b"the new text");
+    }
+
+    #[test]
+    fn saving_a_symbolic_link_writes_its_target_and_keeps_the_link() {
+        let d = tempfile::tempdir().unwrap();
+        let target = d.path().join("real.txt");
+        let link = d.path().join("link.txt");
+        std::fs::write(&target, "old").unwrap();
+        if let Err(e) = std::os::windows::fs::symlink_file(&target, &link) {
+            // Without Developer Mode or admin rights Windows makes no symbolic links.
+            eprintln!("skipped: no symbolic link could be made here: {e}");
+            return;
+        }
+        write_document(&link, b"new").unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "still a link"
+        );
+        assert_eq!(through_links(&link).unwrap(), std::fs::canonicalize(&target).unwrap());
     }
 
     #[test]

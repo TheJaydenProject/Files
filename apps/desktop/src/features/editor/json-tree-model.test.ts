@@ -189,6 +189,11 @@ test("a big file's tree shows a page of children at a time, saying how many", ()
       (r) => r.key,
     ),
   ).toEqual(["[2]"]);
+  // Once Rust has counted the top level, its row says of how many.
+  expect(
+    bigTreeRows(new Map([["", [node(2)]]]), new Set(), () => false, 7).at(-1)
+      ?.preview,
+  ).toBe("1 of 7 shown: Enter shows 5000 more");
 });
 
 test("adding after or before puts a new member beside the row", () => {

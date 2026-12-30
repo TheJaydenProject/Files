@@ -17,7 +17,7 @@ mod recognize;
 
 pub use compare::next_difference;
 pub use copy_as::{CopyAs, copy_as};
-pub use document::{OpenedText, open_text, prepare_save};
+pub use document::{OpenedText, editing_limit, open_text, open_text_as, prepare_save};
 pub use encoding::{Detected, EncodeError, decode, detect, encode, encoding_named};
 pub use eol_indent::{Eol, Indent, convert_indent, detect_eol, detect_indent};
 pub use inspector::{Inspection, inspect};

@@ -358,6 +358,20 @@ impl JsonIndex {
         })
     }
 
+    /// How many children `node` has: for the top level of a JSONL file, its records
+    /// (every line is read for it); for a container, its keys or items.
+    pub fn child_total(&mut self, node: NodeId) -> io::Result<Option<u32>> {
+        if node == ROOT && self.is_lines {
+            self.find_records(usize::MAX)?;
+            return Ok(Some(u32::try_from(self.records.len()).unwrap_or(u32::MAX)));
+        }
+        let first = Scan::at(&self.path, node, SMALL, &self.read)?.peek()?;
+        if !matches!(first, Some(b'{' | b'[')) {
+            return Ok(None);
+        }
+        self.count_children(node)
+    }
+
     /// Up to `count` children of `node` from the `first`; only that far is read.
     pub fn children(&mut self, node: NodeId, first: u32, count: u32) -> io::Result<Vec<NodeView>> {
         let (first, count) = (first as usize, count as usize);
@@ -552,5 +566,20 @@ mod tests {
         let x = index.children(data[0].node, 0, 1).unwrap();
         let five = index.children(x[0].node, 0, 1).unwrap();
         assert_eq!(index.path_of(five[0].node), "1.data.x.0");
+    }
+
+    #[test]
+    fn the_top_level_says_how_many_children_it_has() {
+        let d = tempfile::tempdir().unwrap();
+        let lines = d.path().join("e.jsonl");
+        fs::write(&lines, "{\"a\":1}\n\n{\"b\":2}\n{\"c\":3}\n").unwrap();
+        let mut index = JsonIndex::open(&lines).unwrap();
+        let root = index.root();
+        assert_eq!(index.child_total(root).unwrap(), Some(3));
+        let doc = d.path().join("data.json");
+        fs::write(&doc, "{\"name\": \"files\", \"items\": [1, 2]}").unwrap();
+        let mut index = JsonIndex::open(&doc).unwrap();
+        let root = index.root();
+        assert_eq!(index.child_total(root).unwrap(), Some(2));
     }
 }

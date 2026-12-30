@@ -31,6 +31,7 @@ export const editorControls: EditorControls = {
   openChosen: () => void openChosen(),
   save: (asNew) => active?.save(asNew),
   saveWithEncoding: () => active?.saveWithEncoding(),
+  reopenWithEncoding: () => active?.reopenWithEncoding(),
   reload: () => active?.reload(),
   insertTime: () => active?.insertTime(),
   close: (which) => active?.close(which),

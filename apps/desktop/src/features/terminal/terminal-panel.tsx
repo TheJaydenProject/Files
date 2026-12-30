@@ -6,6 +6,7 @@ import { type ITheme, Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { useEffect, useRef, useState } from "react";
 import { commands, type TerminalEvent_Serialize } from "../../bindings";
+import { askToConfirm } from "../ops/confirm";
 import { activePane } from "../panes/active-pane";
 import {
   decodeOutput,
@@ -19,6 +20,7 @@ import {
   TERMINAL_SIZE,
   terminalSize,
   terminalTarget,
+  webLink,
 } from "./terminal-model";
 import {
   getTerminal,
@@ -85,6 +87,26 @@ export default function TerminalPanel(props: {
       allowProposedApi: true,
       scrollback: 5000,
       theme: themeOf(),
+      // A link a program prints (OSC 8) opens in the browser after Files' own question,
+      // web links only (DESIGN Part II; final review B-9).
+      linkHandler: {
+        allowNonHttpProtocols: false,
+        activate: (_event, uri) => {
+          const url = webLink(uri);
+          if (url === null) return;
+          void askToConfirm({
+            message: "Open this link in your browser?",
+            detail: url,
+            confirm: "Open",
+            cancel: "Cancel",
+          }).then((isWanted) => {
+            if (!isWanted) return;
+            void commands.terminalOpenLink({ url }).then((result) => {
+              if (result.status === "error") setProblem(result.error.message);
+            });
+          });
+        },
+      },
     });
     const fit = new FitAddon();
     term.loadAddon(fit);

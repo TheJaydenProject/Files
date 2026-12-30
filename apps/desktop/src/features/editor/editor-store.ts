@@ -6,6 +6,12 @@ import type { EditorConfig_Serialize, Eol } from "../../bindings";
 import type { Area } from "../../commands/registry";
 import type { CloseWhich } from "./editor-tabs";
 
+/** An encoding to save in, and whether the file starts with a byte order mark. */
+export interface SaveEncoding {
+  encoding: string;
+  bom: boolean;
+}
+
 /** One tab: a file (or a new text) and how it was read. */
 export interface Tab {
   id: number;
@@ -48,6 +54,13 @@ export type Prompt =
   | { kind: "open-folder"; text: string }
   | { kind: "save-as"; text: string }
   | { kind: "save-encoding"; text: string }
+  | { kind: "reopen-encoding"; text: string }
+  /** Another program changed the file since the tab read it: Overwrite, Reload or Cancel. */
+  | { kind: "save-changed"; id: number; path: string; as?: SaveEncoding }
+  /** Save as names a file that's there already: Replace it? */
+  | { kind: "save-replace"; id: number; path: string; as?: SaveEncoding }
+  /** Save range as names a file that's there already: Replace it? */
+  | { kind: "bytes-replace"; target: string }
   | { kind: "go-to"; text: string }
   | { kind: "unsaved"; which: CloseWhich; ids: number[] }
   | { kind: "reload"; id: number }

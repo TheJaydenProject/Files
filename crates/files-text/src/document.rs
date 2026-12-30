@@ -4,6 +4,7 @@ use std::borrow::Cow;
 use std::io;
 use std::path::Path;
 
+use encoding_rs::Encoding;
 use serde::Serialize;
 
 use crate::encoding::{Detected, EncodeError, decode, detect, encode, encoding_named};
@@ -25,9 +26,21 @@ pub struct OpenedText {
     pub note: Option<String>,
     #[specta(type = u32)]
     pub size: u64,
+    /// The file's last change when it was read (ms since 1970): with `size`, what a save
+    /// checks to find the file changed by another program meanwhile.
+    #[specta(type = u32)]
+    pub modified_ms: i64,
     pub is_binary: bool,
     /// How the text indents (`detect_indent` decides whether the editor uses it).
     pub indent: Indent,
+}
+
+/// A file's last change in ms since 1970 (0 when Windows can't tell).
+fn modified_ms(meta: &std::fs::Metadata) -> i64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
 /// How much of a file says whether it's text, and which encoding and line ends it has
@@ -38,14 +51,47 @@ const HEAD: u64 = 64 << 10;
 /// decodes cleanly; read-only, with the reason, when it is bigger (its lines then come
 /// from a LineIndex), isn't text, or has bytes its encoding doesn't take.
 pub fn open_text(path: &Path, bound_bytes: u64) -> io::Result<OpenedText> {
+    open_text_as(path, bound_bytes, None)
+}
+
+/// The encoding of `bytes`: the one `forced` names (its mark taken when the bytes start
+/// with it), or the one found.
+fn encoding_of(bytes: &[u8], forced: Option<&'static Encoding>) -> Detected {
+    match forced {
+        Some(encoding) => Detected {
+            encoding,
+            bom: Encoding::for_bom(bytes).is_some_and(|(found, _)| found == encoding),
+        },
+        None => detect(bytes),
+    }
+}
+
+/// `path` opened as open_text opens it, but in the encoding named (Reopen with
+/// encoding…) when one is; a name no encoding has is refused.
+pub fn open_text_as(
+    path: &Path,
+    bound_bytes: u64,
+    encoding: Option<&str>,
+) -> io::Result<OpenedText> {
     use std::io::Read;
-    let size = std::fs::metadata(path)?.len();
+    let forced = match encoding {
+        Some(name) => Some(encoding_named(name).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("Files doesn't know the encoding “{name}”"),
+            )
+        })?),
+        None => None,
+    };
+    let meta = std::fs::metadata(path)?;
+    let size = meta.len();
+    let modified_ms = modified_ms(&meta);
     if size > bound_bytes {
         let mut head = Vec::new();
         std::fs::File::open(path)?
             .take(HEAD)
             .read_to_end(&mut head)?;
-        let d = detect(&head);
+        let d = encoding_of(&head, forced);
         let is_binary = looks_binary(&head, &d);
         return Ok(OpenedText {
             text: None,
@@ -58,12 +104,13 @@ pub fn open_text(path: &Path, bound_bytes: u64) -> io::Result<OpenedText> {
                 bound_bytes >> 20
             )),
             size,
+            modified_ms,
             is_binary,
             indent: Indent::Unknown,
         });
     }
     let bytes = std::fs::read(path)?;
-    let d = detect(&bytes);
+    let d = encoding_of(&bytes, forced);
     let encoding = d.encoding.name().to_owned();
     if looks_binary(&bytes, &d) {
         return Ok(OpenedText {
@@ -77,6 +124,7 @@ pub fn open_text(path: &Path, bound_bytes: u64) -> io::Result<OpenedText> {
                     .to_owned(),
             ),
             size,
+            modified_ms,
             is_binary: true,
             indent: Indent::Unknown,
         });
@@ -89,22 +137,47 @@ pub fn open_text(path: &Path, bound_bytes: u64) -> io::Result<OpenedText> {
     } else {
         text
     };
-    let note = had_errors.then(|| {
-        format!(
+    // A clean decode isn't enough: some encodings read bytes their encoder writes
+    // otherwise (Shift_JIS ED 40 comes back FA 5C), so saving such a text, even
+    // unchanged, would change the file (final review I4).
+    let note = if had_errors {
+        Some(format!(
             "Opened read-only: some bytes aren't valid {encoding}, and saving would change them."
-        )
-    });
+        ))
+    } else if !saves_back(&bytes, &text, &d, eol) {
+        Some(format!(
+            "Opened read-only: saving it in {encoding} wouldn't give back the same bytes."
+        ))
+    } else {
+        None
+    };
     Ok(OpenedText {
         encoding,
         bom: d.bom,
         eol,
-        read_only: had_errors,
+        read_only: note.is_some(),
         note,
         size,
+        modified_ms,
         is_binary: false,
         indent: detect_indent(&text),
         text: Some(text),
     })
+}
+
+/// The most a window can hold as one text: a JavaScript string holds about 512 million
+/// characters, and the text crosses to the window as JSON, so bigger files open read-only
+/// in the big-file view whatever `[editor] bound` says (it goes up to 1024 MB).
+const HOLD_LIMIT: u64 = 256 << 20;
+
+/// The most the editor holds as text: `[editor] bound`, up to what a window can hold.
+pub fn editing_limit(bound_bytes: u64) -> u64 {
+    bound_bytes.min(HOLD_LIMIT)
+}
+
+/// Whether `text`, saved in `d`'s encoding with `eol` line ends, gives back `bytes`.
+fn saves_back(bytes: &[u8], text: &str, d: &Detected, eol: Eol) -> bool {
+    prepare_save(text, d.encoding.name(), d.bom, eol).is_ok_and(|out| out == bytes)
 }
 
 /// A zero byte early on means binary, unless the file is UTF-16, whose Latin letters each
@@ -241,6 +314,76 @@ mod tests {
             opened.note.as_deref(),
             Some("Opened read-only: it's larger than the 64 MB editing limit.")
         );
+    }
+
+    #[test]
+    fn a_text_that_wouldnt_save_back_the_same_opens_read_only() {
+        use encoding_rs::{BIG5, EUC_JP, GBK, SHIFT_JIS};
+        let japanese = "日本語のテキストです。これは文字コードの判定を試すための文章です。";
+        let with = |encoding: &'static encoding_rs::Encoding, text: &str, tail: &[u8]| {
+            [encoding.encode(text).0.into_owned(), tail.to_vec()].concat()
+        };
+        // Each decodes cleanly, but its encoder writes other bytes for it, or none.
+        let cases = [
+            ("Shift_JIS ED 40", SHIFT_JIS, with(SHIFT_JIS, japanese, &[0xED, 0x40])),
+            ("Big5 A2 A4", BIG5, with(BIG5, "繁體中文的文字", &[0xA2, 0xA4])),
+            ("GB18030 A2 E3 read as GBK", GBK, with(GBK, "简体中文的文字", &[0xA2, 0xE3])),
+            ("EUC-JP JIS X 0212", EUC_JP, with(EUC_JP, japanese, &[0x8F, 0xB0, 0xA1])),
+            (
+                "GB18030 four bytes read as GBK",
+                GBK,
+                with(GBK, "简体中文", &[0x81, 0x30, 0x81, 0x30]),
+            ),
+        ];
+        for (name, encoding, bytes) in cases {
+            let d = Detected {
+                encoding,
+                bom: false,
+            };
+            let (text, had_errors) = decode(&bytes, &d);
+            assert!(!had_errors, "{name} decodes cleanly");
+            assert!(!saves_back(&bytes, &text, &d, Eol::Lf), "{name} saves back the same");
+        }
+        // Ordinary text does save back the same.
+        let plain = SHIFT_JIS.encode(japanese).0.into_owned();
+        let d = Detected {
+            encoding: SHIFT_JIS,
+            bom: false,
+        };
+        assert!(saves_back(&plain, &decode(&plain, &d).0, &d, Eol::Lf));
+        // Opened, such a file is read-only and says why.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("old.txt");
+        fs::write(&path, with(SHIFT_JIS, &japanese.repeat(4), &[0xED, 0x40])).unwrap();
+        let opened = open_text(&path, BOUND).unwrap();
+        assert_eq!(opened.encoding, "Shift_JIS");
+        assert!(opened.read_only);
+        assert_eq!(
+            opened.note.as_deref(),
+            Some("Opened read-only: saving it in Shift_JIS wouldn't give back the same bytes.")
+        );
+    }
+
+    #[test]
+    fn a_file_reopens_in_the_encoding_asked_for() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("cafe.txt");
+        fs::write(&path, "café\n").unwrap();
+        let as_1252 = open_text_as(&path, BOUND, Some("windows-1252")).unwrap();
+        assert_eq!(as_1252.encoding, "windows-1252");
+        assert_eq!(as_1252.text.as_deref(), Some("cafÃ©\n"));
+        let as_utf8 = open_text_as(&path, BOUND, Some("utf-8")).unwrap();
+        assert_eq!(as_utf8.text.as_deref(), Some("café\n"));
+        let unknown = open_text_as(&path, BOUND, Some("klingon")).unwrap_err();
+        assert_eq!(unknown.kind(), io::ErrorKind::InvalidInput);
+        assert!(unknown.to_string().contains("klingon"), "{unknown}");
+    }
+
+    #[test]
+    fn the_editing_limit_stays_below_what_a_window_can_hold() {
+        assert_eq!(editing_limit(64 << 20), 64 << 20);
+        // A JavaScript string can't hold a gigabyte: bigger texts open read-only.
+        assert_eq!(editing_limit(1024 << 20), 256 << 20);
     }
 
     #[test]

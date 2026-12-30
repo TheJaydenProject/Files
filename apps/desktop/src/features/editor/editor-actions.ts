@@ -28,6 +28,7 @@ import {
   type Caret,
   effectiveConfig,
   getStore,
+  type SaveEncoding,
   setStore,
   type Tab,
   updateTab,
@@ -45,6 +46,7 @@ import {
   needsWrite,
   saveChanges,
   saveRefusal,
+  saveRequest,
   serialQueue,
 } from "./save-model";
 import { buildExtensions, languageSlot, loadLanguage, wrapsFor } from "./setup";
@@ -357,7 +359,8 @@ function tabOf(
     cursor,
     totalLines: 0,
     topLine: 0,
-    stamp: null,
+    // The file as read: a save finds it changed by another program by this.
+    stamp: { size: opened.size, modifiedMs: opened.modifiedMs },
     formatOn: false,
     bytesOn: opened.isBinary,
     indent:
@@ -537,22 +540,28 @@ function stateOf(tab: Tab): EditorState | undefined {
 }
 
 /** An encoding to save in, and whether the file starts with a byte order mark. */
-type SaveEncoding = { encoding: string; bom: boolean };
+/** The person's answer to a save's question: Overwrite a file changed elsewhere, or
+ * Replace the file Save as found under the name. */
+export type SaveAnswer = "overwrite" | "replace";
 
 /** Saves `tab` to `path`, in its encoding (or `as`, which the tab keeps once saved) and
- * line ends; false when it wasn't saved. A tab's saves run one after another. */
+ * line ends; false when it wasn't saved, or waits for an answer (final review C1, C2:
+ * a file another program changed, or a name that's taken, asks first). A tab's saves
+ * run one after another. */
 export function saveTab(
   tab: Tab,
   path: string,
   as?: SaveEncoding,
+  answer?: SaveAnswer,
 ): Promise<boolean> {
-  return queueSave(tab.id, () => saveTabNow(tab.id, path, as));
+  return queueSave(tab.id, () => saveTabNow(tab.id, path, as, answer));
 }
 
 async function saveTabNow(
   id: number,
   path: string,
   as?: SaveEncoding,
+  answer?: SaveAnswer,
 ): Promise<boolean> {
   const found = getStore().tabs.find((t) => t.id === id);
   if (found === undefined) return false;
@@ -568,7 +577,7 @@ async function saveTabNow(
     return true;
   }
   // A tab in the byte view saves its bytes, never its (older) text over them.
-  if (tab.bytesOn) return saveBytes(tab, path);
+  if (tab.bytesOn) return saveBytes(tab, path, answer);
   const state = stateOf(tab);
   if (state === undefined) return false;
   const config = getStore().config;
@@ -577,6 +586,7 @@ async function saveTabNow(
     trimOnSave: config?.trim_on_save ?? false,
     finalNewline: config?.final_newline ?? false,
   });
+  const { expected, replace } = saveRequest(found, path, answer);
   typedDuringSave.set(id, ChangeSet.empty(doc.length));
   const result = await commands.editorSave({
     path,
@@ -584,11 +594,25 @@ async function saveTabNow(
     encoding: tab.encoding,
     bom: tab.bom,
     eol: tab.eol,
+    expected,
+    replace,
   });
   const typed = typedDuringSave.get(id) ?? ChangeSet.empty(doc.length);
   typedDuringSave.delete(id);
   if (result.status === "error") {
     setStore({ problem: result.error.message });
+    return false;
+  }
+  const outcome = result.data;
+  if (outcome.kind !== "saved") {
+    setStore({
+      prompt: {
+        kind: outcome.kind === "changed" ? "save-changed" : "save-replace",
+        id,
+        path,
+        ...(as === undefined ? {} : { as }),
+      },
+    });
     return false;
   }
   // The tab shows the save's trims, fitted around what was typed while it ran, and
@@ -613,8 +637,8 @@ async function saveTabNow(
     isChanged: !current.eq(file),
     readOnly: false,
     note: null,
-    size: result.data.size,
-    stamp: result.data,
+    size: outcome.stamp.size,
+    stamp: outcome.stamp,
   });
   setStore({ problem: null });
   return true;
@@ -622,9 +646,14 @@ async function saveTabNow(
 
 /**
  * The byte view's Save and Save as: its edits over the bytes, in the file itself, or in
- * a new file that the tab then shows (the old file stays as it was, as with text).
+ * a new file that the tab then shows (the old file stays as it was, as with text). A
+ * name that's taken asks Replace it? first.
  */
-async function saveBytes(tab: Tab, path: string): Promise<boolean> {
+async function saveBytes(
+  tab: Tab,
+  path: string,
+  answer?: SaveAnswer,
+): Promise<boolean> {
   const from = tab.path;
   if (from === null) return false;
   const failed = (message: string) => {
@@ -639,8 +668,13 @@ async function saveBytes(tab: Tab, path: string): Promise<boolean> {
       offset: 0,
       len: info.data.len,
       target: path,
+      replace: answer === "replace",
     });
     if (saved.status === "error") return failed(saved.error.message);
+    if (saved.data.kind === "exists") {
+      setStore({ prompt: { kind: "save-replace", id: tab.id, path } });
+      return false;
+    }
     await commands.bytesClose({ path: from });
     updateTab(tab.id, { path, name: nameOf(path), isChanged: false });
     return true;
@@ -665,13 +699,12 @@ export async function save(asNew: boolean): Promise<boolean> {
   return saveTab(tab, tab.path);
 }
 
-/** Puts what the file holds now into its tab. */
+/** Puts what the file holds now into its tab (and its stamp, which later saves check). */
 function refill(tab: Tab, opened: OpenedText_Serialize, toEnd: boolean): void {
   if (tab.path === null) return;
   const fresh: Tab = {
     ...tabOf(tab.id, tab.path, opened, tab.cursor),
     topLine: tab.topLine,
-    stamp: tab.stamp,
     formatOn: tab.formatOn,
     bytesOn: tab.bytesOn || opened.isBinary,
   };
@@ -698,6 +731,30 @@ function refill(tab: Tab, opened: OpenedText_Serialize, toEnd: boolean): void {
   saved.delete(tab.id);
   updateTab(tab.id, fresh);
   if (!fresh.isBinary) void countLines(tab.id, tab.path);
+}
+
+/**
+ * Reopen with encoding…: the file read again in `encoding` (final review I15: a text
+ * read in the wrong encoding is fixed here, its save advice followed with Save with
+ * encoding…). Unsaved changes stop it: reading again would lose them.
+ */
+export async function reopenWith(encoding: string): Promise<void> {
+  const tab = activeTab();
+  if (tab === undefined || tab.path === null) return;
+  if (tab.isChanged) {
+    setStore({
+      problem:
+        "Save or undo the changes first: reopening reads the file again, and they'd be lost.",
+    });
+    return;
+  }
+  const result = await commands.editorOpen({ path: tab.path, encoding });
+  if (result.status === "error") {
+    setStore({ problem: result.error.message });
+    return;
+  }
+  refill(tab, result.data, false);
+  setStore({ problem: null });
 }
 
 /** F5: reads the file again; unsaved changes are asked about first, unless `force`. */

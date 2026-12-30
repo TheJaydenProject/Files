@@ -136,12 +136,22 @@ mod tests {
         seen: Vec<u8>,
     }
 
+    /// The PowerShells the live tests run in: Windows PowerShell 5.1, always there with
+    /// its older PSReadLine, and pwsh when it's installed (final review, ruled).
+    fn powershells() -> Vec<ShellChoice> {
+        let mut found = vec![ShellChoice::Powershell];
+        if pick_shell(ShellChoice::Pwsh, None).is_ok() {
+            found.push(ShellChoice::Pwsh);
+        }
+        found
+    }
+
     impl Shell {
-        /// PowerShell with the integration, in `cwd`, keeping no history and running no
-        /// profile: a test leaves nothing behind outside its temp folder.
-        fn start(cwd: &Path) -> Shell {
+        /// `choice` of PowerShell with the integration, in `cwd`, keeping no history and
+        /// running no profile: a test leaves nothing behind outside its temp folder.
+        fn start(cwd: &Path, choice: ShellChoice) -> Shell {
             let options = ShellOptions {
-                choice: ShellChoice::Auto,
+                choice,
                 program: None,
                 history: "off",
                 profile: false,
@@ -214,11 +224,17 @@ mod tests {
 
     #[test]
     fn run_is_refused_when_buffer_not_empty() {
+        for choice in powershells() {
+            run_is_refused_in(choice);
+        }
+    }
+
+    fn run_is_refused_in(choice: ShellChoice) {
         let d = tempfile::tempdir().unwrap();
         std::fs::create_dir(d.path().join("sub")).unwrap();
-        let mut shell = Shell::start(d.path());
+        let mut shell = Shell::start(d.path(), choice);
         let first = shell.wait_for_prompt();
-        assert!(first.contains(&Mark::Ready(true)), "{first:?}");
+        assert!(first.contains(&Mark::Ready(true)), "{choice:?}: {first:?}");
         let home = d.path().canonicalize().unwrap();
         let home = home.display().to_string();
         let home = home.strip_prefix(r"\\?\").unwrap_or(&home).to_owned();
@@ -262,8 +278,14 @@ mod tests {
 
     #[test]
     fn env_vars_are_gone_inside_the_shell() {
+        for choice in powershells() {
+            env_vars_are_gone_in(choice);
+        }
+    }
+
+    fn env_vars_are_gone_in(choice: ShellChoice) {
         let d = tempfile::tempdir().unwrap();
-        let mut shell = Shell::start(d.path());
+        let mut shell = Shell::start(d.path(), choice);
         shell.wait_for_prompt();
         shell
             .session

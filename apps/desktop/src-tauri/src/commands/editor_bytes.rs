@@ -12,44 +12,36 @@ use files_text::{CopyAs, EditRefused, PieceTable};
 use serde::{Deserialize, Serialize};
 
 use crate::AppState;
+use crate::commands::editor::{
+    FileStamp, SaveOutcome, recover_interrupted_save, stamp_of, write_document_with,
+};
 use crate::commands::ops::full_path;
 
 /// Writes the table, as edited, to `target`: beside it first, then swapped in whole, so a
-/// failed save leaves the old file as it was.
+/// failed save leaves the old file as it was (the editor's own save, write_document_with).
 pub(crate) fn save_table(
     table: &PieceTable,
     target: &Path,
     offset: u64,
     len: u64,
 ) -> std::io::Result<()> {
-    let name = target
-        .file_name()
-        .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))?
-        .to_string_lossy()
-        .into_owned();
-    let beside = |suffix: &str| target.with_file_name(format!("{name}.{suffix}"));
-    let (partial, old) = (beside("files-partial"), beside("files-old"));
-    let written = std::fs::File::create(&partial).and_then(|file| {
+    write_document_with(target, |file| {
         let mut out = std::io::BufWriter::new(file);
         table.write_to(&mut out, offset, len)?;
-        out.flush()?;
-        out.get_ref().sync_all()
-    });
-    if let Err(e) = written.and_then(|()| files_win::replace_file(&partial, target, &old)) {
-        let _ = std::fs::remove_file(&partial);
-        return Err(e);
-    }
-    if let Err(e) = std::fs::remove_file(&old)
-        && e.kind() != std::io::ErrorKind::NotFound
-    {
-        tracing::warn!(error = %e, "the byte view's backup copy stayed beside the file");
-    }
-    Ok(())
+        out.flush()
+    })
+}
+
+/// A file open in the byte view: its edits over pieces of the file, and the file as it
+/// was when they started.
+struct Table {
+    table: PieceTable,
+    stamp: Option<FileStamp>,
 }
 
 /// The byte view's open files, by lowercased path.
 #[derive(Default)]
-pub struct ByteFiles(Mutex<HashMap<String, PieceTable>>);
+pub struct ByteFiles(Mutex<HashMap<String, Table>>);
 
 fn key_of(path: &Path) -> String {
     path.display().to_string().to_lowercase()
@@ -82,7 +74,10 @@ fn refused(e: EditRefused) -> IpcError {
 }
 
 impl ByteFiles {
-    /// Runs `with` on the table of `path`, opening it first if it isn't open.
+    /// Runs `with` on the table of `path`, opening it first if it isn't open. A file
+    /// another program changed meanwhile is read again when the table holds no edits;
+    /// with edits, the table's pieces no longer fit the file, and it's refused (final
+    /// review I6).
     fn with<T>(
         &self,
         path: &str,
@@ -92,12 +87,57 @@ impl ByteFiles {
         let disk_path = disk(path)?;
         let mut tables = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let key = key_of(&disk_path);
+        let now = stamp_of(&disk_path).ok();
+        if let Some(open) = tables.get(&key)
+            && open.stamp != now
+        {
+            if open.table.is_changed() {
+                return Err(IpcError::new(
+                    ErrorCode::Invalid,
+                    "The file changed on disk since the byte view read it: its edits can't be saved over it. Reload it (F5) to see the file as it is now.",
+                ));
+            }
+            tables.remove(&key);
+        }
         if !tables.contains_key(&key) {
+            // A save of this file stopped between its two renames is undone first.
+            if let Err(e) = recover_interrupted_save(&disk_path) {
+                tracing::warn!(error = %e, "a stopped save of the file couldn't be undone");
+            }
             let table =
                 PieceTable::open(&disk_path, insert_limit).map_err(|e| io_error(path, e))?;
-            tables.insert(key.clone(), table);
+            let stamp = stamp_of(&disk_path).ok();
+            tables.insert(key.clone(), Table { table, stamp });
         }
-        with(tables.get_mut(&key).expect("just put there"))
+        with(&mut tables.get_mut(&key).expect("just put there").table)
+    }
+
+    /// Save range as… (and the byte view's Save as): the range of `path`'s table, as
+    /// edited, in `target`; a file already there waits for Replace (`replace`).
+    fn save_range(
+        &self,
+        path: &str,
+        insert_limit: u64,
+        offset: u64,
+        len: u64,
+        target_text: &str,
+        replace: bool,
+    ) -> Result<SaveOutcome, IpcError> {
+        let target = disk(target_text)?;
+        if key_of(&target) == key_of(&disk(path)?) {
+            return Err(IpcError::new(
+                ErrorCode::Invalid,
+                "Save the range in another file (Ctrl+S saves this one).",
+            ));
+        }
+        if !replace && target.try_exists().unwrap_or(false) {
+            return Ok(SaveOutcome::Exists);
+        }
+        self.with(path, insert_limit, |t| {
+            save_table(t, &target, offset, len).map_err(|e| io_error(target_text, e))
+        })?;
+        let stamp = stamp_of(&target).map_err(|e| io_error(target_text, e))?;
+        Ok(SaveOutcome::Saved { stamp })
     }
 
     fn forget(&self, path: &str) {
@@ -263,26 +303,26 @@ pub struct BytesSaveRangeRequest {
     #[specta(type = f64)]
     pub len: u64,
     pub target: String,
+    /// Replace chosen: a file already under `target` may go.
+    pub replace: bool,
 }
 
-/// Save range as…: the range's bytes, as edited, in a file of their own.
+/// Save range as… (and the byte view's Save as): the range's bytes, as edited, in a
+/// file of their own; a name that's taken waits for Replace it? (final review C2).
 #[tauri::command(async)]
 pub fn bytes_save_range(
     state: tauri::State<'_, AppState>,
     request: BytesSaveRangeRequest,
-) -> Result<(), IpcError> {
+) -> Result<SaveOutcome, IpcError> {
     let limit = insert_limit(&state);
-    let target = disk(&request.target)?;
-    if key_of(&target) == key_of(&disk(&request.path)?) {
-        return Err(IpcError::new(
-            ErrorCode::Invalid,
-            "Save the range in another file (Ctrl+S saves this one).",
-        ));
-    }
-    state.byte_files.with(&request.path, limit, |t| {
-        save_table(t, &target, request.offset, request.len)
-            .map_err(|e| io_error(&request.target, e))
-    })
+    state.byte_files.save_range(
+        &request.path,
+        limit,
+        request.offset,
+        request.len,
+        &request.target,
+        request.replace,
+    )
 }
 
 #[derive(Debug, Deserialize, specta::Type)]
@@ -374,5 +414,48 @@ mod tests {
             .collect();
         names.sort();
         assert_eq!(names, ["data.bin", "part.bin"]);
+    }
+
+    #[test]
+    fn a_table_whose_file_changed_is_read_again_or_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("data.bin");
+        fs::write(&path, [1u8, 2, 3, 4]).unwrap();
+        let files = ByteFiles::default();
+        let at = path.display().to_string();
+        let len = |files: &ByteFiles| files.with(&at, 1 << 30, |t| Ok(t.len()));
+        assert_eq!(len(&files).unwrap(), 4);
+        // Another program wrote the file: a table with no edits reads it again.
+        fs::write(&path, [9u8; 10]).unwrap();
+        assert_eq!(len(&files).unwrap(), 10);
+        // With edits, the table can't be laid over a file that changed under it.
+        files
+            .with(&at, 1 << 30, |t| t.overwrite(0, &[7]).map_err(refused))
+            .unwrap();
+        fs::write(&path, [5u8; 3]).unwrap();
+        let e = len(&files).unwrap_err();
+        assert!(e.message.contains("changed"), "{}", e.message);
+    }
+
+    #[test]
+    fn save_range_as_asks_before_replacing_a_file() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("data.bin");
+        let part = d.path().join("part.bin");
+        fs::write(&path, b"0123456789").unwrap();
+        fs::write(&part, b"keep me").unwrap();
+        let files = ByteFiles::default();
+        let (at, to) = (path.display().to_string(), part.display().to_string());
+        assert_eq!(
+            files.save_range(&at, 1 << 30, 2, 4, &to, false).unwrap(),
+            SaveOutcome::Exists
+        );
+        assert_eq!(fs::read(&part).unwrap(), b"keep me");
+        // Replace chosen: written.
+        assert!(matches!(
+            files.save_range(&at, 1 << 30, 2, 4, &to, true).unwrap(),
+            SaveOutcome::Saved { .. }
+        ));
+        assert_eq!(fs::read(&part).unwrap(), b"2345");
     }
 }

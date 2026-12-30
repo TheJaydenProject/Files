@@ -95,12 +95,13 @@ function moreRow(
  * The rows of a big file's tree (read from disk a page at a time): the top level ("")
  * and under each open container its children loaded so far; after a level with more
  * children than loaded, a row that reads the next page, saying how many show of how
- * many (the top level's total is known only once its last page is in).
+ * many (`topTotal`, the top level's, once Rust has counted it).
  */
 export function bigTreeRows(
   loaded: ReadonlyMap<string, readonly BigNode[]>,
   open: ReadonlySet<string>,
   isComplete: (level: string) => boolean,
+  topTotal: number | null = null,
 ): JsonRow[] {
   const rows: JsonRow[] = [];
   const add = (level: string, depth: number, total: number | null) => {
@@ -116,7 +117,7 @@ export function bigTreeRows(
     const hasMore = total === null ? !isComplete(level) : views.length < total;
     if (hasMore) rows.push(moreRow(level, depth, views.length, total));
   };
-  add("", 0, null);
+  add("", 0, topTotal);
   return rows;
 }
 

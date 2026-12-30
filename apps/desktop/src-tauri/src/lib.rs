@@ -282,6 +282,8 @@ pub fn run(cli: cli::Cli) {
     // Off the start's path: only the first toast needs it.
     let cache = dir.cache();
     std::thread::spawn(move || commands::ops::register_for_toasts(&cache));
+    // Links this Files switched on before files.text: existed get it (final review A-M10).
+    std::thread::spawn(commands::links::repair_links);
     let settings = Arc::new(Settings::load(dir));
     for problem in settings.problems() {
         tracing::warn!(%problem, "settings file has a problem; using defaults");
@@ -433,12 +435,13 @@ pub fn run(cli: cli::Cli) {
                     commands::tray::hide_to_tray(window, &state);
                     return;
                 }
-                // The last window closing quits Files: with jobs running, it asks first.
-                let running = state.running_jobs.list().len();
+                // The last window closing quits Files: with jobs running, an editor's
+                // unsaved changes or a program in a terminal, it asks first.
+                let busy = commands::app::busy(&state);
                 let confirmed = state.quit_anyway.load(std::sync::atomic::Ordering::SeqCst);
-                if commands::app::asks_before_quitting(is_last, running, confirmed) {
+                if commands::app::asks_before_quitting(is_last, busy, confirmed) {
                     api.prevent_close();
-                    commands::app::ask_before_quitting(window, running);
+                    commands::app::ask_before_quitting(window, busy);
                 } else if !is_viewer {
                     state.windows.close(window.label());
                 }
@@ -448,6 +451,8 @@ pub fn run(cli: cli::Cli) {
                 let state = window.state::<AppState>();
                 state.size_walks.stop_quiet_window(window.label());
                 state.panes.close_window(window.label());
+                // Its terminals' shells end with it: none runs on, hidden.
+                state.terminals.close_window(window.label());
                 state.file_tokens.forget_window(window.label());
                 commands::viewer::forget(window.app_handle(), window.label());
                 if window.label() == commands::editor::EDITOR {

@@ -91,6 +91,25 @@ export function needsWrite(
   return !isOwnFile || tab.isChanged || isNewEncoding;
 }
 
+type Stamp = { size: number; modifiedMs: number };
+
+/**
+ * What a save tells Rust (final review C1, C2): over its own file, the file as the tab
+ * read it, so a change by another program asks Overwrite, Reload or Cancel first; onto
+ * another name, that a file there asks Replace it? first. An answer lifts its question.
+ */
+export function saveRequest(
+  tab: { path: string | null; stamp: Stamp | null },
+  path: string,
+  answer?: "overwrite" | "replace",
+): { expected: Stamp | null; replace: boolean } {
+  const isOwnFile = tab.path?.toLowerCase() === path.toLowerCase();
+  return {
+    expected: isOwnFile && answer !== "overwrite" ? tab.stamp : null,
+    replace: isOwnFile || answer !== undefined,
+  };
+}
+
 /**
  * Save with encoding…: the encoding a typed name means, and whether the file starts
  * with a byte order mark (UTF-16 files on Windows do). Any other name goes as typed:

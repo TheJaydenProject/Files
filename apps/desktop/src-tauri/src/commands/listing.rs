@@ -1122,22 +1122,25 @@ impl Panes {
                 .to_string(),
             other => other.display(),
         };
-        // Programs and the viewer take plain paths, which would reach another file (B-19).
-        crate::commands::ops::refuse_unreachable(
+        // Programs and the viewer take plain paths, which would reach another file (B-19);
+        // the editor reaches every name, as F3 does, so a name no program can open (nul.txt,
+        // a.) opens there when Enter opens texts in the editor.
+        let unreachable = crate::commands::ops::refuse_unreachable(
             &[PathBuf::from(&path)],
             crate::commands::ops::PROGRAMS_CANT_OPEN,
-        )?;
+        );
+        let is_text = Path::new(&path)
+            .file_name()
+            .is_some_and(|name| files_text::is_text_name(&name.to_string_lossy()));
+        if texts_in_editor && (is_text || unreachable.is_err()) {
+            return Ok(OpenOutcome::Text { path });
+        }
+        unreachable?;
         let is_picture = Path::new(&path)
             .extension()
             .is_some_and(|ext| files_media::is_picture(&ext.to_string_lossy()));
         if pictures_in_viewer && is_picture {
             return Ok(OpenOutcome::Picture { path });
-        }
-        let is_text = Path::new(&path)
-            .file_name()
-            .is_some_and(|name| files_text::is_text_name(&name.to_string_lossy()));
-        if texts_in_editor && is_text {
-            return Ok(OpenOutcome::Text { path });
         }
         launch(Path::new(&path))?;
         Ok(OpenOutcome::Launched)
@@ -1777,6 +1780,11 @@ fn check_chosen(entry: &PaneEntry, generation: u64) -> Result<(), IpcError> {
 //
 // SIMPLIFICATION: copies stay until Windows clears its temporary folder; the program that
 // opened one may still hold it when Files quits. Upgrade: clear copies older than a day.
+/// Where Files puts the copies of files opened from inside archives.
+pub(crate) fn archive_copies() -> PathBuf {
+    std::env::temp_dir().join("Files").join("archive")
+}
+
 fn copy_out(file: &str, inner: &str, password: Option<&str>) -> Result<PathBuf, IpcError> {
     use std::hash::{Hash, Hasher};
     let archive = Path::new(file);
@@ -1785,10 +1793,7 @@ fn copy_out(file: &str, inner: &str, password: Option<&str>) -> Result<PathBuf, 
     let mut hasher = std::hash::DefaultHasher::new();
     file.to_lowercase().hash(&mut hasher);
     inner.hash(&mut hasher);
-    let folder = std::env::temp_dir()
-        .join("Files")
-        .join("archive")
-        .join(format!("{:016x}", hasher.finish()));
+    let folder = archive_copies().join(format!("{:016x}", hasher.finish()));
     std::fs::create_dir_all(&folder)?;
     let name = inner.rsplit('\\').next().unwrap_or(inner);
     let name = files_core::safe_name(name, files_core::SafeStyle::LookAlike);
@@ -3002,6 +3007,37 @@ mod tests {
                 .unwrap(),
             OpenOutcome::Picture { .. }
         ));
+        panes.close(&tab(1));
+    }
+
+    #[test]
+    fn enter_opens_names_programs_cant_reach_in_the_editor() {
+        // nul.txt and a. reach another file (or none) through a plain path (B-19): no
+        // program can open them, but the editor reaches them, as F3 does.
+        let d = tempfile::tempdir().unwrap();
+        for name in ["nul.txt", "a."] {
+            std::fs::write(files_win::verbatim(&d.path().join(name)), "x").unwrap();
+        }
+        let panes = Panes::default();
+        let rx = open(&panes, &tab(1), &d.path().display().to_string());
+        let done = last(&rx);
+        let rows = panes.window(&tab(1), 0, 2).unwrap().rows;
+        let id = |name: &str| rows.iter().find(|r| r.name == name).unwrap().id;
+        for name in ["nul.txt", "a."] {
+            match panes.entry_open(&tab(1), id(name), done.generation, true, true) {
+                Ok(OpenOutcome::Text { path }) => {
+                    assert_eq!(path, d.path().join(name).display().to_string());
+                }
+                other => panic!("{name}: expected the editor, got {other:?}"),
+            }
+            // With Enter-to-editor off, still refused: no program can open it.
+            assert!(
+                panes
+                    .entry_open(&tab(1), id(name), done.generation, true, false)
+                    .is_err(),
+                "{name}"
+            );
+        }
         panes.close(&tab(1));
     }
 

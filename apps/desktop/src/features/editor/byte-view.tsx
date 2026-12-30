@@ -270,7 +270,7 @@ export function ByteView(props: {
         });
     },
     reopen: () => void commands.bytesClose({ path }).then(() => refresh()),
-    submitPrompt: (kind, text) => {
+    submitPrompt: (kind, text, replace = false) => {
       const target = text.trim();
       if (target === "") return;
       if (kind === "bytes-compare") {
@@ -288,9 +288,19 @@ export function ByteView(props: {
       }
       const { offset, len: count } = selection();
       void commands
-        .bytesSaveRange({ path, offset, len: Math.max(1, count), target })
+        .bytesSaveRange({
+          path,
+          offset,
+          len: Math.max(1, count),
+          target,
+          replace,
+        })
         .then((result) => {
           if (result.status === "error") notice(result.error.message);
+          // A file under the name: Replace it? first (final review C2).
+          else if (result.data.kind === "exists") {
+            setStore({ prompt: { kind: "bytes-replace", target } });
+          }
         });
     },
   };

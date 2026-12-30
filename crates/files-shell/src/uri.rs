@@ -116,6 +116,21 @@ pub fn unregister_scheme(root: &RegRoot, scheme: &str) -> Result<bool, TakeoverE
     Ok(true)
 }
 
+/// Whether a scheme's `command` runs `exe` itself (not just some files.exe): Windows
+/// compares paths whatever their case.
+fn opens_exe(command: &str, exe: &Path) -> bool {
+    let named = program(command);
+    !named.is_empty() && named.eq_ignore_ascii_case(&exe.display().to_string())
+}
+
+/// Whether `scheme` opens `exe` itself now: links this very Files registered.
+pub fn scheme_opens(root: &RegRoot, scheme: &str, exe: &Path) -> bool {
+    current_command(root, scheme)
+        .ok()
+        .flatten()
+        .is_some_and(|command| opens_exe(&command, exe))
+}
+
 /// Whether `scheme` opens a Files exe now.
 pub fn scheme_is_ours(root: &RegRoot, scheme: &str) -> bool {
     current_command(root, scheme)
@@ -151,6 +166,19 @@ mod tests {
         files_win::hkcu_get(&root.path(key), name)
             .unwrap()
             .and_then(|v| v.as_text())
+    }
+
+    #[test]
+    fn a_scheme_opens_this_files_only_when_its_command_names_this_exe() {
+        let exe = Path::new(FILES);
+        assert!(opens_exe(&format!("\"{FILES}\" --uri \"%1\""), exe));
+        assert!(opens_exe(
+            r#""c:\users\me\appdata\local\files\FILES.EXE" --uri "%1""#,
+            exe
+        ));
+        // Another copy of Files (a build somewhere else) isn't this one.
+        assert!(!opens_exe(r#""D:\dev\target\debug\files.exe" --uri "%1""#, exe));
+        assert!(!opens_exe("", exe));
     }
 
     #[test]

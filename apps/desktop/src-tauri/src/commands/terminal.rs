@@ -12,21 +12,110 @@ use files_core::{ErrorCode, IpcError};
 use files_settings::TerminalShell;
 use files_terminal::{Mark, Output, ShellChoice, ShellOptions};
 use serde::{Deserialize, Serialize};
+use tauri::Manager;
 use tauri::ipc::Channel;
 
 use crate::AppState;
 
-/// The open terminals.
+/// The open terminals, each with the window that opened it.
 #[derive(Default)]
 pub struct Terminals {
     last: AtomicU32,
-    sessions: Mutex<HashMap<u32, Terminal>>,
+    sessions: Mutex<Owned<Terminal>>,
+}
+
+impl Terminals {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Owned<Terminal>> {
+        self.sessions.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A closed window's shells end with it (final review B-2): none runs on unseen.
+    pub fn close_window(&self, window: &str) {
+        let ended = self.lock().remove_window(window);
+        for mut terminal in ended {
+            terminal.session.kill();
+        }
+    }
+
+    /// How many terminals run a program now: their integration says a line runs.
+    /// SIMPLIFICATION: cmd and shells without the integration can't tell, and don't count.
+    pub fn programs_running(&self) -> usize {
+        self.lock()
+            .values()
+            .filter(|t| t.shell.is_ready() && !t.shell.is_idle())
+            .count()
+    }
+
+    /// Terminal `id`'s shell ended (or its window went): it's gone from the list.
+    fn ended(&self, id: u32) {
+        if let Some(mut terminal) = self.lock().ended(id) {
+            terminal.session.kill();
+        }
+    }
 }
 
 /// One terminal: its shell, and whether that shell takes Files' chords now.
 struct Terminal {
     session: files_terminal::Session,
     shell: Arc<ShellState>,
+}
+
+/// Terminals by id, each kept with the label of the window that opened it: only that
+/// window reaches it, and its closing ends it (final review B-2).
+struct Owned<S> {
+    by_id: HashMap<u32, (String, S)>,
+}
+
+impl<S> Default for Owned<S> {
+    fn default() -> Self {
+        Self {
+            by_id: HashMap::new(),
+        }
+    }
+}
+
+impl<S> Owned<S> {
+    fn insert(&mut self, id: u32, window: &str, session: S) {
+        self.by_id.insert(id, (window.to_owned(), session));
+    }
+
+    /// Terminal `id` when `window` opened it; another window's is as good as gone.
+    fn get_mut(&mut self, id: u32, window: &str) -> Option<&mut S> {
+        self.by_id
+            .get_mut(&id)
+            .filter(|(owner, _)| owner == window)
+            .map(|(_, session)| session)
+    }
+
+    /// Takes terminal `id` out when `window` opened it.
+    fn remove(&mut self, id: u32, window: &str) -> Option<S> {
+        if !self.by_id.get(&id).is_some_and(|(owner, _)| owner == window) {
+            return None;
+        }
+        self.by_id.remove(&id).map(|(_, session)| session)
+    }
+
+    /// Takes out every terminal `window` opened (the window closed).
+    fn remove_window(&mut self, window: &str) -> Vec<S> {
+        let ids: Vec<u32> = self
+            .by_id
+            .iter()
+            .filter(|(_, (owner, _))| owner == window)
+            .map(|(id, _)| *id)
+            .collect();
+        ids.into_iter()
+            .filter_map(|id| self.by_id.remove(&id).map(|(_, session)| session))
+            .collect()
+    }
+
+    /// Takes terminal `id` out whichever window opened it (its shell ended).
+    fn ended(&mut self, id: u32) -> Option<S> {
+        self.by_id.remove(&id).map(|(_, session)| session)
+    }
+
+    fn values(&self) -> impl Iterator<Item = &S> {
+        self.by_id.values().map(|(_, session)| session)
+    }
 }
 
 /// What a terminal sends its window.
@@ -197,12 +286,8 @@ fn forward(output: &Output, shell: &ShellState, send: impl Fn(TerminalEvent) -> 
     }
 }
 
-fn sessions(state: &AppState) -> std::sync::MutexGuard<'_, HashMap<u32, Terminal>> {
-    state
-        .terminals
-        .sessions
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+fn sessions(state: &AppState) -> std::sync::MutexGuard<'_, Owned<Terminal>> {
+    state.terminals.lock()
 }
 
 fn gone() -> IpcError {
@@ -218,10 +303,11 @@ pub struct TerminalOpenRequest {
     pub rows: u16,
 }
 
-/// Starts a shell (`[terminal] shell`, `program`) for the panel; its output arrives on
-/// `channel`. Returns the terminal's id.
+/// Starts a shell (`[terminal] shell`, `program`) for the panel of `window`; its output
+/// arrives on `channel`. Returns the terminal's id, which only that window reaches.
 #[tauri::command(async)]
 pub fn terminal_open(
+    window: tauri::Window,
     state: tauri::State<'_, AppState>,
     request: TerminalOpenRequest,
     channel: Channel<TerminalEvent>,
@@ -248,15 +334,19 @@ pub fn terminal_open(
     let shell = Arc::new(ShellState::default());
     sessions(&state).insert(
         id,
+        window.label(),
         Terminal {
             session,
             shell: Arc::clone(&shell),
         },
     );
+    let app = window.app_handle().clone();
     std::thread::Builder::new()
         .name("terminal-forward".into())
         .spawn(move || {
             forward(&output, &shell, |event| channel.send(event).is_ok());
+            // The shell ended (or its window went): a later write hears it's gone.
+            app.state::<AppState>().terminals.ended(id);
         })
         .map_err(|e| {
             IpcError::new(
@@ -279,11 +369,14 @@ pub struct TerminalWriteRequest {
 /// What was typed in the panel, for the shell.
 #[tauri::command(async)]
 pub fn terminal_write(
+    window: tauri::Window,
     state: tauri::State<'_, AppState>,
     request: TerminalWriteRequest,
 ) -> Result<(), IpcError> {
     let mut sessions = sessions(&state);
-    let terminal = sessions.get_mut(&request.id).ok_or_else(gone)?;
+    let terminal = sessions
+        .get_mut(request.id, window.label())
+        .ok_or_else(gone)?;
     terminal.session.write(request.data.as_bytes())
 }
 
@@ -299,11 +392,14 @@ pub struct TerminalGoToRequest {
 /// arrives as a `went` or `goErr` event.
 #[tauri::command(async)]
 pub fn terminal_go_to(
+    window: tauri::Window,
     state: tauri::State<'_, AppState>,
     request: TerminalGoToRequest,
 ) -> Result<(), IpcError> {
     let mut sessions = sessions(&state);
-    let terminal = sessions.get_mut(&request.id).ok_or_else(gone)?;
+    let terminal = sessions
+        .get_mut(request.id, window.label())
+        .ok_or_else(gone)?;
     if !terminal.shell.is_ready() {
         return Err(IpcError::new(
             ErrorCode::Unsupported,
@@ -330,12 +426,58 @@ pub struct TerminalResizeRequest {
 /// The panel's new size, in characters.
 #[tauri::command(async)]
 pub fn terminal_resize(
+    window: tauri::Window,
     state: tauri::State<'_, AppState>,
     request: TerminalResizeRequest,
 ) -> Result<(), IpcError> {
-    let sessions = sessions(&state);
-    let terminal = sessions.get(&request.id).ok_or_else(gone)?;
+    let mut sessions = sessions(&state);
+    let terminal = sessions
+        .get_mut(request.id, window.label())
+        .ok_or_else(gone)?;
     terminal.session.resize(request.cols, request.rows)
+}
+
+/// A link a program printed in the terminal (OSC 8) that may open in the browser: http
+/// or https with a host, no spaces or control characters (final review B-9).
+fn web_link(text: &str) -> Option<&str> {
+    let lower = text.to_ascii_lowercase();
+    let rest = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"))?;
+    let has_host = rest
+        .split(['/', '?', '#'])
+        .next()
+        .is_some_and(|host| !host.is_empty());
+    let is_clean = !text.chars().any(|c| c.is_whitespace() || c.is_control());
+    (has_host && is_clean && text.len() <= 2048).then_some(text)
+}
+
+#[derive(Debug, Deserialize, specta::Type)]
+pub struct TerminalLinkRequest {
+    pub url: String,
+}
+
+/// Opens a web link the terminal showed, in the browser, once the person said yes in
+/// Files' own question.
+#[tauri::command(async)]
+pub fn terminal_open_link(request: TerminalLinkRequest) -> Result<(), IpcError> {
+    let url = web_link(&request.url).ok_or_else(|| {
+        IpcError::new(
+            ErrorCode::Invalid,
+            "Only web links (http and https) open from the terminal.",
+        )
+    })?;
+    open_in_browser(url).map_err(IpcError::from)
+}
+
+/// Opens `url` in the default browser. A test never starts one.
+fn open_in_browser(url: &str) -> std::io::Result<()> {
+    #[cfg(test)]
+    return Err(std::io::Error::other(format!(
+        "a test would have opened {url} in the browser"
+    )));
+    #[cfg(not(test))]
+    files_win::shell_open(Path::new(url))
 }
 
 #[derive(Debug, Deserialize, specta::Type)]
@@ -345,8 +487,12 @@ pub struct TerminalCloseRequest {
 
 /// Ends the shell and closes its console (the panel closed, or a new shell replaces it).
 #[tauri::command(async)]
-pub fn terminal_close(state: tauri::State<'_, AppState>, request: TerminalCloseRequest) {
-    let terminal = sessions(&state).remove(&request.id);
+pub fn terminal_close(
+    window: tauri::Window,
+    state: tauri::State<'_, AppState>,
+    request: TerminalCloseRequest,
+) {
+    let terminal = sessions(&state).remove(request.id, window.label());
     if let Some(mut terminal) = terminal {
         terminal.session.kill();
     }
@@ -374,6 +520,51 @@ mod tests {
         ] {
             assert_eq!(start_folder(cwd, home), home, "{cwd}");
         }
+    }
+
+    #[test]
+    fn only_web_links_open_from_the_terminal() {
+        assert_eq!(
+            web_link("https://example.com/a?b=1"),
+            Some("https://example.com/a?b=1")
+        );
+        assert_eq!(
+            web_link("HTTP://localhost:3000/"),
+            Some("HTTP://localhost:3000/")
+        );
+        for bad in [
+            "file:///C:/Windows/notepad.exe",
+            "javascript:alert(1)",
+            "ms-settings:",
+            r"C:\x",
+            "https://a b",
+            "https://a\u{7}b",
+            "https://",
+            "",
+        ] {
+            assert_eq!(web_link(bad), None, "{bad:?}");
+        }
+        assert!(terminal_open_link(TerminalLinkRequest {
+            url: "file:///C:/Windows/notepad.exe".into()
+        })
+        .is_err());
+    }
+
+    #[test]
+    fn a_terminal_answers_only_the_window_that_opened_it() {
+        let mut owned = Owned::default();
+        owned.insert(1, "main", "first");
+        owned.insert(2, "main-2", "second");
+        assert_eq!(owned.get_mut(1, "main").copied(), Some("first"));
+        assert_eq!(owned.get_mut(1, "main-2"), None, "another window's terminal");
+        assert_eq!(owned.remove(2, "main"), None, "nor closed by another window");
+        // A window closed: its terminals go, the other window's stay.
+        assert_eq!(owned.remove_window("main"), ["first"]);
+        assert_eq!(owned.get_mut(1, "main"), None);
+        assert_eq!(owned.get_mut(2, "main-2").copied(), Some("second"));
+        // A shell that ended: its terminal goes, whichever window it was in.
+        assert_eq!(owned.ended(2), Some("second"));
+        assert_eq!(owned.get_mut(2, "main-2"), None);
     }
 
     #[test]

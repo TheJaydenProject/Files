@@ -26,12 +26,14 @@ import {
   insertTime,
   isTextFocused,
   isWrapped,
+  nameOf,
   newText,
   openAt,
   openPaths,
   reconfigureTab,
   refreshPreview,
   reload,
+  reopenWith,
   save,
   saveTab,
   stepTabBy,
@@ -123,6 +125,11 @@ const controls: EditorWindowControls = {
     if (tab?.isText !== true) return;
     const text = tab.bom ? `${tab.encoding} with BOM` : tab.encoding;
     setStore({ prompt: { kind: "save-encoding", text } });
+  },
+  reopenWithEncoding: () => {
+    const tab = activeTab();
+    if (tab === undefined || tab.path === null) return;
+    setStore({ prompt: { kind: "reopen-encoding", text: tab.encoding } });
   },
   reload: () => void reload(),
   insertTime,
@@ -411,6 +418,11 @@ function PromptBar(props: { prompt: Prompt; tabs: readonly Tab[] }) {
         return;
       }
       void saveTab(tab, tab.path, choice);
+    } else if (prompt.kind === "reopen-encoding") {
+      const name = text.trim();
+      if (name === "") return;
+      setStore({ prompt: null });
+      void reopenWith(name);
     } else if (prompt.kind === "go-to") {
       void goTo(text);
     } else if (prompt.kind === "indent-with") {
@@ -490,6 +502,73 @@ function PromptBar(props: { prompt: Prompt; tabs: readonly Tab[] }) {
       </div>
     );
   }
+  if (prompt.kind === "save-changed") {
+    const tab = tabs.find((t) => t.id === prompt.id);
+    return (
+      <div
+        className="editor-prompt"
+        role="alertdialog"
+        aria-label="The file changed"
+      >
+        <span>
+          “{nameOf(prompt.path)}” changed on disk since it was opened here.
+        </span>
+        <button
+          type="button"
+          className="button"
+          onClick={() => {
+            setStore({ prompt: null });
+            if (tab !== undefined) {
+              void saveTab(tab, prompt.path, prompt.as, "overwrite");
+            }
+          }}
+        >
+          Overwrite
+        </button>
+        <button
+          type="button"
+          className="button"
+          onClick={() => {
+            activate(prompt.id);
+            void reload(true);
+          }}
+        >
+          Reload
+        </button>
+        <button type="button" className="button" onClick={cancel}>
+          Cancel
+        </button>
+      </div>
+    );
+  }
+  if (prompt.kind === "save-replace" || prompt.kind === "bytes-replace") {
+    const target = prompt.kind === "save-replace" ? prompt.path : prompt.target;
+    return (
+      <div className="editor-prompt" role="alertdialog" aria-label="Replace">
+        <span>“{nameOf(target)}” is there already. Replace it?</span>
+        <button
+          type="button"
+          className="button"
+          onClick={() => {
+            setStore({ prompt: null });
+            if (prompt.kind === "bytes-replace") {
+              activeByteView()?.submitPrompt("bytes-save-range", target, true);
+              return;
+            }
+            const tab = tabs.find((t) => t.id === prompt.id);
+            if (tab !== undefined) {
+              void saveTab(tab, prompt.path, prompt.as, "replace");
+            }
+          }}
+        >
+          Replace
+        </button>
+        <button type="button" className="button" onClick={cancel}>
+          Cancel
+        </button>
+      </div>
+    );
+  }
   if (prompt.kind === "reload") {
     return (
       <div className="editor-prompt" role="alertdialog" aria-label="Reload">
@@ -541,6 +620,8 @@ function PromptBar(props: { prompt: Prompt; tabs: readonly Tab[] }) {
     "save-as": "Save as",
     "save-encoding":
       "Save with encoding (UTF-8, UTF-8 with BOM, UTF-16 LE, windows-1252…)",
+    "reopen-encoding":
+      "Reopen with encoding (UTF-8, UTF-16 LE, windows-1252, Shift_JIS…)",
     "go-to": "Go to a line, 50% or @byte",
     "bytes-save-range": "Save the selected bytes as",
     "bytes-compare": "Compare the bytes with",
@@ -550,6 +631,7 @@ function PromptBar(props: { prompt: Prompt; tabs: readonly Tab[] }) {
   const actions: Record<string, string> = {
     "save-as": "Save",
     "save-encoding": "Save",
+    "reopen-encoding": "Reopen",
     "bytes-save-range": "Save",
     "go-to": "Go",
     "bytes-compare": "Compare",
@@ -648,6 +730,9 @@ export function EditorWindow() {
   // time and the files waiting for the window.
   useEffect(() => {
     let isCurrent = true;
+    const opened = events.editorOpenFiles.listen((e) => {
+      void openPaths(e.payload.paths);
+    });
     void (async () => {
       const settings = await commands.settingsGet();
       if (!isCurrent || settings.status !== "ok") return;
@@ -657,10 +742,13 @@ export function EditorWindow() {
       });
       defineExCommands();
       await loadVimrc();
+      // Rust holds the files opened meanwhile until the window asks for its session,
+      // and sends later ones as events: the window listens before it asks.
+      await opened;
+      if (!isCurrent) return;
+      const session = await commands.editorSession();
       if (!isCurrent) return;
       if (getStore().tabs.length === 0) {
-        const session = await commands.editorSession();
-        if (!isCurrent) return;
         setStore({
           paneShown: session.saved.tree,
           paneWidth: session.saved.tree_width,
@@ -672,15 +760,12 @@ export function EditorWindow() {
           session.saved.tab.map((t) => t.path),
           cursors,
         );
-        await openPaths(session.open);
-        if (!isCurrent) return;
       }
+      await openPaths(session.open);
+      if (!isCurrent) return;
       // Last time's tabs are open: the session may be written from now on.
       keeper.restored();
     })();
-    const opened = events.editorOpenFiles.listen((e) => {
-      void openPaths(e.payload.paths);
-    });
     const changed = events.settingsChanged.listen((e) => {
       setStore({
         config: e.payload.settings.config.editor,

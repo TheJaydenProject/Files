@@ -4,7 +4,12 @@ import type { ByteControls } from "./byte-commands";
 export interface ByteViewHandle extends ByteControls {
   /** F5, and after a save: drops the table's edits and reads the file again. */
   reopen(): void;
-  submitPrompt(kind: "bytes-save-range" | "bytes-compare", text: string): void;
+  /** `replace`: the person said Replace for a file already under the name. */
+  submitPrompt(
+    kind: "bytes-save-range" | "bytes-compare",
+    text: string,
+    replace?: boolean,
+  ): void;
 }
 
 let active: ByteViewHandle | null = null;

@@ -99,6 +99,8 @@ export function JsonTree(props: {
   );
   // The levels whose last page is in (a page came back short).
   const [complete, setComplete] = useState<ReadonlySet<string>>(new Set());
+  // A big file's top level, counted by Rust (it reads the whole file once).
+  const [topTotal, setTopTotal] = useState<number | null>(null);
   const [view, setView] = useState({ top: 0, height: 600 });
   const requested = useRef(new Set<string>());
   const boxRef = useRef<HTMLDivElement>(null);
@@ -146,8 +148,19 @@ export function JsonTree(props: {
     }
   }, [wantedLevels, path]);
 
+  useEffect(() => {
+    if (!isBig || path === null) return;
+    let isCurrent = true;
+    void commands.editorJsonTotal({ path }).then((result) => {
+      if (isCurrent && result.status === "ok") setTopTotal(result.data);
+    });
+    return () => {
+      isCurrent = false;
+    };
+  }, [isBig, path]);
+
   const rows = isBig
-    ? bigTreeRows(loaded, open, (level) => complete.has(level))
+    ? bigTreeRows(loaded, open, (level) => complete.has(level), topTotal)
     : flattenJson(text, isLines, open);
   // Edits work on the text's offsets: only strict JSON is edited in the tree.
   const problem = useMemo(

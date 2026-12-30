@@ -389,19 +389,51 @@ export function rowPath(folder: string, name: string): string {
   return folder.endsWith("\\") ? `${folder}${name}` : `${folder}\\${name}`;
 }
 
-/** Quitting with jobs running (final review I8): how many stop. */
-export function quitQuestion(count: number): {
+/**
+ * Quitting while something would stop or be lost (final review I8, A-I14): running jobs,
+ * the text editor's unsaved changes, programs running in terminals.
+ */
+export function quitQuestion(busy: {
+  jobs: number;
+  unsaved: boolean;
+  programs: number;
+}): {
   message: string;
   detail: string;
   confirm: string;
 } {
-  return {
-    message:
-      count === 1
-        ? "A job is still running. Quit anyway?"
-        : `${grouped.format(count)} jobs are still running. Quit anyway?`,
-    detail:
+  const said: string[] = [];
+  const details: string[] = [];
+  if (busy.jobs > 0) {
+    said.push(
+      busy.jobs === 1
+        ? "a job is still running"
+        : `${grouped.format(busy.jobs)} jobs are still running`,
+    );
+    details.push(
       "It stops where it is; an unfinished copy's partial file is listed when Files starts again.",
+    );
+  }
+  if (busy.unsaved) {
+    said.push("the text editor has unsaved changes");
+    details.push("Its changes are lost.");
+  }
+  if (busy.programs > 0) {
+    said.push(
+      busy.programs === 1
+        ? "a program is running in the terminal"
+        : `${grouped.format(busy.programs)} programs are running in terminals`,
+    );
+    details.push(
+      busy.programs === 1
+        ? "The program ends with Files."
+        : "The programs end with Files.",
+    );
+  }
+  const message = `${said.join("; ")}. Quit anyway?`;
+  return {
+    message: message.charAt(0).toUpperCase() + message.slice(1),
+    detail: details.join(" "),
     confirm: "Quit anyway",
   };
 }
