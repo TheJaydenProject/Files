@@ -316,6 +316,17 @@ mod tests {
     }
 
     #[test]
+    fn a_closed_window_s_label_is_never_given_again() {
+        // The net question queue names a window by its label alone (review G29): a label
+        // given twice would hand a closed window's questions to a new one.
+        let (w, _) = open_windows(vec![saved(1, r"C:\a"), saved(2, r"D:\b")]);
+        w.close("files-2");
+        assert_eq!(w.open(layout_of(r"E:\c"), None), "files-3");
+        w.forget("files-3");
+        assert_eq!(w.open(layout_of(r"E:\d"), None), "files-4");
+    }
+
+    #[test]
     fn a_maximized_window_keeps_the_edges_it_restores_to() {
         let (w, written) = open_windows(Vec::new());
         w.moved("main", at(5, false));

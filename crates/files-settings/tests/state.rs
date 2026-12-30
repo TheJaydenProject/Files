@@ -124,6 +124,63 @@ fn saving_windows_replaces_the_old_layout_keys() {
 }
 
 #[test]
+fn pinned_host_keys_save_under_ssh_keys_and_keep_the_rest() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = DataDir::at(d.path());
+    let palette = PaletteState {
+        commands: vec!["net.connect".into()],
+    };
+    save_palette(&dir, &palette).unwrap();
+    let mut keys = std::collections::BTreeMap::new();
+    keys.insert(
+        "server.example.com:22".to_owned(),
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKey SHA256:abc".to_owned(),
+    );
+    files_settings::save_ssh_keys(&dir, &keys).unwrap();
+    let text = std::fs::read_to_string(dir.state()).unwrap();
+    // The name has a colon and dots: a quoted key in [ssh_keys], as DESIGN 8.3 shows.
+    assert!(text.contains("[ssh_keys]"), "{text}");
+    assert!(text.contains("\"server.example.com:22\" = "), "{text}");
+    let (state, problem) = State::load(&dir);
+    assert_eq!(problem, None);
+    assert_eq!(state.ssh_keys, keys);
+    assert_eq!(state.palette, palette, "other sections stay");
+    // Forgetting the last one empties the table.
+    files_settings::save_ssh_keys(&dir, &std::collections::BTreeMap::new()).unwrap();
+    assert!(State::load(&dir).0.ssh_keys.is_empty());
+}
+
+#[test]
+fn one_host_key_entry_is_kept_without_writing_back_the_others() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = DataDir::at(d.path());
+    let mut start = std::collections::BTreeMap::new();
+    start.insert(
+        "a.lan:22".to_owned(),
+        "ssh-ed25519 AAAA SHA256:a".to_owned(),
+    );
+    files_settings::save_ssh_keys(&dir, &start).unwrap();
+    // Edited by hand while Files runs: another server pinned, Files doesn't know it.
+    let mut by_hand = start.clone();
+    by_hand.insert(
+        "b.lan:22".to_owned(),
+        "ssh-ed25519 BBBB SHA256:b".to_owned(),
+    );
+    files_settings::save_ssh_keys(&dir, &by_hand).unwrap();
+    // Files pins c.lan: the hand edit stays.
+    files_settings::update_ssh_key(&dir, "c.lan:22", Some("ssh-ed25519 CCCC SHA256:c")).unwrap();
+    let keys = State::load(&dir).0.ssh_keys;
+    assert_eq!(keys.len(), 3, "{keys:?}");
+    // Forgetting one takes only that one.
+    files_settings::update_ssh_key(&dir, "a.lan:22", None).unwrap();
+    let keys = State::load(&dir).0.ssh_keys;
+    assert_eq!(
+        keys.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["b.lan:22", "c.lan:22"]
+    );
+}
+
+#[test]
 fn flags_save_and_keep_the_rest_of_state_toml() {
     let d = tempfile::tempdir().unwrap();
     let dir = DataDir::at(d.path());

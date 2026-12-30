@@ -92,6 +92,16 @@ import { setFavourites } from "./features/places/favourites";
 import { FavouritesBar } from "./features/places/favourites-bar";
 import { GoToDialog } from "./features/places/goto-dialog";
 import { RecentDialog } from "./features/places/recent-dialog";
+import { CacheDialog } from "./features/remote/cache-dialog";
+import { ConnectDialog } from "./features/remote/connect-dialog";
+import { ConnectionsView } from "./features/remote/connections-view";
+import {
+  KeyChangedDialog,
+  keyChangeNow,
+} from "./features/remote/key-changed-dialog";
+import { QuestionDialog } from "./features/remote/question-dialog";
+import { smbAskNow } from "./features/remote/smb-actions";
+import { SmbDialog } from "./features/remote/smb-dialogs";
 import { renameSourcesNow, runRenames } from "./features/rename/rename-actions";
 import { RenameDialog } from "./features/rename/rename-dialog";
 import {
@@ -225,6 +235,8 @@ export function App() {
   const gifAsk = overlay === "captureGif" ? gifAskNow() : null;
   const fileAwayAsk = overlay === "captureFileAway" ? fileAwayAskNow() : null;
   const folderAsk = overlay === "captureFolder" ? folderAskNow() : null;
+  const smbAsk = overlay === "smb" ? smbAskNow() : null;
+  const keyChange = overlay === "keyChanged" ? keyChangeNow() : null;
   // The folder Books folder... offers, worked out as it opened (the shelf fills the pane).
   const booksFolderShown =
     overlay === "booksFolder" ? booksFolderOfferNow() : "";
@@ -670,6 +682,19 @@ export function App() {
       {overlay === "recent" && (
         <RecentDialog onGo={goToPlace} onClose={() => setOverlay(null)} />
       )}
+      {overlay === "connect" && (
+        <ConnectDialog onClose={() => setOverlay(null)} />
+      )}
+      {overlay === "connections" && (
+        <ConnectionsView onClose={() => setOverlay(null)} />
+      )}
+      {overlay === "cache" && <CacheDialog onClose={() => setOverlay(null)} />}
+      {overlay === "smb" && smbAsk !== null && (
+        <SmbDialog ask={smbAsk} onClose={() => setOverlay(null)} />
+      )}
+      {overlay === "keyChanged" && keyChange !== null && (
+        <KeyChangedDialog change={keyChange} onClose={() => setOverlay(null)} />
+      )}
       {menu !== null && (
         <ContextMenu
           key={menu.id}
@@ -726,6 +751,8 @@ export function App() {
       </div>
       {/* Over whatever else is open: an archive's password can be asked for any time. */}
       <PasswordDialog />
+      {/* A remote place's questions (net.dialog's queue): a host key, a password. */}
+      <QuestionDialog />
     </div>
   );
 }

@@ -155,6 +155,16 @@ impl TomlStore {
 
     /// Sets `dotted_key` (TOML key syntax, so `keys."ops.copy"` works), creating
     /// tables on the way. An existing value keeps its spacing and trailing comment.
+    /// The document itself, for an edit `set` can't make (one table of a list).
+    pub(crate) fn doc_mut(&mut self) -> &mut toml_edit::DocumentMut {
+        &mut self.doc
+    }
+
+    /// A problem with this file, in its words.
+    pub(crate) fn problem_here(&self, why: String) -> SettingsProblem {
+        self.problem(why)
+    }
+
     pub fn set(&mut self, dotted_key: &str, value: Item) -> Result<(), SettingsProblem> {
         let parts = self.parse_key(dotted_key)?;
         let Some((last, parents)) = parts.split_last() else {

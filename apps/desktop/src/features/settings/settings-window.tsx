@@ -12,6 +12,7 @@ import { CapturesSection } from "./sections/captures-section";
 import { FoldersSection } from "./sections/folders-section";
 import { GitSection } from "./sections/git-section";
 import { LookSection } from "./sections/look-section";
+import { CopyingSection, RemoteSection } from "./sections/remote-section";
 import { SearchSection } from "./sections/search-section";
 import { SettingsFileSection } from "./sections/settings-file-section";
 import { TerminalSection } from "./sections/terminal-section";
@@ -99,6 +100,8 @@ export function SettingsWindow({
     windows: SECTION_ROWS.windows.some(isShown),
     git: SECTION_ROWS.git.some(isShown),
     search: SECTION_ROWS.search.some(isShown),
+    copying: SECTION_ROWS.copying.some(isShown),
+    remote: SECTION_ROWS.remote.some(isShown),
   };
   const sectionProps: SectionProps | null =
     config === null
@@ -197,6 +200,12 @@ export function SettingsWindow({
       {sectionProps !== null && shows.git && <GitSection {...sectionProps} />}
       {sectionProps !== null && shows.search && (
         <SearchSection {...sectionProps} />
+      )}
+      {sectionProps !== null && shows.copying && (
+        <CopyingSection {...sectionProps} />
+      )}
+      {sectionProps !== null && shows.remote && (
+        <RemoteSection {...sectionProps} />
       )}
       {!Object.values(shows).some(Boolean) && (
         <p className="settings-empty" role="status">

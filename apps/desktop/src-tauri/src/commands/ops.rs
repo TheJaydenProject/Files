@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use files_core::{ErrorCode, IpcError};
 use files_jobs::{
     AnswerDto, CopyJob, CopyMode, Created, DeleteJob, JobId, JobProgress, JobState, JobWork,
-    Journal, NewContent, NewFile, OpRecord, UndoPlan, UndoStep,
+    Journal, LinksMode, NewContent, NewFile, OpRecord, UndoPlan, UndoStep,
 };
 use files_jobs::{NoBinReason, bin_refusal};
 use files_shell::ShellNewItem;
@@ -428,7 +428,14 @@ pub fn ops_start(
         state.panes.chosen(&key, generation, cursor)
     };
     let word = job_word(&request.spec);
-    let work = job_of(request.spec, &chosen, Some(Arc::clone(&state.journal)))?;
+    // A copy within this PC (a remote one goes through RemoteJob).
+    let links = links_for_copy(false, &state.settings.config().copying.links);
+    let work = job_of(
+        request.spec,
+        &chosen,
+        Some(Arc::clone(&state.journal)),
+        links,
+    )?;
     let started = Instant::now();
     let app = window.app_handle().clone();
     let focus = app.clone();
@@ -802,11 +809,23 @@ pub(crate) fn resolve(
     paths_of(items, &chosen)
 }
 
-/// The job a request asks for.
+/// What a copy does with links: within this PC they're made as links, as always;
+/// `copying.links` ("Links when copying between places") decides only between a server
+/// and this PC.
+pub(crate) fn links_for_copy(between_places: bool, setting: &str) -> LinksMode {
+    if between_places {
+        LinksMode::from_setting(setting)
+    } else {
+        LinksMode::Make
+    }
+}
+
+/// The job a request asks for; a copy treats links as `links` says (`copying.links`).
 fn job_of(
     spec: OpSpec,
     chosen: Chosen,
     journal: Option<Arc<Journal>>,
+    links: LinksMode,
 ) -> Result<Box<dyn JobWork>, IpcError> {
     match spec {
         OpSpec::Copy {
@@ -816,15 +835,17 @@ fn job_of(
         } => {
             let sources = paths_of(items, chosen)?;
             let target = full_path(&target)?;
-            // A typed folder that isn't there is said at once, not as a job that fails;
-            // looked for through `\\?\`, so a folder such as `x.` is found (B-19).
-            if !files_win::verbatim(&target).is_dir() {
+            // A typed target that is a file is said at once; one that isn't there is the
+            // job's own question (make it, or shorten its path). Looked for through `\\?\`,
+            // so a folder such as `x.` is found (B-19).
+            let verbatim = files_win::verbatim(&target);
+            if verbatim.exists() && !verbatim.is_dir() {
                 return Err(IpcError::new(
                     ErrorCode::NotFound,
                     format!("There's no folder at “{}”.", target.display()),
                 ));
             }
-            let job = CopyJob::new(sources, target, mode);
+            let job = CopyJob::new(sources, target, mode).links(links);
             Ok(Box::new(match journal {
                 Some(journal) => job.journal(journal),
                 None => job,
@@ -1061,7 +1082,9 @@ mod tests {
     }
 
     fn refused(spec: OpSpec) -> Option<ErrorCode> {
-        job_of(spec, &no_tabs, None).err().map(|e| e.code)
+        job_of(spec, &no_tabs, None, LinksMode::Make)
+            .err()
+            .map(|e| e.code)
     }
 
     fn delete_chosen() -> OpSpec {
@@ -1080,9 +1103,11 @@ mod tests {
         let two = |_: TabId, _: u64, _: Option<EntryId>| {
             Ok(vec![PathBuf::from(r"C:\x\a.txt"), PathBuf::from(r"C:\x\b")])
         };
-        assert!(job_of(delete_chosen(), &two, None).is_ok());
+        assert!(job_of(delete_chosen(), &two, None, LinksMode::Make).is_ok());
         let none = |_: TabId, _: u64, _: Option<EntryId>| Ok(Vec::new());
-        let e = job_of(delete_chosen(), &none, None).err().unwrap();
+        let e = job_of(delete_chosen(), &none, None, LinksMode::Make)
+            .err()
+            .unwrap();
         assert_eq!(
             (e.code, e.message.as_str()),
             (ErrorCode::Invalid, "Nothing was picked.")
@@ -1111,7 +1136,15 @@ mod tests {
     fn a_copy_takes_full_paths_and_something_to_copy() {
         let folder = std::env::temp_dir();
         let folder = folder.to_string_lossy();
-        assert!(job_of(copy(&[r"C:\a.txt"], &folder), &no_tabs, None).is_ok());
+        assert!(
+            job_of(
+                copy(&[r"C:\a.txt"], &folder),
+                &no_tabs,
+                None,
+                LinksMode::Make
+            )
+            .is_ok()
+        );
         assert_eq!(refused(copy(&["a.txt"], r"D:\")), Some(ErrorCode::Invalid));
         assert_eq!(
             refused(copy(&[r"C:\a.txt"], "out")),
@@ -1125,19 +1158,35 @@ mod tests {
     }
 
     #[test]
-    fn a_copy_into_a_folder_that_isnt_there_is_refused() {
+    fn local_copies_make_links_without_asking_and_the_setting_is_for_between_places() {
+        // Within this PC links are made as links, as before, whatever copying.links says.
+        assert_eq!(links_for_copy(false, "ask"), LinksMode::Make);
+        assert_eq!(links_for_copy(false, "skip"), LinksMode::Make);
+        // Between a server and this PC the setting decides (ask by default).
+        assert_eq!(links_for_copy(true, "ask"), LinksMode::Ask);
+        assert_eq!(links_for_copy(true, "copy"), LinksMode::CopyTargets);
+    }
+
+    #[test]
+    fn a_copy_into_a_file_is_refused_and_a_missing_folder_is_asked_about() {
         let place = tempfile::tempdir().unwrap();
         let file = place.path().join("a.txt");
         std::fs::write(&file, "a").unwrap();
+        assert_eq!(
+            refused(copy(&[r"C:\a.txt"], &file.to_string_lossy())),
+            Some(ErrorCode::NotFound)
+        );
+        // A folder that isn't there: the job asks to make it (Question::MissingTarget).
         let gone = place.path().join("gone");
-        for target in [&gone, &file] {
-            assert_eq!(
-                refused(copy(&[r"C:\a.txt"], &target.to_string_lossy())),
-                Some(ErrorCode::NotFound),
-                "{}",
-                target.display()
-            );
-        }
+        assert!(
+            job_of(
+                copy(&[r"C:\a.txt"], &gone.to_string_lossy()),
+                &no_tabs,
+                None,
+                LinksMode::Ask
+            )
+            .is_ok()
+        );
     }
 
     fn shell_type(kind: ShellNewKind) -> ShellNewItem {
@@ -1222,8 +1271,24 @@ mod tests {
             },
             permanently,
         };
-        assert!(job_of(delete(&[r"C:\a.txt"], false), &no_tabs, None).is_ok());
-        assert!(job_of(delete(&[r"C:\a.txt"], true), &no_tabs, None).is_ok());
+        assert!(
+            job_of(
+                delete(&[r"C:\a.txt"], false),
+                &no_tabs,
+                None,
+                LinksMode::Make
+            )
+            .is_ok()
+        );
+        assert!(
+            job_of(
+                delete(&[r"C:\a.txt"], true),
+                &no_tabs,
+                None,
+                LinksMode::Make
+            )
+            .is_ok()
+        );
         assert_eq!(refused(delete(&["a.txt"], false)), Some(ErrorCode::Invalid));
         assert_eq!(refused(delete(&[], true)), Some(ErrorCode::Invalid));
     }

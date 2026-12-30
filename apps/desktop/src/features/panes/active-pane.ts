@@ -116,6 +116,11 @@ export function paneOfTab(tab: number): ActivePane | undefined {
   return byTab.get(tab);
 }
 
+/** Every mounted pane, in no particular order. */
+export function mountedPanes(): ActivePane[] {
+  return [...byTab.values()];
+}
+
 /**
  * Forwards to whichever pane is active, so the navigation commands can be registered
  * at start-up, before any pane exists.

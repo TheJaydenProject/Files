@@ -303,6 +303,8 @@ struct PaneEntry {
     passwords: Arc<ArchivePasswords>,
     /// The captures folder, which `captures://Captures` lists.
     captures: Arc<Mutex<PathBuf>>,
+    /// What `ssh://` addresses list from: live connections and the offline cache.
+    remote: Option<Arc<crate::commands::net::RemoteSource>>,
     /// The Books shelf, for `books://Books`.
     shelf: Arc<Shelf>,
 }
@@ -375,6 +377,8 @@ pub struct Panes {
     passwords: Arc<ArchivePasswords>,
     /// The captures folder (`captures.folder`, or Captures in Pictures).
     captures: Arc<Mutex<PathBuf>>,
+    /// Remote places (DESIGN FR-10), once the app has them.
+    remote: Mutex<Option<Arc<crate::commands::net::RemoteSource>>>,
     /// The Books shelf's folder, and what its columns read.
     shelf: Arc<Shelf>,
 }
@@ -536,6 +540,7 @@ impl Panes {
                     searches: Arc::clone(&self.searches),
                     passwords: Arc::clone(&self.passwords),
                     captures: Arc::clone(&self.captures),
+                    remote: lock(&self.remote).clone(),
                     shelf: Arc::clone(&self.shelf),
                 };
                 let next = begin_read(&mut entry)?;
@@ -574,6 +579,11 @@ impl Panes {
     /// The captures folder `captures://Captures` lists from its next read.
     pub fn set_captures_folder(&self, folder: PathBuf) {
         *lock(&self.captures) = folder;
+    }
+
+    /// What `ssh://` tabs list from; tabs opened from now on use it.
+    pub fn use_remotes(&self, source: Arc<crate::commands::net::RemoteSource>) {
+        *lock(&self.remote) = Some(source);
     }
 
     /// The password for the archive at `file`, for what is read from it next.
@@ -1081,6 +1091,10 @@ impl Panes {
         let shared = self.tab(key)?;
         let entry = lock(&shared);
         check_chosen(&entry, generation)?;
+        // A server's rows have no path on this PC: said, instead of "Nothing is selected".
+        if let Some(refused) = local_only_refusal(&entry.session.address) {
+            return Err(refused);
+        }
         let listing = &entry.session.listing;
         // By entry: a search result is in its own folder, not the tab's.
         Ok(listing
@@ -1088,6 +1102,40 @@ impl Panes {
             .into_iter()
             .filter_map(|id| path_of_row(&entry, id, &listing.facts(id)?.name))
             .collect())
+    }
+
+    /// What a remote job acts on in a server's tab: its address, and the chosen rows'
+    /// names (the cursor's while none is chosen).
+    pub fn remote_chosen(
+        &self,
+        key: &TabKey,
+        generation: u64,
+        cursor: Option<EntryId>,
+    ) -> Result<(Address, Vec<String>), IpcError> {
+        let shared = self.tab(key)?;
+        let entry = lock(&shared);
+        check_chosen(&entry, generation)?;
+        if local_only_refusal(&entry.session.address).is_none() {
+            return Err(IpcError::new(
+                ErrorCode::Unsupported,
+                "That works on files on a server.",
+            ));
+        }
+        let listing = &entry.session.listing;
+        let names: Vec<String> = listing
+            .chosen_ids(cursor)
+            .into_iter()
+            .filter_map(|id| Some(listing.facts(id)?.name))
+            .collect();
+        // A name a server sent that isn't one name would point elsewhere once joined to
+        // the folder (review G24): refused, never acted on.
+        if let Some(bad) = names.iter().find(|name| !files_net::is_one_name(name)) {
+            return Err(IpcError::new(
+                ErrorCode::Invalid,
+                format!("“{bad}” isn't a single name, so Files won't act on it."),
+            ));
+        }
+        Ok((entry.session.address.clone(), names))
     }
 
     /// What Restore acts on in the Recycle Bin's tab: the chosen items (or the cursor's
@@ -1254,6 +1302,14 @@ impl Panes {
                 return Ok(OpenOutcome::Navigated {
                     view: spawn_read(&shared, next)?,
                 });
+            }
+            // A file on a server is never handed to the shell as an address: it opens
+            // through a local copy (Edit, Shift+F4), which refuses programs.
+            if matches!(target, Address::Ssh { .. } | Address::Dav { .. }) {
+                return Err(IpcError::new(
+                    ErrorCode::Unsupported,
+                    "A file on a server opens with Edit (Shift+F4), through a copy on this PC.",
+                ));
             }
             let password = match &target {
                 Address::Archive { file, .. } => {
@@ -1444,6 +1500,12 @@ fn begin_read(entry: &mut PaneEntry) -> Result<NextRead, IpcError> {
             let place: Arc<dyn files_vfs::Place> = Arc::new(files_vfs::CapturesPlace::new(folder));
             Some((place, Address::Captures))
         }
+        // From the live connection, or the words that Files connects only when asked.
+        Address::Ssh { .. } | Address::Dav { .. } => {
+            let place: Arc<dyn files_vfs::Place> =
+                Arc::new(crate::commands::net::RemotePlace::new(entry.remote.clone()));
+            Some((place, entry.session.address.clone()))
+        }
         Address::Books => {
             let folder = lock(&entry.shelf.folder).clone();
             let place: Arc<dyn files_vfs::Place> = Arc::new(files_vfs::BooksPlace::new(folder));
@@ -1517,6 +1579,7 @@ fn read_into(
     place.list(at, cancel, &mut |event| {
         // A change on disk rather than the read: the UI keeps its cursor on its entry.
         let is_live = matches!(event, ListingEvent::Changes(_) | ListingEvent::Replace(_));
+        let is_replace = matches!(event, ListingEvent::Replace(_));
         let mut entry = lock(shared);
         // A newer read took over while this one waited for the lock.
         if cancel.load(Ordering::Relaxed) {
@@ -1548,6 +1611,8 @@ fn read_into(
             }
             // Already gathered over 50 ms by the watch, so each goes out at once.
             ListingEvent::Changes(changes) => {
+                // A change on disk never moves the cursor to a name the read looked for.
+                entry.select_name = None;
                 // A .git made or removed moves the work tree; nothing else does, so the
                 // folders above aren't looked through again on every change.
                 let moves_work_tree = touches_git(&changes);
@@ -1580,9 +1645,13 @@ fn read_into(
         }
         last_sent = Some(Instant::now());
         // Sent under the tab's lock, so a tab's deltas always arrive in version order.
-        (entry.sink)(delta_of(&entry, is_live));
-        // The final delta carried select_row; later ones must not move the cursor back.
-        if entry.is_done {
+        let delta = delta_of(&entry, is_live);
+        let is_found = delta.select_row.is_some();
+        (entry.sink)(delta);
+        // Once a delta carried select_row, later ones must not move the cursor back. A
+        // server's cached rows are done before its own rows replace them, so a name only
+        // those hold (one renamed or made there) is looked for until they arrive.
+        if entry.is_done && (is_found || is_replace || entry.error.is_some()) {
             entry.select_name = None;
         }
     });
@@ -2025,6 +2094,18 @@ fn new_copy(folder: &Path, name: &str) -> std::io::Result<(PathBuf, std::fs::Fil
     Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists))
 }
 
+/// Why a command for files on this PC can't act in a server's folder, saying what does
+/// (review F8); None anywhere else.
+pub fn local_only_refusal(address: &Address) -> Option<IpcError> {
+    matches!(address, Address::Ssh { .. } | Address::Dav { .. }).then(|| {
+        IpcError::new(
+            ErrorCode::Unsupported,
+            "That works on files on this PC. In a server's folder, F7 copies and F8 moves \
+             to the other pane, F2 renames, Del deletes and Shift+F4 edits.",
+        )
+    })
+}
+
 /// Where entry `id` named `name` is on disk: in the folder it was found in for a search
 /// result, else in the tab's folder; None in This PC and in the Recycle Bin.
 fn path_of_row(entry: &PaneEntry, id: EntryId, name: &str) -> Option<PathBuf> {
@@ -2211,6 +2292,19 @@ mod tests {
     use std::sync::mpsc;
 
     use super::*;
+
+    #[test]
+    fn this_pc_only_commands_say_what_works_in_a_remote_folder() {
+        let at = Address::parse("ssh://me@box.lan/srv").unwrap();
+        let refused = local_only_refusal(&at).expect("a remote folder is refused");
+        assert_eq!(refused.code, ErrorCode::Unsupported);
+        for words in ["F7", "F8", "F2", "Del"] {
+            assert!(refused.message.contains(words), "{}", refused.message);
+        }
+        let dav = Address::parse("https://dav.example.com/docs").unwrap();
+        assert!(local_only_refusal(&dav).is_some());
+        assert!(local_only_refusal(&Address::parse(r"C:\x").unwrap()).is_none());
+    }
 
     /// Tab `n` of the main window.
     fn tab(n: u32) -> TabKey {

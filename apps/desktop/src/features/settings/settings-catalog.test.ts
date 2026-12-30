@@ -1,5 +1,52 @@
 import { expect, test } from "bun:test";
-import { LINKS_HELP, ROW_WORDS, SECTION_ROWS } from "./settings-catalog";
+import {
+  clampNumber,
+  LINK_CHOICES,
+  LINKS_HELP,
+  NUMBER_RANGES,
+  ROW_WORDS,
+  SECTION_ROWS,
+} from "./settings-catalog";
+
+test("Part II's copying and remote-files settings each have a row", () => {
+  const keys = Object.values(ROW_WORDS).map((words) => words[1]);
+  for (const key of [
+    "copying.links",
+    "net.cache",
+    "cache.trust_listing_seconds",
+    "cache.max_age_days",
+    "cache.max_size_gib",
+    "cache.min_free_gib",
+    "cache.look_seconds",
+    "cache.jobs_keep",
+  ]) {
+    expect(keys).toContain(key);
+  }
+  expect(SECTION_ROWS.copying).toContain(ROW_WORDS.copyingLinks);
+  expect(SECTION_ROWS.remote).toContain(ROW_WORDS.netCache);
+});
+
+test("links when copying offers Part II's four choices", () => {
+  expect(LINK_CHOICES.map((c) => [c.value, c.label])).toEqual([
+    ["ask", "Ask"],
+    ["copy", "Copy targets"],
+    ["make", "Make links"],
+    ["skip", "Skip"],
+  ]);
+});
+
+test("number settings stay in Part II's ranges", () => {
+  expect(NUMBER_RANGES["cache.trust_listing_seconds"]).toEqual({
+    min: 0,
+    max: 86_400,
+  });
+  expect(NUMBER_RANGES["cache.look_seconds"]).toEqual({ min: 5, max: 86_400 });
+  expect(NUMBER_RANGES["cache.max_age_days"]).toEqual({ min: 0, max: 3650 });
+  expect(clampNumber("cache.look_seconds", 1)).toBe(5);
+  expect(clampNumber("cache.max_age_days", 9999)).toBe(3650);
+  expect(clampNumber("cache.max_size_gib", 12.7)).toBe(12);
+  expect(clampNumber("cache.min_free_gib", Number.NaN)).toBe(0);
+});
 
 test("the viewer switch is named for pictures, PDFs and books, and found by its key", () => {
   expect(ROW_WORDS.viewerSwitch[0]).toBe(

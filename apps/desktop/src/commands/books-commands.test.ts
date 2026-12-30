@@ -67,6 +67,21 @@ test("server_commands_are_greyed_with_reason", async () => {
   expect(menuEntries(listCommands(), "pane", CTX, () => [])).toEqual([]);
 });
 
+test("a books pane's row menu offers Upload again and Delete here, greyed", () => {
+  // Part II's row menu: "Upload again / Delete here (books panes)".
+  const row = () =>
+    menuEntries(listCommands(), "row", CTX, () => []).flatMap((e) =>
+      e.kind === "item" ? [[e.title, e.isEnabled, e.why]] : [],
+    );
+  expect(row()).toEqual([
+    ["Upload again", false, NO_BOOKS_SERVER],
+    ["Delete here", false, NO_BOOKS_SERVER],
+  ]);
+  // Elsewhere, a row's menu doesn't offer them.
+  isShelf = false;
+  expect(row()).toEqual([]);
+});
+
 test("the palette offers the server commands greyed, saying why", () => {
   const greyed = paletteItems(listCommands(), () => [])
     .filter((i) => i.isEnabled === false)

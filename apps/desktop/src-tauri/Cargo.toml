@@ -28,6 +28,7 @@ files-index.workspace = true
 files-ipc.workspace = true
 files-jobs.workspace = true
 files-media.workspace = true
+files-net.workspace = true
 files-settings.workspace = true
 files-shell.workspace = true
 files-terminal.workspace = true
@@ -59,3 +60,11 @@ tempfile.workspace = true
 tiny_http = "0.12"
 # Archives for the archive tests, as files-archive reads them; AES for the password ones.
 zip = { version = "9.10", default-features = false, features = ["aes-crypto", "deflate-flate2-zlib-rs"] }
+# files-net's WebDAV test server, which the remote job tests drive LinkSide against
+# (commands/net_ops_tests.rs); the same crates files-net's own tests use.
+tokio = { version = "1.55", features = ["rt-multi-thread", "net", "macros", "time"] }
+dav-server = { version = "0.12", default-features = false, features = ["memfs"] }
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+bytes = "1"

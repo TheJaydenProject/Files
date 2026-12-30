@@ -19,10 +19,18 @@ pub struct SettingsDto {
 
 impl SettingsDto {
     pub fn of(settings: &Settings) -> Self {
+        let config = settings.config();
+        let file = settings.dir().config().display().to_string();
+        // What config.toml's connections hold that Files left out shows with the notes.
+        let mut notes = settings.notes();
+        notes.extend(crate::commands::net::connection_notes(
+            &config.connections,
+            &file,
+        ));
         Self {
-            config: (*settings.config()).clone(),
+            config: (*config).clone(),
             problems: settings.problems(),
-            notes: settings.notes(),
+            notes,
             folder: settings.dir().root().display().to_string(),
             file: settings.dir().config().display().to_string(),
         }

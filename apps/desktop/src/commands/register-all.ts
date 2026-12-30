@@ -66,6 +66,7 @@ import {
   type PreviewControls,
   registerPreviewCommands,
 } from "./preview-commands";
+import { type RemoteControls, registerRemoteCommands } from "./remote-commands";
 import { type RenameControls, registerRenameCommands } from "./rename-commands";
 import { registerSearchCommands, type SearchControls } from "./search-commands";
 import { registerSelectCommands, type SelectControls } from "./select-commands";
@@ -107,6 +108,7 @@ export interface AllControls {
   bin: BinControls;
   compare: CompareControls;
   capture: CaptureControls;
+  remote: RemoteControls;
   editor: EditorControls;
   jsonTree: JsonTreeControls;
   bytes: ByteControls;
@@ -143,6 +145,7 @@ export function registerAllCommands(controls: AllControls): void {
   registerBinCommands(controls.bin);
   registerCompareCommands(controls.compare);
   registerCaptureCommands(controls.capture);
+  registerRemoteCommands(controls.remote);
   registerEditorCommands(controls.editor);
   registerJsonTreeCommands(controls.jsonTree);
   registerByteCommands(controls.bytes);

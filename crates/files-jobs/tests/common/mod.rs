@@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
 
 use files_jobs::{JobId, JobProgress, JobState};
 
+pub mod fake_server;
+
 /// Long enough for any step on a busy machine; a test that waits this long has failed.
 pub const WAIT: Duration = Duration::from_secs(10);
 /// How long "this does not happen" is watched for.

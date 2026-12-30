@@ -1,6 +1,7 @@
 //! Safe wrappers over Win32. This is the only Files crate allowed to contain
 //! `unsafe`; every `unsafe` block carries a `// SAFETY:` comment.
 
+mod assoc;
 mod caption;
 mod capture;
 mod clipboard;
@@ -8,6 +9,7 @@ mod compose;
 mod console;
 mod copy;
 mod crash;
+mod cred;
 mod d3d;
 mod delete;
 mod dir;
@@ -52,7 +54,9 @@ mod volume;
 mod watch;
 mod window;
 mod window_menu;
+mod wnet;
 
+pub use assoc::{assoc_is_dangerous, assoc_open_command};
 pub use caption::{ButtonState, MaxButtonSink, SinkKind};
 pub use capture::{
     CapturedFrame, MonitorInfo, foreground_window, grab_monitor, grab_window, monitors,
@@ -63,6 +67,7 @@ pub use compose::FrameComposer;
 pub use console::attach_parent_console;
 pub use copy::{CopyControl, copy_file, move_path, move_replacing};
 pub use crash::write_minidumps_to;
+pub use cred::{cred_delete, cred_read, cred_write};
 pub use delete::{delete_permanently, delete_permanently_with};
 pub use dir::{
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM, RawEntry,
@@ -129,3 +134,4 @@ pub use volume::{DriveInfo, DriveKind, can_be_ejected, drive_info, drive_kind, d
 pub use watch::{WatchEvent, WatchHandle, watch_dir, watch_tree};
 pub use window::{Rect, visible_rect};
 pub use window_menu::show_window_menu;
+pub use wnet::{logical_drives, net_share_names, wnet_add_connection, wnet_cancel_connection};

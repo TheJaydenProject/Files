@@ -50,6 +50,16 @@ export type Overlay =
   | "captureFolder"
   /** A recording is running. Stop it and exit? (exit.ask) */
   | "exitAsk"
+  /** Connect… (net.dialog): a remote place, saved or typed. */
+  | "connect"
+  /** Connections…: the live connections and the saved ones. */
+  | "connections"
+  /** Cache… (net.cache): the cached copies of remote files and the last cleanup. */
+  | "cache"
+  /** smb.map, smb.signin or smb.ask, as an SMB command asked. */
+  | "smb"
+  /** A changed host key Files blocked: both keys and Forget the old key. */
+  | "keyChanged"
   /** Books folder… (books.folder): where the Books shelf reads its books. */
   | "booksFolder"
   | null;
