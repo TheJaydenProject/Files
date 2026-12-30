@@ -21,6 +21,8 @@ const controls: RemoteControls = {
   mapDrive: (place) => ran.push(`map ${place ?? "pane"}`),
   disconnectDrive: (place) => ran.push(`disconnect ${place ?? "pane"}`),
   signIn: () => ran.push("signIn"),
+  canEdit: () => true,
+  edit: () => ran.push("edit"),
 };
 
 beforeEach(() => {
@@ -46,17 +48,32 @@ test("Connect… is Ctrl+Shift+S and sits with Connections… and Cache… in th
   expect(ran).toEqual(["connect", "connections", "cache"]);
 });
 
+test("Edit is Shift+F4 and the row menu's Edit and upload, both on a remote file", async () => {
+  const edit = getCommand("net.edit");
+  expect(edit?.title).toBe("Edit");
+  expect(edit?.keys).toEqual(["Shift+F4"]);
+  await edit?.run(CTX);
+  await getCommand("net.edit-and-upload")?.run(CTX);
+  expect(ran.slice(-2)).toEqual(["edit", "edit"]);
+});
+
 test("SMB drives map and disconnect from the row, tab, breadcrumb and tree menus", async () => {
   const titlesIn = (area: "row" | "tab" | "crumb" | "tree") =>
     menuEntries(listCommands(), area, CTX, () => []).flatMap((e) =>
       e.kind === "item" ? [e.title] : [],
     );
-  for (const area of ["row", "tab", "crumb", "tree"] as const) {
+  for (const area of ["tab", "crumb", "tree"] as const) {
     expect(titlesIn(area)).toEqual([
       "Map to a drive letter…",
       "Disconnect drive",
     ]);
   }
+  // The row menu starts with Edit and upload (a remote file's round trip).
+  expect(titlesIn("row")).toEqual([
+    "Edit and upload",
+    "Map to a drive letter…",
+    "Disconnect drive",
+  ]);
   // A breadcrumb's menu acts on its own place.
   await getCommand("smb.map")?.run(CTX, { tab: 1, place: "\\\\nas\\media" });
   await getCommand("smb.disconnect")?.run(CTX, { tab: 1, place: "M:\\" });

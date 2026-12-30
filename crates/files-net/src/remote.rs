@@ -51,9 +51,9 @@ pub fn dav_key(tls: bool, user: &str, host: &str, port: Option<u16>) -> String {
     .to_owned()
 }
 
-/// A live server a listing reads from.
+/// A live server: what listings and the edit round trip use.
 #[derive(Clone)]
-enum Lister {
+pub enum RemoteLink {
     Sftp(Arc<LiveServer>),
     Dav(Arc<LiveDav>),
 }
@@ -146,10 +146,11 @@ impl Remotes {
         lock(&self.davs).get(key).cloned()
     }
 
-    fn lister(&self, key: &str) -> Option<Lister> {
+    /// The live server kept as `key`, SFTP or WebDAV.
+    pub fn link(&self, key: &str) -> Option<RemoteLink> {
         self.get(key)
-            .map(Lister::Sftp)
-            .or_else(|| self.get_dav(key).map(Lister::Dav))
+            .map(RemoteLink::Sftp)
+            .or_else(|| self.get_dav(key).map(RemoteLink::Dav))
     }
 
     /// Runs `work` on files-net's runtime and waits for it on this thread. It never
@@ -257,12 +258,12 @@ impl Remotes {
         cancel: &AtomicBool,
         on_batch: &mut dyn FnMut(Vec<RawEntry>),
     ) -> Result<(), IpcError> {
-        self.list_with(Lister::Sftp(server.clone()), path, cancel, on_batch)
+        self.list_with(RemoteLink::Sftp(server.clone()), path, cancel, on_batch)
     }
 
     fn list_with(
         &self,
-        server: Lister,
+        server: RemoteLink,
         path: &str,
         cancel: &AtomicBool,
         on_batch: &mut dyn FnMut(Vec<RawEntry>),
@@ -276,8 +277,8 @@ impl Remotes {
                 let _ = batches.send(Ok(Some(batch)));
             };
             let result = match &server {
-                Lister::Sftp(live) => live.sftp.list(&path, &mut hand_over).await,
-                Lister::Dav(live) => live.client.list(&path, &mut hand_over).await,
+                RemoteLink::Sftp(live) => live.sftp.list(&path, &mut hand_over).await,
+                RemoteLink::Dav(live) => live.client.list(&path, &mut hand_over).await,
             };
             let _ = tx.send(result.map(|()| None));
         });
@@ -338,7 +339,7 @@ impl Remotes {
         let cancelled = || cancel.load(std::sync::atomic::Ordering::Relaxed);
         let cache = cache.filter(|_| rules.use_cache);
         let cached = cache.and_then(|c| c.listing(key, path));
-        let live = self.lister(key);
+        let live = self.link(key);
         let shown = cached.is_some();
         if let Some(cached) = &cached {
             on_event(RemoteEvent::Batch(cached.entries.clone()));

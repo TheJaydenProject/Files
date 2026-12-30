@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { commands, type NetCacheDto } from "../../bindings";
+import { commands, type NetCacheDto, type RemoteEditDto } from "../../bindings";
 import { useModalDialog } from "../../components/use-modal-dialog";
 import { formatSize } from "../../lib/format-size";
 import { useNow } from "../../lib/use-now";
 import "../palette/palette.css";
 import "./remote.css";
+import { deleteHere, listEdits, uploadAgain } from "./edit-actions";
+import { discardQuestion, editStateWords } from "./edit-model";
 import { cacheReport } from "./net-model";
 
 interface CacheDialogProps {
@@ -89,6 +91,7 @@ export function CacheDialog({ onClose }: CacheDialogProps) {
           ))}
         </ul>
       )}
+      <EditedCopies />
       <div className="connect-buttons">
         <button type="button" className="connect-button" onClick={clearAll}>
           Clear cache
@@ -107,5 +110,102 @@ export function CacheDialog({ onClose }: CacheDialogProps) {
         <span>Esc closes</span>
       </p>
     </dialog>
+  );
+}
+
+/**
+ * The remote edits' copies (DESIGN 8.5 `edits`): not cache, so Clear cache leaves them.
+ * Upload again sends one; Delete here drops it, asking first when its changes haven't
+ * gone up ("Its changes are lost").
+ */
+function EditedCopies() {
+  const [edits, setEdits] = useState<RemoteEditDto[]>([]);
+  const [asking, setAsking] = useState<string | null>(null);
+  const [words, setWords] = useState("");
+
+  useEffect(() => {
+    let isDisposed = false;
+    void listEdits().then((list) => {
+      if (!isDisposed) setEdits(list);
+    });
+    return () => {
+      isDisposed = true;
+    };
+  }, []);
+
+  const reload = () => void listEdits().then(setEdits);
+  const send = (edit: RemoteEditDto) =>
+    void uploadAgain(edit).then((said) => {
+      setWords(said);
+      reload();
+    });
+  const drop = (edit: RemoteEditDto) =>
+    void deleteHere(edit).then((problem) => {
+      setAsking(null);
+      setWords(problem ?? "");
+      reload();
+    });
+
+  if (edits.length === 0) return null;
+  return (
+    <>
+      <p className="question-title" id="edits-label">
+        Edited copies
+      </p>
+      <ul className="connections-list" aria-labelledby="edits-label">
+        {edits.map((edit) => {
+          const key = `${edit.server}|${edit.path}`;
+          const question = discardQuestion(edit.state);
+          return (
+            <li key={key} className="connections-row cache-row">
+              <span className="connections-kind">edit</span>
+              <span className="connections-name" title={edit.local}>
+                {edit.path}
+              </span>
+              <span className="connect-saved-host">
+                {editStateWords(edit.state, edit.tries)}
+              </span>
+              {edit.state !== "clean" && (
+                <button
+                  type="button"
+                  className="connect-button"
+                  onClick={() => send(edit)}
+                >
+                  Upload again
+                </button>
+              )}
+              {asking === key && (
+                <span className="connect-saved-host" role="alert">
+                  {question}
+                </span>
+              )}
+              <button
+                type="button"
+                className="connect-button"
+                onClick={() =>
+                  question === null || asking === key
+                    ? drop(edit)
+                    : setAsking(key)
+                }
+              >
+                Delete here
+              </button>
+              {asking === key && (
+                <button
+                  type="button"
+                  className="connect-button"
+                  onClick={() => setAsking(null)}
+                >
+                  Keep it
+                </button>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+      <p className="palette-empty" role="status">
+        {words}
+      </p>
+    </>
   );
 }

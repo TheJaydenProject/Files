@@ -26,6 +26,7 @@ import {
 import { gitControls } from "./features/panes/git-state";
 import { scaleStep } from "./features/panes/zoom";
 import { placesControls } from "./features/places/favourites";
+import { listenToEditWatch } from "./features/remote/edit-actions";
 import { remoteControls } from "./features/remote/net-actions";
 import { renameControls } from "./features/rename/rename-actions";
 import { searchControls } from "./features/search/search-actions";
@@ -136,6 +137,8 @@ if (!root) throw new Error("index.html has no #root element");
 
 // A viewer window loads the same page and shows the picture instead of panes.
 const isViewer = getCurrentWindow().label.startsWith("viewer-");
+// Remote edits' saves go back in the background; their questions and words show here.
+if (!isViewer) listenToEditWatch();
 createRoot(root).render(
   <StrictMode>{isViewer ? <ViewerWindow /> : <App />}</StrictMode>,
 );

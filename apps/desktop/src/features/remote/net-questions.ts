@@ -1,10 +1,12 @@
 // The questions a remote place asks (DESIGN Part II net.dialog, which doubles as the
 // question queue): each waits its turn; the dialog opens for the first and closes after
 // the last is answered.
+import { Channel } from "@tauri-apps/api/core";
 import { useSyncExternalStore } from "react";
 import {
   commands,
   type NetAnswerDto,
+  type NetEvent,
   type NetQuestionDto,
 } from "../../bindings";
 
@@ -44,6 +46,24 @@ export function useCurrentQuestion(): NetAsk | null {
 export function dropQuestion(id: number): void {
   asks = asks.filter((a) => a.id !== id);
   changed();
+}
+
+/**
+ * Runs `work` with a channel whose questions join the queue; once it ends, a question it
+ * no longer waits for goes with it.
+ */
+export async function withQuestions<T>(
+  work: (channel: Channel<NetEvent>) => Promise<T>,
+): Promise<T> {
+  const channel = new Channel<NetEvent>();
+  const asked: number[] = [];
+  channel.onmessage = (event) => {
+    asked.push(event.id);
+    pushQuestion(event);
+  };
+  const result = await work(channel);
+  for (const id of asked) dropQuestion(id);
+  return result;
 }
 
 /** Answers question `id` and shows the next. */

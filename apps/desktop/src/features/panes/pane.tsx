@@ -29,6 +29,8 @@ import {
   type PreviewTarget,
 } from "../preview/preview-panel";
 import { RemoteBar } from "../remote/cold-pane";
+import { editRemote } from "../remote/edit-actions";
+import { remoteChild } from "../remote/edit-model";
 import { isRemoteAddress } from "../remote/net-model";
 import {
   isContentsSearch,
@@ -291,6 +293,13 @@ export function Pane({
     // A group's header opens nothing.
     if (row === undefined || row.group || state.generation === null) return;
     setNotice(null);
+    // A file on a server opens through a copy on this PC (Edit, Shift+F4), which
+    // refuses programs; its saves go back to the server.
+    if (isRemoteAddress(state.address) && !row.isDir) {
+      const problem = await editRemote(remoteChild(state.address, row.name));
+      if (problem !== null) setNotice(problem);
+      return;
+    }
     // An encrypted file inside an archive: archive.password, then try again, until it
     // opens or the person gives up.
     while (true) {

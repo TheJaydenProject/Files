@@ -1,22 +1,21 @@
 // What the remote commands and dialogs do: saved connections from config.toml, and
 // connecting to a remote place and opening it in the active pane.
-import { Channel } from "@tauri-apps/api/core";
 import {
   commands,
   type NetConnectionsDto,
-  type NetEvent,
   type SavedConnectionDto,
 } from "../../bindings";
 import type { RemoteControls } from "../../commands/remote-commands";
 import { setOverlay } from "../../overlay";
 import { notify } from "../notifications/notes";
 import { activePane, paneControls } from "../panes/active-pane";
+import * as edit from "./edit-actions";
 import {
   type ConnectTarget,
   connectAddress,
   isRemoteAddress,
 } from "./net-model";
-import { dropQuestion, pushQuestion } from "./net-questions";
+import { withQuestions } from "./net-questions";
 import * as smb from "./smb-actions";
 
 const NONE: NetConnectionsDto = { connections: [], problems: [] };
@@ -55,19 +54,14 @@ export async function removeConnection(id: string): Promise<string | null> {
  * connects any other way: a pane that finds its server gone shows the cached listing.
  */
 export async function connectRemote(address: string): Promise<void> {
-  if (!address.toLowerCase().startsWith("ssh://")) {
+  // SMB shares open as Windows folders; SSH and WebDAV places connect first.
+  if (!isRemoteAddress(address)) {
     openRemote(address);
     return;
   }
-  const channel = new Channel<NetEvent>();
-  const asked: number[] = [];
-  channel.onmessage = (event) => {
-    asked.push(event.id);
-    pushQuestion(event);
-  };
-  const result = await commands.netConnect({ address }, channel);
-  // A question the connection no longer waits for goes with it.
-  for (const id of asked) dropQuestion(id);
+  const result = await withQuestions((channel) =>
+    commands.netConnect({ address }, channel),
+  );
   if (result.status === "error") {
     if (result.error.code !== "cancelled") notify(result.error.message);
     return;
@@ -185,4 +179,6 @@ export const remoteControls: RemoteControls = {
   mapDrive: (place) => smb.mapDrive(place),
   disconnectDrive: (place) => void smb.disconnectDrive(place),
   signIn: () => smb.signIn(),
+  canEdit: () => edit.canEditHere(),
+  edit: () => void edit.editAtCursor(),
 };

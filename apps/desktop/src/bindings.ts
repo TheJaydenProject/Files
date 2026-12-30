@@ -431,6 +431,21 @@ export const commands = {
 	smbDisconnect: (request: SmbDisconnectRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("smb_disconnect", { request }, options)),
 	/** Whether Files mapped `letter` (the Disconnect drive item shows for those only). */
 	smbMapped: (options?: InvokeOptions) => typedError<string[], IpcError_Serialize>(__TAURI_INVOKE("smb_mapped", undefined, options)),
+	/**
+	 * Edit (Shift+F4): fetches a remote file into its copy under `remote-edits\` and opens
+	 * the copy in its program; programs and types that run one are refused first. Each save
+	 * of the copy goes back (the edit watch sends it).
+	 */
+	netEdit: (request: NetPlaceRequest, options?: InvokeOptions) => typedError<RemoteEditDto, IpcError_Serialize>(__TAURI_INVOKE("net_edit", { request }, options)),
+	/** The remote edits Files keeps, for the Cache dialog. */
+	netEdits: (options?: InvokeOptions) => typedError<RemoteEditDto[], IpcError_Serialize>(__TAURI_INVOKE("net_edits", undefined, options)),
+	/** Upload again: sends an edited copy whose upload failed or waited. */
+	netEditUpload: (request: NetEditRequest, channel: Channel<NetEvent>, options?: InvokeOptions) => typedError<RemoteEditDto, IpcError_Serialize>(__TAURI_INVOKE("net_edit_upload", { request, channel }, options)),
+	/**
+	 * Delete here: the copy and its record go (the window has said "Its changes are lost"
+	 * when the copy held changes not sent).
+	 */
+	netEditDiscard: (request: NetEditRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("net_edit_discard", { request }, options)),
 };
 
 /** Events */
@@ -441,6 +456,8 @@ export const events = {
 	helperRestarted: makeEvent<HelperRestarted, HelperRestarted>("helper-restarted"),
 	jobChanged: makeEvent<JobChanged_Serialize, JobChanged_Deserialize>("job-changed"),
 	linkWaiting: makeEvent<LinkWaiting, LinkWaiting>("link-waiting"),
+	netNote: makeEvent<NetNote, NetNote>("net-note"),
+	netQuestionEvent: makeEvent<NetQuestionEvent, NetQuestionEvent>("net-question-event"),
 	quitAsked: makeEvent<QuitAsked, QuitAsked>("quit-asked"),
 	settingsChanged: makeEvent<SettingsChanged_Serialize, SettingsChanged_Deserialize>("settings-changed"),
 	staleCopy: makeEvent<StaleCopy, StaleCopy>("stale-copy"),
@@ -2009,6 +2026,11 @@ export type NetDisconnectRequest = {
 	server: string,
 };
 
+export type NetEditRequest = {
+	server: string,
+	path: string,
+};
+
 /**  What arrives on a connect's channel: a question, by its id. */
 export type NetEvent = {
 	id: number,
@@ -2018,6 +2040,11 @@ export type NetEvent = {
 export type NetForgetKeyRequest = {
 	host: string,
 	port: number,
+};
+
+/**  Words from the edit watch for the window to show ("Uploaded a.conf"). */
+export type NetNote = {
+	text: string,
 };
 
 export type NetPlaceRequest = {
@@ -2059,6 +2086,12 @@ export type NetQuestionDto =
 { kind: "prompts"; host: string; name: string; instructions: string; prompts: NetPromptDto[] } | 
 /**  The server's copy changed while you edited yours. */
 { kind: "uploadClash"; name: string };
+
+/**  A question from the edit watch, which no command's channel carries. */
+export type NetQuestionEvent = {
+	id: number,
+	question: NetQuestionDto,
+};
 
 /**
  *  A new file: a name of its own (New…), a type from the New submenu or New text file,
@@ -2468,6 +2501,18 @@ export type Rect = {
 	y: number | null,
 	w: number | null,
 	h: number | null,
+};
+
+/**  A remote edit as the window lists it (the Cache dialog's edited copies). */
+export type RemoteEditDto = {
+	/**  The server's key: `user@host:port`, or `https://user@host`. */
+	server: string,
+	path: string,
+	/**  The copy on this PC, under `remote-edits\`. */
+	local: string,
+	/**  `clean`, `edited`, `uploading` or `failed`. */
+	state: string,
+	tries: number,
 };
 
 /**  What the rules make of one item. */

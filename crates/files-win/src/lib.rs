@@ -1,6 +1,7 @@
 //! Safe wrappers over Win32. This is the only Files crate allowed to contain
 //! `unsafe`; every `unsafe` block carries a `// SAFETY:` comment.
 
+mod assoc;
 mod caption;
 mod clipboard;
 mod console;
@@ -38,6 +39,7 @@ mod window;
 mod window_menu;
 mod wnet;
 
+pub use assoc::assoc_is_dangerous;
 pub use caption::{ButtonState, MaxButtonSink, SinkKind};
 pub use clipboard::{ClipFormat, clipboard_get, clipboard_has, clipboard_set};
 pub use console::attach_parent_console;

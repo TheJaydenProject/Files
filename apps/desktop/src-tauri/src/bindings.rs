@@ -153,6 +153,10 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::commands::net::smb_map,
             crate::commands::net::smb_disconnect,
             crate::commands::net::smb_mapped,
+            crate::commands::net::net_edit,
+            crate::commands::net::net_edits,
+            crate::commands::net::net_edit_upload,
+            crate::commands::net::net_edit_discard,
         ])
         .events(collect_events![
             settings::SettingsChanged,
@@ -167,7 +171,9 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             links::LinkWaiting,
             viewer::ViewerShowing,
             git::GitChanged,
-            crate::updates::UpdateNotice
+            crate::updates::UpdateNotice,
+            crate::commands::net::NetQuestionEvent,
+            crate::commands::net::NetNote
         ])
         // Part II's column table, so the UI's headers and menus and Rust's cells share it.
         .constant("COLUMNS", files_vfs::COLUMNS)

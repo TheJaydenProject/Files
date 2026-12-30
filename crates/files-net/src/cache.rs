@@ -381,7 +381,7 @@ fn is_under(path: &str, folder: &str) -> bool {
 }
 
 /// A name part with the characters Windows refuses in a name made `_`.
-fn safe_part(part: &str) -> String {
+pub(crate) fn safe_part(part: &str) -> String {
     let safe: String = part
         .chars()
         .map(|c| {

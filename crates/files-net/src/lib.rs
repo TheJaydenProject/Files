@@ -12,6 +12,7 @@ mod dav_xml;
 mod host_keys;
 mod questions;
 mod remote;
+mod remote_edit;
 mod sftp;
 mod smb;
 mod ssh;
@@ -29,7 +30,13 @@ pub use dav::{DAV_CAPS, DavClient};
 pub use dav_xml::{DavError, DavProps, parse_propfind};
 pub use host_keys::{Fingerprint, HostKeyCheck, HostKeys, fingerprint};
 pub use questions::{Answer, ClashChoice, Prompt, Question, QuestionQueue, Questions, Tell};
-pub use remote::{ListingRules, LiveDav, LiveServer, RemoteEvent, Remotes, dav_key, server_key};
+pub use remote::{
+    ListingRules, LiveDav, LiveServer, RemoteEvent, RemoteLink, Remotes, dav_key, server_key,
+};
+pub use remote_edit::{
+    EditState, EditStore, RemoteEdit, RemoteFiles, discard_edit, edit_copy_path, is_program,
+    start_edit, upload_edit,
+};
 pub use sftp::{RemoteCaps, RemoteStat, SFTP_CAPS, SftpClient};
 pub use smb::{
     DriveMaps, WindowsWnet, Wnet, WnetError, disconnect_drive, free_letters, list_shares,

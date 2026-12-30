@@ -29,6 +29,10 @@ export interface RemoteControls {
   disconnectDrive(place: string | undefined): void;
   /** Sign in to the active pane's share or server (smb.signin). */
   signIn(): void;
+  /** Whether the active pane's cursor is on a file on a server. */
+  canEdit(): boolean;
+  /** Edit (Shift+F4): the cursor's remote file through a copy on this PC. */
+  edit(): void;
 }
 
 /** The place a menu was opened on (a breadcrumb's), if it names one. */
@@ -104,6 +108,25 @@ export function registerRemoteCommands(controls: RemoteControls): void {
       run: () => run(),
     });
   }
+  // Part II: Shift+F4 "Edit"; the row menu also has "Edit and upload".
+  registerCommand({
+    id: "net.edit",
+    on: "tab",
+    areas: ["main"],
+    title: "Edit",
+    keys: ["Shift+F4"],
+    when: () => controls.canEdit(),
+    run: () => controls.edit(),
+  });
+  registerCommand({
+    id: "net.edit-and-upload",
+    on: "tab",
+    areas: ["main"],
+    title: "Edit and upload",
+    menus: [{ area: "row", group: "edit", order: 10 }],
+    when: () => controls.canEdit(),
+    run: () => controls.edit(),
+  });
   // Part II's row, tab, breadcrumb and tree menus end with these two.
   const driveMenus = (order: number) =>
     (["row", "tab", "crumb", "tree"] as const).map((area) => ({

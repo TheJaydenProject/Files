@@ -77,6 +77,11 @@ impl SftpClient {
         })
     }
 
+    /// The server, as messages name it.
+    pub fn host(&self) -> &str {
+        &self.host
+    }
+
     /// `path` made absolute: `~` and `~/…` resolve against the home folder.
     pub async fn real_path(&self, path: &str) -> Result<String, IpcError> {
         let under = match path.strip_prefix('~') {
