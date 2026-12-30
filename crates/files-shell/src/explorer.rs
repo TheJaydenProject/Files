@@ -154,7 +154,6 @@ impl Takeover {
             before: &before,
             created: &created,
             tray: options.tray_holds_win_e,
-            hotkeys_had: hotkeys.is_some(),
             hotkeys_added: if adds_e { "E" } else { "" },
         };
         self.write_record(&record)?;
@@ -229,7 +228,9 @@ impl Takeover {
                 .and_then(|v| v.as_text())
                 .unwrap_or_default();
             let kept = without_letters(&now, &added);
-            if kept.is_empty() && number("hotkeys_had")? == 0 {
+            // An empty value goes: none is left where none was, whichever of Win+E and
+            // the snip key went back first (A-M13).
+            if kept.is_empty() {
                 files_win::hkcu_delete_value(&advanced, HOTKEYS)?;
             } else {
                 files_win::hkcu_set(&advanced, HOTKEYS, &RegValue::string(&kept))?;
@@ -318,7 +319,6 @@ impl Takeover {
             "added",
             &RegValue::string(if has_s { "" } else { "S" }),
         )?;
-        files_win::hkcu_set(&record, "had", &dword(u32::from(now.is_some())))?;
         if !has_s {
             files_win::hkcu_set(
                 &advanced,
@@ -344,8 +344,8 @@ impl Takeover {
                 .and_then(|v| v.as_text())
                 .unwrap_or_default();
             let kept = without_letters(&now, &added);
-            let had = files_win::hkcu_get(&record, "had")?.is_some_and(|v| dword_of(&v) == 1);
-            if kept.is_empty() && !had {
+            // An empty value goes, as restore's does (A-M13).
+            if kept.is_empty() {
                 files_win::hkcu_delete_value(&advanced, HOTKEYS)?;
             } else {
                 files_win::hkcu_set(&advanced, HOTKEYS, &RegValue::string(&kept))?;
@@ -359,6 +359,11 @@ impl Takeover {
             files_win::hkcu_delete_key_if_empty(&self.root.path(vendor))?;
         }
         Ok(())
+    }
+
+    /// Whether Files keeps a record of taking the snip key, whatever DisabledHotkeys holds.
+    pub fn snip_key_recorded(&self) -> bool {
+        files_win::hkcu_key_exists(&self.root.path(SNIP_RECORD))
     }
 
     /// Whether Files has S in DisabledHotkeys now.
@@ -425,7 +430,6 @@ impl Takeover {
             RegValue::string(&record.files_exe.to_string_lossy()),
         )?;
         set("tray", dword(u32::from(record.tray)))?;
-        set("hotkeys_had", dword(u32::from(record.hotkeys_had)))?;
         set("hotkeys_added", RegValue::string(record.hotkeys_added))?;
         for (i, (target, before)) in record.targets.iter().zip(record.before).enumerate() {
             set(&format!("v{i}.key"), RegValue::string(target.key))?;
@@ -465,7 +469,6 @@ struct Record<'a> {
     before: &'a [Option<RegValue>],
     created: &'a [String],
     tray: bool,
-    hotkeys_had: bool,
     hotkeys_added: &'a str,
 }
 
@@ -809,6 +812,28 @@ mod tests {
         takeover.restore().unwrap();
         assert_eq!(text(root, ADVANCED, HOTKEYS).as_deref(), Some("S"));
         assert!(takeover.snip_key_taken());
+    }
+
+    #[test]
+    fn disabled_hotkeys_is_never_left_empty() {
+        // Win+E's takeover made DisabledHotkeys, the snip key joined it, and both went
+        // back, in either order: no empty value stays where none was (A-M13).
+        let (sandbox, takeover) = sandbox("never-empty");
+        let root = &sandbox.0;
+        takeover
+            .enable(all(), Path::new(STUB), Path::new(FILES))
+            .unwrap();
+        takeover.take_snip_key().unwrap();
+        takeover.restore().unwrap();
+        takeover.give_back_snip_key().unwrap();
+        assert_eq!(text(root, ADVANCED, HOTKEYS), None, "Win+E first, then S");
+        takeover
+            .enable(all(), Path::new(STUB), Path::new(FILES))
+            .unwrap();
+        takeover.take_snip_key().unwrap();
+        takeover.give_back_snip_key().unwrap();
+        takeover.restore().unwrap();
+        assert_eq!(text(root, ADVANCED, HOTKEYS), None, "S first, then Win+E");
     }
 
     #[test]

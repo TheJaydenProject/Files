@@ -27,7 +27,7 @@ pub use clipboard::{
 pub use contextmenu::{Pinned, SlowEntries};
 pub use dragdrop::{create_shortcuts, default_effect};
 pub use explorer::{
-    ADVANCED, FOLDER_VERBS, HOTKEYS, RECORD, RestoreReport, Takeover, TakeoverError,
+    ADVANCED, FOLDER_VERBS, HOTKEYS, RECORD, RestoreReport, SNIP_RECORD, Takeover, TakeoverError,
     TakeoverOptions, TakeoverStatus, WIN_E,
 };
 pub use icons::{IconSpec, icon_png};
