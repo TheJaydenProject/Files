@@ -52,7 +52,7 @@ tracing = "0.1"
 # Encrypted test keys, made at test time (no key file is committed).
 rand = "0.10"
 tempfile.workspace = true
-tokio = { version = "1.55", features = ["test-util"] }
+tokio = { version = "1.55", features = ["test-util", "process"] }
 # The in-process WebDAV server the WebDAV tests talk to (DESIGN 13).
 dav-server = { version = "0.12", default-features = false, features = ["memfs"] }
 hyper = { version = "1", features = ["http1", "server"] }

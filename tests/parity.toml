@@ -2,7 +2,7 @@
 # script's tables and run it again. CURRENT_SLICE and PENDING_SLICES are the values
 # to edit here; parity.test.ts checks every row whose slice is at most CURRENT_SLICE
 # and not pending (a slice built out of order that hasn't landed yet).
-CURRENT_SLICE = 6
+CURRENT_SLICE = 7
 PENDING_SLICES = []
 
 [[key]]
@@ -1579,7 +1579,22 @@ slice = 3
 
 [[menu]]
 menu = "pane"
-item = "Edit / Edit and upload / Copy to other pane / Reconnect"
+item = "Edit"
+slice = 7
+
+[[menu]]
+menu = "pane"
+item = "Edit and upload"
+slice = 7
+
+[[menu]]
+menu = "pane"
+item = "Copy to other pane"
+slice = 7
+
+[[menu]]
+menu = "pane"
+item = "Reconnect"
 slice = 7
 
 [[menu]]
@@ -1632,12 +1647,12 @@ slice = 5
 [[menu]]
 menu = "row"
 item = "Upload again"
-slice = 7
+slice = 10
 
 [[menu]]
 menu = "row"
 item = "Delete here"
-slice = 7
+slice = 10
 
 [[menu]]
 menu = "row"
@@ -1696,7 +1711,12 @@ slice = 3
 
 [[menu]]
 menu = "tab"
-item = "Map/Disconnect drive"
+item = "Map to a drive letter…"
+slice = 7
+
+[[menu]]
+menu = "tab"
+item = "Disconnect drive"
 slice = 7
 
 [[menu]]
@@ -1896,22 +1916,27 @@ slice = 2
 
 [[dialog]]
 dialog = "net.dialog"
+command = "net.connect"
 slice = 7
 
 [[dialog]]
 dialog = "net.cache"
+command = "net.cache"
 slice = 7
 
 [[dialog]]
 dialog = "smb.signin"
+command = "smb.sign-in"
 slice = 7
 
 [[dialog]]
 dialog = "smb.map"
+command = "smb.map"
 slice = 7
 
 [[dialog]]
 dialog = "smb.ask"
+command = "smb.disconnect"
 slice = 7
 
 [[dialog]]

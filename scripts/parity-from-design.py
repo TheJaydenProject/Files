@@ -114,6 +114,13 @@ ITEM_SPLITS: dict[str, list[str]] = {
         "Zoom the whole window out",
     ],
     "Larger/Smaller tiles": ["Larger tiles", "Smaller tiles"],
+    "Edit / Edit and upload / Copy to other pane / Reconnect": [
+        "Edit",
+        "Edit and upload",
+        "Copy to other pane",
+        "Reconnect",
+    ],
+    "Map/Disconnect drive": ["Map to a drive letter…", "Disconnect drive"],
 }
 
 # Items in another slice than their menu's: (menu, item pattern, slice).
@@ -137,7 +144,7 @@ MENU_SLICES: list[tuple[str, str, int]] = [
     ("pane", r"Sync books.*", 10),
     ("pane", r"all 13 capture commands", 9),
     ("pane", r"Keep the pane's zoom|Larger tiles|Smaller tiles|size items.*|View", 5),
-    ("pane", r"Edit / .*", 7),
+    ("pane", r"Edit|Edit and upload|Copy to other pane|Reconnect", 7),
     ("pane", r"Open terminal here.*", 8),
     (
         "pane",
@@ -145,11 +152,13 @@ MENU_SLICES: list[tuple[str, str, int]] = [
         r"|Move the tab to the other pane|Remove this folder from the favourites",
         2,
     ),
-    ("row", r"Upload again|Delete here|Map to a drive letter…|Disconnect drive", 7),
+    ("row", r"Map to a drive letter…|Disconnect drive", 7),
+    # Part II's row items for the books panes ("Upload again / Delete here (books panes)").
+    ("row", r"Upload again|Delete here", 10),
     ("row", r"Rename and file away…|Trim the recording…|Make a GIF/MP4.*", 9),
     ("row", r"Copy the picture|Copy <ALGO>|Copy the checksums|Disk usage of this folder", 5),
     ("tab", r"Copy folder path", 3),
-    ("tab", r"Map/Disconnect drive", 7),
+    ("tab", r"Map to a drive letter…|Disconnect drive", 7),
     ("crumb", r"Map to a drive letter…|Disconnect drive", 7),
     ("folder", r"Disk usage", 5),
 ]
@@ -198,6 +207,11 @@ DIALOG_COMMANDS: dict[str, str] = {
     "ops.details": "ops.details",
     "ops.finished": "ops.finished",
     "sizes.ask": "sizes.calculate-all",
+    "net.dialog": "net.connect",
+    "net.cache": "net.cache",
+    "smb.signin": "smb.sign-in",
+    "smb.map": "smb.map",
+    "smb.ask": "smb.disconnect",
 }
 
 MODIFIERS = {"Ctrl", "Alt", "Shift", "Win"}
