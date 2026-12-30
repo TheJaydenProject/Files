@@ -157,8 +157,7 @@ impl Default for PicturesConfig {
     }
 }
 
-/// `[viewer]`: the image viewer (DESIGN 8.2, FR-11). The PDF and book keys come with
-/// their slices.
+/// `[viewer]`: the image viewer and the readers (DESIGN 8.2, FR-11, FR-12, FR-13).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(default)]
 pub struct ViewerConfig {
@@ -167,6 +166,23 @@ pub struct ViewerConfig {
     pub strip_rows: u32,
     /// A new picture keeps the zoom and position (`K`), until toggled.
     pub keep_zoom: bool,
+    /// The PDF reader's contents sidebar is open (`F4`).
+    pub pdf_toc: bool,
+    /// The contents show the whole bookmark tree open, not just its top.
+    pub pdf_toc_full: bool,
+    /// The contents sidebar's width, in pixels.
+    pub pdf_toc_width: u32,
+    /// Pages to a row in the PDF reader: 1 to 5 (the reader clamps a hand edit).
+    pub pdf_columns: u32,
+    /// Page 1 alone on the first row, so spreads pair as in a printed book (`B`).
+    pub pdf_cover: bool,
+    /// Ink's colour, as `#rrggbb`.
+    pub ink_color: String,
+    /// Ink's line width, in points.
+    pub ink_width: f64,
+    pub book_flow: BookFlow,
+    /// Columns of a paginated book: 1 or 2.
+    pub book_columns: u32,
 }
 
 impl Default for ViewerConfig {
@@ -175,8 +191,26 @@ impl Default for ViewerConfig {
             strip_size: 96,
             strip_rows: 1,
             keep_zoom: false,
+            pdf_toc: false,
+            pdf_toc_full: false,
+            pdf_toc_width: 280,
+            pdf_columns: 1,
+            pdf_cover: false,
+            ink_color: "#e5484d".to_owned(),
+            ink_width: 2.0,
+            book_flow: BookFlow::Paginated,
+            book_columns: 1,
         }
     }
+}
+
+/// How a book flows: page by page, or one long scroll (`S`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "lowercase")]
+pub enum BookFlow {
+    #[default]
+    Paginated,
+    Scrolled,
 }
 
 /// `[sizes]`: folder sizes (DESIGN 8.2, FR-8, B-34).
@@ -550,6 +584,23 @@ mod tests {
         let config: Config = toml::from_str(text).unwrap();
         assert!(!config.pictures.open_in_viewer);
         assert!(config.viewer.keep_zoom);
+        assert_eq!(config.viewer.strip_size, 96);
+    }
+
+    #[test]
+    fn the_readers_start_with_one_column_no_contents_and_red_ink_unless_told() {
+        let viewer = Config::default().viewer;
+        assert!(!viewer.pdf_toc && !viewer.pdf_toc_full && !viewer.pdf_cover);
+        assert_eq!((viewer.pdf_toc_width, viewer.pdf_columns), (280, 1));
+        assert_eq!(viewer.ink_color, "#e5484d");
+        assert_eq!(viewer.ink_width, 2.0);
+        assert_eq!(viewer.book_flow, BookFlow::Paginated);
+        assert_eq!(viewer.book_columns, 1);
+        let text = "[viewer]\npdf_columns = 3\npdf_cover = true\nbook_flow = \"scrolled\"\n";
+        let config: Config = toml::from_str(text).unwrap();
+        assert_eq!(config.viewer.pdf_columns, 3);
+        assert!(config.viewer.pdf_cover);
+        assert_eq!(config.viewer.book_flow, BookFlow::Scrolled);
         assert_eq!(config.viewer.strip_size, 96);
     }
 

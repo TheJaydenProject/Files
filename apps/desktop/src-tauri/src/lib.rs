@@ -407,8 +407,9 @@ pub fn run(cli: cli::Cli) {
             tauri::WindowEvent::CloseRequested { api, .. } => {
                 let state = window.state::<AppState>();
                 let is_last = window.app_handle().webview_windows().len() <= 1;
-                // A viewer just closes: it never hides to the tray, nor keeps a layout.
-                let is_viewer = window.label().starts_with("viewer-");
+                // A viewer or a reader just closes: it never hides to the tray, nor keeps
+                // a layout.
+                let is_viewer = commands::readers::is_document_window(window.label());
                 // close_to_tray: the last window hides, and Files runs on in the tray.
                 if !is_viewer && commands::tray::hides_to_tray(&state, is_last) {
                     api.prevent_close();
@@ -486,6 +487,16 @@ pub fn run(cli: cli::Cli) {
                     let file = cli::resolve_folder(file, &cwd);
                     commands::viewer::open_viewer(
                         app.handle(),
+                        std::path::Path::new(&file),
+                        Some("main"),
+                    );
+                }
+                cli::LaunchAction::OpenPdf(file) => {
+                    let cwd = std::env::current_dir().unwrap_or_default();
+                    let file = cli::resolve_folder(file, &cwd);
+                    commands::readers::open_reader(
+                        app.handle(),
+                        commands::readers::ReaderKind::Pdf,
                         std::path::Path::new(&file),
                         Some("main"),
                     );

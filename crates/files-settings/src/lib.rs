@@ -10,7 +10,7 @@ mod time;
 mod watch;
 
 pub use config::{
-    ADMIN_MINUTES, AdminConfig, CapturesConfig, Config, ContextMenuConfig, DateStyle,
+    ADMIN_MINUTES, AdminConfig, BookFlow, CapturesConfig, Config, ContextMenuConfig, DateStyle,
     DeletingConfig, ExplorerConfig, Favourite, FoldersConfig, GitConfig, KeyBinding, LookConfig,
     Material, NewMenuConfig, PastedPicturesConfig, PictureType, PicturesConfig, PinnedEntry,
     SearchConfig, SizesConfig, Theme, ThumbsConfig, TreeConfig, UndoConfig, UpdateCheck,

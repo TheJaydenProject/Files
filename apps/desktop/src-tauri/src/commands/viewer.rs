@@ -28,6 +28,36 @@ struct Opened {
     opener: Option<String>,
 }
 
+impl Viewers {
+    /// The next number for a document window's label, shared with the readers.
+    pub(crate) fn next_number(&self) -> u32 {
+        self.next.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// Notes what the window `label` opened at, and the window that opened it.
+    pub(crate) fn record(&self, label: &str, path: &Path, opener: Option<String>) {
+        self.opened
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                label.to_owned(),
+                Opened {
+                    path: path.to_path_buf(),
+                    opener,
+                },
+            );
+    }
+
+    /// What the window `label` opened at.
+    pub(crate) fn first_path(&self, label: &str) -> Option<PathBuf> {
+        self.opened
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(label)
+            .map(|o| o.path.clone())
+    }
+}
+
 /// Marks (Space in the viewer), per folder, for the session (DESIGN: Part II doesn't
 /// say where marks are kept; Files keeps them per folder while it runs).
 #[derive(Default)]
@@ -185,7 +215,7 @@ pub fn open_viewer(app: &tauri::AppHandle, path: &Path, opener: Option<&str>) {
 
 /// A viewer's place: over the window that opened it, a little in from its corner, so
 /// it opens on that window's monitor.
-fn near(window: &tauri::WebviewWindow) -> Option<files_settings::WindowGeometry> {
+pub(crate) fn near(window: &tauri::WebviewWindow) -> Option<files_settings::WindowGeometry> {
     let at = window.outer_position().ok()?;
     let size = window.outer_size().ok()?;
     let scale = window.scale_factor().unwrap_or(1.0);

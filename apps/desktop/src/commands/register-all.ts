@@ -1,4 +1,8 @@
 import {
+  type PdfControls,
+  registerPdfCommands,
+} from "../features/pdf/pdf-commands";
+import {
   registerViewerCommands,
   type ViewerControls,
 } from "../features/viewer/viewer-commands";
@@ -66,6 +70,7 @@ export interface AllControls {
   checksums: ChecksumControls;
   preview: PreviewControls;
   viewer: ViewerControls;
+  pdf: PdfControls;
   marks: MarksControls;
   sizes: SizesControls;
   git: GitControls;
@@ -94,6 +99,7 @@ export function registerAllCommands(controls: AllControls): void {
   registerChecksumCommands(controls.checksums);
   registerPreviewCommands(controls.preview);
   registerViewerCommands(controls.viewer);
+  registerPdfCommands(controls.pdf);
   registerMarksCommands(controls.marks);
   registerSizesCommands(controls.sizes);
   registerGitCommands(controls.git);

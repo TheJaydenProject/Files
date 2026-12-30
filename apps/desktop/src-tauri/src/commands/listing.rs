@@ -160,6 +160,10 @@ pub enum OpenOutcome {
     Picture {
         path: String,
     },
+    /// A PDF, for Files' reader (`[pictures] open_in_viewer`: "pictures and PDFs").
+    Pdf {
+        path: String,
+    },
 }
 
 /// The listing's version after a sort or filter change.
@@ -1122,11 +1126,15 @@ impl Panes {
             &[PathBuf::from(&path)],
             crate::commands::ops::PROGRAMS_CANT_OPEN,
         )?;
-        let is_picture = Path::new(&path)
+        let extension = Path::new(&path)
             .extension()
-            .is_some_and(|ext| files_media::is_picture(&ext.to_string_lossy()));
+            .map(|ext| ext.to_string_lossy().to_ascii_lowercase());
+        let is_picture = extension.as_deref().is_some_and(files_media::is_picture);
         if pictures_in_viewer && is_picture {
             return Ok(OpenOutcome::Picture { path });
+        }
+        if pictures_in_viewer && extension.as_deref() == Some("pdf") {
+            return Ok(OpenOutcome::Pdf { path });
         }
         files_win::shell_open(Path::new(&path))?;
         Ok(OpenOutcome::Launched)
@@ -1631,6 +1639,15 @@ pub fn entry_open(
             );
             Ok(OpenOutcome::Launched)
         }
+        OpenOutcome::Pdf { path } => {
+            crate::commands::readers::open_reader(
+                window.app_handle(),
+                crate::commands::readers::ReaderKind::Pdf,
+                Path::new(&path),
+                Some(window.label()),
+            );
+            Ok(OpenOutcome::Launched)
+        }
         outcome => Ok(outcome),
     }
 }
@@ -1745,6 +1762,12 @@ fn check_chosen(entry: &PaneEntry, generation: u64) -> Result<(), IpcError> {
 //
 // SIMPLIFICATION: copies stay until Windows clears its temporary folder; the program that
 // opened one may still hold it when Files quits. Upgrade: clear copies older than a day.
+/// Where files opened from inside archives are copied to: what's saved there is lost
+/// to the archive, so the readers treat it as read-only.
+pub(crate) fn archive_copies() -> PathBuf {
+    std::env::temp_dir().join("Files").join("archive")
+}
+
 fn copy_out(file: &str, inner: &str, password: Option<&str>) -> Result<PathBuf, IpcError> {
     use std::hash::{Hash, Hasher};
     let archive = Path::new(file);
@@ -1753,10 +1776,7 @@ fn copy_out(file: &str, inner: &str, password: Option<&str>) -> Result<PathBuf, 
     let mut hasher = std::hash::DefaultHasher::new();
     file.to_lowercase().hash(&mut hasher);
     inner.hash(&mut hasher);
-    let folder = std::env::temp_dir()
-        .join("Files")
-        .join("archive")
-        .join(format!("{:016x}", hasher.finish()));
+    let folder = archive_copies().join(format!("{:016x}", hasher.finish()));
     std::fs::create_dir_all(&folder)?;
     let name = inner.rsplit('\\').next().unwrap_or(inner);
     let name = files_core::safe_name(name, files_core::SafeStyle::LookAlike);
@@ -2290,6 +2310,23 @@ mod tests {
     }
 
     #[test]
+    fn a_pdf_opens_in_files_reader_while_pictures_and_pdfs_open_in_files() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("manual.PDF"), b"%PDF-1.7").unwrap();
+        let panes = Panes::default();
+        let rx = open(&panes, &tab(1), &d.path().display().to_string());
+        let generation = last(&rx).generation;
+        let OpenOutcome::Pdf { path } = panes
+            .entry_open(&tab(1), row_id(&panes, "manual.PDF"), generation, true)
+            .unwrap()
+        else {
+            panic!("a PDF opens in Files' reader");
+        };
+        assert_eq!(Path::new(&path), d.path().join("manual.PDF"));
+        panes.close(&tab(1));
+    }
+
+    #[test]
     fn a_file_opened_from_a_downloaded_archive_keeps_its_mark() {
         // Explorer keeps a downloaded zip's Mark of the Web on what it opens from it, so
         // Protected View and SmartScreen still look at the copy.
@@ -2626,7 +2663,7 @@ mod tests {
             .unwrap()
         {
             OpenOutcome::Navigated { view } => view,
-            OpenOutcome::Launched | OpenOutcome::Picture { .. } => {
+            OpenOutcome::Launched | OpenOutcome::Picture { .. } | OpenOutcome::Pdf { .. } => {
                 panic!("a drive must open in the pane")
             }
         };
@@ -3048,7 +3085,9 @@ mod tests {
         let inner = panes.window(&tab(1), 0, 10).unwrap().rows[0].id;
         let view = match panes.entry_open(&tab(1), inner, parent, false).unwrap() {
             OpenOutcome::Navigated { view } => view,
-            OpenOutcome::Launched | OpenOutcome::Picture { .. } => panic!("a folder must navigate"),
+            OpenOutcome::Launched | OpenOutcome::Picture { .. } | OpenOutcome::Pdf { .. } => {
+                panic!("a folder must navigate")
+            }
         };
         assert!(view.address.ends_with("inner"));
         let done = last(&rx);

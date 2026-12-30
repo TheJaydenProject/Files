@@ -1,5 +1,5 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { StrictMode } from "react";
+import { lazy, StrictMode, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./app";
 import { commands } from "./bindings";
@@ -25,6 +25,7 @@ import {
 } from "./features/panes/active-pane";
 import { gitControls } from "./features/panes/git-state";
 import { scaleStep } from "./features/panes/zoom";
+import { pdfControls } from "./features/pdf/active-pdf";
 import { placesControls } from "./features/places/favourites";
 import { renameControls } from "./features/rename/rename-actions";
 import { searchControls } from "./features/search/search-actions";
@@ -105,6 +106,7 @@ registerAllCommands({
   checksums: checksumControls,
   preview: previewControls,
   viewer: viewerControls,
+  pdf: pdfControls,
   marks: {
     showsLocalFolder: () => isLocalFolder(activePane()?.address() ?? ""),
     selectMarked: () => {
@@ -132,8 +134,24 @@ if (import.meta.env.VITE_E2E === "1") {
 const root = document.getElementById("root");
 if (!root) throw new Error("index.html has no #root element");
 
-// A viewer window loads the same page and shows the picture instead of panes.
-const isViewer = getCurrentWindow().label.startsWith("viewer-");
+// The PDF reader brings pdf.js, which the other windows don't load.
+const PdfWindow = lazy(() =>
+  import("./features/pdf/pdf-window").then((m) => ({ default: m.PdfWindow })),
+);
+
+/** What a window shows: the viewer or a reader for a document window, else panes. */
+function windowFor(label: string) {
+  if (label.startsWith("viewer-")) return <ViewerWindow />;
+  if (label.startsWith("pdf-")) {
+    return (
+      <Suspense fallback={null}>
+        <PdfWindow />
+      </Suspense>
+    );
+  }
+  return <App />;
+}
+
 createRoot(root).render(
-  <StrictMode>{isViewer ? <ViewerWindow /> : <App />}</StrictMode>,
+  <StrictMode>{windowFor(getCurrentWindow().label)}</StrictMode>,
 );

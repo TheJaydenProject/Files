@@ -1,0 +1,200 @@
+import { type Command, registerCommand } from "../../commands/registry";
+import type { MoveKey } from "./pdf-grid";
+
+/** What the PDF reader's commands ask of its window. */
+export interface PdfControls {
+  go(key: MoveKey): void;
+  zoom(way: "in" | "out" | "fit" | "actual"): void;
+  isCover(): boolean;
+  toggleCover(): void;
+  isFullScreen(): boolean;
+  toggleFullScreen(): void;
+  leave(): void;
+  stripShown(): boolean;
+  toggleStrip(): void;
+  keepsZoom(): boolean;
+  toggleKeepZoom(): void;
+  isMarked(): boolean;
+  toggleMark(): void;
+  rename(): void;
+  delete(permanently: boolean): void;
+  copyPath(): void;
+  /** The selected text when there is some, else the file. */
+  copy(): void;
+  isLinked(): boolean;
+  toggleLink(): void;
+}
+
+/**
+ * The PDF reader's commands (DESIGN Part II "PDF"), in the reader's own key area. The
+ * toolbar slots are Part II's: Previous and Next page at 10.5 and 20.5, zoom, Fit, Cover
+ * alone at 68, then the shared tail of Full screen, Strip, Keep zoom, Mark, Rename,
+ * Delete, Copy path, Copy and Link to pane, numbered as the image viewer's.
+ */
+export function registerPdfCommands(controls: PdfControls): void {
+  const add = (command: Omit<Command, "on" | "areas">) =>
+    registerCommand({ on: "window", areas: ["pdf"], ...command });
+
+  add({
+    id: "pdf.previous",
+    title: "Previous page",
+    keys: ["Left"],
+    bar: 10.5,
+    run: () => controls.go("Left"),
+  });
+  add({
+    id: "pdf.next",
+    title: "Next page",
+    keys: ["Right"],
+    bar: 20.5,
+    run: () => controls.go("Right"),
+  });
+  add({
+    id: "pdf.page-up",
+    title: "Up a row or a screen",
+    keys: ["PageUp"],
+    run: () => controls.go("PageUp"),
+  });
+  add({
+    id: "pdf.page-down",
+    title: "Down a row or a screen",
+    keys: ["PageDown"],
+    run: () => controls.go("PageDown"),
+  });
+  add({
+    id: "pdf.first",
+    title: "First page",
+    keys: ["Home"],
+    run: () => controls.go("Home"),
+  });
+  add({
+    id: "pdf.last",
+    title: "Last page",
+    keys: ["End"],
+    run: () => controls.go("End"),
+  });
+  add({
+    id: "pdf.zoom-in",
+    title: "Zoom in",
+    keys: ["=", "+", "Ctrl+=", "Ctrl++"],
+    bar: 30,
+    run: () => controls.zoom("in"),
+  });
+  add({
+    id: "pdf.zoom-out",
+    title: "Zoom out",
+    keys: ["-", "Ctrl+-"],
+    bar: 40,
+    run: () => controls.zoom("out"),
+  });
+  add({
+    id: "pdf.fit",
+    title: "Fit",
+    keys: ["0", "F", "Ctrl+0"],
+    bar: 50,
+    run: () => controls.zoom("fit"),
+  });
+  add({
+    id: "pdf.actual",
+    title: "Actual size",
+    keys: ["1"],
+    run: () => controls.zoom("actual"),
+  });
+  add({
+    id: "pdf.cover",
+    title: "Cover alone",
+    keys: ["B"],
+    bar: 68,
+    lit: () => controls.isCover(),
+    run: () => controls.toggleCover(),
+  });
+  add({
+    id: "pdf.full-screen",
+    title: "Full screen",
+    keys: ["F11", "Enter"],
+    bar: 70,
+    lit: () => controls.isFullScreen(),
+    run: () => controls.toggleFullScreen(),
+  });
+  add({
+    id: "pdf.leave",
+    title: "Leave the PDF",
+    keys: ["Esc"],
+    run: () => controls.leave(),
+  });
+  add({
+    id: "pdf.strip",
+    title: "Thumbnail strip",
+    short: "Strip",
+    keys: ["T"],
+    bar: 71,
+    lit: () => controls.stripShown(),
+    run: () => controls.toggleStrip(),
+  });
+  add({
+    id: "pdf.keep-zoom",
+    title: "Keep zoom and position",
+    short: "Keep zoom",
+    keys: ["K"],
+    bar: 72,
+    lit: () => controls.keepsZoom(),
+    run: () => controls.toggleKeepZoom(),
+  });
+  add({
+    id: "pdf.mark",
+    title: "Mark",
+    keys: ["Space"],
+    bar: 73,
+    lit: () => controls.isMarked(),
+    run: () => controls.toggleMark(),
+  });
+  add({
+    id: "pdf.rename",
+    title: "Rename",
+    keys: ["F2"],
+    bar: 74,
+    run: () => controls.rename(),
+  });
+  add({
+    id: "pdf.delete",
+    title: "Delete",
+    keys: ["Del"],
+    bar: 75,
+    run: () => controls.delete(false),
+  });
+  add({
+    id: "pdf.delete-permanently",
+    title: "Delete permanently",
+    keys: ["Shift+Del"],
+    run: () => controls.delete(true),
+  });
+  add({
+    id: "pdf.copy-path",
+    title: "Copy path",
+    keys: ["Ctrl+Shift+C"],
+    bar: 76,
+    run: () => controls.copyPath(),
+  });
+  add({
+    id: "pdf.copy",
+    title: "Copy",
+    keys: ["Ctrl+C"],
+    bar: 77,
+    run: () => controls.copy(),
+  });
+  add({
+    id: "pdf.link",
+    title: "Link to pane",
+    keys: ["L"],
+    bar: 78,
+    lit: () => controls.isLinked(),
+    run: () => controls.toggleLink(),
+  });
+}
+
+/** The PDF reader's toolbar: its commands with a slot, in slot order. */
+export function pdfToolbar(commands: readonly Command[]): Command[] {
+  return commands
+    .filter((c) => c.bar !== undefined && c.areas.includes("pdf"))
+    .sort((a, b) => (a.bar ?? 0) - (b.bar ?? 0));
+}

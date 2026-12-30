@@ -96,6 +96,8 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             viewer::marks_list,
             viewer::viewer_default_app,
             viewer::viewer_set_default_app,
+            crate::commands::readers::reader_first,
+            crate::commands::readers::pdf_open,
             window::window_toggle_full_screen,
             listing::listing_row_of_name,
             sizes::sizes_calculate,

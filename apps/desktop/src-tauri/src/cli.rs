@@ -41,6 +41,9 @@ pub struct Cli {
     /// Open a picture in Files' viewer.
     #[arg(long, value_name = "FILE")]
     pub viewer: Option<String>,
+    /// Open a PDF in Files' PDF reader.
+    #[arg(long, value_name = "FILE")]
+    pub pdf: Option<String>,
     /// A files-app:// link, as Windows passes one (B-11). Nothing may come with it: a
     /// launcher that doesn't escape the link could otherwise append flags.
     #[arg(long, hide = true, exclusive = true)]
@@ -136,6 +139,8 @@ pub enum LaunchAction {
     OpenLink(String),
     /// `--viewer <file>` or a `files.viewer:` link: the picture in Files' viewer.
     OpenViewer(String),
+    /// `--pdf <file>`: the PDF in Files' reader.
+    OpenPdf(String),
     /// `--update`: the running Files checks now, and installs a newer one once no job runs.
     Update,
     /// Quits, asking first while jobs run.
@@ -323,6 +328,9 @@ pub fn launch_action(cli: &Cli) -> LaunchAction {
     }
     if let Some(file) = &cli.viewer {
         return LaunchAction::OpenViewer(file.clone());
+    }
+    if let Some(file) = &cli.pdf {
+        return LaunchAction::OpenPdf(file.clone());
     }
     match cli.tray {
         Some(TrayAction::NewWindow) => return LaunchAction::NewWindow(None),
@@ -641,6 +649,19 @@ mod tests {
         // A first launch for a picture opens last time's windows too (a ruling).
         assert!(!opens_just_its_window(
             &LaunchAction::OpenViewer(r"C:\a.png".into()),
+            false
+        ));
+    }
+
+    #[test]
+    fn a_pdf_opens_in_the_reader_from_the_flag() {
+        assert_eq!(
+            launch_action(&parse(&["--pdf", r"D:\books\manual.pdf"])),
+            LaunchAction::OpenPdf(r"D:\books\manual.pdf".to_owned())
+        );
+        // Like a picture's, a first launch for a PDF opens last time's windows too.
+        assert!(!opens_just_its_window(
+            &LaunchAction::OpenPdf(r"C:\a.pdf".into()),
             false
         ));
     }

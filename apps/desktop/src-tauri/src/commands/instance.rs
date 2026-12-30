@@ -127,6 +127,15 @@ pub fn perform(app: &tauri::AppHandle, request: &LaunchRequest) {
             let file = resolve_folder(&file, Path::new(&request.cwd));
             crate::commands::viewer::open_viewer(app, Path::new(&file), None);
         }
+        LaunchAction::OpenPdf(file) => {
+            let file = resolve_folder(&file, Path::new(&request.cwd));
+            crate::commands::readers::open_reader(
+                app,
+                crate::commands::readers::ReaderKind::Pdf,
+                Path::new(&file),
+                None,
+            );
+        }
         LaunchAction::Update => crate::updates::update_now(app),
         LaunchAction::Quit => quit(app),
     }

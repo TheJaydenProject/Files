@@ -239,6 +239,10 @@ export const commands = {
 	 * takes the offer back.
 	 */
 	viewerSetDefaultApp: (on: boolean, options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("viewer_set_default_app", { on }, options)),
+	/** What this reader window opened at. */
+	readerFirst: (options?: InvokeOptions) => typedError<ReaderFile, IpcError_Serialize>(__TAURI_INVOKE("reader_first", undefined, options)),
+	/** Opens a PDF for this window's page. */
+	pdfOpen: (request: PathRequest, options?: InvokeOptions) => typedError<DocToken, IpcError_Serialize>(__TAURI_INVOKE("pdf_open", { request }, options)),
 	/** The viewer's Full screen, on or off; whether it's full screen now. */
 	windowToggleFullScreen: (options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("window_toggle_full_screen", undefined, options)),
 	/** Where `name` is in the tab's rows: a linked viewer's picture, for the cursor. */
@@ -578,6 +582,9 @@ export type BinRestored = {
 	problems: string[],
 };
 
+/**  How a book flows: page by page, or one long scroll (`S`). */
+export type BookFlow = "paginated" | "scrolled";
+
 /**  `[captures]`: the resident helper, and screen captures from Slice 9 (DESIGN 8.2). */
 export type CapturesConfig = CapturesConfig_Serialize | CapturesConfig_Deserialize;
 
@@ -866,6 +873,19 @@ export type DiagnosticsInfo_Serialize = {
 	windowOpens: OpenSummary | null,
 	/**  None until a view first shows a thumbnail. */
 	thumbnails: ThumbSummary_Serialize | null,
+};
+
+/**
+ *  A document opened for a window's page: where it reads the bytes, how many there are,
+ *  and whether anything may be saved into it.
+ */
+export type DocToken = {
+	token: string,
+	/**  `http://files-file.localhost/<token>`, read with HTTP ranges. */
+	url: string,
+	size: number,
+	/**  Ink can't be saved here (Part II Gotcha 4). */
+	readOnly: boolean,
 };
 
 /**  A drag of files over the window, told to its page. */
@@ -1814,11 +1834,15 @@ export type OpenOutcome = OpenOutcome_Serialize | OpenOutcome_Deserialize;
 
 export type OpenOutcome_Deserialize = { kind: "navigated"; view: PaneView_Deserialize } | { kind: "launched" } | 
 /**  A picture, for Files' viewer (`[pictures] open_in_viewer`). */
-{ kind: "picture"; path: string };
+{ kind: "picture"; path: string } | 
+/**  A PDF, for Files' reader (`[pictures] open_in_viewer`: "pictures and PDFs"). */
+{ kind: "pdf"; path: string };
 
 export type OpenOutcome_Serialize = { kind: "navigated"; view: PaneView_Serialize } | { kind: "launched" } | 
 /**  A picture, for Files' viewer (`[pictures] open_in_viewer`). */
-{ kind: "picture"; path: string };
+{ kind: "picture"; path: string } | 
+/**  A PDF, for Files' reader (`[pictures] open_in_viewer`: "pictures and PDFs"). */
+{ kind: "pdf"; path: string };
 
 /**  `OpenTimes` in milliseconds. */
 export type OpenSummary = {
@@ -2114,6 +2138,12 @@ export type ReadWhich =
  *  re-verify).
  */
 "kept";
+
+/**  The document a reader window shows. */
+export type ReaderFile = {
+	path: string,
+	name: string,
+};
 
 /**  One recent folder; the window ranks them. */
 export type RecentFolderDto = {
@@ -3042,34 +3072,59 @@ export type VersionDto = {
 	version: number,
 };
 
-/**
- *  `[viewer]`: the image viewer (DESIGN 8.2, FR-11). The PDF and book keys come with
- *  their slices.
- */
+/**  `[viewer]`: the image viewer and the readers (DESIGN 8.2, FR-11, FR-12, FR-13). */
 export type ViewerConfig = ViewerConfig_Serialize | ViewerConfig_Deserialize;
 
-/**
- *  `[viewer]`: the image viewer (DESIGN 8.2, FR-11). The PDF and book keys come with
- *  their slices.
- */
+/**  `[viewer]`: the image viewer and the readers (DESIGN 8.2, FR-11, FR-12, FR-13). */
 export type ViewerConfig_Deserialize = {
 	/**  The thumbnail strip's pictures, in pixels. */
 	strip_size?: number,
 	strip_rows?: number,
 	/**  A new picture keeps the zoom and position (`K`), until toggled. */
 	keep_zoom?: boolean,
+	/**  The PDF reader's contents sidebar is open (`F4`). */
+	pdf_toc?: boolean,
+	/**  The contents show the whole bookmark tree open, not just its top. */
+	pdf_toc_full?: boolean,
+	/**  The contents sidebar's width, in pixels. */
+	pdf_toc_width?: number,
+	/**  Pages to a row in the PDF reader: 1 to 5 (the reader clamps a hand edit). */
+	pdf_columns?: number,
+	/**  Page 1 alone on the first row, so spreads pair as in a printed book (`B`). */
+	pdf_cover?: boolean,
+	/**  Ink's colour, as `#rrggbb`. */
+	ink_color?: string,
+	/**  Ink's line width, in points. */
+	ink_width?: number | null,
+	book_flow?: BookFlow,
+	/**  Columns of a paginated book: 1 or 2. */
+	book_columns?: number,
 };
 
-/**
- *  `[viewer]`: the image viewer (DESIGN 8.2, FR-11). The PDF and book keys come with
- *  their slices.
- */
+/**  `[viewer]`: the image viewer and the readers (DESIGN 8.2, FR-11, FR-12, FR-13). */
 export type ViewerConfig_Serialize = {
 	/**  The thumbnail strip's pictures, in pixels. */
 	strip_size: number,
 	strip_rows: number,
 	/**  A new picture keeps the zoom and position (`K`), until toggled. */
 	keep_zoom: boolean,
+	/**  The PDF reader's contents sidebar is open (`F4`). */
+	pdf_toc: boolean,
+	/**  The contents show the whole bookmark tree open, not just its top. */
+	pdf_toc_full: boolean,
+	/**  The contents sidebar's width, in pixels. */
+	pdf_toc_width: number,
+	/**  Pages to a row in the PDF reader: 1 to 5 (the reader clamps a hand edit). */
+	pdf_columns: number,
+	/**  Page 1 alone on the first row, so spreads pair as in a printed book (`B`). */
+	pdf_cover: boolean,
+	/**  Ink's colour, as `#rrggbb`. */
+	ink_color: string,
+	/**  Ink's line width, in points. */
+	ink_width: number | null,
+	book_flow: BookFlow,
+	/**  Columns of a paginated book: 1 or 2. */
+	book_columns: number,
 };
 
 /**  One picture of a viewer's folder. */

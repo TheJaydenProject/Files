@@ -1,0 +1,104 @@
+/* The PDF reader: the image viewer's frame (viewer.css) around pdf.js's pages, which
+   lay out 1 to 5 to a row in a grid, the cover alone on the first row when asked. */
+.pdf-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+/* pdf.js wants its scroller placed absolutely. */
+.pdf-stage {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+  background: var(--bg);
+}
+
+.pdf-stage:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.pdf-stage .pdfViewer {
+  padding: 8px 0;
+}
+
+.pdf-stage .pdfViewer.scrollWrapped {
+  display: grid;
+  grid-template-columns: repeat(var(--pdf-columns), max-content);
+  justify-content: center;
+  align-items: start;
+  gap: 8px;
+}
+
+.pdf-stage .pdfViewer.scrollWrapped .page {
+  margin: 0;
+}
+
+.pdf-stage[data-cover="true"] .pdfViewer.scrollWrapped .page:first-child {
+  grid-column: 1 / -1;
+  justify-self: center;
+}
+
+.pdf-problem {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: grid;
+  place-content: center;
+  margin: 0;
+  background: var(--bg);
+}
+
+.pdf-page-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 6px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.pdf-page-field input {
+  width: 4ch;
+  padding: 2px 4px;
+  border: 1px solid var(--control-border);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+  text-align: right;
+}
+
+.pdf-columns,
+.pdf-chips {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-inline-size: 0;
+  margin: 0 4px;
+  padding: 0;
+  border: 0;
+}
+
+.pdf-chip {
+  min-width: 28px;
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  background: none;
+  color: var(--fg);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.pdf-chip:hover {
+  background: var(--surface-hover);
+}
+
+.pdf-thumb-canvas {
+  max-width: 100%;
+  max-height: 100%;
+}
