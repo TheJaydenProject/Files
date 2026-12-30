@@ -1,0 +1,498 @@
+// What the editor window does: open, save, close and move between tabs, go to a place,
+// follow a growing file. CodeMirror's view is one for the window; each text tab keeps
+// its own state, swapped into the view when the tab shows.
+
+import { EditorState, StateEffect, type Text } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
+import { commands, type OpenedText_Serialize } from "../../bindings";
+import { fileByteToPosition, parseGoTo, timestamp } from "./editor-model";
+import {
+  activeTab,
+  type Caret,
+  getStore,
+  setStore,
+  type Tab,
+  updateTab,
+} from "./editor-store";
+import {
+  type CloseWhich,
+  closeTabs,
+  stepTab,
+  tabFor,
+  unsavedAmong,
+} from "./editor-tabs";
+import { buildExtensions } from "./setup";
+
+let view: EditorView | null = null;
+/** Each text tab's CodeMirror state while it isn't the one shown. */
+const states = new Map<number, EditorState>();
+/** Each text tab's text as last read or saved, which "unsaved" compares with. */
+const saved = new Map<number, Text>();
+let nextId = 1;
+
+/** The file's name, the last part of its path. */
+export function nameOf(path: string): string {
+  return (
+    path
+      .split("\\")
+      .filter((p) => p !== "")
+      .at(-1) ?? path
+  );
+}
+
+/** Puts CodeMirror's view in `host`; the returned function takes it away again. */
+export function attachView(host: HTMLElement): () => void {
+  const tab = activeTab();
+  const state =
+    (tab === undefined ? undefined : states.get(tab.id)) ??
+    EditorState.create({ doc: "" });
+  const made = new EditorView({
+    parent: host,
+    state,
+    dispatchTransactions: (transactions, target) => {
+      target.update(transactions);
+      onUpdate(
+        target.state,
+        transactions.some((t) => t.docChanged),
+      );
+    },
+  });
+  view = made;
+  return () => {
+    made.destroy();
+    if (view === made) view = null;
+  };
+}
+
+function caretOf(state: EditorState): Caret {
+  const main = state.selection.main;
+  const line = state.doc.lineAt(main.head);
+  const selectedLines = main.empty
+    ? 0
+    : state.doc.lineAt(main.to).number - state.doc.lineAt(main.from).number + 1;
+  return {
+    line: line.number,
+    lines: state.doc.lines,
+    column: main.head - line.from + 1,
+    selectedLines,
+  };
+}
+
+function onUpdate(state: EditorState, docChanged: boolean): void {
+  const tab = activeTab();
+  if (tab === undefined || !tab.isText) return;
+  states.set(tab.id, state);
+  const isChanged = docChanged
+    ? !(saved.get(tab.id)?.eq(state.doc) ?? false)
+    : tab.isChanged;
+  const cursor = state.selection.main.head;
+  setStore({
+    tabs: getStore().tabs.map((t) =>
+      t.id === tab.id ? { ...t, isChanged, cursor } : t,
+    ),
+    caret: caretOf(state),
+  });
+}
+
+/** The extensions of a tab's CodeMirror state, from the settings and its file. */
+function extensionsFor(tab: Tab) {
+  const config = getStore().config;
+  if (config === null) return [];
+  return buildExtensions(config, {
+    language: "text",
+    readOnly: tab.readOnly,
+    keepsCr: tab.eol === "Mixed",
+  });
+}
+
+function makeState(tab: Tab, text: string, cursor: number): EditorState {
+  return EditorState.create({
+    doc: text,
+    selection: { anchor: Math.min(Math.max(0, cursor), text.length) },
+    extensions: extensionsFor(tab),
+  });
+}
+
+/** The settings changed: every text tab takes the new extensions. */
+export function reconfigureAll(): void {
+  for (const tab of getStore().tabs) {
+    if (!tab.isText) continue;
+    const effects = StateEffect.reconfigure.of(extensionsFor(tab));
+    if (tab.id === getStore().activeId && view !== null) {
+      view.dispatch({ effects });
+      continue;
+    }
+    const state = states.get(tab.id);
+    if (state !== undefined)
+      states.set(tab.id, state.update({ effects }).state);
+  }
+}
+
+/** Shows the tab `id` (null: none), keeping the state of the one shown before. */
+export function activate(id: number | null): void {
+  const current = activeTab();
+  if (view !== null && current?.isText === true) {
+    states.set(current.id, view.state);
+  }
+  setStore({ activeId: id, prompt: null });
+  const tab = activeTab();
+  const state = tab === undefined ? undefined : states.get(tab.id);
+  if (view === null) return;
+  if (state === undefined) {
+    view.setState(EditorState.create({ doc: "" }));
+    return;
+  }
+  view.setState(state);
+  setStore({ caret: caretOf(state) });
+  const shown = view;
+  requestAnimationFrame(() => {
+    shown.requestMeasure();
+    shown.focus();
+  });
+}
+
+function tabOf(
+  id: number,
+  path: string,
+  opened: OpenedText_Serialize,
+  cursor: number,
+): Tab {
+  return {
+    id,
+    path,
+    name: nameOf(path),
+    encoding: opened.encoding,
+    bom: opened.bom,
+    eol: opened.eol,
+    readOnly: opened.readOnly,
+    note: opened.note,
+    size: opened.size,
+    isBinary: opened.isBinary,
+    isText: opened.text !== null,
+    isChanged: false,
+    cursor,
+    totalLines: 0,
+    topLine: 0,
+    stamp: null,
+  };
+}
+
+/** A file too big to edit: its lines counted (the whole file is read once). */
+async function countLines(id: number, path: string): Promise<void> {
+  const result = await commands.editorLines({ path, first: 0, count: 0 });
+  if (result.status === "error") {
+    setStore({ problem: result.error.message });
+    return;
+  }
+  updateTab(id, { totalLines: result.data.total });
+}
+
+/** Opens `path` in a tab of its own, or finds the tab holding it; its id, or null. */
+async function openFile(path: string, cursor: number): Promise<number | null> {
+  const open = tabFor(getStore().tabs, path);
+  if (open >= 0) return getStore().tabs[open]?.id ?? null;
+  const result = await commands.editorOpen({ path });
+  if (result.status === "error") {
+    setStore({ problem: result.error.message });
+    return null;
+  }
+  // Opened twice at once (a double Enter): the first tab stands.
+  const again = tabFor(getStore().tabs, path);
+  if (again >= 0) return getStore().tabs[again]?.id ?? null;
+  const tab = tabOf(nextId++, path, result.data, cursor);
+  if (tab.isText) {
+    const state = makeState(tab, result.data.text ?? "", cursor);
+    states.set(tab.id, state);
+    saved.set(tab.id, state.doc);
+  }
+  setStore({ tabs: [...getStore().tabs, tab] });
+  if (!tab.isText && !tab.isBinary) void countLines(tab.id, path);
+  return tab.id;
+}
+
+/** Opens files as tabs, in order, and shows the last; `cursors` by lowercased path. */
+export async function openPaths(
+  paths: readonly string[],
+  cursors?: ReadonlyMap<string, number>,
+): Promise<void> {
+  let last: number | null = null;
+  for (const path of paths) {
+    const id = await openFile(path, cursors?.get(path.toLowerCase()) ?? 0);
+    if (id !== null) last = id;
+  }
+  if (last !== null) activate(last);
+}
+
+/** Alt+N: a new text, in the line ends `new_eol` names. */
+export function newText(): void {
+  const count = getStore().tabs.filter((t) => t.path === null).length;
+  const tab: Tab = {
+    id: nextId++,
+    path: null,
+    name: count === 0 ? "New text" : `New text ${count + 1}`,
+    encoding: "UTF-8",
+    bom: false,
+    eol: getStore().config?.new_eol === "CRLF" ? "CrLf" : "Lf",
+    readOnly: false,
+    note: null,
+    size: 0,
+    isBinary: false,
+    isText: true,
+    isChanged: false,
+    cursor: 0,
+    totalLines: 0,
+    topLine: 0,
+    stamp: null,
+  };
+  const state = makeState(tab, "", 0);
+  states.set(tab.id, state);
+  saved.set(tab.id, state.doc);
+  setStore({ tabs: [...getStore().tabs, tab] });
+  activate(tab.id);
+}
+
+/** Closes tabs; with unsaved changes among them it asks first, unless `force`. */
+export function close(which: CloseWhich, force = false): void {
+  const { tabs, activeId } = getStore();
+  const at = tabs.findIndex((t) => t.id === activeId);
+  if (at < 0) return;
+  const unsaved = unsavedAmong(tabs, at, which);
+  if (unsaved.length > 0 && !force) {
+    setStore({
+      prompt: {
+        kind: "unsaved",
+        which,
+        ids: unsaved.flatMap((i) => {
+          const id = tabs[i]?.id;
+          return id === undefined ? [] : [id];
+        }),
+      },
+    });
+    return;
+  }
+  const left = closeTabs(tabs, at, which);
+  for (const tab of tabs) {
+    if (left.tabs.includes(tab)) continue;
+    states.delete(tab.id);
+    saved.delete(tab.id);
+  }
+  setStore({ tabs: left.tabs, prompt: null });
+  activate(left.tabs[left.active]?.id ?? null);
+}
+
+/** Ctrl+Tab and Ctrl+Shift+Tab. */
+export function stepTabBy(step: 1 | -1): void {
+  const { tabs, activeId } = getStore();
+  const at = tabs.findIndex((t) => t.id === activeId);
+  const next = tabs[stepTab(at, tabs.length, step)];
+  if (next !== undefined) activate(next.id);
+}
+
+/** The text of a tab as it is now. */
+function stateOf(tab: Tab): EditorState | undefined {
+  return tab.id === getStore().activeId && view !== null
+    ? view.state
+    : states.get(tab.id);
+}
+
+/** Saves `tab` to `path`, in its encoding and line ends; false when it wasn't saved. */
+export async function saveTab(tab: Tab, path: string): Promise<boolean> {
+  const state = stateOf(tab);
+  if (state === undefined) return false;
+  const result = await commands.editorSave({
+    path,
+    text: state.doc.toString(),
+    encoding: tab.encoding,
+    bom: tab.bom,
+    eol: tab.eol,
+  });
+  if (result.status === "error") {
+    setStore({ problem: result.error.message });
+    return false;
+  }
+  saved.set(tab.id, state.doc);
+  updateTab(tab.id, {
+    path,
+    name: nameOf(path),
+    isChanged: false,
+    readOnly: false,
+    note: null,
+    size: result.data.size,
+    stamp: result.data,
+  });
+  setStore({ problem: null });
+  return true;
+}
+
+/** Ctrl+S and Ctrl+Shift+S: a new text, or Save as, asks where. */
+export async function save(asNew: boolean): Promise<void> {
+  const tab = activeTab();
+  if (tab === undefined || !tab.isText) return;
+  if (asNew || tab.path === null) {
+    setStore({ prompt: { kind: "save-as", text: tab.path ?? "" } });
+    return;
+  }
+  if (tab.readOnly) {
+    setStore({ problem: tab.note ?? "This file opened read-only." });
+    return;
+  }
+  await saveTab(tab, tab.path);
+}
+
+/** Puts what the file holds now into its tab. */
+function refill(tab: Tab, opened: OpenedText_Serialize, toEnd: boolean): void {
+  if (tab.path === null) return;
+  const fresh: Tab = {
+    ...tabOf(tab.id, tab.path, opened, tab.cursor),
+    topLine: tab.topLine,
+    stamp: tab.stamp,
+  };
+  if (fresh.isText) {
+    const text = opened.text ?? "";
+    const cursor = toEnd ? text.length : Math.min(tab.cursor, text.length);
+    const state = makeState(fresh, text, cursor);
+    states.set(tab.id, state);
+    saved.set(tab.id, state.doc);
+    updateTab(tab.id, { ...fresh, cursor });
+    if (getStore().activeId === tab.id && view !== null) {
+      view.setState(state);
+      view.dispatch({
+        effects: EditorView.scrollIntoView(cursor, { y: "end" }),
+      });
+      setStore({ caret: caretOf(state) });
+    }
+    return;
+  }
+  states.delete(tab.id);
+  saved.delete(tab.id);
+  updateTab(tab.id, fresh);
+  if (!fresh.isBinary) void countLines(tab.id, tab.path);
+}
+
+/** F5: reads the file again; unsaved changes are asked about first, unless `force`. */
+export async function reload(force = false): Promise<void> {
+  const tab = activeTab();
+  if (tab === undefined || tab.path === null) return;
+  if (tab.isChanged && !force) {
+    setStore({ prompt: { kind: "reload", id: tab.id } });
+    return;
+  }
+  const result = await commands.editorOpen({ path: tab.path });
+  if (result.status === "error") {
+    setStore({ problem: result.error.message });
+    return;
+  }
+  refill(tab, result.data, false);
+  setStore({ prompt: null });
+}
+
+/** F4: the local date and time at the cursor. */
+export function insertTime(): void {
+  if (view === null || activeTab()?.isText !== true) return;
+  view.dispatch(view.state.replaceSelection(timestamp(new Date())));
+  view.focus();
+}
+
+/** Ctrl+G's answer: a line, a percent of the way down, or a byte of the file. */
+export async function goTo(text: string): Promise<void> {
+  const where = parseGoTo(text);
+  const tab = activeTab();
+  setStore({ prompt: null });
+  if (tab === undefined) return;
+  if (where === null) {
+    setStore({
+      problem: `“${text}” isn't a line, a percent or @byte: try 120, 50% or @4096.`,
+    });
+    return;
+  }
+  if (tab.isText && view !== null) {
+    const doc = view.state.doc;
+    let at: number;
+    if (where.kind === "line") {
+      at = doc.line(Math.min(where.line, doc.lines)).from;
+    } else if (where.kind === "percent") {
+      at = doc.line(
+        Math.max(1, Math.round((doc.lines * where.percent) / 100)),
+      ).from;
+    } else {
+      at = fileByteToPosition(doc.toString(), where.offset, {
+        encoding: tab.encoding,
+        bom: tab.bom,
+        crlf: tab.eol === "CrLf",
+      });
+    }
+    view.dispatch({
+      selection: { anchor: at },
+      effects: EditorView.scrollIntoView(at, { y: "center" }),
+    });
+    view.focus();
+    return;
+  }
+  if (tab.isBinary || tab.path === null) return;
+  let line: number;
+  if (where.kind === "line") {
+    line = where.line - 1;
+  } else if (where.kind === "percent") {
+    line = Math.round(((tab.totalLines - 1) * where.percent) / 100);
+  } else {
+    const result = await commands.editorLineAtByte({
+      path: tab.path,
+      offset: where.offset,
+    });
+    if (result.status === "error") {
+      setStore({ problem: result.error.message });
+      return;
+    }
+    line = result.data;
+  }
+  jumpTo(line);
+}
+
+/** Shows line `line` (from 0) of a big file. */
+function jumpTo(line: number): void {
+  const count = (getStore().jump?.count ?? 0) + 1;
+  setStore({ jump: { line: Math.max(0, line), count } });
+}
+
+/**
+ * Alt+F's watch, once a second: a file that grew or changed is read again and shown at
+ * its end; a tab with unsaved changes is left alone.
+ */
+export async function followOnce(): Promise<void> {
+  const tab = activeTab();
+  if (tab === undefined || tab.path === null || tab.isChanged) return;
+  const stamp = await commands.editorStamp({ path: tab.path });
+  if (stamp.status === "error") return;
+  const now = stamp.data;
+  if (
+    tab.stamp !== null &&
+    tab.stamp.size === now.size &&
+    tab.stamp.modifiedMs === now.modifiedMs
+  ) {
+    return;
+  }
+  updateTab(tab.id, { stamp: now });
+  // The first look only notes where the file stands.
+  if (tab.stamp === null) {
+    if (!tab.isText && !tab.isBinary) jumpTo(tab.totalLines);
+    return;
+  }
+  const result = await commands.editorOpen({ path: tab.path });
+  if (result.status === "error") return;
+  const current = activeTab();
+  if (current?.id !== tab.id || current.isChanged) return;
+  refill({ ...current, stamp: now }, result.data, true);
+  if (!current.isText && !current.isBinary) {
+    const lines = await commands.editorLines({
+      path: tab.path,
+      first: 0,
+      count: 0,
+    });
+    if (lines.status === "ok") jumpTo(lines.data.total - 1);
+  }
+}
+
+/** Gives the text area the keyboard. */
+export function focusText(): void {
+  view?.focus();
+}

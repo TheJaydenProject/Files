@@ -1,0 +1,82 @@
+import { beforeEach, expect, test } from "bun:test";
+import { buildKeymap } from "../../commands/keymap";
+import {
+  getCommand,
+  listCommands,
+  resetRegistryForTests,
+  titleOf,
+} from "../../commands/registry";
+import { type EditorControls, registerEditorCommands } from "./editor-commands";
+
+/** Controls that note what was asked of them. */
+function recorder() {
+  const calls: string[] = [];
+  const controls = new Proxy({} as EditorControls, {
+    get:
+      (_target, name) =>
+      (...args: unknown[]) => {
+        calls.push(
+          args.length === 0
+            ? String(name)
+            : `${String(name)} ${args.join(" ")}`,
+        );
+        return false;
+      },
+  });
+  return { calls, controls };
+}
+
+let calls: string[] = [];
+beforeEach(() => {
+  resetRegistryForTests();
+  const made = recorder();
+  calls = made.calls;
+  registerEditorCommands(made.controls);
+});
+
+const keymap = () => buildKeymap(listCommands(), {});
+
+test("F3 opens what is chosen in a pane in the text editor", () => {
+  expect(keymap().lookup("main", "F3")).toBe("editor.edit");
+  const edit = getCommand("editor.edit");
+  expect(edit?.menus?.some((m) => m.area === "main")).toBe(true);
+  expect(edit === undefined ? "" : titleOf(edit, { area: "main" })).toBe(
+    "Open in text editor",
+  );
+  void edit?.run({ area: "main" });
+  expect(calls).toEqual(["openChosen"]);
+});
+
+test("the editor's file and tab keys run its commands (Part II)", () => {
+  const map = keymap();
+  const want: [string, string][] = [
+    ["Ctrl+S", "editor.save"],
+    ["Ctrl+Shift+S", "editor.save-as"],
+    ["F5", "editor.reload"],
+    ["F4", "editor.insert-time"],
+    ["Ctrl+W", "editor.close-tab"],
+    ["Ctrl+F4", "editor.close-tab"],
+    ["Ctrl+Shift+O", "editor.close-others"],
+    ["Ctrl+Shift+W", "editor.close-right"],
+    ["Ctrl+Tab", "editor.next-tab"],
+    ["Ctrl+PageDown", "editor.next-tab"],
+    ["Ctrl+Shift+Tab", "editor.previous-tab"],
+    ["Ctrl+PageUp", "editor.previous-tab"],
+    ["Alt+N", "editor.new"],
+    ["Ctrl+O", "editor.open"],
+    ["Ctrl+G", "editor.go-to"],
+    ["Alt+F", "editor.follow"],
+  ];
+  for (const [keys, id] of want) {
+    expect(`${keys} ${map.lookup("editor", keys)}`).toBe(`${keys} ${id}`);
+  }
+  // None of them works in the main window, whose keys mean other things there.
+  expect(map.lookup("main", "Ctrl+S")).toBeUndefined();
+});
+
+test("the editor's commands act on the editor window", () => {
+  for (const id of ["editor.save", "editor.next-tab", "editor.go-to"]) {
+    void getCommand(id)?.run({ area: "editor" });
+  }
+  expect(calls).toEqual(["save false", "stepTab 1", "goTo"]);
+});

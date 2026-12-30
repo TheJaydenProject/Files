@@ -297,6 +297,28 @@ export const commands = {
 	renameRun: (request: BatchRenameRequest_Deserialize, channel: Channel<JobProgress_Serialize>, options?: InvokeOptions) => typedError<JobId, IpcError_Serialize>(__TAURI_INVOKE("rename_run", { request, channel }, options)),
 	/** "Restore" in the Recycle Bin: what is chosen goes back where it was. */
 	binRestore: (request: BinRestoreRequest_Deserialize, options?: InvokeOptions) => typedError<BinRestored, IpcError_Serialize>(__TAURI_INVOKE("bin_restore", { request }, options)),
+	/**
+	 * Opens what is chosen in a pane in Files' editor (F3, "Open in text editor"); folders
+	 * are left out, and a choice of folders only is refused.
+	 */
+	editorShow: (request: ItemsRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("editor_show", { request }, options)),
+	editorSession: (options?: InvokeOptions) => __TAURI_INVOKE<EditorSession_Serialize>("editor_session", undefined, options),
+	/** Keeps the editor's tabs and folder pane for next launch. */
+	editorKeep: (request: EditorState_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("editor_keep", { request }, options)),
+	/** A file for the editor (and F5's reload). */
+	editorOpen: (request: EditorPathRequest, options?: InvokeOptions) => typedError<OpenedText_Serialize, IpcError_Serialize>(__TAURI_INVOKE("editor_open", { request }, options)),
+	/**
+	 * Saves a tab: its text in the encoding and line ends it came with, written beside the
+	 * file first and swapped in whole, so a failed save leaves the old file as it was.
+	 */
+	editorSave: (request: EditorSaveRequest, options?: InvokeOptions) => typedError<FileStamp, IpcError_Serialize>(__TAURI_INVOKE("editor_save", { request }, options)),
+	/** A file's size and last change (Alt+F follows a growing file by these). */
+	editorStamp: (request: EditorPathRequest, options?: InvokeOptions) => typedError<FileStamp, IpcError_Serialize>(__TAURI_INVOKE("editor_stamp", { request }, options)),
+	editorLines: (request: EditorLinesRequest, options?: InvokeOptions) => typedError<EditorLines, IpcError_Serialize>(__TAURI_INVOKE("editor_lines", { request }, options)),
+	/** The line (from 0) that byte `offset` of a big file is on (Ctrl+G `@byte`). */
+	editorLineAtByte: (request: EditorByteRequest, options?: InvokeOptions) => typedError<number, IpcError_Serialize>(__TAURI_INVOKE("editor_line_at_byte", { request }, options)),
+	/** The editor window says whether a tab holds unsaved changes. */
+	editorMarkUnsaved: (request: EditorUnsavedRequest, options?: InvokeOptions) => __TAURI_INVOKE<void>("editor_mark_unsaved", { request }, options),
 	/** What the last count in `folder` says of its caps, once: shown under the pane. */
 	sizesNote: (request: SizesNoteRequest, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("sizes_note", { request }, options),
 	/**
@@ -384,6 +406,8 @@ export const commands = {
 export const events = {
 	adminChanged: makeEvent<AdminChanged_Serialize, AdminChanged_Deserialize>("admin-changed"),
 	dragOverWindow: makeEvent<DragOverWindow, DragOverWindow>("drag-over-window"),
+	editorCloseAsked: makeEvent<EditorCloseAsked, EditorCloseAsked>("editor-close-asked"),
+	editorOpenFiles: makeEvent<EditorOpenFiles, EditorOpenFiles>("editor-open-files"),
 	gitChanged: makeEvent<GitChanged, GitChanged>("git-changed"),
 	helperRestarted: makeEvent<HelperRestarted, HelperRestarted>("helper-restarted"),
 	jobChanged: makeEvent<JobChanged_Serialize, JobChanged_Deserialize>("job-changed"),
@@ -578,6 +602,9 @@ export type BinRestored = {
 	problems: string[],
 };
 
+/**  `byteswidth`: a number of bytes a row, or a word (`"fit"`: as many as the window shows). */
+export type BytesWidth = number | string;
+
 /**  `[captures]`: the resident helper, and screen captures from Slice 9 (DESIGN 8.2). */
 export type CapturesConfig = CapturesConfig_Serialize | CapturesConfig_Deserialize;
 
@@ -762,6 +789,7 @@ export type Config_Deserialize = {
 	sizes?: SizesConfig_Deserialize,
 	git?: GitConfig_Deserialize,
 	search?: SearchConfig_Deserialize,
+	editor?: EditorConfig_Deserialize,
 	/**  `[[favourite]]` entries, in the order shown. */
 	favourite?: Favourite[],
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
@@ -793,6 +821,7 @@ export type Config_Serialize = {
 	sizes: SizesConfig_Serialize,
 	git: GitConfig_Serialize,
 	search: SearchConfig_Serialize,
+	editor: EditorConfig_Serialize,
 	/**  `[[favourite]]` entries, in the order shown. */
 	favourite: Favourite[],
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
@@ -944,6 +973,241 @@ export type DuplicatesRequest = {
 	folder: string,
 };
 
+export type EditorByteRequest = {
+	path: string,
+	offset: number,
+};
+
+/**
+ *  Sent to the editor window when it's closed with unsaved changes: it asks what to do,
+ *  then closes itself again once they're saved or let go.
+ */
+export type EditorCloseAsked = {
+	asked: boolean,
+};
+
+/**
+ *  `[editor]`: the text editor (DESIGN 8.2; every key and range: Part II "Editor
+ *  settings"). Values out of range are clamped where they are used.
+ */
+export type EditorConfig = EditorConfig_Serialize | EditorConfig_Deserialize;
+
+/**
+ *  `[editor]`: the text editor (DESIGN 8.2; every key and range: Part II "Editor
+ *  settings"). Values out of range are clamped where they are used.
+ */
+export type EditorConfig_Deserialize = {
+	/**  Indent with spaces (`expandtab`/`et`). */
+	expandtab?: boolean,
+	/**  Spaces per indent (`shiftwidth`/`sw`), 1 to 16. */
+	shiftwidth?: number,
+	/**  A tab's width (`tabstop`/`ts`), 1 to 16. */
+	tabstop?: number,
+	softtabstop?: number,
+	/**  Find a file's indent when it opens. */
+	detect_indent?: boolean,
+	number?: boolean,
+	relativenumber?: boolean,
+	cursorline?: boolean,
+	/**  Wrap lines (`Alt+Z`). */
+	wrap?: boolean,
+	/**  Wrap Markdown. */
+	wrap_prose?: boolean,
+	/**  Show tabs and trailing spaces, drawn as `listchars` says. */
+	list?: boolean,
+	listchars?: string,
+	ignorecase?: boolean,
+	smartcase?: boolean,
+	/**  The minimap (`Alt+M`). */
+	minimap?: boolean,
+	/**  Pictures found in JSON's base64 are drawn. */
+	pictures?: boolean,
+	/**  Text size in px, 8 to 32 (`Ctrl+=`, `Ctrl+-`, `Ctrl+0`). */
+	text_size?: number,
+	font?: string,
+	/**  Vim keys. */
+	vim?: boolean,
+	/**  One character. */
+	leader?: string,
+	/**  Your vimrc's path; lines Files can't do are listed, not ignored silently. */
+	vimrc?: string,
+	/**  Enter on a text file in a pane opens it in Files' editor. */
+	enter?: boolean,
+	/**  Files up to this many MB (8 to 1024) are edited; bigger ones open read-only. */
+	bound?: number,
+	trim_on_save?: boolean,
+	final_newline?: boolean,
+	/**  A new file's line ends: `LF` or `CRLF`. */
+	new_eol?: string,
+	/**  The byte view inserts into files up to this many GiB (1 to 4096). */
+	bytes_copy?: number,
+	/**  Bytes a row: 8, 16, 24, 32 or "fit". */
+	byteswidth?: BytesWidth,
+	/**  Bytes grouped by 1, 2, 4 or 8. */
+	bytesgroup?: number,
+	/**  `hex` or `decimal`. */
+	bytesoffset?: string,
+	/**  The side column: `ascii`, `latin1`, `utf8`, `utf16le` or `utf16be`. */
+	bytestext?: string,
+	bytesupper?: boolean,
+	bytescolours?: boolean,
+	/**  `;`-separated `.desc` files the inspector decodes protobuf with. */
+	protobuf_descriptors?: string,
+};
+
+/**
+ *  `[editor]`: the text editor (DESIGN 8.2; every key and range: Part II "Editor
+ *  settings"). Values out of range are clamped where they are used.
+ */
+export type EditorConfig_Serialize = {
+	/**  Indent with spaces (`expandtab`/`et`). */
+	expandtab: boolean,
+	/**  Spaces per indent (`shiftwidth`/`sw`), 1 to 16. */
+	shiftwidth: number,
+	/**  A tab's width (`tabstop`/`ts`), 1 to 16. */
+	tabstop: number,
+	softtabstop: number,
+	/**  Find a file's indent when it opens. */
+	detect_indent: boolean,
+	number: boolean,
+	relativenumber: boolean,
+	cursorline: boolean,
+	/**  Wrap lines (`Alt+Z`). */
+	wrap: boolean,
+	/**  Wrap Markdown. */
+	wrap_prose: boolean,
+	/**  Show tabs and trailing spaces, drawn as `listchars` says. */
+	list: boolean,
+	listchars: string,
+	ignorecase: boolean,
+	smartcase: boolean,
+	/**  The minimap (`Alt+M`). */
+	minimap: boolean,
+	/**  Pictures found in JSON's base64 are drawn. */
+	pictures: boolean,
+	/**  Text size in px, 8 to 32 (`Ctrl+=`, `Ctrl+-`, `Ctrl+0`). */
+	text_size: number,
+	font: string,
+	/**  Vim keys. */
+	vim: boolean,
+	/**  One character. */
+	leader: string,
+	/**  Your vimrc's path; lines Files can't do are listed, not ignored silently. */
+	vimrc: string,
+	/**  Enter on a text file in a pane opens it in Files' editor. */
+	enter: boolean,
+	/**  Files up to this many MB (8 to 1024) are edited; bigger ones open read-only. */
+	bound: number,
+	trim_on_save: boolean,
+	final_newline: boolean,
+	/**  A new file's line ends: `LF` or `CRLF`. */
+	new_eol: string,
+	/**  The byte view inserts into files up to this many GiB (1 to 4096). */
+	bytes_copy: number,
+	/**  Bytes a row: 8, 16, 24, 32 or "fit". */
+	byteswidth: BytesWidth,
+	/**  Bytes grouped by 1, 2, 4 or 8. */
+	bytesgroup: number,
+	/**  `hex` or `decimal`. */
+	bytesoffset: string,
+	/**  The side column: `ascii`, `latin1`, `utf8`, `utf16le` or `utf16be`. */
+	bytestext: string,
+	bytesupper: boolean,
+	bytescolours: boolean,
+	/**  `;`-separated `.desc` files the inspector decodes protobuf with. */
+	protobuf_descriptors: string,
+};
+
+/**  Some lines of a file too big to edit. */
+export type EditorLines = {
+	lines: string[],
+	/**  The file's lines when it was last indexed. */
+	total: number,
+};
+
+export type EditorLinesRequest = {
+	path: string,
+	first: number,
+	count: number,
+};
+
+/**  Sent to the editor window when files are opened while it's open. */
+export type EditorOpenFiles = {
+	paths: string[],
+};
+
+export type EditorPathRequest = {
+	path: string,
+};
+
+export type EditorSaveRequest = {
+	path: string,
+	text: string,
+	encoding: string,
+	bom: boolean,
+	eol: Eol,
+};
+
+/**  What the editor window starts with: the tabs saved last time and files waiting for it. */
+export type EditorSession = EditorSession_Serialize | EditorSession_Deserialize;
+
+/**  What the editor window starts with: the tabs saved last time and files waiting for it. */
+export type EditorSession_Deserialize = {
+	saved: EditorState_Deserialize,
+	open: string[],
+};
+
+/**  What the editor window starts with: the tabs saved last time and files waiting for it. */
+export type EditorSession_Serialize = {
+	saved: EditorState_Serialize,
+	open: string[],
+};
+
+/**
+ *  `[editor]` in state.toml: whether the folder pane shows, its width, and the tabs that
+ *  reopen next launch (`[[editor.tab]]`).
+ */
+export type EditorState = EditorState_Serialize | EditorState_Deserialize;
+
+/**
+ *  `[editor]` in state.toml: whether the folder pane shows, its width, and the tabs that
+ *  reopen next launch (`[[editor.tab]]`).
+ */
+export type EditorState_Deserialize = {
+	tree?: boolean,
+	tree_width?: number,
+	tab?: EditorTab_Deserialize[],
+};
+
+/**
+ *  `[editor]` in state.toml: whether the folder pane shows, its width, and the tabs that
+ *  reopen next launch (`[[editor.tab]]`).
+ */
+export type EditorState_Serialize = {
+	tree: boolean,
+	tree_width: number,
+	tab: EditorTab_Serialize[],
+};
+
+/**  One editor tab: its file, and where the cursor was (a position in the text). */
+export type EditorTab = EditorTab_Serialize | EditorTab_Deserialize;
+
+/**  One editor tab: its file, and where the cursor was (a position in the text). */
+export type EditorTab_Deserialize = {
+	path?: string,
+	cursor?: number,
+};
+
+/**  One editor tab: its file, and where the cursor was (a position in the text). */
+export type EditorTab_Serialize = {
+	path: string,
+	cursor: number,
+};
+
+export type EditorUnsavedRequest = {
+	unsaved: boolean,
+};
+
 /**  An entry's place in its listing; stable while the listing lives. */
 export type EntryId = number;
 
@@ -953,6 +1217,11 @@ export type EntryOpenRequest = {
 	/**  The listing the row came from; ids mean nothing in another one. */
 	generation: number,
 };
+
+/**  A text's line endings. */
+export type Eol = "Lf" | "CrLf" | 
+/**  More than one kind: kept exactly as they are. */
+"Mixed";
 
 /**  What kind of failure crossed the IPC boundary (DESIGN 7.2). */
 export type ErrorCode = "not_found" | "access_denied" | "in_use" | "busy" | "cancelled" | "invalid" | "too_big" | "remote_down" | "needs_answer" | 
@@ -1015,6 +1284,12 @@ export type FavouriteAddRequest = {
 
 export type FavouriteRemoveRequest = {
 	place: string,
+};
+
+/**  A file's size and last change, after a save or when followed. */
+export type FileStamp = {
+	size: number,
+	modifiedMs: number,
 };
 
 /**  One finished job, as Finished jobs lists it (DESIGN Part II `ops.finished`). */
@@ -1814,11 +2089,15 @@ export type OpenOutcome = OpenOutcome_Serialize | OpenOutcome_Deserialize;
 
 export type OpenOutcome_Deserialize = { kind: "navigated"; view: PaneView_Deserialize } | { kind: "launched" } | 
 /**  A picture, for Files' viewer (`[pictures] open_in_viewer`). */
-{ kind: "picture"; path: string };
+{ kind: "picture"; path: string } | 
+/**  A text file, for Files' editor (`[editor] enter`). */
+{ kind: "text"; path: string };
 
 export type OpenOutcome_Serialize = { kind: "navigated"; view: PaneView_Serialize } | { kind: "launched" } | 
 /**  A picture, for Files' viewer (`[pictures] open_in_viewer`). */
-{ kind: "picture"; path: string };
+{ kind: "picture"; path: string } | 
+/**  A text file, for Files' editor (`[editor] enter`). */
+{ kind: "text"; path: string };
 
 /**  `OpenTimes` in milliseconds. */
 export type OpenSummary = {
@@ -1826,6 +2105,45 @@ export type OpenSummary = {
 	medianMs: number,
 	p95Ms: number,
 	lastMs: number,
+};
+
+/**  A file as the editor opens it. */
+export type OpenedText = OpenedText_Serialize | OpenedText_Deserialize;
+
+/**  A file as the editor opens it. */
+export type OpenedText_Deserialize = {
+	/**
+	 *  The text, with LF line ends unless they are mixed; None when the file is too big
+	 *  to edit or isn't text: its lines come from the line index, or the byte view.
+	 */
+	text?: string | null,
+	/**  The encoding's name: `UTF-8`, `UTF-16LE`, `windows-1252`, `Shift_JIS`... */
+	encoding: string,
+	bom: boolean,
+	eol: Eol,
+	readOnly: boolean,
+	/**  Why it opened read-only, in a sentence. */
+	note?: string | null,
+	size: number,
+	isBinary: boolean,
+};
+
+/**  A file as the editor opens it. */
+export type OpenedText_Serialize = {
+	/**
+	 *  The text, with LF line ends unless they are mixed; None when the file is too big
+	 *  to edit or isn't text: its lines come from the line index, or the byte view.
+	 */
+	text: string | null,
+	/**  The encoding's name: `UTF-8`, `UTF-16LE`, `windows-1252`, `Shift_JIS`... */
+	encoding: string,
+	bom: boolean,
+	eol: Eol,
+	readOnly: boolean,
+	/**  Why it opened read-only, in a sentence. */
+	note: string | null,
+	size: number,
+	isBinary: boolean,
 };
 
 export type OpsAnswerRequest = {

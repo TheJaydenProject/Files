@@ -127,6 +127,10 @@ pub fn perform(app: &tauri::AppHandle, request: &LaunchRequest) {
             let file = resolve_folder(&file, Path::new(&request.cwd));
             crate::commands::viewer::open_viewer(app, Path::new(&file), None);
         }
+        LaunchAction::OpenText(file) => {
+            let file = resolve_folder(&file, Path::new(&request.cwd));
+            crate::commands::editor::open_in_editor(app, vec![file]);
+        }
         LaunchAction::Update => crate::updates::update_now(app),
         LaunchAction::Quit => quit(app),
     }

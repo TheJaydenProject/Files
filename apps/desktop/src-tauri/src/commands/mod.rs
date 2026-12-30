@@ -5,6 +5,7 @@ pub mod bin;
 pub mod clipboard;
 pub mod compare;
 pub mod dragdrop;
+pub mod editor;
 pub mod explorer;
 pub mod git;
 pub mod held;

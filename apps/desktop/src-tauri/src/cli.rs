@@ -41,6 +41,9 @@ pub struct Cli {
     /// Open a picture in Files' viewer.
     #[arg(long, value_name = "FILE")]
     pub viewer: Option<String>,
+    /// Open a file in Files' text editor.
+    #[arg(long, value_name = "FILE")]
+    pub text: Option<String>,
     /// A files-app:// link, as Windows passes one (B-11). Nothing may come with it: a
     /// launcher that doesn't escape the link could otherwise append flags.
     #[arg(long, hide = true, exclusive = true)]
@@ -136,6 +139,8 @@ pub enum LaunchAction {
     OpenLink(String),
     /// `--viewer <file>` or a `files.viewer:` link: the picture in Files' viewer.
     OpenViewer(String),
+    /// `--text <file>` or a `files.text:` link: the file in Files' text editor.
+    OpenText(String),
     /// `--update`: the running Files checks now, and installs a newer one once no job runs.
     Update,
     /// Quits, asking first while jobs run.
@@ -211,7 +216,7 @@ fn turn_switches_off(dir: DataDir) -> Result<(), files_settings::EditError> {
 /// What `--uninstall` removes besides the takeover: the files-app link (only while it's
 /// Files' own) and the helper's sign-in start.
 fn remove_registrations(root: &files_shell::RegRoot) -> Result<(), String> {
-    for scheme in [crate::commands::links::SCHEME, VIEWER_SCHEME] {
+    for scheme in [crate::commands::links::SCHEME, VIEWER_SCHEME, TEXT_SCHEME] {
         files_shell::unregister_scheme(root, scheme).map_err(|e| e.to_string())?;
     }
     files_shell::unregister_picture_app(root, &files_media::picture_extensions())
@@ -316,13 +321,19 @@ pub fn launch_action(cli: &Cli) -> LaunchAction {
         return LaunchAction::WinE;
     }
     if let Some(uri) = &cli.uri {
-        return match viewer_link_path(uri) {
-            Some(path) => LaunchAction::OpenViewer(path),
-            None => LaunchAction::OpenLink(uri.clone()),
-        };
+        if let Some(path) = link_path(uri, VIEWER_SCHEME) {
+            return LaunchAction::OpenViewer(path);
+        }
+        if let Some(path) = link_path(uri, TEXT_SCHEME) {
+            return LaunchAction::OpenText(path);
+        }
+        return LaunchAction::OpenLink(uri.clone());
     }
     if let Some(file) = &cli.viewer {
         return LaunchAction::OpenViewer(file.clone());
+    }
+    if let Some(file) = &cli.text {
+        return LaunchAction::OpenText(file.clone());
     }
     match cli.tray {
         Some(TrayAction::NewWindow) => return LaunchAction::NewWindow(None),
@@ -338,13 +349,15 @@ pub fn launch_action(cli: &Cli) -> LaunchAction {
 
 /// The scheme of viewer links (DESIGN §7.5), registered with Files' links on opt-in.
 pub const VIEWER_SCHEME: &str = "files.viewer";
+/// The scheme of text links (DESIGN §0), registered with Files' links on opt-in.
+pub const TEXT_SCHEME: &str = "files.text";
 
-/// The picture a `files.viewer:<path>` link names, percent-escapes undone; None unless
-/// it names a full path on one of this PC's drives. A link can come from any web page
-/// (DESIGN 7.5), and a share (`\\host\...`) or a device (`\\.\pipe\...`) would make
-/// Windows reach out to it, handing a stranger's server the user's sign-in.
-fn viewer_link_path(uri: &str) -> Option<String> {
-    let scheme = format!("{VIEWER_SCHEME}:");
+/// The file a `<scheme>:<path>` link names, percent-escapes undone; None unless it names
+/// a full path on one of this PC's drives. A link can come from any web page (DESIGN
+/// 7.5), and a share (`\\host\...`) or a device (`\\.\pipe\...`) would make Windows reach
+/// out to it, handing a stranger's server the user's sign-in.
+fn link_path(uri: &str, scheme: &str) -> Option<String> {
+    let scheme = format!("{scheme}:");
     let head = uri.get(..scheme.len())?;
     if !head.eq_ignore_ascii_case(&scheme) {
         return None;
@@ -643,6 +656,26 @@ mod tests {
             &LaunchAction::OpenViewer(r"C:\a.png".into()),
             false
         ));
+    }
+
+    #[test]
+    fn a_text_file_opens_in_the_editor_from_the_flag_or_a_text_link() {
+        assert_eq!(
+            launch_action(&parse(&["--text", r"C:\src\notes.md"])),
+            LaunchAction::OpenText(r"C:\src\notes.md".to_owned())
+        );
+        assert_eq!(
+            launch_action(&parse(&["--uri", "files.text:C:%5Cmy%20docs%5Ca.txt"])),
+            LaunchAction::OpenText(r"C:\my docs\a.txt".to_owned())
+        );
+        // The viewer's rules hold: a full path on this PC's own drives, or nothing opens.
+        for uri in ["files.text:notes.md", r"files.text:\\host\share\a.txt"] {
+            assert_eq!(
+                launch_action(&parse(&["--uri", uri])),
+                LaunchAction::OpenLink(uri.to_owned()),
+                "{uri}"
+            );
+        }
     }
 
     #[test]

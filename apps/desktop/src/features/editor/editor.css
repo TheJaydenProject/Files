@@ -1,0 +1,194 @@
+/* The text editor window: titlebar, the tab row, a bar for questions, the text (or a
+   big file's lines), the status line. */
+.editor {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  background: var(--surface);
+  color: var(--fg);
+}
+
+.editor-tabrow {
+  display: flex;
+  align-items: stretch;
+  min-height: 32px;
+  border-bottom: 1px solid var(--border);
+}
+
+.editor-tabs {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+}
+
+.editor-tab {
+  display: flex;
+  align-items: center;
+  border-right: 1px solid var(--border);
+}
+
+.editor-tab[data-active="true"] {
+  background: var(--bg);
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+
+.editor-tab-name,
+.editor-tab-close {
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.editor-tab-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 4px 4px 12px;
+  white-space: nowrap;
+}
+
+.editor-tab-close {
+  padding: 4px 8px;
+  color: var(--muted);
+}
+
+.editor-tab-close:hover {
+  color: var(--fg);
+}
+
+.editor-tab-name:focus-visible,
+.editor-tab-close:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.editor-tab-dot {
+  color: var(--accent);
+  font-size: 10px;
+}
+
+.editor-prompt,
+.editor-problem,
+.editor-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.editor-problem {
+  background: var(--problem-surface);
+  color: var(--error);
+}
+
+.editor-problem span,
+.editor-prompt > span {
+  flex: 1;
+}
+
+.editor-note {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.editor-prompt-field {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+}
+
+.editor-prompt-field input {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--control-border);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+}
+
+.editor-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.editor-host {
+  flex: 1;
+  min-width: 0;
+}
+
+.editor-host[hidden] {
+  display: none;
+}
+
+.editor-host .cm-editor {
+  height: 100%;
+}
+
+.editor-host .cm-editor.cm-focused {
+  outline: none;
+}
+
+.editor-host .cm-scroller {
+  font-family: "Cascadia Mono", Consolas, monospace;
+}
+
+.editor-big {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  font-family: "Cascadia Mono", Consolas, monospace;
+  white-space: pre;
+}
+
+.editor-big:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.editor-big-space {
+  position: relative;
+}
+
+.editor-big-window {
+  position: absolute;
+  left: 0;
+  right: 0;
+}
+
+.editor-big-line {
+  display: flex;
+  align-items: center;
+}
+
+.editor-big-number {
+  flex: none;
+  width: 8ch;
+  padding-right: 1ch;
+  color: var(--muted);
+  text-align: right;
+}
+
+.editor-empty {
+  margin: auto;
+  color: var(--muted);
+}
+
+.editor-status {
+  display: flex;
+  gap: 16px;
+  margin: 0;
+  padding: 4px 12px;
+  border-top: 1px solid var(--border);
+  color: var(--muted);
+  font-size: 12px;
+  white-space: pre;
+}

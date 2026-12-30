@@ -1,0 +1,418 @@
+//! The text editor (DESIGN FR-14): one window, many files, each saved in the encoding and
+//! line ends it came with; a file bigger than `[editor] bound` opens read-only, its lines
+//! read through a line index.
+
+use std::collections::HashMap;
+use std::io::Write;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::UNIX_EPOCH;
+
+use files_core::{ErrorCode, IpcError};
+use files_settings::EditorState;
+use files_text::{Eol, LineIndex, OpenedText};
+use serde::{Deserialize, Serialize};
+use tauri::{EventTarget, Manager};
+use tauri_specta::Event;
+
+use crate::AppState;
+use crate::commands::ops::{ItemsRequest, full_path, resolve};
+
+/// The editor window's label: there is one, holding every file as a tab.
+pub const EDITOR: &str = "editor";
+
+/// Files waiting for the editor window, indexes of files too big to edit, and whether a
+/// tab holds unsaved changes (closing the window then asks first).
+#[derive(Default)]
+pub struct Editors {
+    pending: Mutex<Vec<String>>,
+    indexes: Mutex<HashMap<String, Arc<LineIndex>>>,
+    unsaved: AtomicBool,
+}
+
+impl Editors {
+    /// Whether closing the editor window waits for the person's answer.
+    fn holds_window(&self) -> bool {
+        self.unsaved.load(Ordering::SeqCst)
+    }
+}
+
+/// Sent to the editor window when it's closed with unsaved changes: it asks what to do,
+/// then closes itself again once they're saved or let go.
+#[derive(Debug, Clone, Serialize, specta::Type, tauri_specta::Event)]
+pub struct EditorCloseAsked {
+    pub asked: bool,
+}
+
+#[derive(Debug, Deserialize, specta::Type)]
+pub struct EditorUnsavedRequest {
+    pub unsaved: bool,
+}
+
+/// The editor window says whether a tab holds unsaved changes.
+#[tauri::command(async)]
+pub fn editor_mark_unsaved(state: tauri::State<'_, AppState>, request: EditorUnsavedRequest) {
+    state
+        .editors
+        .unsaved
+        .store(request.unsaved, Ordering::SeqCst);
+}
+
+/// True when the editor window must not close yet: it holds unsaved changes, and has
+/// been asked to let the person decide.
+pub fn ask_before_closing(app: &tauri::AppHandle) -> bool {
+    if !app.state::<AppState>().editors.holds_window() {
+        return false;
+    }
+    let asked = EditorCloseAsked { asked: true };
+    if let Err(e) = asked.emit_to(app, EventTarget::webview_window(EDITOR)) {
+        // Unasked, it closes: a window that can't be closed is worse than lost changes.
+        tracing::warn!(error = %e, "the editor wasn't asked about its unsaved changes");
+        return false;
+    }
+    true
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Sent to the editor window when files are opened while it's open.
+#[derive(Debug, Clone, Serialize, specta::Type, tauri_specta::Event)]
+pub struct EditorOpenFiles {
+    pub paths: Vec<String>,
+}
+
+/// Opens `paths` as tabs: in the editor window when it's open (brought forward), else in
+/// a new one beside the window in front.
+pub fn open_in_editor(app: &tauri::AppHandle, paths: Vec<String>) {
+    if let Some(window) = app.get_webview_window(EDITOR) {
+        let event = EditorOpenFiles { paths };
+        if let Err(e) = event.emit_to(app, EventTarget::webview_window(EDITOR)) {
+            tracing::warn!(error = %e, "the editor wasn't told of the files to open");
+        }
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+        return;
+    }
+    let state = app.state::<AppState>();
+    lock(&state.editors.pending).extend(paths);
+    let place = crate::window::front_window(app).and_then(|w| crate::commands::viewer::near(&w));
+    let look = state.settings.config().look.clone();
+    if let Err(e) = crate::window::build_window(app, EDITOR, &look, place.as_ref()) {
+        tracing::warn!(error = %e, "the editor window didn't open");
+    }
+}
+
+/// Opens what is chosen in a pane in Files' editor (F3, "Open in text editor"); folders
+/// are left out, and a choice of folders only is refused.
+#[tauri::command(async)]
+pub fn editor_show(
+    window: tauri::Window,
+    state: tauri::State<'_, AppState>,
+    request: ItemsRequest,
+) -> Result<(), IpcError> {
+    let paths = resolve(request.items, &window, &state)?;
+    let files: Vec<String> = paths
+        .iter()
+        .filter(|p| !files_win::verbatim(p).is_dir())
+        .map(|p| p.display().to_string())
+        .collect();
+    if files.is_empty() {
+        return Err(IpcError::new(
+            ErrorCode::Invalid,
+            "The text editor opens files; a folder opens in Files.",
+        ));
+    }
+    open_in_editor(window.app_handle(), files);
+    Ok(())
+}
+
+/// What the editor window starts with: the tabs saved last time and files waiting for it.
+#[derive(Debug, Clone, Serialize, specta::Type)]
+pub struct EditorSession {
+    pub saved: EditorState,
+    pub open: Vec<String>,
+}
+
+#[tauri::command(async)]
+pub fn editor_session(state: tauri::State<'_, AppState>) -> EditorSession {
+    let saved = files_settings::State::load(state.settings.dir()).0.editor;
+    let open = std::mem::take(&mut *lock(&state.editors.pending));
+    EditorSession { saved, open }
+}
+
+/// Keeps the editor's tabs and folder pane for next launch.
+#[tauri::command(async)]
+pub fn editor_keep(
+    state: tauri::State<'_, AppState>,
+    request: EditorState,
+) -> Result<(), IpcError> {
+    files_settings::save_editor(state.settings.dir(), &request).map_err(|e| {
+        IpcError::new(ErrorCode::Internal, "The editor's tabs weren't kept.")
+            .with_detail(e.to_string())
+    })
+}
+
+#[derive(Debug, Deserialize, specta::Type)]
+pub struct EditorPathRequest {
+    pub path: String,
+}
+
+/// A file for the editor (and F5's reload).
+#[tauri::command(async)]
+pub fn editor_open(
+    state: tauri::State<'_, AppState>,
+    request: EditorPathRequest,
+) -> Result<OpenedText, IpcError> {
+    let path = disk_path(&request.path)?;
+    let bound = u64::from(state.settings.config().editor.bound.clamp(8, 1024)) << 20;
+    files_text::open_text(&path, bound).map_err(|e| about(&path, e))
+}
+
+/// The path the editor reads and writes `text` through: its `\\?\` form, so a file named
+/// `a.` or `nul.txt` is the one opened and saved (B-19).
+fn disk_path(text: &str) -> Result<std::path::PathBuf, IpcError> {
+    Ok(files_win::verbatim(&full_path(text)?))
+}
+
+/// An error about `path`, naming it as people write it (without `\\?\`).
+fn about(path: &Path, e: std::io::Error) -> IpcError {
+    let error = IpcError::from(e);
+    let text = path.display().to_string();
+    let plain = match text.strip_prefix(r"\\?\UNC\") {
+        Some(rest) => format!(r"\\{rest}"),
+        None => text.strip_prefix(r"\\?\").unwrap_or(&text).to_owned(),
+    };
+    let message = format!("“{plain}”: {}", error.message);
+    IpcError { message, ..error }
+}
+
+#[derive(Debug, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EditorSaveRequest {
+    pub path: String,
+    pub text: String,
+    pub encoding: String,
+    pub bom: bool,
+    pub eol: Eol,
+}
+
+/// A file's size and last change, after a save or when followed.
+#[derive(Debug, Clone, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct FileStamp {
+    #[specta(type = u32)]
+    pub size: u64,
+    #[specta(type = u32)]
+    pub modified_ms: i64,
+}
+
+fn stamp_of(path: &Path) -> std::io::Result<FileStamp> {
+    let meta = std::fs::metadata(path)?;
+    let modified_ms = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+    Ok(FileStamp {
+        size: meta.len(),
+        modified_ms,
+    })
+}
+
+/// Saves a tab: its text in the encoding and line ends it came with, written beside the
+/// file first and swapped in whole, so a failed save leaves the old file as it was.
+#[tauri::command(async)]
+pub fn editor_save(request: EditorSaveRequest) -> Result<FileStamp, IpcError> {
+    let path = disk_path(&request.path)?;
+    let bytes =
+        files_text::prepare_save(&request.text, &request.encoding, request.bom, request.eol)
+            .map_err(|e| {
+                IpcError::new(
+                    ErrorCode::Invalid,
+                    format!("Not saved: {e}. Save it as UTF-8 to keep every character."),
+                )
+            })?;
+    write_document(&path, &bytes).map_err(|e| about(&path, e))?;
+    stamp_of(&path).map_err(|e| about(&path, e))
+}
+
+/// Writes `bytes` to `<name>.files-partial` beside `path`, flushed to disk, then puts it
+/// in `path`'s place in one step, which keeps the file's attributes and permissions.
+pub(crate) fn write_document(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let name = path
+        .file_name()
+        .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))?
+        .to_string_lossy()
+        .into_owned();
+    let beside = |suffix: &str| path.with_file_name(format!("{name}.{suffix}"));
+    let (partial, old) = (beside("files-partial"), beside("files-old"));
+    let written = std::fs::File::create(&partial).and_then(|mut file| {
+        file.write_all(bytes)?;
+        file.sync_all()
+    });
+    if let Err(e) = written.and_then(|()| files_win::replace_file(&partial, path, &old)) {
+        let _ = std::fs::remove_file(&partial);
+        return Err(e);
+    }
+    // ReplaceFileW kept the old file as a backup; the new one is safely in place now.
+    if let Err(e) = std::fs::remove_file(&old)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(error = %e, "the editor's backup copy stayed beside the file");
+    }
+    Ok(())
+}
+
+/// A file's size and last change (Alt+F follows a growing file by these).
+#[tauri::command(async)]
+pub fn editor_stamp(request: EditorPathRequest) -> Result<FileStamp, IpcError> {
+    let path = disk_path(&request.path)?;
+    stamp_of(&path).map_err(|e| about(&path, e))
+}
+
+#[derive(Debug, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EditorLinesRequest {
+    pub path: String,
+    #[specta(type = u32)]
+    pub first: u64,
+    pub count: u32,
+}
+
+/// Some lines of a file too big to edit.
+#[derive(Debug, Clone, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EditorLines {
+    pub lines: Vec<String>,
+    /// The file's lines when it was last indexed.
+    #[specta(type = u32)]
+    pub total: u64,
+}
+
+/// The index of `path`, built again when the file's length changed (Alt+F).
+fn index_of(state: &AppState, path: &Path) -> Result<Arc<LineIndex>, IpcError> {
+    let key = path.display().to_string().to_lowercase();
+    let size = std::fs::metadata(path).map_err(|e| about(path, e))?.len();
+    if let Some(index) = lock(&state.editors.indexes).get(&key)
+        && index.len() == size
+    {
+        return Ok(Arc::clone(index));
+    }
+    let index = Arc::new(LineIndex::build(path).map_err(|e| about(path, e))?);
+    lock(&state.editors.indexes).insert(key, Arc::clone(&index));
+    Ok(index)
+}
+
+#[tauri::command(async)]
+pub fn editor_lines(
+    state: tauri::State<'_, AppState>,
+    request: EditorLinesRequest,
+) -> Result<EditorLines, IpcError> {
+    let path = disk_path(&request.path)?;
+    let index = index_of(&state, &path)?;
+    let lines = index
+        .lines(request.first, request.count.min(10_000))
+        .map_err(|e| about(&path, e))?;
+    Ok(EditorLines {
+        lines,
+        total: index.line_count(),
+    })
+}
+
+#[derive(Debug, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EditorByteRequest {
+    pub path: String,
+    #[specta(type = u32)]
+    pub offset: u64,
+}
+
+/// The line (from 0) that byte `offset` of a big file is on (Ctrl+G `@byte`).
+#[tauri::command(async)]
+pub fn editor_line_at_byte(
+    state: tauri::State<'_, AppState>,
+    request: EditorByteRequest,
+) -> Result<u32, IpcError> {
+    let path = disk_path(&request.path)?;
+    let index = index_of(&state, &path)?;
+    let line = index
+        .line_at_byte(request.offset)
+        .map_err(|e| about(&path, e))?;
+    Ok(u32::try_from(line).unwrap_or(u32::MAX))
+}
+
+/// A closed editor window's indexes go.
+pub fn forget(app: &tauri::AppHandle) {
+    lock(&app.state::<AppState>().editors.indexes).clear();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unsaved_changes_hold_the_window_until_let_go() {
+        let editors = Editors::default();
+        assert!(!editors.holds_window());
+        editors.unsaved.store(true, Ordering::SeqCst);
+        assert!(editors.holds_window());
+        editors.unsaved.store(false, Ordering::SeqCst);
+        assert!(!editors.holds_window());
+    }
+
+    #[test]
+    fn the_editor_reaches_names_plain_paths_miss() {
+        // B-19: a plain path drops the trailing dot of `a.` and reads `nul` as a device.
+        let disk = disk_path(r"C:\notes\a.").unwrap();
+        assert_eq!(disk, std::path::PathBuf::from(r"\\?\C:\notes\a."));
+        let d = tempfile::tempdir().unwrap();
+        let odd = disk_path(&d.path().join("a.").display().to_string()).unwrap();
+        write_document(&odd, b"kept as named").unwrap();
+        assert_eq!(std::fs::read(&odd).unwrap(), b"kept as named");
+        assert!(!d.path().join("a").exists(), "not the file without the dot");
+        assert!(disk_path("relative.txt").is_err());
+    }
+
+    #[test]
+    fn a_save_replaces_the_file_and_leaves_nothing_beside_it() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("notes.txt");
+        std::fs::write(&path, "old").unwrap();
+        write_document(&path, b"new words").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"new words");
+        // A new file is made too.
+        let fresh = d.path().join("fresh.md");
+        write_document(&fresh, b"# hi").unwrap();
+        assert_eq!(std::fs::read(&fresh).unwrap(), b"# hi");
+        let mut names: Vec<String> = std::fs::read_dir(d.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["fresh.md", "notes.txt"]);
+    }
+
+    #[test]
+    fn a_save_that_fails_keeps_the_old_file() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("locked.txt");
+        std::fs::write(&path, "kept").unwrap();
+        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&path, perms.clone()).unwrap();
+        assert!(write_document(&path, b"lost").is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"kept");
+        // On Windows this only clears the read-only attribute, so the folder can go.
+        #[allow(clippy::permissions_set_readonly_false)]
+        perms.set_readonly(false);
+        std::fs::set_permissions(&path, perms).unwrap();
+        let names: Vec<String> = std::fs::read_dir(d.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["locked.txt"], "no partial file stays");
+    }
+}

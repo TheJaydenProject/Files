@@ -7,6 +7,8 @@ import { registerAllCommands } from "./commands/register-all";
 import { archiveControls } from "./features/archive/archive-actions";
 import { binControls } from "./features/bin/bin-actions";
 import { compareControls } from "./features/compare/compare-actions";
+import { editorControls } from "./features/editor/active-editor";
+import { EDITOR_LABEL, EditorWindow } from "./features/editor/editor-window";
 import { frameControls } from "./features/frame/active-frame";
 import { windowTabControls } from "./features/frame/active-window-tabs";
 import { openNewWindow } from "./features/frame/new-window";
@@ -122,6 +124,7 @@ registerAllCommands({
   rename: renameControls,
   bin: binControls,
   compare: compareControls,
+  editor: editorControls,
 });
 
 // Vite replaces the flag at build time, so normal builds drop this branch and the file.
@@ -132,8 +135,14 @@ if (import.meta.env.VITE_E2E === "1") {
 const root = document.getElementById("root");
 if (!root) throw new Error("index.html has no #root element");
 
-// A viewer window loads the same page and shows the picture instead of panes.
-const isViewer = getCurrentWindow().label.startsWith("viewer-");
-createRoot(root).render(
-  <StrictMode>{isViewer ? <ViewerWindow /> : <App />}</StrictMode>,
+// A viewer window loads the same page and shows the picture instead of panes; the
+// editor window shows its tabs of text.
+const label = getCurrentWindow().label;
+const page = label.startsWith("viewer-") ? (
+  <ViewerWindow />
+) : label === EDITOR_LABEL ? (
+  <EditorWindow />
+) : (
+  <App />
 );
+createRoot(root).render(<StrictMode>{page}</StrictMode>);

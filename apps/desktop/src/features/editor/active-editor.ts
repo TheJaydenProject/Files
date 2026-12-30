@@ -1,0 +1,39 @@
+import { commands } from "../../bindings";
+import { notify } from "../notifications/notes";
+import { activePane } from "../panes/active-pane";
+import type { EditorControls } from "./editor-commands";
+
+/** The editor window's own controls while it's mounted (every control but openChosen). */
+export type EditorWindowControls = Omit<EditorControls, "openChosen">;
+
+let active: EditorWindowControls | null = null;
+
+export function setActiveEditor(controls: EditorWindowControls | null): void {
+  active = controls;
+}
+
+/** F3 in the main window: what is chosen in the pane opens in the editor window. */
+async function openChosen(): Promise<void> {
+  const pane = activePane();
+  if (pane === null) return;
+  await pane.whenSelected();
+  const items = pane.chosenItems();
+  if (items === null) return;
+  const result = await commands.editorShow({ items });
+  if (result.status === "error") notify(result.error.message);
+}
+
+/** Forwards to the editor mounted in this window, so the commands register at start-up. */
+export const editorControls: EditorControls = {
+  openChosen: () => void openChosen(),
+  save: (asNew) => active?.save(asNew),
+  reload: () => active?.reload(),
+  insertTime: () => active?.insertTime(),
+  close: (which) => active?.close(which),
+  stepTab: (step) => active?.stepTab(step),
+  newText: () => active?.newText(),
+  open: () => active?.open(),
+  goTo: () => active?.goTo(),
+  isFollowing: () => active?.isFollowing() ?? false,
+  toggleFollow: () => active?.toggleFollow(),
+};

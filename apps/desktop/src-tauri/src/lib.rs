@@ -106,6 +106,8 @@ pub struct AppState {
     pub size_walks: commands::sizes::SizeWalks,
     /// Each tab's disk-usage view.
     pub usages: commands::sizes::Usages,
+    /// Files waiting for the editor window, and big files' line indexes.
+    pub editors: commands::editor::Editors,
 }
 
 impl AppState {
@@ -401,14 +403,24 @@ pub fn run(cli: cli::Cli) {
             marks: commands::viewer::Marks::default(),
             size_walks: commands::sizes::SizeWalks::default(),
             usages: commands::sizes::Usages::default(),
+            editors: commands::editor::Editors::default(),
         })
         .on_window_event(|window, event| match event {
             // Closed by the user; Exit closes windows without asking, and keeps them all.
             tauri::WindowEvent::CloseRequested { api, .. } => {
+                // The editor with unsaved changes asks first; its answer closes it again.
+                if window.label() == commands::editor::EDITOR
+                    && commands::editor::ask_before_closing(window.app_handle())
+                {
+                    api.prevent_close();
+                    return;
+                }
                 let state = window.state::<AppState>();
                 let is_last = window.app_handle().webview_windows().len() <= 1;
-                // A viewer just closes: it never hides to the tray, nor keeps a layout.
-                let is_viewer = window.label().starts_with("viewer-");
+                // A viewer or the editor just closes: it never hides to the tray, nor keeps
+                // a layout (the editor keeps its tabs itself).
+                let is_viewer = window.label().starts_with("viewer-")
+                    || window.label() == commands::editor::EDITOR;
                 // close_to_tray: the last window hides, and Files runs on in the tray.
                 if !is_viewer && commands::tray::hides_to_tray(&state, is_last) {
                     api.prevent_close();
@@ -432,6 +444,9 @@ pub fn run(cli: cli::Cli) {
                 state.panes.close_window(window.label());
                 state.file_tokens.forget_window(window.label());
                 commands::viewer::forget(window.app_handle(), window.label());
+                if window.label() == commands::editor::EDITOR {
+                    commands::editor::forget(window.app_handle());
+                }
                 state.max_buttons.forget(window.label());
                 let mut zones = state.drop_zones.lock().unwrap_or_else(PoisonError::into_inner);
                 zones.remove(window.label());
@@ -489,6 +504,11 @@ pub fn run(cli: cli::Cli) {
                         std::path::Path::new(&file),
                         Some("main"),
                     );
+                }
+                cli::LaunchAction::OpenText(file) => {
+                    let cwd = std::env::current_dir().unwrap_or_default();
+                    let file = cli::resolve_folder(file, &cwd);
+                    commands::editor::open_in_editor(app.handle(), vec![file]);
                 }
                 // --update with no Files running ended before the app was built.
                 cli::LaunchAction::Front | cli::LaunchAction::Quit | cli::LaunchAction::Update => {}

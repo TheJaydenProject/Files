@@ -185,7 +185,7 @@ pub fn open_viewer(app: &tauri::AppHandle, path: &Path, opener: Option<&str>) {
 
 /// A viewer's place: over the window that opened it, a little in from its corner, so
 /// it opens on that window's monitor.
-fn near(window: &tauri::WebviewWindow) -> Option<files_settings::WindowGeometry> {
+pub(crate) fn near(window: &tauri::WebviewWindow) -> Option<files_settings::WindowGeometry> {
     let at = window.outer_position().ok()?;
     let size = window.outer_size().ok()?;
     let scale = window.scale_factor().unwrap_or(1.0);

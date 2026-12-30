@@ -1,0 +1,202 @@
+//! Which files are text, by name: Enter opens those in Files' editor (`[editor] enter`).
+
+/// Extensions of text: prose, data, logs, settings and source code. Scripts are here too:
+/// Enter shows a script rather than running it (Open with… or the Windows menu runs it).
+const TEXT_EXTENSIONS: &[&str] = &[
+    "txt",
+    "text",
+    "md",
+    "markdown",
+    "rst",
+    "adoc",
+    "org",
+    "log",
+    "csv",
+    "tsv",
+    "json",
+    "jsonl",
+    "ndjson",
+    "json5",
+    "jsonc",
+    "geojson",
+    "xml",
+    "xsd",
+    "xsl",
+    "yaml",
+    "yml",
+    "toml",
+    "ini",
+    "cfg",
+    "conf",
+    "config",
+    "properties",
+    "env",
+    "editorconfig",
+    "reg",
+    "inf",
+    "html",
+    "htm",
+    "xhtml",
+    "css",
+    "scss",
+    "sass",
+    "less",
+    "js",
+    "mjs",
+    "cjs",
+    "jsx",
+    "ts",
+    "mts",
+    "cts",
+    "tsx",
+    "vue",
+    "svelte",
+    "rs",
+    "go",
+    "py",
+    "pyi",
+    "rb",
+    "php",
+    "pl",
+    "pm",
+    "lua",
+    "r",
+    "jl",
+    "dart",
+    "swift",
+    "kt",
+    "kts",
+    "java",
+    "scala",
+    "groovy",
+    "gradle",
+    "c",
+    "h",
+    "cc",
+    "cpp",
+    "cxx",
+    "hpp",
+    "hh",
+    "hxx",
+    "inl",
+    "cs",
+    "fs",
+    "fsx",
+    "vb",
+    "zig",
+    "nim",
+    "hs",
+    "ml",
+    "mli",
+    "ex",
+    "exs",
+    "erl",
+    "clj",
+    "cljs",
+    "elm",
+    "sql",
+    "graphql",
+    "gql",
+    "proto",
+    "cmake",
+    "mk",
+    "ps1",
+    "psm1",
+    "psd1",
+    "sh",
+    "bash",
+    "zsh",
+    "fish",
+    "bat",
+    "cmd",
+    "vbs",
+    "ahk",
+    "tex",
+    "bib",
+    "srt",
+    "vtt",
+    "diff",
+    "patch",
+    "lock",
+    "gitignore",
+    "gitattributes",
+    "dockerignore",
+    "npmrc",
+    "csproj",
+    "vcxproj",
+    "sln",
+    "props",
+    "targets",
+    "manifest",
+    "plist",
+    "nfo",
+    "asm",
+    "s",
+    "glsl",
+    "hlsl",
+    "wgsl",
+];
+
+/// Whole names of text files that have no extension (or only a leading dot).
+const TEXT_NAMES: &[&str] = &[
+    "makefile",
+    "dockerfile",
+    "license",
+    "readme",
+    "changelog",
+    "authors",
+    "codeowners",
+    "gemfile",
+    "rakefile",
+    "procfile",
+    "vagrantfile",
+    "justfile",
+];
+
+/// Whether `name` is a text file Files' editor opens: by its extension, or by a whole
+/// name such as `Makefile` or `.gitignore`.
+pub fn is_text_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if TEXT_NAMES.contains(&lower.as_str()) {
+        return true;
+    }
+    match lower.rsplit_once('.') {
+        // `.gitignore`: the name is all extension.
+        Some((_, ext)) => TEXT_EXTENSIONS.contains(&ext),
+        None => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_files_are_known_by_their_name() {
+        for name in [
+            "notes.txt",
+            "README.md",
+            "data.JSON",
+            "events.jsonl",
+            "build.rs",
+            "app.tsx",
+            "run.ps1",
+            "server.log",
+            "Makefile",
+            ".gitignore",
+            "Dockerfile",
+        ] {
+            assert!(is_text_name(name), "{name}");
+        }
+        for name in [
+            "photo.jpg",
+            "setup.exe",
+            "archive.zip",
+            "book.pdf",
+            "no-extension",
+            "Makefile.exe",
+        ] {
+            assert!(!is_text_name(name), "{name}");
+        }
+    }
+}

@@ -1,4 +1,8 @@
 import {
+  type EditorControls,
+  registerEditorCommands,
+} from "../features/editor/editor-commands";
+import {
   registerViewerCommands,
   type ViewerControls,
 } from "../features/viewer/viewer-commands";
@@ -74,6 +78,7 @@ export interface AllControls {
   rename: RenameControls;
   bin: BinControls;
   compare: CompareControls;
+  editor: EditorControls;
 }
 
 /** The main window's whole registry, as the app and the parity suite build it. */
@@ -102,4 +107,5 @@ export function registerAllCommands(controls: AllControls): void {
   registerRenameCommands(controls.rename);
   registerBinCommands(controls.bin);
   registerCompareCommands(controls.compare);
+  registerEditorCommands(controls.editor);
 }

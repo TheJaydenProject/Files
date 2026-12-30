@@ -89,7 +89,7 @@ pub fn links_registered() -> bool {
 #[tauri::command(async)]
 pub fn links_register(on: bool) -> Result<bool, IpcError> {
     let root = RegRoot::user();
-    for scheme in [SCHEME, crate::cli::VIEWER_SCHEME] {
+    for scheme in [SCHEME, crate::cli::VIEWER_SCHEME, crate::cli::TEXT_SCHEME] {
         if on {
             let files_exe = std::env::current_exe()?;
             files_shell::register_scheme(&root, scheme, &files_exe)

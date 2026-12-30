@@ -160,6 +160,10 @@ pub enum OpenOutcome {
     Picture {
         path: String,
     },
+    /// A text file, for Files' editor (`[editor] enter`).
+    Text {
+        path: String,
+    },
 }
 
 /// The listing's version after a sort or filter change.
@@ -1080,6 +1084,7 @@ impl Panes {
         id: EntryId,
         generation: u64,
         pictures_in_viewer: bool,
+        texts_in_editor: bool,
     ) -> Result<OpenOutcome, IpcError> {
         let shared = self.tab(key)?;
         let (file, password) = {
@@ -1128,7 +1133,13 @@ impl Panes {
         if pictures_in_viewer && is_picture {
             return Ok(OpenOutcome::Picture { path });
         }
-        files_win::shell_open(Path::new(&path))?;
+        let is_text = Path::new(&path)
+            .file_name()
+            .is_some_and(|name| files_text::is_text_name(&name.to_string_lossy()));
+        if texts_in_editor && is_text {
+            return Ok(OpenOutcome::Text { path });
+        }
+        launch(Path::new(&path))?;
         Ok(OpenOutcome::Launched)
     }
 
@@ -1611,6 +1622,18 @@ pub fn listing_refresh(
     state.panes.refresh(&key, request.select_name)
 }
 
+/// Opens a file in its own program. A test never starts one: it gets an error naming the
+/// file instead, so a test that reaches here by mistake fails rather than opening a window.
+fn launch(path: &Path) -> std::io::Result<()> {
+    #[cfg(test)]
+    return Err(std::io::Error::other(format!(
+        "a test would have opened {} in its program",
+        path.display()
+    )));
+    #[cfg(not(test))]
+    files_win::shell_open(path)
+}
+
 #[tauri::command(async)]
 pub fn entry_open(
     window: tauri::Window,
@@ -1618,17 +1641,26 @@ pub fn entry_open(
     request: EntryOpenRequest,
 ) -> Result<OpenOutcome, IpcError> {
     let key = TabKey::of(&window, request.tab);
-    let in_viewer = state.settings.config().pictures.open_in_viewer;
-    match state
-        .panes
-        .entry_open(&key, request.entry, request.generation, in_viewer)?
-    {
+    let config = state.settings.config();
+    let (in_viewer, in_editor) = (config.pictures.open_in_viewer, config.editor.enter);
+    drop(config);
+    match state.panes.entry_open(
+        &key,
+        request.entry,
+        request.generation,
+        in_viewer,
+        in_editor,
+    )? {
         OpenOutcome::Picture { path } => {
             crate::commands::viewer::open_viewer(
                 window.app_handle(),
                 Path::new(&path),
                 Some(window.label()),
             );
+            Ok(OpenOutcome::Launched)
+        }
+        OpenOutcome::Text { path } => {
+            crate::commands::editor::open_in_editor(window.app_handle(), vec![path]);
             Ok(OpenOutcome::Launched)
         }
         outcome => Ok(outcome),
@@ -2249,7 +2281,7 @@ mod tests {
         let generation = last(&rx).generation;
         // Enter on the zip goes inside it.
         let outcome = panes
-            .entry_open(&tab(1), row_id(&panes, "pack.zip"), generation, true)
+            .entry_open(&tab(1), row_id(&panes, "pack.zip"), generation, true, false)
             .unwrap();
         let OpenOutcome::Navigated { view } = outcome else {
             panic!("an archive opens as a folder");
@@ -2267,12 +2299,12 @@ mod tests {
         assert_eq!(names, ["docs", "readme.txt"]);
         // A folder inside opens as one too.
         panes
-            .entry_open(&tab(1), row_id(&panes, "docs"), generation, true)
+            .entry_open(&tab(1), row_id(&panes, "docs"), generation, true, false)
             .unwrap();
         let generation = last(&rx).generation;
         // A file inside opens from a copy outside the archive (a picture, so nothing runs here).
         let OpenOutcome::Picture { path } = panes
-            .entry_open(&tab(1), row_id(&panes, "pic.png"), generation, true)
+            .entry_open(&tab(1), row_id(&panes, "pic.png"), generation, true, false)
             .unwrap()
         else {
             panic!("a picture inside opens in the viewer");
@@ -2385,18 +2417,19 @@ mod tests {
         let generation = last(&rx).generation;
         let pic = row_id(&panes, "pic.png");
         let asked = panes
-            .entry_open(&tab(1), pic, generation, true)
+            .entry_open(&tab(1), pic, generation, true, false)
             .unwrap_err();
         assert_eq!(asked.code, ErrorCode::NeedsPassword);
         assert_eq!(asked.message, "pack.zip needs a password.");
         panes.set_archive_password(&zip.display().to_string(), "wrong".to_owned());
         let wrong = panes
-            .entry_open(&tab(1), pic, generation, true)
+            .entry_open(&tab(1), pic, generation, true, false)
             .unwrap_err();
         assert_eq!(wrong.message, "Wrong password for pack.zip.");
         panes.set_archive_password(&zip.display().to_string(), "right".to_owned());
-        let OpenOutcome::Picture { path } =
-            panes.entry_open(&tab(1), pic, generation, true).unwrap()
+        let OpenOutcome::Picture { path } = panes
+            .entry_open(&tab(1), pic, generation, true, false)
+            .unwrap()
         else {
             panic!("the right password opens it");
         };
@@ -2493,7 +2526,7 @@ mod tests {
         let row = rows.iter().find(|r| r.name == name).cloned();
         let cursor = row.as_ref().map(|r| r.id);
         let copied = panes.chosen(&tab(1), done.generation, cursor);
-        let opened = cursor.map(|at| panes.entry_open(&tab(1), at, done.generation, false));
+        let opened = cursor.map(|at| panes.entry_open(&tab(1), at, done.generation, false, false));
         let restored =
             crate::commands::bin::restore_chosen(&panes, &tab(1), done.generation, cursor);
         panes.close(&tab(1));
@@ -2622,11 +2655,11 @@ mod tests {
         assert!(columns.percent_full <= 100);
         assert!(!c.type_name.is_empty());
         let view = match panes
-            .entry_open(&tab(1), c.id, done.generation, false)
+            .entry_open(&tab(1), c.id, done.generation, false, false)
             .unwrap()
         {
             OpenOutcome::Navigated { view } => view,
-            OpenOutcome::Launched | OpenOutcome::Picture { .. } => {
+            OpenOutcome::Launched | OpenOutcome::Picture { .. } | OpenOutcome::Text { .. } => {
                 panic!("a drive must open in the pane")
             }
         };
@@ -2933,7 +2966,7 @@ mod tests {
         let rows = panes.window(&tab(1), 0, 2).unwrap().rows;
         let photo = rows.iter().find(|r| r.name == "photo.JPG").unwrap().id;
         match panes
-            .entry_open(&tab(1), photo, done.generation, true)
+            .entry_open(&tab(1), photo, done.generation, true, false)
             .unwrap()
         {
             OpenOutcome::Picture { path } => {
@@ -2941,6 +2974,34 @@ mod tests {
             }
             other => panic!("expected the viewer, got {other:?}"),
         }
+        panes.close(&tab(1));
+    }
+
+    #[test]
+    fn a_text_file_opened_in_a_pane_goes_to_the_editor_when_set() {
+        // `[editor] enter`: Enter on a text file opens it in Files' editor.
+        let d = folder_with(&["notes.txt", "photo.jpg"]);
+        let panes = Panes::default();
+        let rx = open(&panes, &tab(1), &d.path().display().to_string());
+        let done = last(&rx);
+        let rows = panes.window(&tab(1), 0, 2).unwrap().rows;
+        let id = |name: &str| rows.iter().find(|r| r.name == name).unwrap().id;
+        match panes
+            .entry_open(&tab(1), id("notes.txt"), done.generation, true, true)
+            .unwrap()
+        {
+            OpenOutcome::Text { path } => {
+                assert_eq!(path, d.path().join("notes.txt").display().to_string());
+            }
+            other => panic!("expected the editor, got {other:?}"),
+        }
+        // A picture still goes to the viewer.
+        assert!(matches!(
+            panes
+                .entry_open(&tab(1), id("photo.jpg"), done.generation, true, true)
+                .unwrap(),
+            OpenOutcome::Picture { .. }
+        ));
         panes.close(&tab(1));
     }
 
@@ -3046,9 +3107,14 @@ mod tests {
         let rx = open(&panes, &tab(1), &d.path().display().to_string());
         let parent = last(&rx).generation;
         let inner = panes.window(&tab(1), 0, 10).unwrap().rows[0].id;
-        let view = match panes.entry_open(&tab(1), inner, parent, false).unwrap() {
+        let view = match panes
+            .entry_open(&tab(1), inner, parent, false, false)
+            .unwrap()
+        {
             OpenOutcome::Navigated { view } => view,
-            OpenOutcome::Launched | OpenOutcome::Picture { .. } => panic!("a folder must navigate"),
+            OpenOutcome::Launched | OpenOutcome::Picture { .. } | OpenOutcome::Text { .. } => {
+                panic!("a folder must navigate")
+            }
         };
         assert!(view.address.ends_with("inner"));
         let done = last(&rx);
@@ -3101,7 +3167,9 @@ mod tests {
         let old = last(&rx).generation;
         let id = panes.window(&tab(1), 0, 1).unwrap().rows[0].id;
         last(&open(&panes, &tab(1), &b.path().display().to_string()));
-        let e = panes.entry_open(&tab(1), id, old, false).unwrap_err();
+        let e = panes
+            .entry_open(&tab(1), id, old, false, false)
+            .unwrap_err();
         assert_eq!(e.code, ErrorCode::Busy);
         assert!(e.retryable);
     }

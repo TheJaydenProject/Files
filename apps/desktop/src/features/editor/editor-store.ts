@@ -1,0 +1,110 @@
+// The editor window's state outside React (one editor window per page), so its actions
+// can read and change it at once; the window reads it through useEditorStore.
+
+import { useSyncExternalStore } from "react";
+import type { EditorConfig_Serialize, Eol } from "../../bindings";
+import type { CloseWhich } from "./editor-tabs";
+
+/** One tab: a file (or a new text) and how it was read. */
+export interface Tab {
+  id: number;
+  /** The file; null for a new text not yet saved. */
+  path: string | null;
+  name: string;
+  encoding: string;
+  bom: boolean;
+  eol: Eol;
+  readOnly: boolean;
+  /** Why it opened read-only, in a sentence. */
+  note: string | null;
+  size: number;
+  isBinary: boolean;
+  /** Its text is in CodeMirror: false for a file too big to edit, or a binary one. */
+  isText: boolean;
+  isChanged: boolean;
+  /** The cursor, as a position in the text. */
+  cursor: number;
+  /** A file too big to edit: its lines as last counted, and the first one in view. */
+  totalLines: number;
+  topLine: number;
+  /** Size and last change when read or saved, which Alt+F watches. */
+  stamp: { size: number; modifiedMs: number } | null;
+}
+
+/** What the bar under the tabs asks. */
+export type Prompt =
+  | { kind: "open"; text: string }
+  | { kind: "save-as"; text: string }
+  | { kind: "go-to"; text: string }
+  | { kind: "unsaved"; which: CloseWhich; ids: number[] }
+  | { kind: "reload"; id: number }
+  | { kind: "close-window" };
+
+/** The status line's cursor facts for a text tab. */
+export interface Caret {
+  line: number;
+  lines: number;
+  column: number;
+  /** Lines the selection touches; 0 with no selection. */
+  selectedLines: number;
+}
+
+export interface EditorStore {
+  config: EditorConfig_Serialize | null;
+  keys: Readonly<Record<string, string | readonly string[]>>;
+  tabs: readonly Tab[];
+  activeId: number | null;
+  prompt: Prompt | null;
+  problem: string | null;
+  caret: Caret;
+  isFollowing: boolean;
+  /** Ctrl+G or Alt+F in a big file: the line to show, counted so a repeat still moves. */
+  jump: { line: number; count: number } | null;
+  /** The folder pane (Alt+E) and its width, kept in state.toml's `[editor]`. */
+  paneShown: boolean;
+  paneWidth: number;
+}
+
+let store: EditorStore = {
+  config: null,
+  keys: {},
+  tabs: [],
+  activeId: null,
+  prompt: null,
+  problem: null,
+  caret: { line: 1, lines: 1, column: 1, selectedLines: 0 },
+  isFollowing: false,
+  jump: null,
+  paneShown: true,
+  paneWidth: 260,
+};
+const listeners = new Set<() => void>();
+
+export function getStore(): EditorStore {
+  return store;
+}
+
+export function setStore(change: Partial<EditorStore>): void {
+  store = { ...store, ...change };
+  for (const listener of listeners) listener();
+}
+
+/** Changes one tab, by id. */
+export function updateTab(id: number, change: Partial<Tab>): void {
+  setStore({
+    tabs: store.tabs.map((t) => (t.id === id ? { ...t, ...change } : t)),
+  });
+}
+
+export function activeTab(): Tab | undefined {
+  return store.tabs.find((t) => t.id === store.activeId);
+}
+
+function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+export function useEditorStore(): EditorStore {
+  return useSyncExternalStore(subscribe, getStore);
+}

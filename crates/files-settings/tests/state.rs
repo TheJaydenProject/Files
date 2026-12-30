@@ -1,7 +1,7 @@
 use files_settings::{
-    DataDir, Flags, FrameState, PaletteState, PaneState, RecentFolder, RecentState, SavedWindow,
-    State, WindowGeometry, WindowTabState, datetime_from_unix_ms, save_flags, save_palette,
-    save_recent, save_windows, unix_ms_of,
+    DataDir, EditorState, EditorTab, Flags, FrameState, PaletteState, PaneState, RecentFolder,
+    RecentState, SavedWindow, State, WindowGeometry, WindowTabState, datetime_from_unix_ms,
+    save_editor, save_flags, save_palette, save_recent, save_windows, unix_ms_of,
 };
 
 /// One window tab: its frame and its two panes.
@@ -143,6 +143,41 @@ fn flags_save_and_keep_the_rest_of_state_toml() {
         "the note was shown, and when updates were asked for"
     );
     assert_eq!(state.palette, palette, "other sections stay");
+}
+
+#[test]
+fn editor_tabs_save_as_design_writes_them_and_load_back() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = DataDir::at(d.path());
+    save_flags(&dir, &Flags::default()).unwrap();
+    let editor = EditorState {
+        tree: false,
+        tree_width: 300,
+        tabs: vec![
+            EditorTab {
+                path: r"C:\src\notes.md".into(),
+                cursor: 1204,
+            },
+            EditorTab {
+                path: r"D:\logs\today.log".into(),
+                cursor: 0,
+            },
+        ],
+    };
+    save_editor(&dir, &editor).unwrap();
+    let text = std::fs::read_to_string(dir.state()).unwrap();
+    assert!(
+        text.contains("[[editor.tab]]"),
+        "DESIGN 8.3's shape: {text}"
+    );
+    let (state, problem) = State::load(&dir);
+    assert_eq!(problem, None);
+    assert_eq!(state.editor, editor);
+    assert_eq!(state.flags, Flags::default(), "other sections stay");
+    // Never saved: the tree shows, 260 px wide, and no tab reopens.
+    let (fresh, _) = State::load(&DataDir::at(tempfile::tempdir().unwrap().path()));
+    assert_eq!((fresh.editor.tree, fresh.editor.tree_width), (true, 260));
+    assert!(fresh.editor.tabs.is_empty());
 }
 
 #[test]
