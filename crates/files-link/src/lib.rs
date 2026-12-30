@@ -2,10 +2,18 @@
 //! Link (DESIGN FR-17, 7.9): one PC sees and drives another after the host allows it,
 //! over the LAN or a self-hosted relay, end-to-end encrypted with Noise.
 
+mod codec;
+mod error;
 mod identity;
+mod noise;
 mod peers;
+mod transport;
 
+pub use codec::{InputEvent, MAX_MESSAGE, Message, MouseButton, Screen, Stats};
+pub use error::LinkError;
 pub use identity::{
     Identity, decode_public_key, encode_public_key, fingerprint_of, id_of, noise_public_of, verify,
 };
+pub use noise::{NoiseSession, handshake_initiator, handshake_responder};
 pub use peers::{Allowed, Peer, Peers};
+pub use transport::Frames;

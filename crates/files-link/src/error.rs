@@ -1,0 +1,16 @@
+//! Why a Link session can't go on (DESIGN 7.9, 10).
+
+/// What ended or refused a Link session.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum LinkError {
+    /// A frame failed Noise's check: altered, replayed or out of order on its way, so the
+    /// session ended rather than trust it (DESIGN 10, "Link relay").
+    #[error("A Link frame was altered on its way, so the session ended.")]
+    Tampered,
+    /// The other PC, or the connection, is gone.
+    #[error("The Link session is closed.")]
+    Closed,
+    /// The other side broke the Link protocol.
+    #[error("The other PC broke the Link protocol: {0}")]
+    Protocol(String),
+}
