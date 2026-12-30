@@ -15,6 +15,15 @@ export interface EditorControls {
   goTo(): void;
   isFollowing(): boolean;
   toggleFollow(): void;
+  find(): void;
+  findNext(): void;
+  findPrevious(): void;
+  isWrapped(): boolean;
+  toggleWrap(): void;
+  hasMinimap(): boolean;
+  toggleMinimap(): void;
+  openSettings(): void;
+  textSize(how: "bigger" | "smaller" | "reset"): void;
 }
 
 /**
@@ -123,5 +132,63 @@ export function registerEditorCommands(controls: EditorControls): void {
     keys: ["Alt+F"],
     lit: () => controls.isFollowing(),
     run: () => controls.toggleFollow(),
+  });
+  text({
+    id: "editor.find",
+    title: "Find",
+    keys: ["Ctrl+F"],
+    run: () => controls.find(),
+  });
+  text({
+    id: "editor.find-next",
+    title: "Find next",
+    keys: ["F3"],
+    run: () => controls.findNext(),
+  });
+  text({
+    id: "editor.find-previous",
+    title: "Find previous",
+    keys: ["Shift+F3"],
+    run: () => controls.findPrevious(),
+  });
+  text({
+    id: "editor.wrap",
+    title: "Wrap lines",
+    short: "Wrap",
+    keys: ["Alt+Z"],
+    lit: () => controls.isWrapped(),
+    run: () => controls.toggleWrap(),
+  });
+  text({
+    id: "editor.minimap",
+    title: "Minimap",
+    keys: ["Alt+M"],
+    lit: () => controls.hasMinimap(),
+    run: () => controls.toggleMinimap(),
+  });
+  add({
+    id: "editor.settings",
+    title: "Editor settings",
+    short: "Settings",
+    keys: ["Ctrl+,"],
+    run: () => controls.openSettings(),
+  });
+  text({
+    id: "editor.text-bigger",
+    title: "Bigger text",
+    keys: ["Ctrl+="],
+    run: () => controls.textSize("bigger"),
+  });
+  text({
+    id: "editor.text-smaller",
+    title: "Smaller text",
+    keys: ["Ctrl+-"],
+    run: () => controls.textSize("smaller"),
+  });
+  text({
+    id: "editor.text-reset",
+    title: "Text at its normal size",
+    keys: ["Ctrl+0"],
+    run: () => controls.textSize("reset"),
   });
 }

@@ -63,6 +63,8 @@ export interface EditorStore {
   /** The folder pane (Alt+E) and its width, kept in state.toml's `[editor]`. */
   paneShown: boolean;
   paneWidth: number;
+  /** The editor settings (Ctrl+,) are open. */
+  settingsOpen: boolean;
 }
 
 let store: EditorStore = {
@@ -77,6 +79,7 @@ let store: EditorStore = {
   jump: null,
   paneShown: true,
   paneWidth: 260,
+  settingsOpen: false,
 };
 const listeners = new Set<() => void>();
 

@@ -74,6 +74,27 @@ test("the editor's file and tab keys run its commands (Part II)", () => {
   expect(map.lookup("main", "Ctrl+S")).toBeUndefined();
 });
 
+test("find, wrap, minimap, text size and the settings have their keys", () => {
+  const map = keymap();
+  const want: [string, string][] = [
+    ["Ctrl+F", "editor.find"],
+    ["F3", "editor.find-next"],
+    ["Shift+F3", "editor.find-previous"],
+    ["Alt+Z", "editor.wrap"],
+    ["Alt+M", "editor.minimap"],
+    ["Ctrl+,", "editor.settings"],
+    ["Ctrl+=", "editor.text-bigger"],
+    ["Ctrl+-", "editor.text-smaller"],
+    ["Ctrl+0", "editor.text-reset"],
+  ];
+  for (const [keys, id] of want) {
+    expect(`${keys} ${map.lookup("editor", keys)}`).toBe(`${keys} ${id}`);
+  }
+  void getCommand("editor.text-bigger")?.run({ area: "editor" });
+  void getCommand("editor.wrap")?.run({ area: "editor" });
+  expect(calls).toEqual(["textSize bigger", "toggleWrap"]);
+});
+
 test("the editor's commands act on the editor window", () => {
   for (const id of ["editor.save", "editor.next-tab", "editor.go-to"]) {
     void getCommand(id)?.run({ area: "editor" });

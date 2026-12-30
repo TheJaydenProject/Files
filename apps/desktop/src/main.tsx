@@ -1,5 +1,5 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { StrictMode } from "react";
+import { lazy, StrictMode, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import { App } from "./app";
 import { commands } from "./bindings";
@@ -7,8 +7,7 @@ import { registerAllCommands } from "./commands/register-all";
 import { archiveControls } from "./features/archive/archive-actions";
 import { binControls } from "./features/bin/bin-actions";
 import { compareControls } from "./features/compare/compare-actions";
-import { editorControls } from "./features/editor/active-editor";
-import { EDITOR_LABEL, EditorWindow } from "./features/editor/editor-window";
+import { EDITOR_LABEL, editorControls } from "./features/editor/active-editor";
 import { frameControls } from "./features/frame/active-frame";
 import { windowTabControls } from "./features/frame/active-window-tabs";
 import { openNewWindow } from "./features/frame/new-window";
@@ -135,13 +134,22 @@ if (import.meta.env.VITE_E2E === "1") {
 const root = document.getElementById("root");
 if (!root) throw new Error("index.html has no #root element");
 
+// The editor and its CodeMirror load only in the editor window.
+const EditorWindow = lazy(() =>
+  import("./features/editor/editor-window").then((m) => ({
+    default: m.EditorWindow,
+  })),
+);
+
 // A viewer window loads the same page and shows the picture instead of panes; the
 // editor window shows its tabs of text.
 const label = getCurrentWindow().label;
 const page = label.startsWith("viewer-") ? (
   <ViewerWindow />
 ) : label === EDITOR_LABEL ? (
-  <EditorWindow />
+  <Suspense fallback={null}>
+    <EditorWindow />
+  </Suspense>
 ) : (
   <App />
 );

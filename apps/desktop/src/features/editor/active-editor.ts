@@ -3,6 +3,9 @@ import { notify } from "../notifications/notes";
 import { activePane } from "../panes/active-pane";
 import type { EditorControls } from "./editor-commands";
 
+/** The editor window's label (Rust's `EDITOR`): one window holds every file. */
+export const EDITOR_LABEL = "editor";
+
 /** The editor window's own controls while it's mounted (every control but openChosen). */
 export type EditorWindowControls = Omit<EditorControls, "openChosen">;
 
@@ -36,4 +39,13 @@ export const editorControls: EditorControls = {
   goTo: () => active?.goTo(),
   isFollowing: () => active?.isFollowing() ?? false,
   toggleFollow: () => active?.toggleFollow(),
+  find: () => active?.find(),
+  findNext: () => active?.findNext(),
+  findPrevious: () => active?.findPrevious(),
+  isWrapped: () => active?.isWrapped() ?? false,
+  toggleWrap: () => active?.toggleWrap(),
+  hasMinimap: () => active?.hasMinimap() ?? false,
+  toggleMinimap: () => active?.toggleMinimap(),
+  openSettings: () => active?.openSettings(),
+  textSize: (how) => active?.textSize(how),
 };

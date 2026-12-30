@@ -3,18 +3,20 @@ import { commands, events } from "../../bindings";
 import { createDispatcher, fieldKeepsKey } from "../../commands/dispatcher";
 import { buildKeymap } from "../../commands/keymap";
 import { type Area, getCommand, listCommands } from "../../commands/registry";
-import { formatSize } from "../../lib/format-size";
 import { Titlebar } from "../frame/titlebar";
 import { type EditorWindowControls, setActiveEditor } from "./active-editor";
 import { BigFileView } from "./big-file-view";
 import {
   activate,
   attachView,
+  changeTextSize,
   close,
+  find,
   focusText,
   followOnce,
   goTo,
   insertTime,
+  isWrapped,
   newText,
   openPaths,
   reconfigureAll,
@@ -22,8 +24,11 @@ import {
   save,
   saveTab,
   stepTabBy,
+  toggleMinimap,
+  toggleWrap,
 } from "./editor-actions";
 import { editorKeepsKey, editorTitle } from "./editor-model";
+import { EditorSettings } from "./editor-settings";
 import {
   activeTab,
   getStore,
@@ -34,12 +39,11 @@ import {
   useEditorStore,
 } from "./editor-store";
 import { keptTabs } from "./editor-tabs";
+import { indentLabel } from "./setup";
+import { languageOf, statusParts } from "./status";
 import "./editor.css";
 
 const CTX = { area: "editor" as const };
-
-/** The editor window's label (Rust's `EDITOR`): one window holds every file. */
-export const EDITOR_LABEL = "editor";
 
 function runCommand(id: string): void {
   const command = getCommand(id);
@@ -94,6 +98,15 @@ const controls: EditorWindowControls = {
     if (tab !== undefined) updateTab(tab.id, { stamp: null });
     setStore({ isFollowing });
   },
+  find: () => find("open"),
+  findNext: () => find("next"),
+  findPrevious: () => find("previous"),
+  isWrapped,
+  toggleWrap,
+  hasMinimap: () => getStore().config?.minimap ?? false,
+  toggleMinimap,
+  openSettings: () => setStore({ settingsOpen: true }),
+  textSize: changeTextSize,
 };
 
 /** The answer to the close question: save every changed tab, or let them go, then close. */
@@ -277,17 +290,24 @@ function PromptBar(props: { prompt: Prompt; tabs: readonly Tab[] }) {
   );
 }
 
-/** The status line (Part II): lines, size, encoding, line ends. */
+/** The status line's two sides (Part II "Text editor"). */
 function statusOf(
   tab: Tab,
-  caret: ReturnType<typeof getStore>["caret"],
-): string {
+  store: ReturnType<typeof getStore>,
+): { left: string; right: string } {
+  const { caret, config } = store;
   const eol = tab.eol === "CrLf" ? "CRLF" : tab.eol === "Lf" ? "LF" : "Mixed";
-  const size = formatSize(tab.size, 1024);
-  const where = tab.isText
-    ? `${caret.line} / ${caret.lines} lines`
-    : `${tab.topLine + 1} / ${tab.totalLines} lines`;
-  return `${where}  ${size}  ${tab.encoding}  ${eol}`;
+  return statusParts({
+    cursorLine: tab.isText ? caret.line : tab.topLine + 1,
+    lines: tab.isText ? caret.lines : tab.totalLines,
+    sizeBytes: tab.size,
+    encoding: tab.encoding,
+    eol,
+    indent: config === null ? "" : indentLabel(config, null),
+    language: languageOf(tab.name),
+    selectedLines: tab.isText ? caret.selectedLines : 0,
+    column: tab.isText ? caret.column : undefined,
+  });
 }
 
 /**
@@ -405,6 +425,8 @@ export function EditorWindow() {
 
   const tab = store.tabs.find((t) => t.id === store.activeId);
   const textSize = store.config?.text_size ?? 13;
+  const status =
+    tab === undefined ? { left: "", right: "" } : statusOf(tab, store);
   return (
     <div className="editor">
       <Titlebar
@@ -500,9 +522,22 @@ export function EditorWindow() {
         )}
       </div>
       <p className="editor-status" role="status">
-        {tab !== undefined && <span>{statusOf(tab, store.caret)}</span>}
+        {tab !== undefined && <span>{status.left}</span>}
         {store.isFollowing && <span>Following the end</span>}
+        {tab !== undefined && (
+          <span className="editor-status-right">{status.right}</span>
+        )}
       </p>
+      {store.settingsOpen && store.config !== null && (
+        <EditorSettings
+          config={store.config}
+          fileActions={null}
+          onClose={() => {
+            setStore({ settingsOpen: false });
+            focusText();
+          }}
+        />
+      )}
     </div>
   );
 }

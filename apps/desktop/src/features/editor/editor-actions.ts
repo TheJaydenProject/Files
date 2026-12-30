@@ -2,9 +2,18 @@
 // follow a growing file. CodeMirror's view is one for the window; each text tab keeps
 // its own state, swapped into the view when the tab shows.
 
+import {
+  findNext as findNextMatch,
+  findPrevious as findPreviousMatch,
+  openSearchPanel,
+} from "@codemirror/search";
 import { EditorState, StateEffect, type Text } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { commands, type OpenedText_Serialize } from "../../bindings";
+import {
+  commands,
+  type OpenedText_Serialize,
+  type SettingValue,
+} from "../../bindings";
 import { fileByteToPosition, parseGoTo, timestamp } from "./editor-model";
 import {
   activeTab,
@@ -21,7 +30,8 @@ import {
   tabFor,
   unsavedAmong,
 } from "./editor-tabs";
-import { buildExtensions } from "./setup";
+import { buildExtensions, languageSlot, loadLanguage, wrapsFor } from "./setup";
+import { languageOf, nextTextSize, textToSave } from "./status";
 
 let view: EditorView | null = null;
 /** Each text tab's CodeMirror state while it isn't the one shown. */
@@ -99,17 +109,83 @@ function extensionsFor(tab: Tab) {
   const config = getStore().config;
   if (config === null) return [];
   return buildExtensions(config, {
-    language: "text",
+    language: languageOf(tab.name),
     readOnly: tab.readOnly,
     keepsCr: tab.eol === "Mixed",
   });
 }
 
 function makeState(tab: Tab, text: string, cursor: number): EditorState {
-  return EditorState.create({
+  const state = EditorState.create({
     doc: text,
     selection: { anchor: Math.min(Math.max(0, cursor), text.length) },
     extensions: extensionsFor(tab),
+  });
+  applyLanguage(tab.id, languageOf(tab.name));
+  return state;
+}
+
+/** Once the language's pack has loaded, the tab's text takes it. */
+function applyLanguage(id: number, language: string): void {
+  void loadLanguage(language).then((extension) => {
+    const effects = languageSlot.reconfigure(extension);
+    const tab = getStore().tabs.find((t) => t.id === id);
+    if (tab === undefined || languageOf(tab.name) !== language) return;
+    if (getStore().activeId === id && view !== null) {
+      view.dispatch({ effects });
+      return;
+    }
+    const state = states.get(id);
+    if (state !== undefined) states.set(id, state.update({ effects }).state);
+  });
+}
+
+function saveSetting(key: string, value: SettingValue): void {
+  void commands.settingsSet({ key: `editor.${key}`, value }).then((result) => {
+    if (result.status === "error") setStore({ problem: result.error.message });
+  });
+}
+
+/** Ctrl+F, F3 and Shift+F3: CodeMirror's find, in the text shown. */
+export function find(way: "open" | "next" | "previous"): void {
+  if (view === null || activeTab()?.isText !== true) return;
+  if (way === "open") openSearchPanel(view);
+  else if (way === "next") findNextMatch(view);
+  else findPreviousMatch(view);
+}
+
+/** Whether the text shown wraps (Markdown by wrap_prose, the rest by wrap). */
+export function isWrapped(): boolean {
+  const config = getStore().config;
+  const tab = activeTab();
+  return config !== null && tab !== undefined
+    ? wrapsFor(config, languageOf(tab.name))
+    : false;
+}
+
+/** Alt+Z: the wrap setting for this kind of file, the other way. */
+export function toggleWrap(): void {
+  const tab = activeTab();
+  if (tab === undefined || getStore().config === null) return;
+  const key = languageOf(tab.name) === "markdown" ? "wrap_prose" : "wrap";
+  saveSetting(key, { kind: "bool", value: !isWrapped() });
+}
+
+/** Alt+M. */
+export function toggleMinimap(): void {
+  const config = getStore().config;
+  if (config !== null) {
+    saveSetting("minimap", { kind: "bool", value: !config.minimap });
+  }
+}
+
+/** Ctrl+=, Ctrl+- and Ctrl+0. */
+export function changeTextSize(how: "bigger" | "smaller" | "reset"): void {
+  const config = getStore().config;
+  if (config === null) return;
+  saveSetting("text_size", {
+    kind: "int",
+    value: nextTextSize(config.text_size, how),
   });
 }
 
@@ -299,9 +375,18 @@ function stateOf(tab: Tab): EditorState | undefined {
 export async function saveTab(tab: Tab, path: string): Promise<boolean> {
   const state = stateOf(tab);
   if (state === undefined) return false;
+  const config = getStore().config;
+  const original = state.doc.toString();
+  const text =
+    config === null
+      ? original
+      : textToSave(original, {
+          trimOnSave: config.trim_on_save,
+          finalNewline: config.final_newline,
+        });
   const result = await commands.editorSave({
     path,
-    text: state.doc.toString(),
+    text,
     encoding: tab.encoding,
     bom: tab.bom,
     eol: tab.eol,
@@ -311,6 +396,20 @@ export async function saveTab(tab: Tab, path: string): Promise<boolean> {
     return false;
   }
   saved.set(tab.id, state.doc);
+  if (text !== original) {
+    // Trimmed or ended with a line break: the tab shows what was saved.
+    const change = {
+      changes: { from: 0, to: state.doc.length, insert: text },
+    };
+    if (tab.id === getStore().activeId && view !== null) {
+      view.dispatch(change);
+      saved.set(tab.id, view.state.doc);
+    } else {
+      const next = state.update(change).state;
+      states.set(tab.id, next);
+      saved.set(tab.id, next.doc);
+    }
+  }
   updateTab(tab.id, {
     path,
     name: nameOf(path),

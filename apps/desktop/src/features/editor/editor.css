@@ -192,3 +192,149 @@
   font-size: 12px;
   white-space: pre;
 }
+
+.editor-status-right {
+  margin-left: auto;
+}
+
+/* Syntax colours (setup.ts), 4.5:1 or better on --surface in each theme. */
+.editor {
+  --syn-keyword: #c586c0;
+  --syn-string: #ce9178;
+  --syn-number: #b5cea8;
+  --syn-comment: #8f9a8f;
+  --syn-function: #dcdcaa;
+  --syn-type: #4ec9b0;
+  --syn-property: #9cdcfe;
+  --syn-heading: #4cc2ff;
+  --syn-link: #4cc2ff;
+  --syn-code: #d7ba7d;
+}
+
+:root[data-theme="light"] .editor {
+  --syn-keyword: #8a1f99;
+  --syn-string: #a3330e;
+  --syn-number: #116644;
+  --syn-comment: #5c6b5c;
+  --syn-function: #6b5200;
+  --syn-type: #156f6a;
+  --syn-property: #0b5196;
+  --syn-heading: #005fb8;
+  --syn-link: #005fb8;
+  --syn-code: #7a4d00;
+}
+
+.editor-host .cm-gutters {
+  border-right: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+}
+
+.editor-host .cm-activeLine {
+  background: rgb(127 127 127 / 10%);
+}
+
+.editor-host .cm-activeLineGutter {
+  background: rgb(127 127 127 / 14%);
+  color: var(--fg);
+}
+
+.editor-host .cm-cursor {
+  border-left-color: var(--fg);
+}
+
+.editor-host .cm-selectionBackground,
+.editor-host .cm-focused .cm-selectionBackground {
+  background: rgb(76 194 255 / 28%);
+}
+
+.editor-host .cm-panels {
+  border-color: var(--border);
+  background: var(--surface-raised);
+  color: var(--fg);
+}
+
+.editor-host .cm-panels input,
+.editor-host .cm-panels button {
+  border: 1px solid var(--control-border);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+}
+
+.editor-settings {
+  width: min(760px, 92vw);
+  max-height: 86vh;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-raised);
+  color: var(--fg);
+}
+
+.editor-settings::backdrop {
+  background: var(--scrim);
+}
+
+.editor-settings-head {
+  position: sticky;
+  top: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-raised);
+}
+
+.editor-settings-head h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.editor-settings-problem {
+  margin: 8px 16px 0;
+  color: var(--error);
+}
+
+.editor-settings-groups {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 8px 24px;
+  padding: 8px 16px 16px;
+}
+
+.editor-settings-group h3 {
+  margin: 12px 0 6px;
+  font-size: 13px;
+}
+
+.editor-setting {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 3px 0;
+  font-size: 13px;
+}
+
+.editor-setting-check {
+  justify-content: flex-start;
+}
+
+.editor-setting input[type="text"],
+.editor-setting input[type="number"],
+.editor-setting select {
+  width: 14ch;
+  padding: 2px 6px;
+  border: 1px solid var(--control-border);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--fg);
+  font: inherit;
+}
+
+.editor-setting input[type="checkbox"] {
+  accent-color: var(--accent);
+}
