@@ -3,9 +3,29 @@ import {
   editorKeepsKey,
   editorTitle,
   fileByteToPosition,
+  firstMissingLine,
   parseGoTo,
   timestamp,
 } from "./editor-model";
+
+test("the big-file view asks for the first line in view not read nor asked for", () => {
+  const known = new Set([0, 1, 2, 5]);
+  const isKnown = (line: number) => known.has(line);
+  expect(firstMissingLine(isKnown, () => false, 0, 8)).toBe(3);
+  // Lines 3 and 4 are on their way: the next missing one is 6.
+  expect(firstMissingLine(isKnown, (line) => line >= 3 && line < 5, 0, 8)).toBe(
+    6,
+  );
+  expect(
+    firstMissingLine(
+      () => true,
+      () => false,
+      0,
+      8,
+    ),
+  ).toBeNull();
+  expect(firstMissingLine(isKnown, () => false, 0, 0)).toBeNull();
+});
 
 test("the text keeps typing keys; chords and F keys go to the commands", () => {
   const key = (k: string, mods: Partial<KeyboardEvent> = {}) => ({

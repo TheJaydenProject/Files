@@ -508,6 +508,8 @@ export function close(which: CloseWhich, force = false): void {
     if (left.tabs.includes(tab)) continue;
     states.delete(tab.id);
     saved.delete(tab.id);
+    // Rust forgets the tab's byte edits too: closed unsaved, they're gone for good.
+    if (tab.path !== null) void commands.bytesClose({ path: tab.path });
   }
   setStore({ tabs: left.tabs, prompt: null });
   activate(left.tabs[left.active]?.id ?? null);

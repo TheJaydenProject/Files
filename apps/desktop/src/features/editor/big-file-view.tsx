@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { commands } from "../../bindings";
+import { firstMissingLine } from "./editor-model";
 
-/** Lines asked of Rust at a time. */
+/** Lines asked of Rust at a time (a reply may hold fewer: Rust caps its size). */
 const CHUNK = 500;
 /** Chromium won't size an element past ~33 million px; long files scroll scaled. */
 const SCROLL_CAP = 8_000_000;
@@ -23,9 +24,11 @@ export function BigFileView(props: {
   const scale = Math.max(1, (total * lineHeight) / SCROLL_CAP);
   const [scrollTop, setScrollTop] = useState(0);
   const [rows, setRows] = useState(40);
-  const [chunks, setChunks] = useState<ReadonlyMap<number, readonly string[]>>(
-    new Map(),
-  );
+  const [lines, setLines] = useState<ReadonlyMap<number, string>>(new Map());
+  // The requests on their way (lines from `start`, up to `end`), and which file they
+  // were for: a new file or one that grew drops what comes back for the old one.
+  const asked = useRef<{ start: number; end: number }[]>([]);
+  const generation = useRef(0);
   const boxRef = useRef<HTMLDivElement>(null);
   const first = Math.min(
     Math.max(0, total - 1),
@@ -36,24 +39,37 @@ export function BigFileView(props: {
   useEffect(() => {
     void path;
     void total;
-    setChunks(new Map());
+    generation.current++;
+    asked.current = [];
+    setLines(new Map());
   }, [path, total]);
 
+  // The first line in view not read nor asked for is asked for, a chunk at a time.
   useEffect(() => {
-    const wanted = new Set([
-      Math.floor(first / CHUNK),
-      Math.floor(Math.min(total, first + rows) / CHUNK),
-    ]);
-    for (const chunk of wanted) {
-      if (chunks.has(chunk)) continue;
-      void commands
-        .editorLines({ path, first: chunk * CHUNK, count: CHUNK })
-        .then((result) => {
-          if (result.status !== "ok") return;
-          setChunks((all) => new Map(all).set(chunk, result.data.lines));
+    const missing = firstMissingLine(
+      (line) => lines.has(line),
+      (line) => asked.current.some((r) => line >= r.start && line < r.end),
+      first,
+      Math.min(total, first + rows),
+    );
+    if (missing === null) return;
+    const request = { start: missing, end: missing + CHUNK };
+    asked.current.push(request);
+    const forFile = generation.current;
+    void commands
+      .editorLines({ path, first: missing, count: CHUNK })
+      .then((result) => {
+        asked.current = asked.current.filter((r) => r !== request);
+        if (forFile !== generation.current || result.status !== "ok") return;
+        setLines((all) => {
+          const next = new Map(all);
+          result.data.lines.forEach((line, i) => {
+            next.set(missing + i, line);
+          });
+          return next;
         });
-    }
-  }, [path, first, rows, total, chunks]);
+      });
+  }, [path, first, rows, total, lines]);
 
   useEffect(() => {
     const box = boxRef.current;
@@ -100,9 +116,7 @@ export function BigFileView(props: {
               style={{ height: lineHeight }}
             >
               <span className="editor-big-number">{n + 1}</span>
-              <span className="editor-big-text">
-                {chunks.get(Math.floor(n / CHUNK))?.[n % CHUNK] ?? ""}
-              </span>
+              <span className="editor-big-text">{lines.get(n) ?? ""}</span>
             </div>
           ))}
         </div>

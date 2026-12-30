@@ -69,6 +69,23 @@ export function editorKeepsKey(
   return !/^F(?:[1-9]|1\d|2[0-4])$/.test(e.key);
 }
 
+/**
+ * The big-file view's next request: the first line from `from` up to (not including)
+ * `to` that is neither read nor on its way; null when every one is. A reply may hold
+ * fewer lines than asked (Rust caps its size), and the rest are asked for next.
+ */
+export function firstMissingLine(
+  isKnown: (line: number) => boolean,
+  isAsked: (line: number) => boolean,
+  from: number,
+  to: number,
+): number | null {
+  for (let line = from; line < to; line++) {
+    if (!isKnown(line) && !isAsked(line)) return line;
+  }
+  return null;
+}
+
 const two = (n: number) => String(n).padStart(2, "0");
 
 /** F4's timestamp: the local date and time, `2026-12-29 08:05:09`. */
