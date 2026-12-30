@@ -299,6 +299,11 @@ export const commands = {
 	binRestore: (request: BinRestoreRequest_Deserialize, options?: InvokeOptions) => typedError<BinRestored, IpcError_Serialize>(__TAURI_INVOKE("bin_restore", { request }, options)),
 	/** Settings, Captures: which capture keys are held, who holds the rest, and the fixes. */
 	capturesStatus: (options?: InvokeOptions) => __TAURI_INVOKE<CapturesStatus_Serialize>("captures_status", undefined, options),
+	/**
+	 * "Capture the whole screen", "the front window", "a region", "the last region again":
+	 * the helper takes it; how it ends comes as CaptureEnded.
+	 */
+	captureStart: (request: CaptureStartRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("capture_start", { request }, options)),
 	/** What the last count in `folder` says of its caps, once: shown under the pane. */
 	sizesNote: (request: SizesNoteRequest, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("sizes_note", { request }, options),
 	/**
@@ -385,6 +390,7 @@ export const commands = {
 /** Events */
 export const events = {
 	adminChanged: makeEvent<AdminChanged_Serialize, AdminChanged_Deserialize>("admin-changed"),
+	captureEnded: makeEvent<CaptureEnded_Serialize, CaptureEnded_Deserialize>("capture-ended"),
 	dragOverWindow: makeEvent<DragOverWindow, DragOverWindow>("drag-over-window"),
 	gitChanged: makeEvent<GitChanged, GitChanged>("git-changed"),
 	helperRestarted: makeEvent<HelperRestarted, HelperRestarted>("helper-restarted"),
@@ -578,6 +584,39 @@ export type BinRestoreRequest_Serialize = {
 export type BinRestored = {
 	restored: number,
 	problems: string[],
+};
+
+/**
+ *  Told to the windows when a capture ends: the note to show, and the file when there is
+ *  one (a pane showing its folder reads it again).
+ */
+export type CaptureEnded = CaptureEnded_Serialize | CaptureEnded_Deserialize;
+
+/**
+ *  Told to the windows when a capture ends: the note to show, and the file when there is
+ *  one (a pane showing its folder reads it again).
+ */
+export type CaptureEnded_Deserialize = {
+	message: string,
+	path?: string | null,
+};
+
+/**
+ *  Told to the windows when a capture ends: the note to show, and the file when there is
+ *  one (a pane showing its folder reads it again).
+ */
+export type CaptureEnded_Serialize = {
+	message: string,
+	path: string | null,
+};
+
+/**  What a still the windows ask for takes. */
+export type CaptureStartKind = "screen" | "window" | "region" | 
+/**  The region `[captures] last` keeps. */
+"lastRegion";
+
+export type CaptureStartRequest = {
+	kind: CaptureStartKind,
 };
 
 /**  `[captures]`: the resident helper and screen captures (DESIGN 8.2, FR-16, D-34). */

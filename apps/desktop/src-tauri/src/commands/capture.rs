@@ -4,9 +4,14 @@
 use std::path::{Path, PathBuf};
 use std::sync::PoisonError;
 
-use files_capture::{CaptureSettings, Conflict, KeysReport};
+use files_capture::{
+    CaptureEvent, CaptureKind, CaptureRequest, CaptureSettings, Conflict, KeysReport,
+};
+use files_core::{ErrorCode, IpcError};
 use files_settings::Config;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use tauri::Manager;
+use tauri_specta::Event;
 
 use crate::AppState;
 
@@ -141,11 +146,186 @@ pub fn captures_status(state: tauri::State<'_, AppState>) -> CapturesStatus {
     status_of(report.as_ref(), running, own_folder, keys_on, &conflicts)
 }
 
+/// Told to the windows when a capture ends: the note to show, and the file when there is
+/// one (a pane showing its folder reads it again).
+#[derive(Debug, Clone, Serialize, specta::Type, tauri_specta::Event)]
+pub struct CaptureEnded {
+    pub message: String,
+    pub path: Option<String>,
+}
+
+/// What a still the windows ask for takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub enum CaptureStartKind {
+    Screen,
+    Window,
+    Region,
+    /// The region `[captures] last` keeps.
+    LastRegion,
+}
+
+#[derive(Debug, Clone, Deserialize, specta::Type)]
+pub struct CaptureStartRequest {
+    pub kind: CaptureStartKind,
+}
+
+/// How long the helper waits before a capture the palette asked for: the palette closes
+/// and the window under it paints first.
+const AFTER_THE_PALETTE_MS: u32 = 150;
+
+/// "Capture the whole screen", "the front window", "a region", "the last region again":
+/// the helper takes it; how it ends comes as CaptureEnded.
+#[tauri::command(async)]
+pub fn capture_start(
+    state: tauri::State<'_, AppState>,
+    request: CaptureStartRequest,
+) -> Result<(), IpcError> {
+    let (kind, region) = match request.kind {
+        CaptureStartKind::Screen => (CaptureKind::Screen, None),
+        CaptureStartKind::Window => (CaptureKind::Window, None),
+        CaptureStartKind::Region => (CaptureKind::Region, None),
+        CaptureStartKind::LastRegion => {
+            let (saved, _) = files_settings::State::load(state.settings.dir());
+            (CaptureKind::Region, Some(last_region(&saved.captures)?))
+        }
+    };
+    let helper = state.helper.lock().unwrap_or_else(PoisonError::into_inner);
+    let refusal = match helper.as_ref() {
+        Some(helper) => helper.start_capture(&CaptureRequest {
+            kind,
+            region,
+            delay_ms: AFTER_THE_PALETTE_MS,
+        }),
+        None => Err(files_capture::CaptureRefusal::NotRunning),
+    };
+    refusal.map_err(|e| IpcError::new(ErrorCode::Internal, e.to_string()))
+}
+
+/// A capture ended: a region is kept as `[captures] last`, and every window hears.
+pub fn capture_ended(app: &tauri::AppHandle, event: &CaptureEvent) {
+    let state = app.state::<AppState>();
+    let root = capture_settings(&state.settings.config()).folder;
+    if let CaptureEvent::Done(done) = event
+        && let Some(region) = done.region
+    {
+        let kept = files_settings::CapturesState {
+            last: region.to_vec(),
+        };
+        if let Err(e) = files_settings::save_captures(state.settings.dir(), &kept) {
+            tracing::warn!(error = %e, "the last region wasn't kept");
+        }
+    }
+    let ended = CaptureEnded {
+        message: note_of(event, &root),
+        path: match event {
+            CaptureEvent::Done(done) => Some(done.path.display().to_string()),
+            CaptureEvent::Failed(_) => None,
+        },
+    };
+    if let Err(e) = ended.emit(app) {
+        tracing::warn!(error = %e, "the windows weren't told a capture ended");
+    }
+}
+
+/// The region "Capture the last region again" takes: state.toml's `[captures] last`.
+pub fn last_region(captures: &files_settings::CapturesState) -> Result<[i32; 4], IpcError> {
+    match captures.last.as_slice() {
+        &[x, y, width, height] if width > 0 && height > 0 => Ok([x, y, width, height]),
+        _ => Err(IpcError::new(
+            ErrorCode::Invalid,
+            "No region was captured yet. Capture a region first (Ctrl+PrtSc).",
+        )),
+    }
+}
+
+/// The note a finished capture shows: where it went, relative to the captures folder
+/// `root` when it is inside it, with anything the helper added; or why it failed.
+pub fn note_of(event: &CaptureEvent, root: &Path) -> String {
+    let done = match event {
+        CaptureEvent::Done(done) => done,
+        CaptureEvent::Failed(reason) => return format!("The capture failed: {reason}"),
+    };
+    let name = done
+        .path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let folder = done.path.parent().unwrap_or(Path::new(""));
+    let place = match (folder.strip_prefix(root), root.file_name()) {
+        (Ok(inside), Some(root_name)) => Path::new(root_name).join(inside).display().to_string(),
+        _ => folder.display().to_string(),
+    };
+    match &done.note {
+        None => format!("Captured {name}, in {place}, and copied it."),
+        Some(note) => format!("Captured {name}, in {place}. {note}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use files_capture::CaptureKey;
+    use files_capture::{CaptureDone, CaptureKey, CaptureKind};
 
     use super::*;
+
+    #[test]
+    fn the_last_region_comes_from_state_toml() {
+        let kept = files_settings::CapturesState {
+            last: vec![-1920, 40, 640, 480],
+        };
+        assert_eq!(last_region(&kept).unwrap(), [-1920, 40, 640, 480]);
+        let none = last_region(&files_settings::CapturesState::default()).unwrap_err();
+        assert_eq!(
+            none.message,
+            "No region was captured yet. Capture a region first (Ctrl+PrtSc)."
+        );
+        // A hand-edited value that isn't four numbers with a size is as good as none.
+        for bad in [vec![1, 2, 3], vec![0, 0, 0, 480], vec![0, 0, 640, -1]] {
+            let bad = files_settings::CapturesState { last: bad };
+            assert!(last_region(&bad).is_err(), "{:?}", bad.last);
+        }
+    }
+
+    #[test]
+    fn a_capture_note_says_where_it_went() {
+        let root = Path::new(r"C:\Users\me\Pictures\Captures");
+        let done = |path: &str, note: Option<&str>| {
+            CaptureEvent::Done(CaptureDone {
+                path: PathBuf::from(path),
+                kind: CaptureKind::Screen,
+                bytes: 1,
+                region: None,
+                note: note.map(str::to_owned),
+            })
+        };
+        assert_eq!(
+            note_of(
+                &done(
+                    r"C:\Users\me\Pictures\Captures\2026-12\2026-12-30 10-00-00.png",
+                    None
+                ),
+                root
+            ),
+            r"Captured 2026-12-30 10-00-00.png, in Captures\2026-12, and copied it."
+        );
+        assert_eq!(
+            note_of(
+                &done(
+                    r"D:\Shots\2026-12\a.png",
+                    Some("It isn't on the clipboard: busy")
+                ),
+                root
+            ),
+            r"Captured a.png, in D:\Shots\2026-12. It isn't on the clipboard: busy"
+        );
+        assert_eq!(
+            note_of(
+                &CaptureEvent::Failed("Windows gave no picture of it in time.".into()),
+                root
+            ),
+            "The capture failed: Windows gave no picture of it in time."
+        );
+    }
 
     #[test]
     fn captures_go_to_pictures_unless_a_folder_is_set() {

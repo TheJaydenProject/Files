@@ -2,10 +2,12 @@
 //! `unsafe`; every `unsafe` block carries a `// SAFETY:` comment.
 
 mod caption;
+mod capture;
 mod clipboard;
 mod console;
 mod copy;
 mod crash;
+mod d3d;
 mod delete;
 mod dir;
 mod dragdrop;
@@ -19,6 +21,7 @@ mod link;
 mod picture;
 mod pipe;
 mod process;
+mod region_overlay;
 mod registry;
 mod seek;
 mod shell;
@@ -38,6 +41,10 @@ mod window;
 mod window_menu;
 
 pub use caption::{ButtonState, MaxButtonSink, SinkKind};
+pub use capture::{
+    CapturedFrame, MonitorInfo, foreground_window, grab_monitor, grab_window, monitors,
+    pointer_position, use_physical_pixels, virtual_desktop, visible_windows, window_bounds,
+};
 pub use clipboard::{ClipFormat, clipboard_get, clipboard_has, clipboard_set};
 pub use console::attach_parent_console;
 pub use copy::{CopyControl, copy_file, move_path, move_replacing};
@@ -59,7 +66,8 @@ pub use hotkey::{HotkeyChord, KeyHook, register_hotkey, unregister_hotkey};
 pub use instance::{NamedMutex, allow_set_foreground, create_named_mutex};
 pub use link::copy_link;
 pub use picture::{
-    PictureBytes, PictureFormat, encode_picture, picture_as_png, picture_for_clipboard,
+    PictureBytes, PictureFormat, bgra_dib_v5, bgra_png, encode_picture, picture_as_png,
+    picture_for_clipboard,
 };
 pub use pipe::{
     PipeListener, pipe_client, pipe_client_pid, pipe_server, pipe_server_pid, pipe_waiting_bytes,
@@ -69,6 +77,9 @@ pub use process::{
     Elevated, StartWindow, enforce_redirection_trust, enforces_redirection_trust, image_path,
     is_elevated, process_names, process_user_sid, run_elevated, set_attributes, sha256,
     terminate_process, user_sid,
+};
+pub use region_overlay::{
+    OverlayEvent, OverlayKey, OverlayPicture, OverlayView, run_region_overlay,
 };
 pub use registry::{
     RegValue, hkcu_delete_key_if_empty, hkcu_delete_tree, hkcu_delete_value, hkcu_get,

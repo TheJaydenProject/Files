@@ -6,6 +6,7 @@ import { commands } from "./bindings";
 import { registerAllCommands } from "./commands/register-all";
 import { archiveControls } from "./features/archive/archive-actions";
 import { binControls } from "./features/bin/bin-actions";
+import { captureControls } from "./features/capture/capture-actions";
 import { compareControls } from "./features/compare/compare-actions";
 import { frameControls } from "./features/frame/active-frame";
 import { windowTabControls } from "./features/frame/active-window-tabs";
@@ -122,6 +123,7 @@ registerAllCommands({
   rename: renameControls,
   bin: binControls,
   compare: compareControls,
+  capture: captureControls,
 });
 
 // Vite replaces the flag at build time, so normal builds drop this branch and the file.

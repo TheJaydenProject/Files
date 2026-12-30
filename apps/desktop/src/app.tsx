@@ -375,6 +375,10 @@ export function App() {
     const restarted = events.helperRestarted.listen(() => {
       notify("Capture mode restarted.");
     });
+    // A capture ended (FR-16): where it went, or why it failed.
+    const captured = events.captureEnded.listen((e) => {
+      notify(e.payload.message);
+    });
     // A files-app:// link (B-11), taken as this window starts (Files may have been
     // started by the link) and whenever Files says one is waiting for this window.
     const takeLink = () => {
@@ -415,6 +419,7 @@ export function App() {
       void asked.then((stop) => stop());
       void stale.then((stop) => stop());
       void restarted.then((stop) => stop());
+      void captured.then((stop) => stop());
       void linked.then((stop) => stop());
       void updated.then((stop) => stop());
     };

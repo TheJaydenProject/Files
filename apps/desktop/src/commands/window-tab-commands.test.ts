@@ -50,6 +50,7 @@ beforeEach(() => {
     rename: inert,
     bin: inert,
     compare: inert,
+    capture: inert,
   } as AllControls);
 });
 

@@ -9,6 +9,10 @@ import {
 } from "./archive-commands";
 import { type BinControls, registerBinCommands } from "./bin-commands";
 import {
+  type CaptureControls,
+  registerCaptureCommands,
+} from "./capture-commands";
+import {
   type ChecksumControls,
   registerChecksumCommands,
 } from "./checksum-commands";
@@ -74,6 +78,7 @@ export interface AllControls {
   rename: RenameControls;
   bin: BinControls;
   compare: CompareControls;
+  capture: CaptureControls;
 }
 
 /** The main window's whole registry, as the app and the parity suite build it. */
@@ -102,4 +107,5 @@ export function registerAllCommands(controls: AllControls): void {
   registerRenameCommands(controls.rename);
   registerBinCommands(controls.bin);
   registerCompareCommands(controls.compare);
+  registerCaptureCommands(controls.capture);
 }

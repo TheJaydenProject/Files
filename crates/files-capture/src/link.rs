@@ -15,8 +15,8 @@ use files_ipc::{Message, Peer, VERSION};
 
 use crate::health::{Beat, Health, PING_EVERY};
 #[cfg(test)]
-use crate::{CaptureKey, Conflict};
-use crate::{CaptureSettings, KeysReport};
+use crate::{CaptureDone, CaptureKey, CaptureKind, Conflict};
+use crate::{CaptureEvent, CaptureRequest, CaptureSettings, KeysReport};
 
 /// CREATE_NO_WINDOW: the helper has no window, and never a console.
 const NO_WINDOW: u32 = 0x0800_0000;
@@ -74,6 +74,8 @@ pub struct HelperCalls {
     pub on_hold: Arc<dyn Fn(bool) + Send + Sync>,
     /// Main pushes the capture settings (on connecting, and after every change).
     pub on_settings: Arc<dyn Fn(CaptureSettings) + Send + Sync>,
+    /// Main asks for a capture (a palette command).
+    pub on_capture: Arc<dyn Fn(CaptureRequest) + Send + Sync>,
 }
 
 impl Default for HelperCalls {
@@ -82,6 +84,7 @@ impl Default for HelperCalls {
             on_exit: Arc::new(|| {}),
             on_hold: Arc::new(|_| {}),
             on_settings: Arc::new(|_| {}),
+            on_capture: Arc::new(|_| {}),
         }
     }
 }
@@ -124,6 +127,11 @@ impl HelperEnd {
                                 let captures = m.body.get("captures").cloned().unwrap_or_default();
                                 if let Ok(settings) = serde_json::from_value(captures) {
                                     (calls.on_settings)(settings);
+                                }
+                            }
+                            "capture.start" => {
+                                if let Ok(request) = serde_json::from_value(m.body) {
+                                    (calls.on_capture)(request);
                                 }
                             }
                             // Unknown kinds are left alone (DESIGN §10: logged and ignored).
@@ -170,6 +178,21 @@ impl HelperEnd {
         self.send_message(&message(0, "capture.keys", report.to_json()), false)
     }
 
+    /// Tells main how a capture ended (`capture.done`, `capture.failed`).
+    pub fn send_capture(&self, event: &CaptureEvent) -> bool {
+        let sent = match event {
+            CaptureEvent::Done(done) => message(
+                0,
+                "capture.done",
+                serde_json::to_value(done).unwrap_or_default(),
+            ),
+            CaptureEvent::Failed(reason) => {
+                message(0, "capture.failed", serde_json::json!({ "reason": reason }))
+            }
+        };
+        self.send_message(&sent, false)
+    }
+
     /// `brings_forward`: a tray click or Win+E gave the helper the right to bring a
     /// window to the front, and main opens the window, so it gets the right too.
     fn send_message(&self, sent: &Message, brings_forward: bool) -> bool {
@@ -191,6 +214,8 @@ pub struct MainCalls {
     pub on_held: Box<dyn Fn(bool) + Send>,
     /// The capture keys the helper holds now.
     pub on_keys: Box<dyn Fn(KeysReport) + Send>,
+    /// How a capture ended.
+    pub on_capture: Box<dyn Fn(CaptureEvent) + Send>,
     /// Runs once the helper has gone.
     pub on_closed: Box<dyn FnOnce() + Send>,
 }
@@ -202,6 +227,7 @@ impl Default for MainCalls {
             on_tray: Box::new(|_| {}),
             on_held: Box::new(|_| {}),
             on_keys: Box::new(|_| {}),
+            on_capture: Box::new(|_| {}),
             on_closed: Box::new(|| {}),
         }
     }
@@ -225,6 +251,7 @@ impl MainEnd {
             on_tray,
             on_held,
             on_keys,
+            on_capture,
             on_closed,
         } = calls;
         let peer = Peer::start(
@@ -246,11 +273,26 @@ impl MainEnd {
                         on_keys(report);
                     }
                 }
+                "capture.done" => {
+                    if let Ok(done) = serde_json::from_value(m.body) {
+                        on_capture(CaptureEvent::Done(done));
+                    }
+                }
+                "capture.failed" => {
+                    let reason = m.body.get("reason").and_then(serde_json::Value::as_str);
+                    on_capture(CaptureEvent::Failed(reason.unwrap_or_default().to_owned()));
+                }
                 _ => {}
             },
             on_closed,
         );
         Ok(MainEnd { peer, helper_pid })
+    }
+
+    /// Asks the helper for a capture.
+    pub fn start_capture(&self, request: &CaptureRequest) -> io::Result<()> {
+        let body = serde_json::to_value(request).map_err(io::Error::other)?;
+        self.peer.send(&message(1, "capture.start", body))
     }
 
     /// Asks the helper to hold Win+E, or to let it go.
@@ -307,6 +349,8 @@ pub struct SupervisorCalls {
     pub on_held: Arc<dyn Fn(bool) + Send + Sync>,
     /// The capture keys the helper holds now.
     pub on_keys: Arc<dyn Fn(KeysReport) + Send + Sync>,
+    /// How a capture ended.
+    pub on_capture: Arc<dyn Fn(CaptureEvent) + Send + Sync>,
     /// The helper stopped answering and another was started.
     pub on_restart: Arc<dyn Fn() + Send + Sync>,
 }
@@ -317,7 +361,31 @@ impl Default for SupervisorCalls {
             on_tray: Arc::new(|_| {}),
             on_held: Arc::new(|_| {}),
             on_keys: Arc::new(|_| {}),
+            on_capture: Arc::new(|_| {}),
             on_restart: Arc::new(|| {}),
+        }
+    }
+}
+
+/// Why main couldn't ask the helper for a capture.
+#[derive(Debug)]
+pub enum CaptureRefusal {
+    /// No helper is connected.
+    NotRunning,
+    /// The helper's pipe refused the message.
+    NoAnswer(io::Error),
+}
+
+impl std::fmt::Display for CaptureRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Part II's two failures, with Files' name.
+        match self {
+            CaptureRefusal::NotRunning => f.write_str(
+                "Capture mode is not running. Turn on the keys in Settings, Captures (Files starts it with them), or start files.exe --capture",
+            ),
+            CaptureRefusal::NoAnswer(e) => {
+                write!(f, "Capture mode did not answer: {e}. Start files.exe --capture")
+            }
         }
     }
 }
@@ -407,10 +475,11 @@ fn connect_or_start(
 ) -> Option<MainEnd> {
     let connect = || {
         let (pongs, closed) = (Arc::clone(shared), Arc::clone(shared));
-        let (tray, held, keys) = (
+        let (tray, held, keys, captured) = (
             Arc::clone(&calls.on_tray),
             Arc::clone(&calls.on_held),
             Arc::clone(&calls.on_keys),
+            Arc::clone(&calls.on_capture),
         );
         MainEnd::connect(
             &launch.pipe,
@@ -419,6 +488,7 @@ fn connect_or_start(
                 on_tray: Box::new(move |item| tray(item)),
                 on_held: Box::new(move |is_held| held(is_held)),
                 on_keys: Box::new(move |report| keys(report)),
+                on_capture: Box::new(move |event| captured(event)),
                 on_closed: Box::new(move || drop(lock(&closed.link).take())),
             },
         )
@@ -462,6 +532,13 @@ impl Supervisor {
         if let Some(end) = lock(&self.shared.link).as_ref() {
             let _ = end.push_settings(&settings);
         }
+    }
+
+    /// Asks the helper for a capture; how it ends comes to `on_capture`.
+    pub fn start_capture(&self, request: &CaptureRequest) -> Result<(), CaptureRefusal> {
+        let link = lock(&self.shared.link).clone();
+        let end = link.ok_or(CaptureRefusal::NotRunning)?;
+        end.start_capture(request).map_err(CaptureRefusal::NoAnswer)
     }
 
     /// Stops watching; the helper is told to exit when `helper_exits`, and otherwise left
@@ -592,6 +669,54 @@ mod tests {
             thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(hear_keys.recv_timeout(wait).unwrap(), report);
+    }
+
+    #[test]
+    fn a_capture_asked_for_reaches_the_helper_and_its_end_reaches_main() {
+        let name = pipe("capture");
+        let (asked, hear_asked) = mpsc::channel();
+        let asked = Mutex::new(asked);
+        let helper = HelperEnd::serve(
+            &name,
+            HelperCalls {
+                on_capture: Arc::new(move |request| lock(&asked).send(request).unwrap()),
+                ..HelperCalls::default()
+            },
+        )
+        .unwrap();
+        let (ended, hear_ended) = mpsc::channel();
+        let main = MainEnd::connect(
+            &name,
+            MainCalls {
+                on_capture: Box::new(move |event| ended.send(event).unwrap()),
+                ..MainCalls::default()
+            },
+        )
+        .unwrap();
+        let wait = Duration::from_secs(5);
+        let request = CaptureRequest {
+            kind: CaptureKind::Region,
+            region: Some([-1920, 40, 640, 480]),
+            delay_ms: 150,
+        };
+        main.start_capture(&request).unwrap();
+        assert_eq!(hear_asked.recv_timeout(wait).unwrap(), request);
+        let done = CaptureEvent::Done(CaptureDone {
+            path: r"C:\Users\me\Pictures\Captures\2026-12\2026-12-30 10-00-00.png".into(),
+            kind: CaptureKind::Region,
+            bytes: 12_345,
+            region: Some([-1920, 40, 640, 480]),
+            note: None,
+        });
+        let deadline = Instant::now() + wait;
+        while !helper.send_capture(&done) {
+            assert!(Instant::now() < deadline, "main never counted as connected");
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(hear_ended.recv_timeout(wait).unwrap(), done);
+        let failed = CaptureEvent::Failed("Windows gave no picture of it in time.".into());
+        assert!(helper.send_capture(&failed));
+        assert_eq!(hear_ended.recv_timeout(wait).unwrap(), failed);
     }
 
     #[test]

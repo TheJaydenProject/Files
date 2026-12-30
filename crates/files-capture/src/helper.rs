@@ -5,7 +5,8 @@
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::Duration;
 
 use files_win::{HotkeyChord, KeyHook, Tray, TrayPick, TrayQuitter};
@@ -13,7 +14,8 @@ use files_win::{HotkeyChord, KeyHook, Tray, TrayPick, TrayQuitter};
 use crate::conflicts::conflicts;
 use crate::hotkeys::{self, CaptureKey, Chord, KeyBackend};
 use crate::link::{HelperCalls, HelperEnd, TrayItem};
-use crate::messages::{CaptureSettings, KeysReport};
+use crate::messages::{CaptureEvent, CaptureKind, CaptureRequest, CaptureSettings, KeysReport};
+use crate::snip::take_still;
 
 /// CREATE_NO_WINDOW, for a main started from the tray: no console behind it.
 const NO_WINDOW: u32 = 0x0800_0000;
@@ -56,6 +58,75 @@ pub fn wanted_keys(settings: &CaptureSettings, takes_keys: bool) -> Vec<CaptureK
         .collect()
 }
 
+/// The capture a key starts; recordings come with their own task.
+pub fn request_for_key(key: CaptureKey) -> Option<CaptureRequest> {
+    let kind = match key {
+        CaptureKey::Screen => CaptureKind::Screen,
+        CaptureKey::Window => CaptureKind::Window,
+        CaptureKey::Region | CaptureKey::Snip => CaptureKind::Region,
+        CaptureKey::RecordMp4 | CaptureKey::RecordGif => return None,
+    };
+    Some(CaptureRequest {
+        kind,
+        region: None,
+        delay_ms: 0,
+    })
+}
+
+/// The longest wait a request may ask for before its capture.
+const LONGEST_DELAY_MS: u32 = 2_000;
+
+/// Where captures are asked for, by keys and by main: one runs at a time, on the worker
+/// thread; one asked for while another runs is dropped (a key held down, a double press).
+#[derive(Clone)]
+struct Captures {
+    requests: Arc<Mutex<mpsc::Sender<CaptureRequest>>>,
+    busy: Arc<AtomicBool>,
+}
+
+impl Captures {
+    fn ask(&self, request: CaptureRequest) {
+        if self.busy.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        if lock(&self.requests).send(request).is_err() {
+            self.busy.store(false, Ordering::SeqCst);
+        }
+    }
+}
+
+/// Runs the captures asked for, one after another, telling main how each ended; the
+/// folder comes from the settings in force as each starts.
+fn run_captures(
+    asked: mpsc::Receiver<CaptureRequest>,
+    busy: Arc<AtomicBool>,
+    end: HelperEnd,
+    settings: Arc<Mutex<Pending>>,
+) {
+    std::thread::Builder::new()
+        .name("captures".into())
+        .spawn(move || {
+            for request in asked {
+                if request.delay_ms > 0 {
+                    std::thread::sleep(Duration::from_millis(u64::from(
+                        request.delay_ms.min(LONGEST_DELAY_MS),
+                    )));
+                }
+                let folder = lock(&settings).settings.folder.clone();
+                let ended = match take_still(&request, &folder) {
+                    Ok(Some(done)) => Some(CaptureEvent::Done(done)),
+                    Ok(None) => None,
+                    Err(reason) => Some(CaptureEvent::Failed(reason)),
+                };
+                if let Some(ended) = ended {
+                    end.send_capture(&ended);
+                }
+                busy.store(false, Ordering::SeqCst);
+            }
+        })
+        .ok();
+}
+
 /// The settings to apply on the tray's thread, once it wakes.
 struct Pending {
     settings: CaptureSettings,
@@ -72,6 +143,8 @@ pub fn run_helper(options: HelperOptions) -> i32 {
     if existed {
         return 0;
     }
+    // Captures and the region picker count in physical pixels on every monitor.
+    files_win::use_physical_pixels();
     let menu = ["Show Files", "New window", "Exit Files"].map(String::from);
     // At sign-in the taskbar may not be up yet: the icon waits for it.
     let mut tries = 0;
@@ -91,6 +164,12 @@ pub fn run_helper(options: HelperOptions) -> i32 {
         is_new: true,
     }));
     let pushed = Arc::clone(&pending);
+    let (requests, asked) = mpsc::channel();
+    let captures = Captures {
+        requests: Arc::new(Mutex::new(requests)),
+        busy: Arc::new(AtomicBool::new(false)),
+    };
+    let from_main = captures.clone();
     let served = HelperEnd::serve(
         &options.pipe,
         HelperCalls {
@@ -104,11 +183,18 @@ pub fn run_helper(options: HelperOptions) -> i32 {
                 };
                 quitter.wake();
             }),
+            on_capture: Arc::new(move |request| from_main.ask(request)),
         },
     );
     let Ok(end) = served else {
         return 1;
     };
+    run_captures(
+        asked,
+        Arc::clone(&captures.busy),
+        end.clone(),
+        Arc::clone(&pending),
+    );
     if options.hold_win_e {
         quitter.hold_win_e(true);
     }
@@ -150,8 +236,13 @@ pub fn run_helper(options: HelperOptions) -> i32 {
                 });
                 return;
             }
-            // The captures themselves arrive with Task 9.2.
-            TrayPick::Hotkey(_) | TrayPick::Item(_) => return,
+            TrayPick::Hotkey(id) => {
+                if let Some(request) = WindowsKeys::key_of(id).and_then(request_for_key) {
+                    captures.ask(request);
+                }
+                return;
+            }
+            TrayPick::Item(_) => return,
         };
         if !end.send(item) {
             act_alone(item, &options, quitter, holds_win_e);
@@ -190,6 +281,12 @@ impl WindowsKeys {
             registered: Vec::new(),
             hook: None,
         }
+    }
+
+    /// The key registered under `id`, if it is a capture key's.
+    fn key_of(id: i32) -> Option<CaptureKey> {
+        let index = usize::try_from(id.checked_sub(FIRST_KEY_ID)?).ok()?;
+        CaptureKey::ALL.get(index).copied()
     }
 
     /// The id `key` registers under.
@@ -277,5 +374,29 @@ mod tests {
             .map(|k| WindowsKeys::id_of(*k))
             .collect();
         assert_eq!(ids, [100, 101, 102, 103, 104, 105]);
+        for key in CaptureKey::ALL {
+            assert_eq!(WindowsKeys::key_of(WindowsKeys::id_of(key)), Some(key));
+        }
+        assert_eq!(WindowsKeys::key_of(1), None, "Win+E's id is the tray's");
+        assert_eq!(WindowsKeys::key_of(106), None);
+    }
+
+    #[test]
+    fn each_key_asks_for_its_capture() {
+        let kind = |key| request_for_key(key).map(|r| (r.kind, r.region, r.delay_ms));
+        assert_eq!(
+            kind(CaptureKey::Screen),
+            Some((CaptureKind::Screen, None, 0))
+        );
+        assert_eq!(
+            kind(CaptureKey::Window),
+            Some((CaptureKind::Window, None, 0))
+        );
+        assert_eq!(
+            kind(CaptureKey::Region),
+            Some((CaptureKind::Region, None, 0))
+        );
+        // Win+Shift+S snips a region, as the Snipping Tool's key does.
+        assert_eq!(kind(CaptureKey::Snip), Some((CaptureKind::Region, None, 0)));
     }
 }

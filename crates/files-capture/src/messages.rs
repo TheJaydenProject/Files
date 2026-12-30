@@ -47,6 +47,53 @@ impl Default for CaptureSettings {
     }
 }
 
+/// What a capture takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CaptureKind {
+    /// The monitor under the pointer.
+    Screen,
+    /// The window in front.
+    Window,
+    /// A region: picked over the frozen screens, or given (the last region again).
+    Region,
+}
+
+/// Main asks the helper for a capture (`capture.start {kind, region?}`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaptureRequest {
+    pub kind: CaptureKind,
+    /// The region to take without asking: x, y, width and height in physical pixels of
+    /// the virtual desktop ("Capture the last region again").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<[i32; 4]>,
+    /// Milliseconds to wait first, so the palette that asked has closed.
+    #[serde(default)]
+    pub delay_ms: u32,
+}
+
+/// A capture saved and on the clipboard (`capture.done {path, kind, bytes}`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaptureDone {
+    pub path: PathBuf,
+    pub kind: CaptureKind,
+    pub bytes: u64,
+    /// The region taken, which main keeps as `[captures] last`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<[i32; 4]>,
+    /// What the note says besides where it went ("scaled down to fit 4096 pixels").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// How a capture ended; a region picking cancelled with Esc ends with no message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CaptureEvent {
+    Done(CaptureDone),
+    /// `capture.failed {reason}`.
+    Failed(String),
+}
+
 /// The capture keys the helper holds, those it couldn't take with who holds them, and
 /// the conflicts on this PC (`capture.keys`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

@@ -1360,9 +1360,11 @@ name = "files-capture"
 version = "0.1.0"
 dependencies = [
  "files-ipc",
+ "files-media",
  "files-win",
  "serde",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]

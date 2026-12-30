@@ -137,6 +137,36 @@ pub fn picture_as_png(path: &Path, max_px: u32) -> io::Result<Vec<u8>> {
     }
 }
 
+/// `pixels` (blue, green, red, alpha; top row first, `width * 4` bytes a row) as PNG
+/// bytes, transparency kept: how a capture is saved. Call it inside a COM apartment.
+pub fn bgra_png(width: u32, height: u32, pixels: &[u8]) -> io::Result<Vec<u8>> {
+    if pixels.len() != pixel_bytes(width, height)? {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "The picture's pixels don't fill its size.",
+        ));
+    }
+    // SAFETY (whole block): standard WIC calls on interfaces made here; the bitmap copies
+    // `pixels`, whose length was checked against its size and stride above.
+    unsafe {
+        let wic: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let bitmap = wic.CreateBitmapFromMemory(
+            width,
+            height,
+            &GUID_WICPixelFormat32bppBGRA,
+            width * 4,
+            pixels,
+        )?;
+        encode(&wic, &bitmap.cast()?, PictureFormat::Png)
+    }
+}
+
+/// `pixels` (as `bgra_png` takes them) as a CF_DIBV5 bitmap with alpha, for the clipboard.
+pub fn bgra_dib_v5(width: u32, height: u32, pixels: &[u8]) -> Vec<u8> {
+    dib_v5(width, height, pixels)
+}
+
 /// Unsupported when no decoder on this PC claims the file (a HEIC without the HEIF
 /// extensions), else InvalidData with Windows' reason.
 fn unreadable(e: windows::core::Error) -> io::Error {

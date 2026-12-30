@@ -519,7 +519,8 @@ pub fn run(cli: cli::Cli) {
             if let (Ok(pipe), Ok(files_exe)) =
                 (commands::tray::helper_pipe(&helper_role), std::env::current_exe())
             {
-                let (tray, held, keys, restarted) = (
+                let (tray, held, keys, captured, restarted) = (
+                    app.handle().clone(),
                     app.handle().clone(),
                     app.handle().clone(),
                     app.handle().clone(),
@@ -540,6 +541,9 @@ pub fn run(cli: cli::Cli) {
                                 .capture_keys
                                 .lock()
                                 .unwrap_or_else(PoisonError::into_inner) = Some(report);
+                        }),
+                        on_capture: Arc::new(move |event| {
+                            commands::capture::capture_ended(&captured, &event);
                         }),
                         on_restart: Arc::new(move || {
                             commands::tray::helper_restarted(&restarted);

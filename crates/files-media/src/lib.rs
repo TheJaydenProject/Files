@@ -1,12 +1,17 @@
 //! Pictures for the viewer (DESIGN FR-11): which kinds the window shows itself, which
-//! go through WIC first, and that transcode.
+//! go through WIC first, and that transcode. Captures (FR-16): frames, PNG files and the
+//! clipboard's picture.
 #![forbid(unsafe_code)]
 
+mod frame;
 mod image;
+mod png;
 mod wic;
 
+pub use frame::Frame;
 pub use image::{
     is_cmyk_jpeg, is_picture, needs_transcode, needs_transcode_file, picture_extensions,
     shows_natively,
 };
+pub use png::{clipboard_bitmap, encode_png};
 pub use wic::{MediaError, transcode_to_png};

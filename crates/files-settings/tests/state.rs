@@ -1,7 +1,7 @@
 use files_settings::{
-    CapturesState, DataDir, Flags, FrameState, PaletteState, PaneState, RecentFolder,
-    RecentState, SavedWindow, State, WindowGeometry, WindowTabState, datetime_from_unix_ms,
-    save_captures, save_flags, save_palette, save_recent, save_windows, unix_ms_of,
+    CapturesState, DataDir, Flags, FrameState, PaletteState, PaneState, RecentFolder, RecentState,
+    SavedWindow, State, WindowGeometry, WindowTabState, datetime_from_unix_ms, save_captures,
+    save_flags, save_palette, save_recent, save_windows, unix_ms_of,
 };
 
 /// One window tab: its frame and its two panes.

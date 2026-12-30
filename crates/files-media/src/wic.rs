@@ -11,6 +11,9 @@ pub enum MediaError {
     /// A decoder read it and failed.
     #[error("This picture couldn't be read. {0}")]
     Unreadable(String),
+    /// Making a picture or a recording failed; the text says why.
+    #[error("{0}")]
+    Failed(String),
 }
 
 /// What to install, by kind: the Store's extension Windows offers for it.

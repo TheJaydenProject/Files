@@ -9,6 +9,9 @@ mod helper;
 mod hotkeys;
 mod link;
 mod messages;
+mod overlay;
+mod snip;
+mod still;
 
 pub use conflicts::{Conflict, conflicts, conflicts_in};
 pub use health::{Beat, Health, PING_EVERY};
@@ -18,7 +21,12 @@ pub use hotkeys::{
     VK_SNAPSHOT, register,
 };
 pub use link::{
-    HelperCalls, HelperEnd, HelperLaunch, MainCalls, MainEnd, Supervisor, SupervisorCalls,
-    TrayItem, supervise,
+    CaptureRefusal, HelperCalls, HelperEnd, HelperLaunch, MainCalls, MainEnd, Supervisor,
+    SupervisorCalls, TrayItem, supervise,
 };
-pub use messages::{CaptureSettings, KeysReport};
+pub use messages::{
+    CaptureDone, CaptureEvent, CaptureKind, CaptureRequest, CaptureSettings, KeysReport,
+};
+pub use overlay::{PickerInput, PickerKey, PickerOutcome, Point, Rect, RegionPicker};
+pub use snip::take_still;
+pub use still::{capture_path, compose, save_png, save_still};
