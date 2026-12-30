@@ -6,6 +6,7 @@ import type {
   Question_Serialize as Question,
 } from "../../bindings";
 import {
+  answerStaleCopy,
   answersFor,
   bigUnpackWords,
   clashKey,
@@ -25,6 +26,7 @@ import {
   propertiesTitle,
   quitQuestion,
   rowPath,
+  type SwitchSteps,
   switchToCopy,
 } from "./ops-model";
 
@@ -527,52 +529,78 @@ test("quitting says what else would be lost: unsaved text, terminal programs", (
   expect(all.detail).toContain("The program ends with Files.");
 });
 
-test("Switch asks Exit's question first, and Cancel switches nothing", async () => {
-  const unsaved = { jobs: 0, unsaved: true, programs: 0 };
-  const run = async (answer: boolean) => {
-    const calls: boolean[] = [];
-    const asked: string[] = [];
-    const said: string[] = [];
-    await switchToCopy({
-      switchNow: async (quitAnyway) => {
-        calls.push(quitAnyway);
-        return { status: "ok", data: quitAnyway ? null : unsaved };
-      },
-      confirm: async (question) => {
-        asked.push(question.message);
-        return answer;
-      },
-      notify: (message) => said.push(message),
-    });
-    return { calls, asked, said };
+/** Steps that record what Switch did; `answers` answer its questions in turn. */
+function switchSteps(
+  answers: boolean[],
+  switched: { jobs: number; unsaved: boolean; programs: number } | null,
+) {
+  const done = {
+    calls: [] as boolean[],
+    asked: [] as string[],
+    said: [] as string[],
+    kept: 0,
   };
-  const cancelled = await run(false);
-  expect(cancelled.asked).toEqual([
+  const steps: SwitchSteps = {
+    switchNow: async (quitAnyway) => {
+      done.calls.push(quitAnyway);
+      return { status: "ok", data: quitAnyway ? null : switched };
+    },
+    confirm: async (question) => {
+      done.asked.push(question.message);
+      return answers.shift() ?? false;
+    },
+    notify: (message) => {
+      done.said.push(message);
+    },
+    keep: async () => {
+      done.kept++;
+    },
+  };
+  return { steps, done };
+}
+
+test("Switch asks Exit's question first; Cancel arms nothing and keeps the launch here", async () => {
+  const unsaved = { jobs: 0, unsaved: true, programs: 0 };
+  const cancelled = switchSteps([false], unsaved);
+  await switchToCopy(cancelled.steps);
+  expect(cancelled.done.asked).toEqual([
     "The text editor has unsaved changes. Quit anyway?",
   ]);
-  // Rust arms a switch only when called with Quit anyway: Cancel keeps everything.
-  expect(cancelled.calls).toEqual([false]);
-  const quit = await run(true);
-  expect(quit.calls).toEqual([false, true]);
-  expect(quit.said).toEqual([]);
+  // Rust arms a switch only when called with Quit anyway: Cancel keeps everything, and
+  // the copy launched isn't lost: this Files does what it was launched for (review H6).
+  expect(cancelled.done.calls).toEqual([false]);
+  expect(cancelled.done.kept).toBe(1);
+  const quit = switchSteps([true], unsaved);
+  await switchToCopy(quit.steps);
+  expect(quit.done.calls).toEqual([false, true]);
+  expect(quit.done.said).toEqual([]);
+  expect(quit.done.kept).toBe(0);
 });
 
 test("a Switch refused says why, and asks nothing", async () => {
-  const asked: string[] = [];
-  const said: string[] = [];
-  await switchToCopy({
-    switchNow: async () => ({
-      status: "error",
-      error: { message: "A recording is running. Stop it, then switch." },
-    }),
-    confirm: async (question) => {
-      asked.push(question.message);
-      return true;
-    },
-    notify: (message) => said.push(message),
+  const refused = switchSteps([true], null);
+  refused.steps.switchNow = async () => ({
+    status: "error" as const,
+    error: { message: "A recording is running. Stop it, then switch." },
   });
-  expect(asked).toEqual([]);
-  expect(said).toEqual(["A recording is running. Stop it, then switch."]);
+  await switchToCopy(refused.steps);
+  expect(refused.done.asked).toEqual([]);
+  expect(refused.done.said).toEqual([
+    "A recording is running. Stop it, then switch.",
+  ]);
+});
+
+test("the stale-copy question: Keep does the launch here, Switch goes to Switch", async () => {
+  const message = "Another copy of Files was started.";
+  const kept = switchSteps([false], null);
+  await answerStaleCopy(message, kept.steps);
+  expect(kept.done.asked).toEqual([message]);
+  expect(kept.done.kept).toBe(1);
+  expect(kept.done.calls).toEqual([]);
+  const switched = switchSteps([true], null);
+  await answerStaleCopy(message, switched.steps);
+  expect(switched.done.calls).toEqual([false]);
+  expect(switched.done.kept).toBe(0);
 });
 
 test("partial files left from last time are counted, with their size", () => {

@@ -21,6 +21,7 @@ test("every window that isn't a pane window shows the exit questions itself", ()
 test("a window shows each exit question it hears, until it stops listening", async () => {
   const quitHeard: ((busy: QuitAsked) => void)[] = [];
   const recordingHeard: (() => void)[] = [];
+  const staleHeard: ((message: string) => void)[] = [];
   const stopped: string[] = [];
   const shown: ExitAsk[] = [];
   const stop = listenToExitAsks(
@@ -33,15 +34,25 @@ test("a window shows each exit question it hears, until it stops listening", asy
         recordingHeard.push(heard);
         return () => stopped.push("recording");
       },
+      // A reader or the editor alone hears the switch question too (review H6).
+      listenStaleCopy: async (heard) => {
+        staleHeard.push(heard);
+        return () => stopped.push("staleCopy");
+      },
     },
     (ask) => shown.push(ask),
   );
   const busy = { jobs: 1, unsaved: false, programs: 0 };
   for (const heard of quitHeard) heard(busy);
   for (const heard of recordingHeard) heard();
-  expect(shown).toEqual([{ kind: "quit", busy }, { kind: "recording" }]);
+  for (const heard of staleHeard) heard("Another copy of Files was started.");
+  expect(shown).toEqual([
+    { kind: "quit", busy },
+    { kind: "recording" },
+    { kind: "staleCopy", message: "Another copy of Files was started." },
+  ]);
   stop();
   // Each listen stops once it is in place.
   await Promise.resolve();
-  expect(stopped.sort()).toEqual(["quit", "recording"]);
+  expect(stopped.sort()).toEqual(["quit", "recording", "staleCopy"]);
 });

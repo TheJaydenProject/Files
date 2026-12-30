@@ -98,13 +98,22 @@ pub fn take_launch(app: &tauri::AppHandle, request: LaunchRequest) {
         perform(app, &request);
         return;
     };
-    crate::window::bring_forward(app);
     let state = app.state::<AppState>();
     *state
         .stale_launch
         .lock()
         .unwrap_or_else(PoisonError::into_inner) = Some(request);
-    if let Err(e) = (StaleCopy { message }).emit(app) {
+    // One window asks, chosen once and brought forward (review H6): two asking at once
+    // would let Keep in one empty the launch Switch in the other wanted.
+    let asked = StaleCopy { message };
+    let sent = match crate::window::asking_window(app) {
+        Some(window) => {
+            crate::window::bring_window_forward(&window);
+            asked.emit_to(app, window.label())
+        }
+        None => asked.emit(app),
+    };
+    if let Err(e) = sent {
         tracing::warn!(error = %e, "the windows weren't told of a different copy of Files");
     }
 }

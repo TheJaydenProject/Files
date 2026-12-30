@@ -12,6 +12,7 @@ import type {
 } from "../../bindings";
 import { formatDate } from "../../lib/format-date";
 import { formatSize } from "../../lib/format-size";
+import type { Confirmation } from "./confirm";
 
 /** Every answer, in the order Part II lists them, with its button word and key. */
 export const ANSWERS: readonly {
@@ -438,7 +439,8 @@ export function quitQuestion(busy: {
   };
 }
 
-/** What Switch works through: Rust's instance_switch, the window's question, its notes. */
+/** What Switch works through: Rust's instance_switch and instance_keep, the window's
+ * question, its notes. */
 export interface SwitchSteps {
   /** Switches now, or says why not, or hands back the quit question to ask first. */
   switchNow(quitAnyway: boolean): Promise<
@@ -448,15 +450,40 @@ export interface SwitchSteps {
       }
     | { status: "error"; error: { message: string } }
   >;
-  confirm(question: ReturnType<typeof quitQuestion>): Promise<boolean>;
+  /** Keep: this Files does what the copy launched asked. */
+  keep(): Promise<void>;
+  confirm(question: Confirmation): Promise<boolean>;
   notify(message: string): void;
+}
+
+/**
+ * A different copy of Files was launched (B-3): Switch closes this Files and starts that
+ * one, Keep goes on with this one and does here what it was launched for.
+ */
+export async function answerStaleCopy(
+  message: string,
+  steps: SwitchSteps,
+): Promise<void> {
+  const isWanted = await steps.confirm({
+    message,
+    detail:
+      "Switch closes this Files and starts the one you started. Keep goes on with this one.",
+    confirm: "Switch",
+    cancel: "Keep",
+  });
+  if (!isWanted) {
+    await steps.keep();
+    return;
+  }
+  await switchToCopy(steps);
 }
 
 /**
  * Switch to the copy just launched (B-3): this Files quits and that one starts. When
  * quitting would lose the editor's unsaved text or end programs in terminals, Exit's quit
  * question asks first; Rust switches only when called with Quit anyway, so Cancel keeps
- * everything. A refused switch (jobs, a recording) says why.
+ * everything, and this Files does what the copy was launched for, as Keep does (review
+ * H6). A refused switch (jobs, a recording) says why.
  */
 export async function switchToCopy(steps: SwitchSteps): Promise<void> {
   const first = await steps.switchNow(false);
@@ -465,7 +492,10 @@ export async function switchToCopy(steps: SwitchSteps): Promise<void> {
     return;
   }
   if (first.data === null) return;
-  if (!(await steps.confirm(quitQuestion(first.data)))) return;
+  if (!(await steps.confirm(quitQuestion(first.data)))) {
+    await steps.keep();
+    return;
+  }
   const again = await steps.switchNow(true);
   if (again.status === "error") steps.notify(again.error.message);
 }

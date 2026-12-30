@@ -76,7 +76,7 @@ import {
   setConfirmsDeletes,
   targetModeNow,
 } from "./features/ops/ops-actions";
-import { quitQuestion, switchToCopy } from "./features/ops/ops-model";
+import { answerStaleCopy, quitQuestion } from "./features/ops/ops-model";
 import { PartialsDialog } from "./features/ops/partials-dialog";
 import { PropertiesDialog } from "./features/ops/properties-dialog";
 import { TargetDialog } from "./features/ops/target-dialog";
@@ -412,23 +412,13 @@ export function App() {
       });
     });
     // A different copy of Files was launched (B-3): Switch to it, or Keep this one.
-    const stale = events.staleCopy.listen((e) => {
-      void askToConfirm({
-        message: e.payload.message,
-        detail:
-          "Switch closes this Files and starts the one you started. Keep goes on with this one.",
-        confirm: "Switch",
-        cancel: "Keep",
-      }).then(async (isWanted) => {
-        if (!isWanted) {
-          await commands.instanceKeep();
-          return;
-        }
-        await switchToCopy({
-          switchNow: (quitAnyway) => commands.instanceSwitch({ quitAnyway }),
-          confirm: askToConfirm,
-          notify,
-        });
+    // Rust asks one window, so Keep in one can't empty what Switch in another wanted.
+    const stale = events.staleCopy(here).listen((e) => {
+      void answerStaleCopy(e.payload.message, {
+        switchNow: (quitAnyway) => commands.instanceSwitch({ quitAnyway }),
+        keep: () => commands.instanceKeep(),
+        confirm: askToConfirm,
+        notify,
       });
     });
     // The resident helper stopped answering and main restarted it (DESIGN §10).
