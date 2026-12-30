@@ -5,6 +5,7 @@ import {
   registerCaptureCommands,
 } from "./capture-commands";
 import { menuEntries } from "./menus";
+import { type AllControls, registerAllCommands } from "./register-all";
 import { getCommand, listCommands, resetRegistryForTests } from "./registry";
 
 const CTX = { area: "main" as const };
@@ -104,6 +105,30 @@ test("the captures are in the pane menu, in Part II's words and order", () => {
     "As MP4 instead",
     "Captures folder…",
   ]);
+});
+
+test("the capture group stays together in the whole pane menu", () => {
+  // Menus sort every item by its order, so a group keeps together only in a range of
+  // its own (the in-app check found Show this folder in the other pane in the middle).
+  const inert: unknown = new Proxy(() => null, {
+    get: () => inert,
+    apply: () => null,
+  });
+  resetRegistryForTests();
+  registerAllCommands(inert as AllControls);
+  const captureIds = new Set(
+    listCommands()
+      .filter((c) =>
+        c.menus?.some((m) => m.area === "pane" && m.group === "capture"),
+      )
+      .map((c) => c.id),
+  );
+  const entries = menuEntries(listCommands(), "pane", CTX, () => []);
+  const at = entries.flatMap((e, i) =>
+    e.kind === "item" && captureIds.has(e.id) ? [i] : [],
+  );
+  expect(at.length).toBe(13);
+  expect((at.at(-1) ?? 0) - (at[0] ?? 0)).toBe(12);
 });
 
 test("all 13 capture commands are in the pane menu's capture group", () => {

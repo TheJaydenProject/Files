@@ -37,6 +37,13 @@ export interface CaptureControls {
  * resident helper takes them, so they work with the keys off.
  */
 export function registerCaptureCommands(controls: CaptureControls): void {
+  // The pane menu sorts every item by its order: the capture group keeps together in a
+  // range of its own, after the held items (90) and before select (300).
+  const inPane = (n: number) => ({
+    area: "pane" as const,
+    group: "capture",
+    order: 200 + n,
+  });
   const capture = (
     id: string,
     title: string,
@@ -48,7 +55,7 @@ export function registerCaptureCommands(controls: CaptureControls): void {
       on: "window",
       areas: ["main"],
       title,
-      menus: [{ area: "pane", group: "capture", order }],
+      menus: [inPane(order)],
       run: () => controls.start(kind),
     });
   capture("capture.screen", "Capture the whole screen", "screen", 0);
@@ -80,7 +87,7 @@ export function registerCaptureCommands(controls: CaptureControls): void {
     on: "tab",
     areas: ["main"],
     title: "Make an MP4 of the GIF",
-    menus: [{ area: "pane", group: "capture", order: 9 }],
+    menus: [inPane(9)],
     when: () => controls.isGifHere(),
     run: () => controls.makeMp4(),
   });
@@ -89,7 +96,7 @@ export function registerCaptureCommands(controls: CaptureControls): void {
     on: "window",
     areas: ["main"],
     title: "As MP4 instead",
-    menus: [{ area: "pane", group: "capture", order: 10 }],
+    menus: [inPane(10)],
     enabled: () => controls.hasRecordedGif(),
     run: () => controls.asMp4Instead(),
   });
@@ -98,10 +105,7 @@ export function registerCaptureCommands(controls: CaptureControls): void {
     on: "tab",
     areas: ["main"],
     title: "Trim the recording…",
-    menus: [
-      { area: "pane", group: "capture", order: 11 },
-      { area: "row", group: "capture", order: 0 },
-    ],
+    menus: [inPane(11), { area: "row", group: "capture", order: 0 }],
     when: () => controls.isMp4Here(),
     run: () => controls.trim(),
   });
@@ -125,7 +129,7 @@ export function registerCaptureCommands(controls: CaptureControls): void {
     on: "window",
     areas: ["main"],
     title: "Captures folder…",
-    menus: [{ area: "pane", group: "capture", order: 12 }],
+    menus: [inPane(12)],
     run: () => controls.chooseFolder(),
   });
   // Part II's "Go to Books / Go to Captures" (Ctrl+B / Ctrl+I), a key and a palette
