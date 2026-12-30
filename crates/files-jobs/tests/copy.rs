@@ -13,7 +13,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use common::{Recorder, ended};
 use files_core::ErrorCode;
 use files_jobs::{
-    Answer, AnswerDto, CopyEnv, CopyJob, CopyMode, JobProgress, JobState, Question, Queue,
+    Answer, AnswerDto, CopyEnv, CopyJob, CopyMode, JobProgress, JobState, LinksMode, Question,
+    Queue,
 };
 
 fn write(path: &Path, text: &str) {
@@ -364,6 +365,130 @@ fn long_paths_copy() {
     let (last, _) = finish(job, None);
     assert_eq!(last.state, JobState::Done, "{:?}", last.error);
     assert_eq!(fs::read_to_string(into.join("a.txt")).unwrap(), "alpha");
+}
+
+fn is_link(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+}
+
+/// A tree holding a junction to a folder outside it.
+fn tree_with_a_link() -> (tempfile::TempDir, tempfile::TempDir) {
+    let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    write(&src.path().join("tree/a.txt"), "alpha");
+    write(&src.path().join("elsewhere/b.txt"), "beta");
+    junction(
+        &src.path().join("tree/linked"),
+        &src.path().join("elsewhere"),
+    );
+    (src, dst)
+}
+
+fn copy_tree(src: &Path, dst: &Path, links: LinksMode) -> CopyJob {
+    CopyJob::new(vec![src.join("tree")], dst.to_path_buf(), CopyMode::Copy).links(links)
+}
+
+#[test]
+fn links_setting_controls_symlink_copies() {
+    // make ("Make links"): a link, as it was.
+    let (src, dst) = tree_with_a_link();
+    let (last, asked) = finish(copy_tree(src.path(), dst.path(), LinksMode::Make), None);
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    assert!(asked.is_empty());
+    assert!(is_link(&dst.path().join("tree/linked")));
+
+    // copy ("Copy targets"): what it points at, copied in its place.
+    let (src, dst) = tree_with_a_link();
+    let (last, _) = finish(
+        copy_tree(src.path(), dst.path(), LinksMode::CopyTargets),
+        None,
+    );
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    assert!(!is_link(&dst.path().join("tree/linked")));
+    assert_eq!(
+        fs::read_to_string(dst.path().join("tree/linked/b.txt")).unwrap(),
+        "beta"
+    );
+
+    // skip: left out, and counted.
+    let (src, dst) = tree_with_a_link();
+    let (last, _) = finish(copy_tree(src.path(), dst.path(), LinksMode::Skip), None);
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    assert!(fs::symlink_metadata(dst.path().join("tree/linked")).is_err());
+    assert_eq!(
+        fs::read_to_string(dst.path().join("tree/a.txt")).unwrap(),
+        "alpha"
+    );
+    assert_eq!(last.summary.unwrap().items_skipped, 1);
+
+    // ask (the default): one question naming the links, before anything moves.
+    let (src, dst) = tree_with_a_link();
+    let (last, asked) = finish(
+        copy_tree(src.path(), dst.path(), LinksMode::Ask),
+        Some(Answer::CopyTargets),
+    );
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    assert_eq!(
+        asked,
+        [Question::Links {
+            links: vec![r"tree\linked".to_owned()],
+            more: 0
+        }]
+    );
+    assert!(!is_link(&dst.path().join("tree/linked")));
+}
+
+#[test]
+fn a_link_into_what_is_copied_stays_a_link_when_targets_are_copied() {
+    let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    write(&src.path().join("tree/a.txt"), "alpha");
+    // A loop: following it would never end.
+    junction(&src.path().join("tree/loop"), &src.path().join("tree"));
+    let (last, _) = finish(
+        copy_tree(src.path(), dst.path(), LinksMode::CopyTargets),
+        None,
+    );
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    assert!(is_link(&dst.path().join("tree/loop")));
+}
+
+#[test]
+fn missing_target_folder_can_be_created() {
+    let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let from = src.path().join("a.txt");
+    write(&from, "alpha");
+
+    // Create: made first, then copied into.
+    let into = dst.path().join("new/deeper");
+    let (last, asked) = finish(
+        CopyJob::new(vec![from.clone()], into.clone(), CopyMode::Copy),
+        Some(Answer::Create),
+    );
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    assert!(matches!(
+        asked.as_slice(),
+        [Question::MissingTarget { long: false, .. }]
+    ));
+    assert_eq!(fs::read_to_string(into.join("a.txt")).unwrap(), "alpha");
+
+    // Not made: the job stops with nothing copied.
+    let other = dst.path().join("other");
+    let (last, _) = finish(
+        CopyJob::new(vec![from.clone()], other.clone(), CopyMode::Copy),
+        Some(Answer::Skip),
+    );
+    assert_ne!(last.state, JobState::Done);
+    assert!(!other.exists());
+
+    // A path longer than Windows takes says so.
+    let long = dst.path().join("x".repeat(250));
+    let (_, asked) = finish(
+        CopyJob::new(vec![from], long, CopyMode::Copy),
+        Some(Answer::Skip),
+    );
+    assert!(matches!(
+        asked.as_slice(),
+        [Question::MissingTarget { long: true, .. }]
+    ));
 }
 
 #[test]

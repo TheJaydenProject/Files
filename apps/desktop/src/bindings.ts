@@ -559,7 +559,13 @@ export type Answer = "replace" | "skip" | "keepBoth" | "merge" | "retry" | "retr
 /**  Names Windows can't take become ones it does, with look-alike characters (B-20). */
 "lookAlike" | 
 /**  The same, with underscores. */
-"underscores";
+"underscores" | 
+/**  Links' targets are copied in their place (Question::Links). */
+"copyTargets" | 
+/**  Links are copied as links (Question::Links). */
+"makeLinks" | 
+/**  A missing target folder is made (Question::MissingTarget). */
+"create";
 
 export type AnswerDto = {
 	answer: Answer,
@@ -896,6 +902,7 @@ export type Config_Deserialize = {
 	new_menu?: NewMenuConfig_Deserialize,
 	undo?: UndoConfig_Deserialize,
 	deleting?: DeletingConfig_Deserialize,
+	copying?: CopyingConfig_Deserialize,
 	pasted_pictures?: PastedPicturesConfig_Deserialize,
 	context_menu?: ContextMenuConfig_Deserialize,
 	admin?: AdminConfig_Deserialize,
@@ -931,6 +938,7 @@ export type Config_Serialize = {
 	new_menu: NewMenuConfig_Serialize,
 	undo: UndoConfig_Serialize,
 	deleting: DeletingConfig_Serialize,
+	copying: CopyingConfig_Serialize,
 	pasted_pictures: PastedPicturesConfig_Serialize,
 	context_menu: ContextMenuConfig_Serialize,
 	admin: AdminConfig_Serialize,
@@ -1031,6 +1039,28 @@ export type ContextMenuConfig_Serialize = {
 };
 
 export type CopyMode = "copy" | "move";
+
+/**
+ *  `[copying]`: "Links when copying between places" (DESIGN 8.2): `ask`, `copy` ("Copy
+ *  targets"), `make` ("Make links") or `skip`; another value reads as `ask` where used.
+ */
+export type CopyingConfig = CopyingConfig_Serialize | CopyingConfig_Deserialize;
+
+/**
+ *  `[copying]`: "Links when copying between places" (DESIGN 8.2): `ask`, `copy` ("Copy
+ *  targets"), `make` ("Make links") or `skip`; another value reads as `ask` where used.
+ */
+export type CopyingConfig_Deserialize = {
+	links?: string,
+};
+
+/**
+ *  `[copying]`: "Links when copying between places" (DESIGN 8.2): `ask`, `copy` ("Copy
+ *  targets"), `make` ("Make links") or `skip`; another value reads as `ask` where used.
+ */
+export type CopyingConfig_Serialize = {
+	links: string,
+};
 
 export type DateStyle = 
 /**  Today, Yesterday, a weekday, then the date. */
@@ -2440,7 +2470,19 @@ ratio: number } |
  *  under names it takes, in one style or the other, or skipped. The first
  *  `NAMES_LISTED` are listed; `more` counts the rest, renamed the same way.
  */
-{ kind: "names"; renames: NameMap[]; more: number; moving: boolean };
+{ kind: "names"; renames: NameMap[]; more: number; moving: boolean } | 
+/**
+ *  What a copy holds includes links (`copying.links` is "ask"): copied as links ("Make
+ *  links"), what they point at copied in their place ("Copy targets"), or skipped. The
+ *  first `NAMES_LISTED` are listed; `more` counts the rest.
+ */
+{ kind: "links"; links: string[]; more: number } | 
+/**
+ *  The target folder isn't there: made first ("Create"), or the job stops so its path
+ *  can be shortened; `long` when its path is longer than the 260 characters Windows
+ *  takes.
+ */
+{ kind: "missingTarget"; folder: string; long: boolean };
 
 /**  What a job asks before it goes on. */
 export type Question_Serialize = 
@@ -2462,7 +2504,19 @@ ratio: number } |
  *  under names it takes, in one style or the other, or skipped. The first
  *  `NAMES_LISTED` are listed; `more` counts the rest, renamed the same way.
  */
-{ kind: "names"; renames: NameMap[]; more: number; moving: boolean };
+{ kind: "names"; renames: NameMap[]; more: number; moving: boolean } | 
+/**
+ *  What a copy holds includes links (`copying.links` is "ask"): copied as links ("Make
+ *  links"), what they point at copied in their place ("Copy targets"), or skipped. The
+ *  first `NAMES_LISTED` are listed; `more` counts the rest.
+ */
+{ kind: "links"; links: string[]; more: number } | 
+/**
+ *  The target folder isn't there: made first ("Create"), or the job stops so its path
+ *  can be shortened; `long` when its path is longer than the 260 characters Windows
+ *  takes.
+ */
+{ kind: "missingTarget"; folder: string; long: boolean };
 
 /**  Sent to a window when quitting would stop jobs still running: it asks first. */
 export type QuitAsked = {

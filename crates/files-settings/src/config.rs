@@ -14,6 +14,7 @@ pub struct Config {
     pub new_menu: NewMenuConfig,
     pub undo: UndoConfig,
     pub deleting: DeletingConfig,
+    pub copying: CopyingConfig,
     pub pasted_pictures: PastedPicturesConfig,
     pub context_menu: ContextMenuConfig,
     pub admin: AdminConfig,
@@ -49,6 +50,7 @@ impl Default for Config {
             new_menu: NewMenuConfig::default(),
             undo: UndoConfig::default(),
             deleting: DeletingConfig::default(),
+            copying: CopyingConfig::default(),
             pasted_pictures: PastedPicturesConfig::default(),
             context_menu: ContextMenuConfig::default(),
             admin: AdminConfig::default(),
@@ -389,6 +391,22 @@ impl Default for DeletingConfig {
     }
 }
 
+/// `[copying]`: "Links when copying between places" (DESIGN 8.2): `ask`, `copy` ("Copy
+/// targets"), `make` ("Make links") or `skip`; another value reads as `ask` where used.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct CopyingConfig {
+    pub links: String,
+}
+
+impl Default for CopyingConfig {
+    fn default() -> Self {
+        Self {
+            links: "ask".to_owned(),
+        }
+    }
+}
+
 /// How long admin mode may last, in minutes.
 pub const ADMIN_MINUTES: [u32; 4] = [1, 5, 15, 30];
 
@@ -600,6 +618,13 @@ mod tests {
         assert_eq!(config.cache.trust_listing_seconds, 0);
         assert_eq!(config.cache.max_age_days, 30);
         assert!(!config.net.cache);
+    }
+
+    #[test]
+    fn links_when_copying_ask_unless_told() {
+        assert_eq!(Config::default().copying.links, "ask");
+        let config: Config = toml::from_str("[copying]\nlinks = \"make\"\n").unwrap();
+        assert_eq!(config.copying.links, "make");
     }
 
     #[test]

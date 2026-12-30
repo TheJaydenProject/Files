@@ -11,10 +11,11 @@ mod watch;
 
 pub use config::{
     ADMIN_MINUTES, AdminConfig, CacheConfig, CapturesConfig, Config, ConnectionConfig,
-    ContextMenuConfig, DateStyle, DeletingConfig, ExplorerConfig, Favourite, FoldersConfig,
-    GitConfig, KeyBinding, LookConfig, Material, NetConfig, NewMenuConfig, PastedPicturesConfig,
-    PictureType, PicturesConfig, PinnedEntry, SearchConfig, SizesConfig, Theme, ThumbsConfig,
-    TreeConfig, UndoConfig, UpdateCheck, UpdatesConfig, ViewerConfig, WinEOpens, WindowConfig,
+    ContextMenuConfig, CopyingConfig, DateStyle, DeletingConfig, ExplorerConfig, Favourite,
+    FoldersConfig, GitConfig, KeyBinding, LookConfig, Material, NetConfig, NewMenuConfig,
+    PastedPicturesConfig, PictureType, PicturesConfig, PinnedEntry, SearchConfig, SizesConfig,
+    Theme, ThumbsConfig, TreeConfig, UndoConfig, UpdateCheck, UpdatesConfig, ViewerConfig,
+    WinEOpens, WindowConfig,
 };
 pub use paths::{APP_ID, DataDir};
 pub use settings::{Settings, SettingsEvent};

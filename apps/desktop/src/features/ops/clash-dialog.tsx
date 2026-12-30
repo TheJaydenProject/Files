@@ -7,6 +7,7 @@ import type {
 import { useModalDialog } from "../../components/use-modal-dialog";
 import { useNow } from "../../lib/use-now";
 import { answerJob, cancelJob, useJobs } from "./jobs";
+import { LinksDialog, MissingTargetDialog } from "./links-dialog";
 import { NameMapDialog } from "./name-map-dialog";
 import {
   ANSWERS,
@@ -42,6 +43,26 @@ export function JobQuestion() {
       />
     );
   }
+  if (waiting.question.kind === "links") {
+    return (
+      <LinksDialog
+        key={key}
+        job={waiting.job}
+        seq={waiting.seq}
+        question={waiting.question}
+      />
+    );
+  }
+  if (waiting.question.kind === "missingTarget") {
+    return (
+      <MissingTargetDialog
+        key={key}
+        job={waiting.job}
+        seq={waiting.seq}
+        question={waiting.question}
+      />
+    );
+  }
   // A new question starts a new dialog, with "for all" unticked again.
   return (
     <QuestionDialog
@@ -57,7 +78,7 @@ interface QuestionDialogProps {
   job: JobId;
   /** The progress that carried the question: the answer names it. */
   seq: number;
-  question: Exclude<Question, { kind: "names" }>;
+  question: Exclude<Question, { kind: "names" | "links" | "missingTarget" }>;
 }
 
 /**

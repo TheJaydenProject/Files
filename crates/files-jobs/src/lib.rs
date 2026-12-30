@@ -35,7 +35,7 @@ pub use batch_rename::{
     RuleError, plan_on_disk, plan_renames, plan_renames_beside,
 };
 pub use compress_job::{CompressJob, compress_refusal};
-pub use copy::{CopyEnv, CopyFn, CopyJob, CopyMode};
+pub use copy::{CopyEnv, CopyFn, CopyJob, CopyMode, LinksMode};
 pub use create::{NewContent, NewFile, new_file, new_folder};
 pub use delete::{DeleteEnv, DeleteJob, NoBinReason, bin_refusal};
 pub use extract_job::{ExtractInto, ExtractJob, ExtractSource, Limits, own_folder_name};
@@ -121,6 +121,18 @@ pub enum Question {
         more: u64,
         moving: bool,
     },
+    /// What a copy holds includes links (`copying.links` is "ask"): copied as links ("Make
+    /// links"), what they point at copied in their place ("Copy targets"), or skipped. The
+    /// first `NAMES_LISTED` are listed; `more` counts the rest.
+    Links {
+        links: Vec<String>,
+        #[specta(type = u32)]
+        more: u64,
+    },
+    /// The target folder isn't there: made first ("Create"), or the job stops so its path
+    /// can be shortened; `long` when its path is longer than the 260 characters Windows
+    /// takes.
+    MissingTarget { folder: String, long: bool },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -139,6 +151,12 @@ pub enum Answer {
     LookAlike,
     /// The same, with underscores.
     Underscores,
+    /// Links' targets are copied in their place (Question::Links).
+    CopyTargets,
+    /// Links are copied as links (Question::Links).
+    MakeLinks,
+    /// A missing target folder is made (Question::MissingTarget).
+    Create,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
