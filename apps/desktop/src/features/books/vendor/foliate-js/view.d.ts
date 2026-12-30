@@ -10,12 +10,24 @@ export interface RelocateDetail {
   tocItem?: TocItem | null;
   pageItem?: { label?: string } | null;
   cfi: string;
+  /** What's shown, in the chapter's document. */
+  range?: Range;
+}
+
+/** foliate-js's read-aloud module over one chapter: its blocks as SSML. */
+export interface Tts {
+  doc: Document;
+  start(): string | undefined;
+  next(paused?: boolean): string | undefined;
+  from(range: Range): string | undefined;
+  setMark(mark: string): void;
 }
 
 /** The paginated or fixed-layout renderer inside the view. */
 export interface Renderer extends HTMLElement {
   setStyles?(css: string | [string, string]): void;
   getContents(): { doc: Document; index: number }[];
+  nextSection?(): Promise<void>;
 }
 
 export declare class View extends HTMLElement {
@@ -23,6 +35,12 @@ export declare class View extends HTMLElement {
   renderer: Renderer;
   isFixedLayout: boolean;
   lastLocation: RelocateDetail | null;
+  language: { canonical?: string };
+  tts: Tts | null;
+  initTTS(
+    granularity?: "word" | "sentence",
+    highlight?: (range: Range) => void,
+  ): Promise<void>;
   history: {
     back(): void;
     forward(): void;

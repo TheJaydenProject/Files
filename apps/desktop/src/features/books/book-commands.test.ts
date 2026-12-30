@@ -39,6 +39,9 @@ const controls: BookControls = {
   toggleScrolled: record("scrolled"),
   settingsShown: () => false,
   toggleSettings: record("settings"),
+  isReadingAloud: () => false,
+  readAloud: record("read-aloud"),
+  stopReading: record("stop-reading"),
   isFullScreen: () => false,
   toggleFullScreen: record("full-screen"),
   leave: record("leave"),
@@ -145,6 +148,7 @@ test("the toolbar is in Part II's order", () => {
     "2",
     "Scrolled",
     "Aa",
+    "Read aloud",
     "Mark",
     "Rename",
     "Delete",
@@ -162,4 +166,18 @@ test("the toolbar is in Part II's order", () => {
   ).toEqual([66, 67.1, 67.2, 67.3]);
   // One column is labelled 1 and has no key of its own (Part II).
   expect(getCommand("book.one-column")?.keys ?? []).toEqual([]);
+});
+
+test("Read aloud and Stop reading are commands of their own", async () => {
+  await getCommand("book.read-aloud")?.run(CTX);
+  await getCommand("book.stop-reading")?.run(CTX);
+  expect(calls).toEqual(["read-aloud", "stop-reading"]);
+  const title = (id: string) => {
+    const command = getCommand(id);
+    return command === undefined ? "" : titleOf(command, CTX);
+  };
+  expect([title("book.read-aloud"), title("book.stop-reading")]).toEqual([
+    "Read aloud",
+    "Stop reading",
+  ]);
 });

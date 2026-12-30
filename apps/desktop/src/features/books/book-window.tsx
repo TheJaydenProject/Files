@@ -18,6 +18,7 @@ import {
   measurePx,
   valuesOf,
 } from "./settings-model";
+import { chapterBlocks, nextChapter, ReadAloud, windowsVoice } from "./tts";
 import type { FoliateBook, TocItem } from "./vendor/foliate-js/book";
 import type { RelocateDetail, View } from "./vendor/foliate-js/view.js";
 import "../viewer/viewer.css";
@@ -57,6 +58,7 @@ const GLYPHS: Record<string, string> = {
   "book.smaller": "\uE8E7",
   "book.fit": "\uE9A6",
   "book.contents": "\uE8FD",
+  "book.read-aloud": "\uE767",
   "book.mark": "\uE734",
   "book.rename": "\uE8AC",
   "book.delete": "\uE74D",
@@ -147,6 +149,9 @@ export function BookWindow() {
   /** The reading settings (`[books]`), each in its range. */
   const [books, setBooks] = useState<BookValues>(defaultBookValues);
   const [isSettingsShown, setIsSettingsShown] = useState(false);
+  const [isReading, setIsReading] = useState(false);
+  /** Read aloud, while it reads. */
+  const readingRef = useRef<ReadAloud | null>(null);
   /** When this book was read before this opening; null the first time. */
   const [lastReadMs, setLastReadMs] = useState<number | null>(null);
   const [zoom, setZoom] = useState<"fit-page" | "fit-width">("fit-page");
@@ -285,6 +290,10 @@ export function BookWindow() {
     });
     return () => {
       isCurrent = false;
+      // The voice stops with the book it reads.
+      readingRef.current?.stop();
+      readingRef.current = null;
+      setIsReading(false);
       viewRef.current = null;
       view?.close();
       view?.remove();
@@ -401,6 +410,43 @@ export function BookWindow() {
     },
     settingsShown: () => isSettingsShown,
     toggleSettings: () => setIsSettingsShown(!isSettingsShown),
+    isReadingAloud: () => isReading,
+    readAloud: () => {
+      if (isReading) {
+        controls.stopReading();
+        return;
+      }
+      const view = viewRef.current;
+      if (view === null) return;
+      // The first chapter from the page shown; the ones after from their start.
+      let isFirst = true;
+      const reading = new ReadAloud(
+        windowsVoice(),
+        () => {
+          const blocks = chapterBlocks(view, isFirst);
+          isFirst = false;
+          return blocks;
+        },
+        () => nextChapter(view),
+      );
+      reading.lang = view.language.canonical;
+      reading.onEnd = () => {
+        readingRef.current = null;
+        setIsReading(false);
+      };
+      readingRef.current = reading;
+      setIsReading(true);
+      void reading.start().catch((e: unknown) => {
+        setNotice(`Reading aloud stopped: ${String(e)}`);
+        reading.stop();
+        setIsReading(false);
+      });
+    },
+    stopReading: () => {
+      readingRef.current?.stop();
+      readingRef.current = null;
+      setIsReading(false);
+    },
     isFullScreen: () => isFullScreen,
     toggleFullScreen: () =>
       void commands.windowToggleFullScreen().then((result) => {
@@ -408,6 +454,7 @@ export function BookWindow() {
       }),
     leave: () => {
       if (isSettingsShown) setIsSettingsShown(false);
+      else if (isReading) controls.stopReading();
       else if (prompt !== null) setPrompt(null);
       else if (isFullScreen) controls.toggleFullScreen();
       else void commands.windowClose();
@@ -526,6 +573,7 @@ export function BookWindow() {
     "book.two-columns": columns === 2,
     "book.scrolled": isScrolled,
     "book.settings": isSettingsShown,
+    "book.read-aloud": isReading,
     "book.mark": isMarked,
     "book.link": isLinked,
   };

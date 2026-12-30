@@ -23,6 +23,10 @@ export interface BookControls {
   /** The reading settings over the book (`A`). */
   settingsShown(): boolean;
   toggleSettings(): void;
+  isReadingAloud(): boolean;
+  /** Reads aloud from where the reader is; stops when it's already reading. */
+  readAloud(): void;
+  stopReading(): void;
   isFullScreen(): boolean;
   toggleFullScreen(): void;
   leave(): void;
@@ -166,6 +170,18 @@ export function registerBookCommands(controls: BookControls): void {
     bar: 67.5,
     lit: () => controls.settingsShown(),
     run: () => controls.toggleSettings(),
+  });
+  add({
+    id: "book.read-aloud",
+    title: "Read aloud",
+    bar: 67.7,
+    lit: () => controls.isReadingAloud(),
+    run: () => controls.readAloud(),
+  });
+  add({
+    id: "book.stop-reading",
+    title: "Stop reading",
+    run: () => controls.stopReading(),
   });
   add({
     id: "book.full-screen",
