@@ -24,10 +24,10 @@ use windows::Win32::System::SystemServices::{
     PROCESS_MITIGATION_REDIRECTION_TRUST_POLICY, PROCESS_MITIGATION_REDIRECTION_TRUST_POLICY_0,
 };
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, GetExitCodeProcess, GetProcessId, GetProcessMitigationPolicy, OpenProcess,
-    OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
-    ProcessRedirectionTrustPolicy, QueryFullProcessImageNameW, SetProcessMitigationPolicy,
-    TerminateProcess, WaitForSingleObject,
+    GetCurrentProcess, GetExitCodeProcess, GetProcessId, GetProcessMitigationPolicy,
+    GetProcessTimes, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, ProcessRedirectionTrustPolicy,
+    QueryFullProcessImageNameW, SetProcessMitigationPolicy, TerminateProcess, WaitForSingleObject,
 };
 use windows::Win32::UI::Shell::{
     SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
@@ -330,9 +330,49 @@ pub fn process_names() -> io::Result<Vec<String>> {
     }
 }
 
+/// The CPU time this process has used, user and kernel, across every core (the capture
+/// budgets' CPU share, NFR-9).
+pub fn process_cpu_time() -> io::Result<std::time::Duration> {
+    let (mut created, mut exited, mut kernel, mut user) = Default::default();
+    // SAFETY: the current process's pseudo-handle and four FILETIME locals.
+    unsafe {
+        GetProcessTimes(
+            GetCurrentProcess(),
+            &raw mut created,
+            &raw mut exited,
+            &raw mut kernel,
+            &raw mut user,
+        )
+    }?;
+    let ticks = |t: windows::Win32::Foundation::FILETIME| {
+        (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime)
+    };
+    // FILETIME counts 100-nanosecond units.
+    Ok(std::time::Duration::from_nanos(
+        (ticks(kernel) + ticks(user)).saturating_mul(100),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn this_process_counts_its_cpu_time() {
+        let before = process_cpu_time().unwrap();
+        // Busy for a while: the count grows by about that much.
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(200);
+        let mut spin = 0u64;
+        while std::time::Instant::now() < until {
+            spin = spin.wrapping_add(1);
+        }
+        assert!(spin > 0);
+        let used = process_cpu_time().unwrap() - before;
+        assert!(
+            used >= std::time::Duration::from_millis(100),
+            "about 200 ms of work: {used:?}"
+        );
+    }
 
     #[test]
     fn a_program_shows_its_window_and_the_helper_none() {

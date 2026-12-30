@@ -250,6 +250,43 @@ fn win_rect_of(r: Rect) -> files_win::Rect {
 mod tests {
     use super::*;
 
+    // NFR-8's saving half on a synthetic 3840x2160 picture (no screen is captured, and the
+    // clipboard isn't set, so whoever uses the PC keeps theirs): PNG encoding, the
+    // clipboard's bitmap made, and the file saved. `cargo test -p files-capture --release
+    // a_4k_snip -- --ignored --nocapture`; the numbers go in DESIGN 12.
+    #[test]
+    #[ignore]
+    fn a_4k_snip_encodes_and_saves_in_time() {
+        let (width, height) = (3840u32, 2160u32);
+        // Screen-like: flat panels, with fine detail like text in some of them.
+        let pixels: Vec<u8> = (0..width * height)
+            .flat_map(|i| {
+                let (x, y) = (i % width, i / width);
+                let panel = ((x / 480) + (y / 270) * 8) as u8;
+                if panel.is_multiple_of(3) && (x.is_multiple_of(7) || y.is_multiple_of(11)) {
+                    [20, 20, 20, 255]
+                } else {
+                    [panel.wrapping_mul(29), 200 - panel, 120, 255]
+                }
+            })
+            .collect();
+        let frame = files_media::Frame::new(width, height, pixels).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let started = std::time::Instant::now();
+        let png = files_media::encode_png(&frame).unwrap();
+        let bitmap = files_media::clipboard_bitmap(&frame);
+        let (path, bytes) =
+            crate::still::save_png(&png, dir.path(), files_win::local_now()).unwrap();
+        let took = started.elapsed();
+        eprintln!(
+            "3840x2160: PNG {:.1} MB, clipboard bitmap {:.1} MB, saved in {took:?}",
+            bytes as f64 / 1_048_576.0,
+            bitmap.len() as f64 / 1_048_576.0
+        );
+        assert!(path.exists());
+        assert!(took.as_millis() <= 300, "{took:?}");
+    }
+
     // NFR-8, for the owner on the reference PC: it captures the screen under the pointer,
     // so it never runs anywhere else. Run with `cargo test -p files-capture
     // whole_screen_snip -- --ignored` on a 3840x2160 screen; the snip goes to a temp folder.

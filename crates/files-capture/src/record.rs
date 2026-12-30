@@ -544,6 +544,89 @@ mod tests {
         assert!(share < 0.001, "dropped frames under 0.1 %");
     }
 
+    /// E-5 and NFR-9 on synthetic frames (no screen is captured): 2560x1440 textures that
+    /// change every frame, encoded on the GPU at the recorder's own pace for `seconds`.
+    /// Frames written, frames late, and the share of all cores used.
+    fn synthetic_run(fps: u32, seconds: u64) -> (u64, u64, f64) {
+        let (width, height) = (2560u32, 1440u32);
+        let gpu = Gpu::new().unwrap();
+        let textures: Vec<GpuTexture> = (0..8u32)
+            .map(|n| {
+                let pixels: Vec<u8> = (0..width * height)
+                    .flat_map(|i| {
+                        let (x, y) = (i % width, i / width);
+                        [
+                            (x / 8 + n * 30) as u8,
+                            (y / 8) as u8,
+                            ((x ^ y) / 16) as u8,
+                            255,
+                        ]
+                    })
+                    .collect();
+                gpu.upload(width, height, &pixels).unwrap()
+            })
+            .collect();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("synthetic.mp4");
+        let plan = files_media::plan(SourceSize { width, height }, f64::from(fps), fps);
+        let video = VideoFormat {
+            width: plan.width,
+            height: plan.height,
+            fps: plan.fps,
+            bitrate: plan.bitrate_bps,
+        };
+        let mut sink = Mp4Sink::create(&path, video, &[], Some(&gpu)).unwrap();
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get()) as f64;
+        let cpu_before = files_win::process_cpu_time().unwrap();
+        let started = Instant::now();
+        let mut pacer = Pacer::new(plan.fps, started);
+        while started.elapsed() < Duration::from_secs(seconds) {
+            for n in pacer.due(Instant::now()) {
+                sink.push_texture(&textures[(n % 8) as usize], pacer.timestamp(n))
+                    .unwrap();
+            }
+            std::thread::sleep(pacer.wait(Instant::now()).min(LONGEST_NAP));
+        }
+        let wall = started.elapsed();
+        sink.finish().unwrap();
+        let used = files_win::process_cpu_time().unwrap() - cpu_before;
+        let info = files_win::media_info(&path).unwrap();
+        assert_eq!(
+            u64::from(info.frames),
+            pacer.written(),
+            "every frame is in the file"
+        );
+        let cpu = used.as_secs_f64() / wall.as_secs_f64() / cores * 100.0;
+        (pacer.written(), pacer.late(), cpu)
+    }
+
+    /// A synthetic run at `fps`, reported, against NFR-9's budget.
+    fn keeps_pace(fps: u32) {
+        let (frames, late, cpu) = synthetic_run(fps, 20);
+        let share = late as f64 / frames.max(1) as f64 * 100.0;
+        eprintln!(
+            "2560x1440 at {fps} fps for 20 s: {frames} frames, {late} late ({share:.3} %), CPU {cpu:.1} % of all cores"
+        );
+        assert!(share < 0.1, "dropped frames under 0.1 %");
+        assert!(cpu <= 15.0, "CPU at most 15 %");
+    }
+
+    // E-5 and NFR-9's encoding half, on synthetic frames: `cargo test -p files-capture
+    // --release synthetic_1440p -- --ignored --nocapture`. The numbers go in DESIGN 12;
+    // the real 60 s screen recordings stay the owner's (records_1440p60_without_drops).
+    #[test]
+    #[ignore]
+    fn synthetic_1440p60_keeps_pace() {
+        keeps_pace(60);
+    }
+
+    // The same with captures.max_fps raised to 144 (E-5's second run).
+    #[test]
+    #[ignore]
+    fn synthetic_1440p144_keeps_pace() {
+        keeps_pace(144);
+    }
+
     // For the owner: change the primary screen's resolution during the 20 s; the file ends
     // there, playable, and the note says so.
     #[test]
