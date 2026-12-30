@@ -772,8 +772,10 @@ pub fn link_connect(
         let _ = events.send(link_event(event));
     };
     if cfg!(debug_assertions) && target_text == demo::TARGET {
+        let app = window.app_handle().clone();
+        let ask: files_link::AskConsent = Arc::new(move |request| ask_owner(&app, request));
         tauri::async_runtime::spawn(async move {
-            let reason = demo::run(identity, name, on_event, commands).await;
+            let reason = demo::run(identity, name, on_event, commands, ask).await;
             let _ = channel.send(LinkEvent::Ended { reason });
         });
         return Ok(());
@@ -862,25 +864,28 @@ pub fn link_decoded(
 /// A Link window opened with the target "demo" in a debug build streams a synthetic
 /// picture from a host in this very process: the whole viewer path (Noise, the codec,
 /// the window's decoder) runs with no network, no screen captured and no input sent
-/// anywhere, so an in-app check can see it work. Release builds have no such target.
+/// anywhere, so an in-app check can see it work. Its host asks the person here first, as
+/// a real host asks about a stranger, so the consent question shows with this fake PC.
+/// Release builds have no such target.
 mod demo {
     use std::io;
     use std::sync::Arc;
 
     use files_link::{
-        ConsentAnswer, EncodedUnit, Frames, HostContext, HostDesk, HostSettings, Identity,
-        InputEvent, InputSink, Pace, Peer, PeerBook, Screen, ScreenSource, Sessions,
+        AskConsent, EncodedUnit, Frames, HostContext, HostDesk, HostSettings, Identity, InputEvent,
+        InputSink, Pace, Peer, PeerBook, Screen, ScreenSource, Sessions,
     };
-    use tokio::sync::{mpsc, oneshot, watch};
+    use tokio::sync::{mpsc, watch};
 
     pub const TARGET: &str = "demo";
     const SIZE: (u32, u32) = (640, 360);
 
-    /// Lets the demo viewer in without a question.
-    struct AllowAll;
-    impl PeerBook for AllowAll {
+    /// Knows no PC, so the demo viewer is asked about; Always pins nothing (state.toml
+    /// stays as it is).
+    struct KnowsNobody;
+    impl PeerBook for KnowsNobody {
         fn allows(&self, _: &[u8; 32]) -> bool {
-            true
+            false
         }
         fn pin(&self, _: Peer) {}
         fn seen(&self, _: &[u8; 32]) {}
@@ -953,12 +958,14 @@ mod demo {
         }
     }
 
-    /// The demo session: a host in this process, joined to the viewer in memory.
+    /// The demo session: a host in this process, joined to the viewer in memory, whose
+    /// question goes to `ask`.
     pub async fn run(
         me: Identity,
         name: String,
         on_event: impl Fn(files_link::ViewerEvent) + Send,
         commands: mpsc::Receiver<files_link::ViewerCommand>,
+        ask: AskConsent,
     ) -> String {
         let (near, far) = Frames::memory_pair();
         let host = match Identity::generate() {
@@ -971,12 +978,8 @@ mod demo {
             blank: false,
         });
         let context = HostContext {
-            peers: Arc::new(AllowAll),
-            ask: Arc::new(|_| {
-                let (answer, asked) = oneshot::channel();
-                let _ = answer.send(ConsentAnswer::Deny);
-                asked
-            }),
+            peers: Arc::new(KnowsNobody),
+            ask,
             settings,
             events: Arc::new(|_| {}),
             desk: Arc::new(PatternDesk),
