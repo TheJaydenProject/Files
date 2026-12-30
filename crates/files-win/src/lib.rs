@@ -20,6 +20,7 @@ mod pipe;
 mod process;
 mod registry;
 mod seek;
+mod shared_memory;
 mod shell;
 mod shell_icon;
 mod shell_menu;
@@ -73,6 +74,7 @@ pub use registry::{
     hkcu_key_exists, hkcu_set,
 };
 pub use seek::{disk_of, seek_penalty};
+pub use shared_memory::SharedMemory;
 pub use shell::{open_with, shell_open, show_properties};
 pub use shell_icon::{ComApartment, ShellIcon, pump_messages, shell_icon_png, shell_type_name};
 pub use shell_menu::{ShellChosen, shell_invoke, shell_menu, shell_verbs};

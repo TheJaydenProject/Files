@@ -4,8 +4,10 @@ import {
   exitNote,
   inputGate,
   panelHeight,
+  paneTarget,
   sizeAfterWheel,
   TERMINAL_SIZE,
+  terminalTarget,
 } from "./terminal-model";
 
 test("Ctrl+wheel changes the text a pixel a notch, within its range", () => {
@@ -39,6 +41,30 @@ test("what the terminal sends before the shell has its id waits, then goes in or
   expect(sent).toEqual(["7:\x1b[1;1Ra"]);
   gate.type("b");
   expect(sent).toEqual(["7:\x1b[1;1Ra", "7:b"]);
+});
+
+test("the terminal follows the pane to folders on this PC it isn't in already", () => {
+  expect(terminalTarget(String.raw`C:\work\sub`, String.raw`C:\work`)).toBe(
+    String.raw`C:\work\sub`,
+  );
+  // The same folder, however its case or last backslash is written: nothing to do.
+  expect(terminalTarget("c:\\WORK\\", String.raw`C:\work`)).toBeNull();
+  expect(terminalTarget("D:\\", "D:\\")).toBeNull();
+  // Places a shell can't stand in.
+  expect(terminalTarget(String.raw`zip://C:\a.zip|in`, "C:\\")).toBeNull();
+  expect(terminalTarget("pc://This PC", "C:\\")).toBeNull();
+  expect(terminalTarget("ssh://host/home", "C:\\")).toBeNull();
+  // A share is a folder too; with no folder known yet, any folder is new.
+  expect(terminalTarget(String.raw`\\server\share`, null)).toBe(
+    String.raw`\\server\share`,
+  );
+});
+
+test("the pane follows the terminal to a folder it isn't showing", () => {
+  expect(paneTarget(String.raw`C:\work\sub`, String.raw`C:\work`)).toBe(
+    String.raw`C:\work\sub`,
+  );
+  expect(paneTarget(String.raw`C:\Work`, "c:\\work\\")).toBeNull();
 });
 
 test("the panel keeps room for the panes above it", () => {

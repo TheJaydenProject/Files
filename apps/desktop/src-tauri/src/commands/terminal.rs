@@ -3,14 +3,14 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::RecvTimeoutError;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use files_core::{ErrorCode, IpcError};
 use files_settings::TerminalShell;
-use files_terminal::{Output, ShellChoice};
+use files_terminal::{Mark, Output, ShellChoice, ShellOptions};
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
 
@@ -20,7 +20,13 @@ use crate::AppState;
 #[derive(Default)]
 pub struct Terminals {
     last: AtomicU32,
-    sessions: Mutex<HashMap<u32, files_terminal::Session>>,
+    sessions: Mutex<HashMap<u32, Terminal>>,
+}
+
+/// One terminal: its shell, and whether that shell takes Files' chords now.
+struct Terminal {
+    session: files_terminal::Session,
+    shell: Arc<ShellState>,
 }
 
 /// What a terminal sends its window.
@@ -28,9 +34,92 @@ pub struct Terminals {
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum TerminalEvent {
     /// What the shell printed, as base64.
-    Output { data: String },
+    Output {
+        data: String,
+    },
     /// The shell ended (its exit code, when Windows could tell).
-    Exit { code: Option<u32> },
+    Exit {
+        code: Option<u32>,
+    },
+    // What the shell's integration says (DESIGN 7.8), from marks with its token only.
+    /// The integration runs; `readline`: the hidden chords work.
+    Ready {
+        readline: bool,
+    },
+    /// At a prompt the shell is in `path`: a folder (`fs`) or another place.
+    Where {
+        path: String,
+        fs: bool,
+    },
+    /// A prompt: the shell takes keys again.
+    Prompt,
+    /// A line was accepted: a command runs.
+    Run,
+    Went {
+        path: String,
+    },
+    GoErr {
+        path: String,
+        message: String,
+    },
+    Ran {
+        line: String,
+    },
+    Refused {
+        line: String,
+    },
+    /// The typed line and the cursor in it, kept across a go-to.
+    Line {
+        text: String,
+        cursor: u32,
+    },
+    /// A chord found nothing to act on.
+    Nothing,
+}
+
+impl From<Mark> for TerminalEvent {
+    fn from(mark: Mark) -> Self {
+        match mark {
+            Mark::Ready(readline) => Self::Ready { readline },
+            Mark::WhereFs(path) => Self::Where { path, fs: true },
+            Mark::WhereOther(path) => Self::Where { path, fs: false },
+            Mark::Prompt => Self::Prompt,
+            Mark::Run => Self::Run,
+            Mark::Went(path) => Self::Went { path },
+            Mark::GoErr(path, message) => Self::GoErr { path, message },
+            Mark::Ran(line) => Self::Ran { line },
+            Mark::Refused(line) => Self::Refused { line },
+            Mark::Line(text, cursor) => Self::Line { text, cursor },
+            Mark::None => Self::Nothing,
+        }
+    }
+}
+
+/// Whether a shell takes Files' chords now: its integration answered (with PSReadLine),
+/// and it sits at a prompt rather than running a command.
+#[derive(Debug, Default)]
+pub struct ShellState {
+    ready: AtomicBool,
+    idle: AtomicBool,
+}
+
+impl ShellState {
+    pub fn apply(&self, mark: &Mark) {
+        match mark {
+            Mark::Ready(readline) => self.ready.store(*readline, Ordering::SeqCst),
+            Mark::Prompt => self.idle.store(true, Ordering::SeqCst),
+            Mark::Run => self.idle.store(false, Ordering::SeqCst),
+            _ => {}
+        }
+    }
+
+    pub fn is_ready(&self) -> bool {
+        self.ready.load(Ordering::SeqCst)
+    }
+
+    pub fn is_idle(&self) -> bool {
+        self.idle.load(Ordering::SeqCst)
+    }
 }
 
 /// Where a terminal starts: the pane's folder when it is one on this PC, else `home`
@@ -49,11 +138,26 @@ const CHUNK: usize = 1 << 20;
 
 /// Sends what `output` prints to `send` until the shell ends, then its exit code;
 /// stops early when `send` says the window is gone. Pieces that arrive together go as
-/// one message.
-fn forward(output: &Output, send: impl Fn(TerminalEvent) -> bool) {
+/// one message. The integration's marks with the session's token go after the output
+/// they came in, and keep `shell` up to date; xterm.js shows nothing of them.
+fn forward(output: &Output, shell: &ShellState, send: impl Fn(TerminalEvent) -> bool) {
     use base64::Engine as _;
+    let parser = std::cell::RefCell::new(files_terminal::MarkParser::default());
     let encode = |bytes: &[u8]| TerminalEvent::Output {
         data: base64::engine::general_purpose::STANDARD.encode(bytes),
+    };
+    let send_all = |bytes: &[u8]| {
+        if !send(encode(bytes)) {
+            return false;
+        }
+        let Some(token) = &output.token else {
+            return true;
+        };
+        let marks = files_terminal::parse_marks(bytes, token, &mut parser.borrow_mut());
+        marks.into_iter().all(|mark| {
+            shell.apply(&mark);
+            send(mark.into())
+        })
     };
     let drain = |mut data: Vec<u8>| {
         while data.len() < CHUNK {
@@ -67,7 +171,7 @@ fn forward(output: &Output, send: impl Fn(TerminalEvent) -> bool) {
     loop {
         match output.bytes.recv_timeout(Duration::from_millis(50)) {
             Ok(chunk) => {
-                if !send(encode(&drain(chunk))) {
+                if !send_all(&drain(chunk)) {
                     return;
                 }
             }
@@ -78,7 +182,7 @@ fn forward(output: &Output, send: impl Fn(TerminalEvent) -> bool) {
                 // The console may still hold the shell's last words.
                 std::thread::sleep(Duration::from_millis(100));
                 let rest = drain(Vec::new());
-                if !rest.is_empty() && !send(encode(&rest)) {
+                if !rest.is_empty() && !send_all(&rest) {
                     return;
                 }
                 send(TerminalEvent::Exit { code });
@@ -93,7 +197,7 @@ fn forward(output: &Output, send: impl Fn(TerminalEvent) -> bool) {
     }
 }
 
-fn sessions(state: &AppState) -> std::sync::MutexGuard<'_, HashMap<u32, files_terminal::Session>> {
+fn sessions(state: &AppState) -> std::sync::MutexGuard<'_, HashMap<u32, Terminal>> {
     state
         .terminals
         .sessions
@@ -133,14 +237,26 @@ pub fn terminal_open(
     let program = (!program.is_empty()).then(|| PathBuf::from(program));
     let home = std::env::var_os("USERPROFILE").map_or_else(|| PathBuf::from(r"C:\"), PathBuf::from);
     let cwd = start_folder(&request.cwd, &home);
-    let (session, output) =
-        files_terminal::spawn(choice, program.as_deref(), &cwd, request.cols, request.rows)?;
+    let options = ShellOptions {
+        choice,
+        program: program.as_deref(),
+        history: &config.history,
+        profile: true,
+    };
+    let (session, output) = files_terminal::spawn(&options, &cwd, request.cols, request.rows)?;
     let id = state.terminals.last.fetch_add(1, Ordering::Relaxed) + 1;
-    sessions(&state).insert(id, session);
+    let shell = Arc::new(ShellState::default());
+    sessions(&state).insert(
+        id,
+        Terminal {
+            session,
+            shell: Arc::clone(&shell),
+        },
+    );
     std::thread::Builder::new()
         .name("terminal-forward".into())
         .spawn(move || {
-            forward(&output, |event| channel.send(event).is_ok());
+            forward(&output, &shell, |event| channel.send(event).is_ok());
         })
         .map_err(|e| {
             IpcError::new(
@@ -167,8 +283,40 @@ pub fn terminal_write(
     request: TerminalWriteRequest,
 ) -> Result<(), IpcError> {
     let mut sessions = sessions(&state);
-    let session = sessions.get_mut(&request.id).ok_or_else(gone)?;
-    session.write(request.data.as_bytes())
+    let terminal = sessions.get_mut(&request.id).ok_or_else(gone)?;
+    terminal.session.write(request.data.as_bytes())
+}
+
+#[derive(Debug, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TerminalGoToRequest {
+    pub id: u32,
+    pub folder: String,
+}
+
+/// The shell goes to `folder` and keeps what is typed (the integration's hidden
+/// Ctrl+Alt+Shift+F24): "Terminal follows pane" and Open terminal here. Its answer
+/// arrives as a `went` or `goErr` event.
+#[tauri::command(async)]
+pub fn terminal_go_to(
+    state: tauri::State<'_, AppState>,
+    request: TerminalGoToRequest,
+) -> Result<(), IpcError> {
+    let mut sessions = sessions(&state);
+    let terminal = sessions.get_mut(&request.id).ok_or_else(gone)?;
+    if !terminal.shell.is_ready() {
+        return Err(IpcError::new(
+            ErrorCode::Unsupported,
+            "the shell did not answer",
+        ));
+    }
+    if !terminal.shell.is_idle() {
+        return Err(IpcError::new(
+            ErrorCode::Busy,
+            "the shell is not taking what is typed",
+        ));
+    }
+    terminal.session.go_to(&request.folder)
 }
 
 #[derive(Debug, Deserialize, specta::Type)]
@@ -186,8 +334,8 @@ pub fn terminal_resize(
     request: TerminalResizeRequest,
 ) -> Result<(), IpcError> {
     let sessions = sessions(&state);
-    let session = sessions.get(&request.id).ok_or_else(gone)?;
-    session.resize(request.cols, request.rows)
+    let terminal = sessions.get(&request.id).ok_or_else(gone)?;
+    terminal.session.resize(request.cols, request.rows)
 }
 
 #[derive(Debug, Deserialize, specta::Type)]
@@ -198,9 +346,9 @@ pub struct TerminalCloseRequest {
 /// Ends the shell and closes its console (the panel closed, or a new shell replaces it).
 #[tauri::command(async)]
 pub fn terminal_close(state: tauri::State<'_, AppState>, request: TerminalCloseRequest) {
-    let session = sessions(&state).remove(&request.id);
-    if let Some(mut session) = session {
-        session.kill();
+    let terminal = sessions(&state).remove(&request.id);
+    if let Some(mut terminal) = terminal {
+        terminal.session.kill();
     }
 }
 
@@ -236,7 +384,12 @@ mod tests {
         bytes_tx.send(b"i".to_vec()).unwrap();
         exit_tx.send(Some(3)).unwrap();
         let sent = Mutex::new(Vec::new());
-        forward(&Output { bytes, exit }, |event| {
+        let output = Output {
+            bytes,
+            exit,
+            token: None,
+        };
+        forward(&output, &ShellState::default(), |event| {
             sent.lock().unwrap().push(event);
             true
         });
@@ -245,10 +398,58 @@ mod tests {
             .iter()
             .filter_map(|e| match e {
                 TerminalEvent::Output { data } => Some(data.clone()),
-                TerminalEvent::Exit { .. } => None,
+                _ => None,
             })
             .collect();
         assert_eq!(printed, "aGk=", "both chunks, in one piece");
         assert_eq!(sent.last(), Some(&TerminalEvent::Exit { code: Some(3) }));
+    }
+
+    #[test]
+    fn the_shells_marks_reach_the_window_and_say_when_it_takes_keys() {
+        let (bytes_tx, bytes) = mpsc::channel();
+        let (exit_tx, exit) = mpsc::channel();
+        bytes_tx
+            .send(b"\x1b]7766;t0k;ready;1\x1b\\\x1b]7766;t0k;where;fs;C%3A%5Cwork\x1b\\".to_vec())
+            .unwrap();
+        bytes_tx
+            .send(b"\x1b]7766;t0k;prompt\x1b\\".to_vec())
+            .unwrap();
+        // Something a program printed: no token, no event.
+        bytes_tx
+            .send(b"\x1b]7766;went;C%3A%5Cevil\x1b\\".to_vec())
+            .unwrap();
+        exit_tx.send(Some(0)).unwrap();
+        let shell = ShellState::default();
+        let sent = Mutex::new(Vec::new());
+        let output = Output {
+            bytes,
+            exit,
+            token: Some("t0k".into()),
+        };
+        forward(&output, &shell, |event| {
+            sent.lock().unwrap().push(event);
+            true
+        });
+        let sent = sent.into_inner().unwrap();
+        let marks: Vec<&TerminalEvent> = sent
+            .iter()
+            .filter(|e| !matches!(e, TerminalEvent::Output { .. } | TerminalEvent::Exit { .. }))
+            .collect();
+        assert_eq!(
+            marks,
+            [
+                &TerminalEvent::Ready { readline: true },
+                &TerminalEvent::Where {
+                    path: r"C:\work".into(),
+                    fs: true
+                },
+                &TerminalEvent::Prompt,
+            ]
+        );
+        assert!(shell.is_ready() && shell.is_idle());
+        // A line accepted: the shell is busy until its next prompt.
+        shell.apply(&files_terminal::Mark::Run);
+        assert!(shell.is_ready() && !shell.is_idle());
     }
 }

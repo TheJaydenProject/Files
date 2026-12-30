@@ -2,8 +2,8 @@
 # script's tables and run it again. CURRENT_SLICE and PENDING_SLICES are the values
 # to edit here; parity.test.ts checks every row whose slice is at most CURRENT_SLICE
 # and not pending (a slice built out of order that hasn't landed yet).
-CURRENT_SLICE = 6
-PENDING_SLICES = []
+CURRENT_SLICE = 8
+PENDING_SLICES = [7]
 
 [[key]]
 area = "main"

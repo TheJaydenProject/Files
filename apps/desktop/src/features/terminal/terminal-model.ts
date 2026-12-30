@@ -43,6 +43,41 @@ export function inputGate(send: (id: number, data: string) => void): {
   };
 }
 
+/** A folder written as Windows compares it: case aside, no last backslash but a root's. */
+const comparable = (folder: string) => {
+  const lower = folder.toLowerCase();
+  return /^[a-z]:\\$/.test(lower) ? lower : lower.replace(/\\+$/, "");
+};
+
+/** Two folders Windows takes as one (`C:\Work` and `c:\work\`). */
+export const isSamePlace = (a: string, b: string) =>
+  comparable(a) === comparable(b);
+
+/** A folder a shell can stand in: a drive path or a share, not an archive or a place. */
+const isShellFolder = (address: string) =>
+  !address.includes("://") && /^([A-Za-z]:\\|\\\\[^\\])/.test(address);
+
+/** "Terminal follows pane": where the shell should go as the pane moves; null when the
+ * pane shows no folder a shell can stand in, or the one the shell is in already. */
+export function terminalTarget(
+  paneAddress: string,
+  shellFolder: string | null,
+): string | null {
+  if (!isShellFolder(paneAddress)) return null;
+  return shellFolder !== null && isSamePlace(paneAddress, shellFolder)
+    ? null
+    : paneAddress;
+}
+
+/** "Pane follows terminal": the folder the pane should open after a cd; null when the
+ * pane shows it already. */
+export function paneTarget(
+  shellFolder: string,
+  paneAddress: string,
+): string | null {
+  return isSamePlace(shellFolder, paneAddress) ? null : shellFolder;
+}
+
 /** The panel's height, keeping at least 160 px of panes above it. */
 export function panelHeight(px: number, windowHeight: number): number {
   return Math.round(Math.max(80, Math.min(px, windowHeight - 160)));

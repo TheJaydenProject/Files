@@ -6,13 +6,17 @@ import { type ITheme, Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { useEffect, useRef, useState } from "react";
 import { commands, type TerminalEvent_Serialize } from "../../bindings";
+import { activePane } from "../panes/active-pane";
 import {
   decodeOutput,
   exitNote,
   inputGate,
+  isSamePlace,
   panelHeight,
+  paneTarget,
   sizeAfterWheel,
   TERMINAL_SIZE,
+  terminalTarget,
 } from "./terminal-model";
 import {
   getTerminal,
@@ -118,17 +122,99 @@ export default function TerminalPanel(props: {
       }
       return true;
     });
+    // What the shell's integration said (DESIGN 7.8): whether it takes Files' chords,
+    // where it is, and whether a go-to is on its way.
+    let isIntegrated = false;
+    let isIdle = false;
+    let shellFolder: string | null = null;
+    let goingTo: string | null = null;
+    let goTimer: number | undefined;
+    let lastPaneAddress = folder;
+    const notGone = () => {
+      goingTo = null;
+      window.clearTimeout(goTimer);
+    };
+    /** The shell goes to `target`, keeping what is typed; false when it can't now. */
+    const goTo = (target: string): boolean => {
+      if (!isIntegrated || !isIdle || id === null || goingTo !== null) {
+        return false;
+      }
+      goingTo = target;
+      goTimer = window.setTimeout(() => {
+        if (goingTo === null) return;
+        goingTo = null;
+        setProblem("the shell did not go to the folder");
+      }, 5000);
+      void commands.terminalGoTo({ id, folder: target }).then((result) => {
+        if (result.status === "error") {
+          notGone();
+          setProblem(result.error.message);
+        }
+      });
+      return true;
+    };
     const channel = new Channel<TerminalEvent_Serialize>();
     channel.onmessage = (event) => {
       if (!isCurrent) return;
-      if (event.kind === "output") {
-        term.write(decodeOutput(event.data));
-        return;
+      switch (event.kind) {
+        case "output":
+          term.write(decodeOutput(event.data));
+          return;
+        case "exit":
+          notGone();
+          setTerminal({ hasShell: false });
+          if (closesOnExit) setTerminal({ isShown: false });
+          else term.write(`\r\n\x1b[2m${exitNote(event.code)}\x1b[0m\r\n`);
+          return;
+        case "ready":
+          isIntegrated = event.readline;
+          return;
+        case "prompt":
+          isIdle = true;
+          return;
+        case "run":
+          isIdle = false;
+          return;
+        case "where": {
+          if (!event.fs) {
+            shellFolder = null;
+            return;
+          }
+          const before = shellFolder;
+          shellFolder = event.path;
+          // "Pane follows terminal" on a cd in the shell: not its first prompt, and a
+          // folder it wasn't in (a go-to the pane asked for lands where the pane is).
+          const isMove = before !== null && !isSamePlace(before, event.path);
+          const pane = activePane();
+          if (!isMove || pane === null || !getTerminal().isPaneFollowing)
+            return;
+          const target = paneTarget(event.path, pane.address());
+          if (target !== null) pane.openPlace(target);
+          return;
+        }
+        case "went":
+          notGone();
+          setProblem(null);
+          return;
+        case "goErr":
+          notGone();
+          setProblem(`the shell did not go to the folder: ${event.message}`);
+          return;
+        default:
+          return;
       }
-      setTerminal({ hasShell: false });
-      if (closesOnExit) setTerminal({ isShown: false });
-      else term.write(`\r\n\x1b[2m${exitNote(event.code)}\x1b[0m\r\n`);
     };
+    // "Terminal follows pane": when the pane moves to a folder the shell isn't in.
+    // SIMPLIFICATION: the pane's address is looked at twice a second rather than heard
+    // of; a pane change shows in the shell within half a second.
+    const follow = window.setInterval(() => {
+      const address = activePane()?.address();
+      if (address === undefined || address === lastPaneAddress) return;
+      if (!getTerminal().isFollowingPane || !isIntegrated || !isIdle) return;
+      lastPaneAddress = address;
+      const target = terminalTarget(address, shellFolder);
+      if (target !== null) goTo(target);
+    }, 500);
     const gate = inputGate((shell, data) => {
       void commands.terminalWrite({ id: shell, data }).then((result) => {
         if (result.status === "error") setProblem(result.error.message);
@@ -178,11 +264,34 @@ export default function TerminalPanel(props: {
     };
     host.addEventListener("wheel", onWheel, { passive: false });
     setTerminalPanel({
-      focus: () => term.focus(),
+      focus: () => {
+        // xterm.js takes text that comes without key presses (an IME, the emoji
+        // panel) only once a key was let go here, and the Ctrl+J that hid the panel
+        // was let go elsewhere: a release in its place lets such text in again.
+        term.textarea?.dispatchEvent(
+          new KeyboardEvent("keyup", { key: "Unidentified" }),
+        );
+        term.focus();
+      },
       hasFocus: () => host.contains(document.activeElement),
+      isIntegrated: () => isIntegrated,
+      goTo: (target) => {
+        lastPaneAddress = activePane()?.address() ?? lastPaneAddress;
+        // There already, or a place no shell can stand in: nothing to do.
+        const where = terminalTarget(target, shellFolder);
+        if (where !== null && !goTo(where)) {
+          setProblem(
+            isIdle
+              ? "the shell did not answer"
+              : "the shell is not taking what is typed",
+          );
+        }
+      },
     });
     return () => {
       isCurrent = false;
+      notGone();
+      window.clearInterval(follow);
       setTerminalPanel(null);
       host.removeEventListener("wheel", onWheel);
       observer.disconnect();

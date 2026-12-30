@@ -367,6 +367,12 @@ export const commands = {
 	terminalOpen: (request: TerminalOpenRequest, channel: Channel<TerminalEvent_Serialize>, options?: InvokeOptions) => typedError<number, IpcError_Serialize>(__TAURI_INVOKE("terminal_open", { request, channel }, options)),
 	/** What was typed in the panel, for the shell. */
 	terminalWrite: (request: TerminalWriteRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("terminal_write", { request }, options)),
+	/**
+	 * The shell goes to `folder` and keeps what is typed (the integration's hidden
+	 * Ctrl+Alt+Shift+F24): "Terminal follows pane" and Open terminal here. Its answer
+	 * arrives as a `went` or `goErr` event.
+	 */
+	terminalGoTo: (request: TerminalGoToRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("terminal_go_to", { request }, options)),
 	/** The panel's new size, in characters. */
 	terminalResize: (request: TerminalResizeRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("terminal_resize", { request }, options)),
 	/** Ends the shell and closes its console (the panel closed, or a new shell replaces it). */
@@ -3440,14 +3446,43 @@ export type TerminalEvent_Deserialize =
 /**  What the shell printed, as base64. */
 { kind: "output"; data: string } | 
 /**  The shell ended (its exit code, when Windows could tell). */
-{ kind: "exit"; code?: number | null };
+{ kind: "exit"; code?: number | null } | 
+/**  The integration runs; `readline`: the hidden chords work. */
+{ kind: "ready"; readline: boolean } | 
+/**  At a prompt the shell is in `path`: a folder (`fs`) or another place. */
+{ kind: "where"; path: string; fs: boolean } | 
+/**  A prompt: the shell takes keys again. */
+{ kind: "prompt" } | 
+/**  A line was accepted: a command runs. */
+{ kind: "run" } | { kind: "went"; path: string } | { kind: "goErr"; path: string; message: string } | { kind: "ran"; line: string } | { kind: "refused"; line: string } | 
+/**  The typed line and the cursor in it, kept across a go-to. */
+{ kind: "line"; text: string; cursor: number } | 
+/**  A chord found nothing to act on. */
+{ kind: "nothing" };
 
 /**  What a terminal sends its window. */
 export type TerminalEvent_Serialize = 
 /**  What the shell printed, as base64. */
 { kind: "output"; data: string } | 
 /**  The shell ended (its exit code, when Windows could tell). */
-{ kind: "exit"; code: number | null };
+{ kind: "exit"; code: number | null } | 
+/**  The integration runs; `readline`: the hidden chords work. */
+{ kind: "ready"; readline: boolean } | 
+/**  At a prompt the shell is in `path`: a folder (`fs`) or another place. */
+{ kind: "where"; path: string; fs: boolean } | 
+/**  A prompt: the shell takes keys again. */
+{ kind: "prompt" } | 
+/**  A line was accepted: a command runs. */
+{ kind: "run" } | { kind: "went"; path: string } | { kind: "goErr"; path: string; message: string } | { kind: "ran"; line: string } | { kind: "refused"; line: string } | 
+/**  The typed line and the cursor in it, kept across a go-to. */
+{ kind: "line"; text: string; cursor: number } | 
+/**  A chord found nothing to act on. */
+{ kind: "nothing" };
+
+export type TerminalGoToRequest = {
+	id: number,
+	folder: string,
+};
 
 export type TerminalOpenRequest = {
 	/**  The active pane's folder; a place that isn't a folder on this PC starts at home. */

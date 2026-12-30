@@ -8,6 +8,8 @@ use std::thread;
 use files_core::{ErrorCode, IpcError};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 
+use crate::payload::Payload;
+
 /// Which shell a terminal runs (`[terminal] shell`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShellChoice {
@@ -66,10 +68,11 @@ pub fn pick_shell(choice: ShellChoice, program: Option<&Path>) -> Result<PathBuf
 }
 
 /// What a session prints, and its exit code once the shell ends (None when Windows
-/// couldn't tell).
+/// couldn't tell). `token` is the mark token of a shell with Files' integration.
 pub struct Output {
     pub bytes: Receiver<Vec<u8>>,
     pub exit: Receiver<Option<u32>>,
+    pub token: Option<String>,
 }
 
 /// A running shell: what is typed goes in, its size can change, it can be stopped.
@@ -77,7 +80,22 @@ pub struct Session {
     master: Box<dyn MasterPty + Send>,
     writer: Box<dyn Write + Send>,
     killer: Box<dyn ChildKiller + Send + Sync>,
+    /// The integration's shared memory, for a shell that has it.
+    pub(crate) payload: Option<Payload>,
 }
+
+impl Drop for Session {
+    /// A session let go ends its shell: none is left running unseen.
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+/// Ctrl+Alt+Shift+F23 and F24, pressed and let go, as win32-input-mode keys (which
+/// ConPTY takes whole): virtual key, scan code, no character, down or up, the control
+/// keys (Alt 0x2, Ctrl 0x8, Shift 0x10), one repeat.
+const F23: &str = "\x1b[134;110;0;1;26;1_\x1b[134;110;0;0;26;1_";
+const F24: &str = "\x1b[135;118;0;1;26;1_\x1b[135;118;0;0;26;1_";
 
 fn size(cols: u16, rows: u16) -> PtySize {
     PtySize {
@@ -93,11 +111,12 @@ fn failed(message: &str, e: impl std::fmt::Display) -> IpcError {
 }
 
 impl Session {
-    /// Starts `program` with `args` in `cwd`, in a pseudo-console of `cols` by `rows`.
-    /// What it prints arrives on the output's `bytes`, its end on `exit`.
+    /// Starts `program` with `args` and `env` set in `cwd`, in a pseudo-console of
+    /// `cols` by `rows`. What it prints arrives on the output's `bytes`, its end on `exit`.
     pub fn start(
         program: &Path,
         args: &[String],
+        env: &[(&str, &str)],
         cwd: &Path,
         cols: u16,
         rows: u16,
@@ -107,6 +126,9 @@ impl Session {
             .map_err(|e| failed("The pseudo-console could not be made.", e))?;
         let mut command = CommandBuilder::new(program);
         command.args(args);
+        for (key, value) in env {
+            command.env(key, value);
+        }
         command.cwd(cwd);
         let mut child = pair.slave.spawn_command(command).map_err(|e| {
             failed(
@@ -150,8 +172,40 @@ impl Session {
             master: pair.master,
             writer,
             killer,
+            payload: None,
         };
-        Ok((session, Output { bytes, exit }))
+        let output = Output {
+            bytes,
+            exit,
+            token: None,
+        };
+        Ok((session, output))
+    }
+
+    /// Ctrl+Alt+Shift+F23: the integration script runs `line`, but only when nothing is
+    /// typed (else it answers `refused`).
+    pub fn run_line(&mut self, line: &str) -> Result<(), IpcError> {
+        self.chord(line, F23)
+    }
+
+    /// Ctrl+Alt+Shift+F24: the integration script goes to `folder`, keeping the typed
+    /// line and the cursor in it.
+    pub fn go_to(&mut self, folder: &str) -> Result<(), IpcError> {
+        self.chord(folder, F24)
+    }
+
+    fn chord(&mut self, text: &str, keys: &str) -> Result<(), IpcError> {
+        let refused = || {
+            IpcError::new(
+                ErrorCode::Unsupported,
+                "the shell is not taking what is typed",
+            )
+        };
+        let payload = self.payload.as_mut().ok_or_else(refused)?;
+        payload
+            .write(text)
+            .map_err(|e| failed("the shell is not taking what is typed", e))?;
+        self.write(keys.as_bytes())
     }
 
     /// Types `bytes` into the shell.
@@ -176,27 +230,6 @@ impl Session {
             let _ = e;
         }
     }
-}
-
-/// The shell `choice` (or `program`) in `cwd`; PowerShell starts without its banner.
-pub fn spawn(
-    choice: ShellChoice,
-    program: Option<&Path>,
-    cwd: &Path,
-    cols: u16,
-    rows: u16,
-) -> Result<(Session, Output), IpcError> {
-    let shell = pick_shell(choice, program)?;
-    let name = shell
-        .file_name()
-        .map(|n| n.to_string_lossy().to_lowercase())
-        .unwrap_or_default();
-    let args = if name == "pwsh.exe" || name == "powershell.exe" {
-        vec!["-NoLogo".to_owned()]
-    } else {
-        Vec::new()
-    };
-    Session::start(&shell, &args, cwd, cols, rows)
 }
 
 #[cfg(test)]
@@ -259,7 +292,7 @@ mod tests {
     fn echo_round_trips() {
         let d = tempfile::tempdir().unwrap();
         let args = ["/c".to_owned(), "echo hi".to_owned()];
-        let (mut session, output) = Session::start(&cmd(), &args, d.path(), 80, 24).unwrap();
+        let (mut session, output) = Session::start(&cmd(), &args, &[], d.path(), 80, 24).unwrap();
         let seen = read_until(&mut session, &output, 15, |text| text.contains("hi"));
         assert!(seen.contains("hi"), "{seen:?}");
         let code = output.exit.recv_timeout(Duration::from_secs(15)).unwrap();
@@ -270,7 +303,7 @@ mod tests {
     fn resize_does_not_error() {
         let d = tempfile::tempdir().unwrap();
         let (mut session, output) =
-            Session::start(&cmd(), &["/k".to_owned()], d.path(), 80, 24).unwrap();
+            Session::start(&cmd(), &["/k".to_owned()], &[], d.path(), 80, 24).unwrap();
         // Typed text reaches the shell: it answers in the temp folder.
         session.write(b"cd\r").unwrap();
         let folder = d.path().display().to_string();

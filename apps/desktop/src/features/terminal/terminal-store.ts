@@ -50,6 +50,10 @@ export function useTerminal(): TerminalState {
 export interface TerminalPanelHandle {
   focus(): void;
   hasFocus(): boolean;
+  /** Its shell has Files' integration (PowerShell with PSReadLine). */
+  isIntegrated(): boolean;
+  /** The shell goes to `folder`, keeping what is typed (or says why it can't). */
+  goTo(folder: string): void;
 }
 
 let panel: TerminalPanelHandle | null = null;
@@ -67,6 +71,18 @@ function startIn(folder: string): void {
   requestAnimationFrame(() => panel?.focus());
 }
 
+/** Shows the panel in `folder`: a shell with the integration goes there keeping what is
+ * typed; any other starts again there. */
+function openIn(folder: string): void {
+  if (state.hasShell && panel?.isIntegrated() === true) {
+    setTerminal({ isShown: true });
+    panel.goTo(folder);
+    requestAnimationFrame(() => panel?.focus());
+    return;
+  }
+  startIn(folder);
+}
+
 export const terminalControls: TerminalControls = {
   isShown: () => state.isShown,
   toggle: () => {
@@ -82,12 +98,12 @@ export const terminalControls: TerminalControls = {
       requestAnimationFrame(() => panel?.focus());
     }
   },
-  openHere: () => startIn(activePane()?.address() ?? ""),
+  openHere: () => openIn(activePane()?.address() ?? ""),
   openUnderCursor: () => {
     const pane = activePane();
     const folder =
       pane?.cursorIsFolder() === true ? pane.cursorPath() : pane?.address();
-    startIn(folder ?? "");
+    openIn(folder ?? "");
   },
   focusToggle: () => {
     if (state.isShown && panel?.hasFocus() === true) {

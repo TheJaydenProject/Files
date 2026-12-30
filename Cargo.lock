@@ -1553,6 +1553,8 @@ name = "files-terminal"
 version = "0.1.0"
 dependencies = [
  "files-core",
+ "files-win",
+ "getrandom 0.3.4",
  "portable-pty",
  "tempfile",
 ]

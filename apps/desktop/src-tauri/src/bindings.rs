@@ -142,6 +142,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::commands::editor_bytes::bytes_close,
             crate::commands::terminal::terminal_open,
             crate::commands::terminal::terminal_write,
+            crate::commands::terminal::terminal_go_to,
             crate::commands::terminal::terminal_resize,
             crate::commands::terminal::terminal_close,
             crate::commands::editor_folder::editor_folder_list,
