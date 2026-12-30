@@ -27,7 +27,7 @@ function clockMs(): number {
  * question) starts on Cancel instead, and its yes takes a deliberate press: no held key,
  * no click begun before it showed, and once only (review H9).
  */
-function ConfirmQuestion({ question }: { question: Confirmation }) {
+export function ConfirmQuestion({ question }: { question: Confirmation }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const yesRef = useRef<HTMLButtonElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
@@ -58,6 +58,7 @@ function ConfirmQuestion({ question }: { question: Confirmation }) {
       className="job-question"
       aria-labelledby="confirm-message"
       aria-describedby="confirm-detail"
+      data-keeps-keys
       onKeyDown={(e) => {
         // The dialog is modal: the window's own keys wait for it.
         e.stopPropagation();
