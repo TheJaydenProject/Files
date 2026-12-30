@@ -566,6 +566,42 @@ fn a_folder_made_for_a_copy_goes_with_its_undo() {
 }
 
 #[test]
+fn the_folders_made_for_a_move_go_once_the_move_is_undone() {
+    let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    write(&src.path().join("a.txt"), "alpha");
+    let journal = std::sync::Arc::new(files_jobs::Journal::open(&dst.path().join("j.db")).unwrap());
+    let outer = dst.path().join("new");
+    let into = outer.join("sub");
+    let (last, _) = finish(
+        CopyJob::new(vec![src.path().join("a.txt")], into.clone(), CopyMode::Move)
+            .journal(journal.clone()),
+        Some(Answer::Create),
+    );
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    // Ctrl+Z puts the file back first...
+    let (id, step) = journal.newest_undoable().unwrap().expect("the move");
+    assert!(
+        matches!(step, files_jobs::UndoStep::Move { .. }),
+        "{step:?}"
+    );
+    assert_eq!(files_jobs::undo(&step).unwrap(), files_jobs::UndoPlan::Done);
+    journal.mark_undone(id).unwrap();
+    assert!(src.path().join("a.txt").exists());
+    // ...then each folder made for it goes while empty, the innermost first.
+    for made in [&into, &outer] {
+        let (id, step) = journal.newest_undoable().unwrap().expect("a made folder");
+        assert_eq!(
+            files_jobs::undo(&step).unwrap(),
+            files_jobs::UndoPlan::ToBin(vec![made.clone()])
+        );
+        // The bin job's part, done by hand here.
+        std::fs::remove_dir(made).unwrap();
+        journal.mark_undone(id).unwrap();
+    }
+    assert_eq!(journal.newest_undoable().unwrap(), None);
+}
+
+#[test]
 fn a_junction_is_copied_as_a_link_not_followed() {
     let (src, dst) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     write(&src.path().join("tree/a.txt"), "alpha");

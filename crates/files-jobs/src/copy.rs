@@ -297,8 +297,8 @@ struct Run<'a> {
     /// Selected sources placed fresh, and where: what undo reverses.
     placed_top: Vec<(PathBuf, PathBuf)>,
     items_total: u64,
-    /// The topmost folder made for a missing target (Create): undo removes it whole.
-    made_target: Option<PathBuf>,
+    /// The folders made for a missing target (Create), the outermost first.
+    made_folders: Vec<PathBuf>,
 }
 
 impl<'a> Run<'a> {
@@ -312,7 +312,7 @@ impl<'a> Run<'a> {
             for_all: ForAll::new(),
             placed_top: Vec::new(),
             items_total: 0,
-            made_target: None,
+            made_folders: Vec::new(),
         }
     }
 
@@ -498,13 +498,14 @@ impl<'a> Run<'a> {
         if given.answer != Answer::Create {
             return Err(cancelled_error());
         }
-        // The topmost folder made is what undo removes.
-        let mut topmost = target.clone();
-        while let Some(parent) = topmost.parent()
+        // Each folder this makes, the outermost first, is what undo takes back.
+        let mut made = vec![target.clone()];
+        while let Some(parent) = made.last().and_then(|p| p.parent())
             && fs::metadata(parent).is_err()
         {
-            topmost = parent.to_path_buf();
+            made.push(parent.to_path_buf());
         }
+        made.reverse();
         fs::create_dir_all(&target).map_err(|e| {
             IpcError::new(
                 ErrorCode::AccessDenied,
@@ -512,7 +513,7 @@ impl<'a> Run<'a> {
             )
             .with_detail(e.to_string())
         })?;
-        self.made_target = Some(topmost);
+        self.made_folders = made;
         Ok(())
     }
 
@@ -1039,12 +1040,13 @@ fn record(
         Vec::new()
     } else {
         vec![match job.mode {
-            // A folder made for the copy holds all it placed: undo removes it whole.
-            CopyMode::Copy if run.made_target.is_some() => UndoStep::Copy {
+            // The folders made for a copy hold all it placed: one undo removes them whole.
+            CopyMode::Copy if !run.made_folders.is_empty() => UndoStep::Copy {
                 created: run
-                    .made_target
-                    .iter()
-                    .filter_map(|made| Created::of(made).ok())
+                    .made_folders
+                    .first()
+                    .and_then(|outermost| Created::of(outermost).ok())
+                    .into_iter()
                     .collect(),
             },
             CopyMode::Copy => UndoStep::Copy {
@@ -1066,18 +1068,14 @@ fn record(
             },
         }]
     };
-    // A move into a folder it made: the folder goes too, once the move is undone (the
-    // older step, undone after the move).
-    if job.mode == CopyMode::Move
-        && let Some(made) = &run.made_target
-        && let Ok(created) = Created::of(made)
-    {
-        steps.insert(
-            0,
-            UndoStep::Copy {
-                created: vec![created],
-            },
-        );
+    // A move into folders it made: older steps, so once the move is undone each folder
+    // goes while it is empty, the innermost first (as a New folder's undo does).
+    if job.mode == CopyMode::Move && !steps.is_empty() {
+        let made = run
+            .made_folders
+            .iter()
+            .map(|path| UndoStep::MakeFolder { path: path.clone() });
+        steps.splice(0..0, made);
     }
     let op = OpRecord {
         kind: job.verb().to_owned(),
