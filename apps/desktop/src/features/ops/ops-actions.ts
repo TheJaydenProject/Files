@@ -11,13 +11,14 @@ import type { TabTarget } from "../../commands/frame-commands";
 import type { OpsControls } from "../../commands/ops-commands";
 import { setOverlay } from "../../overlay";
 import { frameControls } from "../frame/active-frame";
-import { activePane } from "../panes/active-pane";
+import { activePane, mountedPanes } from "../panes/active-pane";
 import { isRemoteAddress } from "../remote/net-model";
 import { startRemoteJob } from "../remote/remote-ops";
 import {
   LOCAL_ONLY_WORDS,
   otherPaneRoute,
   REMOTE_NO_BIN,
+  refreshShowing,
 } from "../remote/remote-ops-model";
 import { isAdminOn, toggleAdmin } from "./admin-mode";
 import { askToConfirm } from "./confirm";
@@ -278,12 +279,16 @@ async function toOtherPane(mode: "copy" | "move"): Promise<void> {
   }
   // What the server lost (a move) or gained shows once the job ends.
   const name = pane.cursorName();
+  const from = pane.address();
   await startRemoteJob(
     { kind: route.kind, items, target, mode },
     pane.notice,
     () => {
-      if (route.kind === "download") activePane()?.refresh();
-      else if (name !== null) frameControls.showFileInOtherPane(target, name);
+      // Each pane showing one of the job's folders reads again, wherever the focus is
+      // by now (review G23); after an upload the other pane shows the file sent.
+      const showsSent = route.kind === "upload" && name !== null;
+      refreshShowing(showsSent ? [from] : [from, target], mountedPanes());
+      if (showsSent) frameControls.showFileInOtherPane(target, name);
     },
   );
 }
@@ -387,8 +392,9 @@ async function deleteChosen(permanently: boolean): Promise<void> {
     if (!(await askToConfirm(question))) return;
   }
   if (isServer) {
+    const from = pane.address();
     await startRemoteJob({ kind: "delete", items }, pane.notice, () =>
-      activePane()?.refresh(),
+      refreshShowing([from], mountedPanes()),
     );
     return;
   }

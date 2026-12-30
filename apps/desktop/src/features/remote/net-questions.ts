@@ -16,6 +16,12 @@ export interface NetAsk {
 }
 
 let asks: NetAsk[] = [];
+/**
+ * Questions that stopped waiting, so one fetched after its end isn't shown (review G30).
+ * SIMPLIFICATION: never emptied; one number per question asked this run, and Rust never
+ * gives an id twice.
+ */
+const ended = new Set<number>();
 const listeners = new Set<() => void>();
 
 function changed(): void {
@@ -25,7 +31,7 @@ function changed(): void {
 /** A question from a connect, or a remote edit's upload, joins the queue, once: a
  * loading window both fetches what waits and hears it told. */
 export function pushQuestion(ask: NetAsk): void {
-  if (asks.some((a) => a.id === ask.id)) return;
+  if (ended.has(ask.id) || asks.some((a) => a.id === ask.id)) return;
   asks = [...asks, ask];
   changed();
 }
@@ -66,10 +72,33 @@ export function enterSubmits(press: {
   return !press.onButton && press.asksText;
 }
 
-/** Takes question `id` out of the queue, answered or not. */
+/** Takes question `id` out of the queue, answered or not, for good. */
 export function dropQuestion(id: number): void {
+  ended.add(id);
   asks = asks.filter((a) => a.id !== id);
   changed();
+}
+
+/** Where a window hears of questions: Tauri's events and the pending list in the app,
+ * fakes in tests. Each listen resolves once it hears. */
+export interface QuestionSource {
+  listenAsked(heard: (ask: NetAsk) => void): Promise<unknown>;
+  listenEnded(heard: (id: number) => void): Promise<unknown>;
+  /** The questions waiting now; null when they couldn't be fetched. */
+  pending(): Promise<NetAsk[] | null>;
+}
+
+/**
+ * Hears questions, then fetches what waits (review G30): fetched first, a question told
+ * before the listeners were in place would be missed. One fetched after it ended stays
+ * out, since its end was heard first.
+ */
+export async function startQuestions(source: QuestionSource): Promise<void> {
+  await Promise.all([
+    source.listenAsked(pushQuestion),
+    source.listenEnded(dropQuestion),
+  ]);
+  for (const ask of (await source.pending()) ?? []) pushQuestion(ask);
 }
 
 let isListening = false;
@@ -82,14 +111,18 @@ let isListening = false;
 export function listenToQuestions(): void {
   if (isListening) return;
   isListening = true;
-  // Through this window: another window's questions never arrive here.
-  void events
-    .netQuestionEvent(getCurrentWebviewWindow())
-    .listen((e) => pushQuestion(e.payload));
-  void events.netQuestionClosed.listen((e) => dropQuestion(e.payload.id));
-  void commands.netPendingQuestions().then((result) => {
-    if (result.status !== "ok") return;
-    for (const ask of result.data) pushQuestion(ask);
+  void startQuestions({
+    // Through this window: another window's questions never arrive here.
+    listenAsked: (heard) =>
+      events
+        .netQuestionEvent(getCurrentWebviewWindow())
+        .listen((e) => heard(e.payload)),
+    listenEnded: (heard) =>
+      events.netQuestionClosed.listen((e) => heard(e.payload.id)),
+    pending: async () => {
+      const result = await commands.netPendingQuestions();
+      return result.status === "ok" ? result.data : null;
+    },
   });
 }
 
@@ -101,6 +134,7 @@ export function answerQuestion(id: number, answer: NetAnswerDto): void {
 
 export function resetQuestionsForTests(): void {
   asks = [];
+  ended.clear();
   changed();
 }
 

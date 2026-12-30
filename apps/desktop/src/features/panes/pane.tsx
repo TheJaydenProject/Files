@@ -697,7 +697,8 @@ export function Pane({
     }
     isSavingName.current = true;
     // On a server, F2 renames there at once, never over a name taken (review F8).
-    const result = isRemoteAddress(state.address)
+    const isServer = isRemoteAddress(state.address);
+    const result = isServer
       ? await commands.netRename({
           address: remoteChild(state.address, editing.name),
           name: text,
@@ -715,7 +716,8 @@ export function Pane({
     }
     setNotice(null);
     setRenaming(null);
-    await controls.reveal(text);
+    // A server's rename answers with the name it gave, trimmed (review G25).
+    await controls.reveal(isServer ? result.data : text);
     controls.focusList();
   };
 

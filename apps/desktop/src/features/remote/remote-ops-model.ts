@@ -20,6 +20,37 @@ function isFolderHere(address: string): boolean {
   return /^[A-Za-z]:\\/.test(address) || address.startsWith("\\\\");
 }
 
+/** A pane as a job's end reaches it: the place it shows, read again on request. */
+export interface ShowsPlace {
+  address(): string;
+  refresh(): void;
+}
+
+/** A place as panes are matched: without a trailing separator, this PC's in any case. */
+function placeKey(address: string): string {
+  const bare = address.replace(/[\\/]+$/, "");
+  return isRemoteAddress(bare) ? bare : bare.toLowerCase();
+}
+
+/**
+ * Once a remote job ends, each pane showing one of its `folders` reads again (review
+ * G23): the server folder a move emptied or a delete changed, and the folder here that
+ * gained files. Never just whichever pane is active by then. How many were refreshed.
+ */
+export function refreshShowing(
+  folders: readonly string[],
+  panes: Iterable<ShowsPlace>,
+): number {
+  const wanted = new Set(folders.map(placeKey));
+  let count = 0;
+  for (const pane of panes) {
+    if (!wanted.has(placeKey(pane.address()))) continue;
+    pane.refresh();
+    count += 1;
+  }
+  return count;
+}
+
 /** F7 (copy) and F8 (move) from the pane at `from` into the other pane's `to`. */
 export function otherPaneRoute(
   from: string,

@@ -119,6 +119,14 @@ test("a question heard twice waits once, and its end closes it", () => {
   expect(currentQuestion()).toBe(null);
 });
 
+test("a question that ended before the window fetched it isn't shown", () => {
+  // Review G30: its end arrived first; the pending list, read a moment earlier, still
+  // held it.
+  dropQuestion(5);
+  pushQuestion({ id: 5, question: { kind: "uploadClash", name: "a" } });
+  expect(waitingIdsForTests()).toEqual([]);
+});
+
 test("questions wait in turn; dropping one shows the next", () => {
   expect(currentQuestion()).toBe(null);
   pushQuestion({ id: 1, question: { kind: "uploadClash", name: "a" } });

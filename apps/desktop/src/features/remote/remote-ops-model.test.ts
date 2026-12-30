@@ -3,7 +3,28 @@ import {
   LOCAL_ONLY_WORDS,
   otherPaneRoute,
   REMOTE_NO_BIN,
+  refreshShowing,
 } from "./remote-ops-model";
+
+test("a job's end reads again the panes showing its folders, not the active one", () => {
+  // Review G23: the server pane a move emptied, and the folder here that gained files,
+  // wherever the focus went meanwhile.
+  const refreshed: string[] = [];
+  const pane = (address: string) => ({
+    address: () => address,
+    refresh: () => refreshed.push(address),
+  });
+  const panes = [
+    pane("ssh://me@box.lan/srv"),
+    pane("C:\\Work\\"),
+    pane("C:\\Elsewhere"),
+    pane("ssh://me@box.lan/SRV"),
+  ];
+  const count = refreshShowing(["ssh://me@box.lan/srv", "c:\\work"], panes);
+  expect(refreshed).toEqual(["ssh://me@box.lan/srv", "C:\\Work\\"]);
+  expect(count).toBe(2);
+  expect(refreshShowing([], panes)).toBe(0);
+});
 
 test("F7 and F8 copy between a server and this PC as jobs", () => {
   expect(otherPaneRoute("C:\\a", "D:\\b", "copy")).toEqual({ kind: "local" });
