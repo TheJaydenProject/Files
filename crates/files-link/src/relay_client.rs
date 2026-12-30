@@ -240,6 +240,11 @@ impl RelayHost {
         self.online.borrow().clone()
     }
 
+    /// Hears each change of who is online.
+    pub fn watch_online(&self) -> watch::Receiver<Vec<String>> {
+        self.online.clone()
+    }
+
     /// The next viewer the relay paired with this host: its id, and its frames.
     pub async fn next(&mut self) -> Option<(String, Frames)> {
         self.incoming.recv().await

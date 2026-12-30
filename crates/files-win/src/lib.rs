@@ -24,6 +24,7 @@ mod fs;
 mod h264;
 mod held;
 mod hotkey;
+mod input;
 mod instance;
 mod link;
 mod media;
@@ -89,6 +90,7 @@ pub use fs::{file_id, file_identity, plain, replace_file, verbatim};
 pub use h264::H264Encoder;
 pub use held::{Holder, folder_holders, holders};
 pub use hotkey::{HotkeyChord, KeyHook, register_hotkey, unregister_hotkey};
+pub use input::{SentButton, SentInput, send_input};
 pub use instance::{NamedMutex, allow_set_foreground, create_named_mutex};
 pub use link::copy_link;
 pub use media::{
