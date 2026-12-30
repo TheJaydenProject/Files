@@ -28,8 +28,7 @@ Run `bun run build` before any cargo command that compiles `files-desktop`, beca
 ```
 Files/
   DESIGN.md             local only (gitignored)
-  LICENSE-MIT           licence texts: MIT OR Apache-2.0
-  LICENSE-APACHE
+  LICENSE               licence text: GPL-3.0-or-later
   Cargo.toml            Rust workspace: crates/*, apps/desktop/src-tauri, apps/relay, apps/handoff
   rust-toolchain.toml
   deny.toml             licence and advisory policy
