@@ -148,8 +148,25 @@ fn entry_bytes<R: Read + std::io::Seek>(
     name: &str,
     most: u64,
 ) -> Result<Vec<u8>, MediaError> {
+    // Windows' own zip tools have written `\` between folders, and some books name a
+    // file in another case than they hold it.
+    let names: Vec<String> = zip
+        .file_names()
+        .filter_map(Result::ok)
+        .map(|stored| stored.into_owned())
+        .collect();
+    let stored = names
+        .iter()
+        .find(|stored| *stored == name)
+        .or_else(|| {
+            names
+                .iter()
+                .find(|stored| stored.replace('\\', "/").eq_ignore_ascii_case(name))
+        })
+        .cloned()
+        .ok_or_else(|| unreadable(format!("it has no {name}.")))?;
     let entry = zip
-        .by_name(name)
+        .by_name(&stored)
         .map_err(|_| unreadable(format!("it has no {name}.")))?;
     let mut bytes = Vec::new();
     entry
@@ -283,6 +300,12 @@ fn mobi_meta(path: &Path) -> Result<BookMeta, MediaError> {
         if let Some(name) = head.get(record + offset..record + offset + len) {
             title = decode(name).trim().to_owned();
         }
+    }
+    if title.is_empty() {
+        // The database's own name, 32 bytes ending at the first zero.
+        let name = &head[..32];
+        let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
+        title = decode(&name[..end]).trim().to_owned();
     }
     authors.retain(|a| !a.is_empty());
     Ok(BookMeta {
@@ -493,6 +516,35 @@ mod tests {
         pdb.extend_from_slice(&[0u8; 2]);
         pdb.extend_from_slice(&record);
         pdb
+    }
+
+    #[test]
+    fn an_epub_zipped_with_backslashes_still_reads() {
+        // Windows' own zip tools have written `META-INF\container.xml`.
+        let d = tempfile::tempdir().unwrap();
+        let container = br#"<container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>"#;
+        let opf = br#"<package><metadata><dc:title>Back Slashed</dc:title><dc:creator>C. Writer</dc:creator></metadata></package>"#;
+        let epub = zip_in(
+            d.path(),
+            "windows.epub",
+            &[
+                (r"META-INF\container.xml", container),
+                (r"OEBPS\content.opf", opf),
+            ],
+        );
+        let meta = book_metadata(&epub).unwrap();
+        assert_eq!(
+            (meta.title.as_str(), meta.author.as_str()),
+            ("Back Slashed", "C. Writer")
+        );
+    }
+
+    #[test]
+    fn a_mobi_without_a_title_is_named_by_its_database() {
+        let d = tempfile::tempdir().unwrap();
+        let mobi = d.path().join("untitled.mobi");
+        std::fs::write(&mobi, mobi_bytes("", "")).unwrap();
+        assert_eq!(book_metadata(&mobi).unwrap().title, "short");
     }
 
     #[test]

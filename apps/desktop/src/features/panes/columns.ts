@@ -59,6 +59,11 @@ export function searchColumns(isContents: boolean): ColumnDef[] {
   ).sort((a, b) => a.place - b.place);
 }
 
+/** A bar's words: how full a drive is, or how far a book is read. */
+export function percentText(columnId: string, percent: number): string {
+  return columnId === "progress" ? `${percent}% read` : `${percent}% full`;
+}
+
 /** The Books shelf's columns after the name: Progress, Server, Title and Author. */
 export function booksColumns(): ColumnDef[] {
   return COLUMNS.filter((c) => c.places === "books").sort(

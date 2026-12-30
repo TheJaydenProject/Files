@@ -195,17 +195,21 @@ export function BookWindow() {
    * Header and footer settings ask. */
   const showMarginals = useEffectEvent((detail: RelocateDetail | null) => {
     const renderer = viewRef.current?.renderer as Marginals | undefined;
-    if (renderer === undefined) return;
-    const chapter = detail?.tocItem?.label?.trim() ?? "";
+    // Before the first page is laid out there's nothing to mark, nor pages to count
+    // (the paginator's page count needs a page).
+    if (renderer === undefined || detail === null) return;
+    const chapter = detail.tocItem?.label?.trim() ?? "";
     for (const [at, head] of (renderer.heads ?? []).entries()) {
       head.textContent = books.chapter_title && at === 0 ? chapter : "";
     }
     const feet = renderer.feet ?? [];
+    // Scrolled, there are no feet: nor a page count to read.
+    if (feet.length === 0) return;
     // The paginator counts a blank page before and after the chapter's own.
     const pages = (renderer.pages ?? 2) - 2;
     const page = renderer.page ?? 0;
     const place =
-      books.page_progress && detail !== null && pages > 0
+      books.page_progress && pages > 0
         ? `Page ${page} of ${pages} · ${Math.max(0, pages - page)} left in the chapter · ${Math.round(detail.fraction * 100)}%`
         : "";
     for (const [at, foot] of feet.entries()) {

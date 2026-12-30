@@ -6,6 +6,7 @@ import {
   booksColumns,
   fitWidth,
   gridTemplate,
+  percentText,
   searchColumns,
   shownColumns,
   sortFieldOf,
@@ -83,6 +84,9 @@ test("cells read as the details view shows them", () => {
   expect(valueText({ kind: "badge", badge: "untracked" }, now)).toBe("?");
   expect(valueText({ kind: "text", text: "RHA" }, now)).toBe("RHA");
   expect(valueText({ kind: "percent", percent: 42 }, now)).toBe("42% full");
+  // A book's progress is how far it's read, not how full it is.
+  expect(percentText("progress", 42)).toBe("42% read");
+  expect(percentText("full", 42)).toBe("42% full");
   expect(valueText({ kind: "none" }, now)).toBe("");
   expect(valueText(undefined, now)).toBe("");
 });
