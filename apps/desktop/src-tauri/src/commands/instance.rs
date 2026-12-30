@@ -258,19 +258,61 @@ pub fn switch_refusal(jobs: usize, recording: bool) -> Option<&'static str> {
     recording.then_some("A recording is running. Stop it, then switch.")
 }
 
+/// What Switch does now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwitchStep {
+    /// Refused, and why (`switch_refusal`).
+    Refused(&'static str),
+    /// Exit's quit question first: quitting would lose the editor's unsaved text or end
+    /// programs running in terminals. Nothing switches until Quit anyway.
+    Asks(crate::commands::app::Busy),
+    /// This Files quits, and the copy launched starts.
+    Switches,
+}
+
+/// What Switch does while `busy` and a `recording` runs, Quit anyway `confirmed` or not.
+/// Jobs and a recording refuse it, as a switch armed before a refused quit would start the
+/// other copy at a later Exit; the editor's unsaved text and running programs ask first.
+pub fn switch_step(
+    busy: crate::commands::app::Busy,
+    recording: bool,
+    confirmed: bool,
+) -> SwitchStep {
+    if let Some(refusal) = switch_refusal(busy.jobs, recording) {
+        return SwitchStep::Refused(refusal);
+    }
+    if crate::commands::app::asks_before_quitting(true, busy, confirmed) {
+        return SwitchStep::Asks(busy);
+    }
+    SwitchStep::Switches
+}
+
+#[derive(Debug, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SwitchRequest {
+    /// Quit anyway was chosen in Exit's question: unsaved text and programs go.
+    pub quit_anyway: bool,
+}
+
 /// Switch: the copy just launched starts once this one has quit. Refused while jobs or a
-/// recording run, since quitting would stop them.
+/// recording run, since quitting would stop them. While the editor holds unsaved text or a
+/// terminal runs a program, Exit's quit question comes back to be asked, and nothing is
+/// switched until Quit anyway calls again; Cancel leaves everything as it was.
 #[tauri::command]
 pub fn instance_switch(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
-) -> Result<(), IpcError> {
-    let refusal = switch_refusal(
-        state.running_jobs.list().len(),
+    request: SwitchRequest,
+) -> Result<Option<crate::commands::app::QuitAsked>, IpcError> {
+    let step = switch_step(
+        crate::commands::app::busy(&state),
         crate::commands::app::recording_runs(&state),
+        request.quit_anyway,
     );
-    if let Some(refusal) = refusal {
-        return Err(IpcError::new(ErrorCode::Invalid, refusal));
+    match step {
+        SwitchStep::Refused(why) => return Err(IpcError::new(ErrorCode::Invalid, why)),
+        SwitchStep::Asks(busy) => return Ok(Some(crate::commands::app::quit_question(busy))),
+        SwitchStep::Switches => {}
     }
     let pending = state
         .stale_launch
@@ -278,7 +320,7 @@ pub fn instance_switch(
         .unwrap_or_else(PoisonError::into_inner)
         .take();
     let Some(next) = pending else {
-        return Ok(());
+        return Ok(None);
     };
     *state
         .switch_to
@@ -286,7 +328,7 @@ pub fn instance_switch(
         .unwrap_or_else(PoisonError::into_inner) = Some(next);
     tracing::info!("switching to the copy of Files just launched");
     app.exit(0);
-    Ok(())
+    Ok(None)
 }
 
 /// At exit, after Switch: lets go of the instance, then starts the copy launched with the
@@ -333,6 +375,52 @@ mod tests {
         assert_eq!(
             switch_refusal(0, true),
             Some("A recording is running. Stop it, then switch.")
+        );
+    }
+
+    #[test]
+    fn switching_asks_what_exit_asks_about_unsaved_text_and_running_programs() {
+        use crate::commands::app::Busy;
+        let unsaved = Busy {
+            unsaved: true,
+            ..Busy::default()
+        };
+        let program = Busy {
+            programs: 1,
+            ..Busy::default()
+        };
+        // Exit's quit question first; nothing is switched until it's answered.
+        assert_eq!(
+            switch_step(unsaved, false, false),
+            SwitchStep::Asks(unsaved)
+        );
+        assert_eq!(
+            switch_step(program, false, false),
+            SwitchStep::Asks(program)
+        );
+        // Quit anyway: the switch goes ahead.
+        assert_eq!(switch_step(unsaved, false, true), SwitchStep::Switches);
+        assert_eq!(switch_step(program, false, true), SwitchStep::Switches);
+        // Jobs and a recording still refuse it, Quit anyway or not: either may have
+        // started while the question was up.
+        let jobs = Busy {
+            jobs: 2,
+            unsaved: true,
+            programs: 0,
+        };
+        assert_eq!(
+            switch_step(jobs, false, true),
+            SwitchStep::Refused(
+                "Jobs are still running. Let them finish, or cancel them, then switch."
+            )
+        );
+        assert_eq!(
+            switch_step(program, true, true),
+            SwitchStep::Refused("A recording is running. Stop it, then switch.")
+        );
+        assert_eq!(
+            switch_step(Busy::default(), false, false),
+            SwitchStep::Switches
         );
     }
 

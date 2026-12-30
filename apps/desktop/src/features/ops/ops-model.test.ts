@@ -25,6 +25,7 @@ import {
   propertiesTitle,
   quitQuestion,
   rowPath,
+  switchToCopy,
 } from "./ops-model";
 
 const now = Date.UTC(2026, 11, 23, 12, 0); // Wed 23 Dec 2026
@@ -524,6 +525,54 @@ test("quitting says what else would be lost: unsaved text, terminal programs", (
   );
   expect(all.detail).toContain("Its changes are lost.");
   expect(all.detail).toContain("The program ends with Files.");
+});
+
+test("Switch asks Exit's question first, and Cancel switches nothing", async () => {
+  const unsaved = { jobs: 0, unsaved: true, programs: 0 };
+  const run = async (answer: boolean) => {
+    const calls: boolean[] = [];
+    const asked: string[] = [];
+    const said: string[] = [];
+    await switchToCopy({
+      switchNow: async (quitAnyway) => {
+        calls.push(quitAnyway);
+        return { status: "ok", data: quitAnyway ? null : unsaved };
+      },
+      confirm: async (question) => {
+        asked.push(question.message);
+        return answer;
+      },
+      notify: (message) => said.push(message),
+    });
+    return { calls, asked, said };
+  };
+  const cancelled = await run(false);
+  expect(cancelled.asked).toEqual([
+    "The text editor has unsaved changes. Quit anyway?",
+  ]);
+  // Rust arms a switch only when called with Quit anyway: Cancel keeps everything.
+  expect(cancelled.calls).toEqual([false]);
+  const quit = await run(true);
+  expect(quit.calls).toEqual([false, true]);
+  expect(quit.said).toEqual([]);
+});
+
+test("a Switch refused says why, and asks nothing", async () => {
+  const asked: string[] = [];
+  const said: string[] = [];
+  await switchToCopy({
+    switchNow: async () => ({
+      status: "error",
+      error: { message: "A recording is running. Stop it, then switch." },
+    }),
+    confirm: async (question) => {
+      asked.push(question.message);
+      return true;
+    },
+    notify: (message) => said.push(message),
+  });
+  expect(asked).toEqual([]);
+  expect(said).toEqual(["A recording is running. Stop it, then switch."]);
 });
 
 test("partial files left from last time are counted, with their size", () => {

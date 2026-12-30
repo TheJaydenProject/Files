@@ -557,9 +557,11 @@ export const commands = {
 	adminRunAs: (request: ItemsRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("admin_run_as", { request }, options)),
 	/**
 	 * Switch: the copy just launched starts once this one has quit. Refused while jobs or a
-	 * recording run, since quitting would stop them.
+	 * recording run, since quitting would stop them. While the editor holds unsaved text or a
+	 * terminal runs a program, Exit's quit question comes back to be asked, and nothing is
+	 * switched until Quit anyway calls again; Cancel leaves everything as it was.
 	 */
-	instanceSwitch: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("instance_switch", undefined, options)),
+	instanceSwitch: (request: SwitchRequest, options?: InvokeOptions) => typedError<QuitAsked | null, IpcError_Serialize>(__TAURI_INVOKE("instance_switch", { request }, options)),
 	/** Keep: this Files does what the copy launched asked. */
 	instanceKeep: (options?: InvokeOptions) => __TAURI_INVOKE<void>("instance_keep", undefined, options),
 	/** What Files holds now, read from the registry itself. */
@@ -4530,6 +4532,11 @@ export type SortSpec = {
 /**  Sent to the windows when a different copy of Files was launched (B-3). */
 export type StaleCopy = {
 	message: string,
+};
+
+export type SwitchRequest = {
+	/**  Quit anyway was chosen in Exit's question: unsaved text and programs go. */
+	quitAnyway: boolean,
 };
 
 /**  One copy a sync makes. */

@@ -75,7 +75,7 @@ import {
   setConfirmsDeletes,
   targetModeNow,
 } from "./features/ops/ops-actions";
-import { quitQuestion } from "./features/ops/ops-model";
+import { quitQuestion, switchToCopy } from "./features/ops/ops-model";
 import { PartialsDialog } from "./features/ops/partials-dialog";
 import { PropertiesDialog } from "./features/ops/properties-dialog";
 import { TargetDialog } from "./features/ops/target-dialog";
@@ -418,8 +418,11 @@ export function App() {
           await commands.instanceKeep();
           return;
         }
-        const switched = await commands.instanceSwitch();
-        if (switched.status === "error") notify(switched.error.message);
+        await switchToCopy({
+          switchNow: (quitAnyway) => commands.instanceSwitch({ quitAnyway }),
+          confirm: askToConfirm,
+          notify,
+        });
       });
     });
     // The resident helper stopped answering and main restarted it (DESIGN §10).

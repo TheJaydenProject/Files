@@ -438,6 +438,38 @@ export function quitQuestion(busy: {
   };
 }
 
+/** What Switch works through: Rust's instance_switch, the window's question, its notes. */
+export interface SwitchSteps {
+  /** Switches now, or says why not, or hands back the quit question to ask first. */
+  switchNow(quitAnyway: boolean): Promise<
+    | {
+        status: "ok";
+        data: { jobs: number; unsaved: boolean; programs: number } | null;
+      }
+    | { status: "error"; error: { message: string } }
+  >;
+  confirm(question: ReturnType<typeof quitQuestion>): Promise<boolean>;
+  notify(message: string): void;
+}
+
+/**
+ * Switch to the copy just launched (B-3): this Files quits and that one starts. When
+ * quitting would lose the editor's unsaved text or end programs in terminals, Exit's quit
+ * question asks first; Rust switches only when called with Quit anyway, so Cancel keeps
+ * everything. A refused switch (jobs, a recording) says why.
+ */
+export async function switchToCopy(steps: SwitchSteps): Promise<void> {
+  const first = await steps.switchNow(false);
+  if (first.status === "error") {
+    steps.notify(first.error.message);
+    return;
+  }
+  if (first.data === null) return;
+  if (!(await steps.confirm(quitQuestion(first.data)))) return;
+  const again = await steps.switchNow(true);
+  if (again.status === "error") steps.notify(again.error.message);
+}
+
 /** The partial files copies left when Files last stopped first (DESIGN 9.2). */
 export function partialsQuestion(
   found: readonly { path: string; size: number }[],
