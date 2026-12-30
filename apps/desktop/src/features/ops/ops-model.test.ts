@@ -493,15 +493,37 @@ test("a row's path is its folder's and its name, the root and shares included", 
 });
 
 test("quitting with jobs running says how many stop", () => {
-  expect(quitQuestion(1)).toEqual({
+  const jobs = (count: number) => ({
+    jobs: count,
+    unsaved: false,
+    programs: 0,
+  });
+  expect(quitQuestion(jobs(1))).toEqual({
     message: "A job is still running. Quit anyway?",
     detail:
       "It stops where it is; an unfinished copy's partial file is listed when Files starts again.",
     confirm: "Quit anyway",
   });
-  expect(quitQuestion(3).message).toBe(
+  expect(quitQuestion(jobs(3)).message).toBe(
     "3 jobs are still running. Quit anyway?",
   );
+});
+
+test("quitting says what else would be lost: unsaved text, terminal programs", () => {
+  expect(quitQuestion({ jobs: 0, unsaved: true, programs: 0 })).toEqual({
+    message: "The text editor has unsaved changes. Quit anyway?",
+    detail: "Its changes are lost.",
+    confirm: "Quit anyway",
+  });
+  expect(quitQuestion({ jobs: 0, unsaved: false, programs: 2 }).message).toBe(
+    "2 programs are running in terminals. Quit anyway?",
+  );
+  const all = quitQuestion({ jobs: 1, unsaved: true, programs: 1 });
+  expect(all.message).toBe(
+    "A job is still running; the text editor has unsaved changes; a program is running in the terminal. Quit anyway?",
+  );
+  expect(all.detail).toContain("Its changes are lost.");
+  expect(all.detail).toContain("The program ends with Files.");
 });
 
 test("partial files left from last time are counted, with their size", () => {

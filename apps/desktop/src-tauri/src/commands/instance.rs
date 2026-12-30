@@ -14,7 +14,6 @@ use tauri_specta::Event;
 
 use crate::AppState;
 use crate::cli::{Cli, LaunchAction, launch_action, resolve_folder};
-use crate::commands::app::QuitAsked;
 use crate::commands::layout::{LayoutDto, WindowLayoutDto};
 
 /// How long a later launch waits for the running instance (DESIGN §7.1: exit code 3).
@@ -127,6 +126,10 @@ pub fn perform(app: &tauri::AppHandle, request: &LaunchRequest) {
             let file = resolve_folder(&file, Path::new(&request.cwd));
             crate::commands::viewer::open_viewer(app, Path::new(&file), None);
         }
+        LaunchAction::OpenText(file) => {
+            let file = resolve_folder(&file, Path::new(&request.cwd));
+            crate::commands::editor::open_in_editor(app, vec![file]);
+        }
         LaunchAction::OpenPdf(file) => {
             let file = resolve_folder(&file, Path::new(&request.cwd));
             crate::commands::readers::open_reader(
@@ -208,19 +211,18 @@ pub fn open_window_at(app: &tauri::AppHandle, folder: Option<&str>) {
     }
 }
 
-/// Quits as Exit does: while jobs run, the front window asks first.
+/// Quits as Exit does: while jobs run (or an editor holds unsaved changes, or a terminal
+/// runs a program), the front window asks first.
 pub fn quit(app: &tauri::AppHandle) {
     let state = app.state::<AppState>();
-    let running = state.running_jobs.list().len();
+    let busy = crate::commands::app::busy(&state);
     let confirmed = state.quit_anyway.load(Ordering::SeqCst);
-    if !crate::commands::app::asks_before_quitting(true, running, confirmed) {
+    if !crate::commands::app::asks_before_quitting(true, busy, confirmed) {
         app.exit(0);
         return;
     }
     crate::window::bring_forward(app);
-    let asked = QuitAsked {
-        jobs: u32::try_from(running).unwrap_or(u32::MAX),
-    };
+    let asked = crate::commands::app::quit_question(busy);
     if let Err(e) = asked.emit(app) {
         tracing::warn!(error = %e, "the windows weren't asked before quitting");
     }

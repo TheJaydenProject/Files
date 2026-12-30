@@ -27,6 +27,8 @@ pub struct Config {
     pub sizes: SizesConfig,
     pub git: GitConfig,
     pub search: SearchConfig,
+    pub editor: EditorConfig,
+    pub terminal: TerminalConfig,
     /// `[[favourite]]` entries, in the order shown.
     #[serde(rename = "favourite")]
     pub favourites: Vec<Favourite>,
@@ -58,10 +60,63 @@ impl Default for Config {
             sizes: SizesConfig::default(),
             git: GitConfig::default(),
             search: SearchConfig::default(),
+            editor: EditorConfig::default(),
+            terminal: TerminalConfig::default(),
             favourites: Vec::new(),
             keys: IndexMap::new(),
         }
     }
+}
+
+/// `[terminal]`: the embedded terminal (DESIGN 8.2, 7.8).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct TerminalConfig {
+    pub shell: TerminalShell,
+    /// The shell's full path when it isn't on PATH; empty means "From PATH".
+    pub program: String,
+    /// Text size in px (Ctrl+wheel changes it, Ctrl+0 sets it back).
+    pub size: u32,
+    /// Close the terminal when its shell exits.
+    pub close: bool,
+    /// The shell's history: `person`, `off`, or a full path.
+    #[serde(deserialize_with = "a_history_setting")]
+    #[specta(type = String)]
+    pub history: String,
+}
+
+fn a_history_setting<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let history = String::deserialize(d)?;
+    if history == "person" || history == "off" || std::path::Path::new(&history).is_absolute() {
+        Ok(history)
+    } else {
+        Err(serde::de::Error::custom(
+            "terminal history is person, off or a full path",
+        ))
+    }
+}
+
+impl Default for TerminalConfig {
+    fn default() -> Self {
+        Self {
+            shell: TerminalShell::Auto,
+            program: String::new(),
+            size: 14,
+            close: true,
+            history: "person".to_owned(),
+        }
+    }
+}
+
+/// Which shell a new terminal runs: `auto` is the first found of pwsh, powershell, cmd.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "lowercase")]
+pub enum TerminalShell {
+    #[default]
+    Auto,
+    Pwsh,
+    Powershell,
+    Cmd,
 }
 
 /// `[captures]`: the resident helper, and screen captures from Slice 9 (DESIGN 8.2).
@@ -361,6 +416,118 @@ impl Default for SearchConfig {
     }
 }
 
+/// `[editor]`: the text editor (DESIGN 8.2; every key and range: Part II "Editor
+/// settings"). Values out of range are clamped where they are used.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct EditorConfig {
+    /// Indent with spaces (`expandtab`/`et`).
+    pub expandtab: bool,
+    /// Spaces per indent (`shiftwidth`/`sw`), 1 to 16.
+    pub shiftwidth: u32,
+    /// A tab's width (`tabstop`/`ts`), 1 to 16.
+    pub tabstop: u32,
+    pub softtabstop: u32,
+    /// Find a file's indent when it opens.
+    pub detect_indent: bool,
+    pub number: bool,
+    pub relativenumber: bool,
+    pub cursorline: bool,
+    /// Wrap lines (`Alt+Z`).
+    pub wrap: bool,
+    /// Wrap Markdown.
+    pub wrap_prose: bool,
+    /// Show tabs and trailing spaces, drawn as `listchars` says.
+    pub list: bool,
+    pub listchars: String,
+    pub ignorecase: bool,
+    pub smartcase: bool,
+    /// The minimap (`Alt+M`).
+    pub minimap: bool,
+    /// Pictures found in JSON's base64 are drawn.
+    pub pictures: bool,
+    /// Text size in px, 8 to 32 (`Ctrl+=`, `Ctrl+-`, `Ctrl+0`).
+    pub text_size: u32,
+    pub font: String,
+    /// Vim keys.
+    pub vim: bool,
+    /// One character.
+    pub leader: String,
+    /// Your vimrc's path; lines Files can't do are listed, not ignored silently.
+    pub vimrc: String,
+    /// Enter on a text file in a pane opens it in Files' editor.
+    pub enter: bool,
+    /// Files up to this many MB (8 to 1024) are edited; bigger ones open read-only.
+    pub bound: u32,
+    pub trim_on_save: bool,
+    pub final_newline: bool,
+    /// A new file's line ends: `LF` or `CRLF`.
+    pub new_eol: String,
+    /// The byte view inserts into files up to this many GiB (1 to 4096).
+    pub bytes_copy: u32,
+    /// Bytes a row: 8, 16, 24, 32 or "fit".
+    pub byteswidth: BytesWidth,
+    /// Bytes grouped by 1, 2, 4 or 8.
+    pub bytesgroup: u32,
+    /// `hex` or `decimal`.
+    pub bytesoffset: String,
+    /// The side column: `ascii`, `latin1`, `utf8`, `utf16le` or `utf16be`.
+    pub bytestext: String,
+    pub bytesupper: bool,
+    pub bytescolours: bool,
+    /// `;`-separated `.desc` files the inspector decodes protobuf with.
+    pub protobuf_descriptors: String,
+}
+
+impl Default for EditorConfig {
+    fn default() -> Self {
+        Self {
+            expandtab: true,
+            shiftwidth: 4,
+            tabstop: 4,
+            softtabstop: 0,
+            detect_indent: true,
+            number: true,
+            relativenumber: false,
+            cursorline: true,
+            wrap: false,
+            wrap_prose: true,
+            list: true,
+            listchars: "tab:→ ,trail:·".to_owned(),
+            ignorecase: false,
+            smartcase: true,
+            minimap: true,
+            pictures: true,
+            text_size: 13,
+            font: "system".to_owned(),
+            vim: true,
+            leader: ",".to_owned(),
+            vimrc: String::new(),
+            enter: true,
+            bound: 64,
+            trim_on_save: false,
+            final_newline: false,
+            new_eol: "LF".to_owned(),
+            bytes_copy: 64,
+            byteswidth: BytesWidth::Count(16),
+            bytesgroup: 1,
+            bytesoffset: "hex".to_owned(),
+            bytestext: "ascii".to_owned(),
+            bytesupper: false,
+            bytescolours: true,
+            protobuf_descriptors: String::new(),
+        }
+    }
+}
+
+/// `byteswidth`: a number of bytes a row, or a word (`"fit"`: as many as the window shows).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(untagged)]
+pub enum BytesWidth {
+    Count(u32),
+    Word(String),
+}
+
 /// How often Files looks for a new version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(rename_all = "lowercase")]
@@ -626,6 +793,59 @@ pub enum KeyBinding {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_keys_have_designs_defaults_and_checks() {
+        let terminal = Config::default().terminal;
+        assert_eq!(terminal.shell, TerminalShell::Auto);
+        assert_eq!(
+            (terminal.program.as_str(), terminal.size, terminal.close),
+            ("", 14, true)
+        );
+        assert_eq!(terminal.history, "person");
+        let read = |text: &str| toml::from_str::<Config>(text).map(|c| c.terminal);
+        let set = read("[terminal]\nshell = \"pwsh\"\nhistory = 'C:\\h\\history.txt'\n").unwrap();
+        assert_eq!(set.shell, TerminalShell::Pwsh);
+        assert_eq!(set.history, r"C:\h\history.txt");
+        assert_eq!(
+            read("[terminal]\nhistory = \"off\"\n").unwrap().history,
+            "off"
+        );
+        // DESIGN 7.8's settings checks: four shells; history is person, off or a full path.
+        assert!(read("[terminal]\nshell = \"bash\"\n").is_err());
+        let relative = read("[terminal]\nhistory = \"history.txt\"\n").unwrap_err();
+        assert!(
+            relative.to_string().contains("person, off or a full path"),
+            "{relative}"
+        );
+    }
+
+    #[test]
+    fn editor_keys_have_part_twos_defaults() {
+        let editor = Config::default().editor;
+        assert!(editor.expandtab && editor.detect_indent && editor.number && editor.vim);
+        assert_eq!(
+            (editor.shiftwidth, editor.tabstop, editor.softtabstop),
+            (4, 4, 0)
+        );
+        assert_eq!(
+            (editor.text_size, editor.bound, editor.bytes_copy),
+            (13, 64, 64)
+        );
+        assert_eq!(
+            (editor.leader.as_str(), editor.new_eol.as_str()),
+            (",", "LF")
+        );
+        assert_eq!(editor.listchars, "tab:→ ,trail:·");
+        assert_eq!(editor.byteswidth, BytesWidth::Count(16));
+        assert!(!editor.wrap && editor.wrap_prose && editor.minimap && editor.pictures);
+        let text = "[editor]\ntext_size = 15\nwrap = true\nbyteswidth = \"fit\"\n";
+        let config: Config = toml::from_str(text).unwrap();
+        assert_eq!(config.editor.text_size, 15);
+        assert!(config.editor.wrap);
+        assert_eq!(config.editor.byteswidth, BytesWidth::Word("fit".to_owned()));
+        assert_eq!(config.editor.tabstop, 4);
+    }
 
     #[test]
     fn search_uses_everything_but_neither_follows_nor_groups_unless_told() {

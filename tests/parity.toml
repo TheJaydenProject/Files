@@ -3,7 +3,7 @@
 # to edit here; parity.test.ts checks every row whose slice is at most CURRENT_SLICE
 # and not pending (a slice built out of order that hasn't landed yet).
 CURRENT_SLICE = 10
-PENDING_SLICES = [7, 8, 9]
+PENDING_SLICES = [7, 9]
 
 [[key]]
 area = "main"
@@ -1617,6 +1617,7 @@ slice = 5
 [[menu]]
 menu = "pane"
 item = "Open terminal here / in folder under cursor"
+files = "Open terminal here"
 slice = 8
 
 [[menu]]

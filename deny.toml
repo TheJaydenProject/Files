@@ -30,6 +30,8 @@ allow = [
   "bzip2-1.0.6",
   # Files' own licence, which its crates and packages carry.
   "GPL-3.0-or-later",
+  # Python's licence: argparse, which markdown-it (the editor's Markdown preview) pulls in.
+  "PSF-2.0",
 ]
 
 [bans]

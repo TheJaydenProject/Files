@@ -171,6 +171,8 @@ MENU_WORDING: dict[tuple[str, str], str] = {
     ): "Always show folder sizes on local disks",
     # Part II's line names the pane's size items by their Stop.
     ("pane", "size items including Stop calculating folder sizes"): "Stop calculating folder sizes",
+    # Part II folds the pane's two terminal items into one line; Files has an item for each.
+    ("pane", "Open terminal here / in folder under cursor"): "Open terminal here",
     # Slice 6's words, as tests/parity.toml has kept them.
     ("pane", "Extract here / to a folder of its name / to… / to the other pane"): "Extract here",
     ("pane", "search items"): "Search everywhere",

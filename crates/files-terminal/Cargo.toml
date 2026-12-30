@@ -1,0 +1,18 @@
+[package]
+name = "files-terminal"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+files-core.workspace = true
+files-win.workspace = true
+# Session tokens and shared memory names nobody can guess (DESIGN 7.8).
+getrandom = "0.3"
+# ConPTY (DESIGN FR-15, 7.8): the shell runs in a pseudo-console.
+portable-pty = "0.9"
+
+[dev-dependencies]
+tempfile.workspace = true

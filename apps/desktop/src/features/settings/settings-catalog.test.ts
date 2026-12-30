@@ -19,5 +19,7 @@ test("the viewer switch is named for pictures, PDFs and books, and found by its 
 test("Register Files links says what files.book: links open", () => {
   expect(LINKS_HELP).toContain("files.book:");
   expect(LINKS_HELP).toContain("files.viewer:");
+  expect(LINKS_HELP).toContain("files.text:");
   expect(ROW_WORDS.links).toContain("files.book");
+  expect(ROW_WORDS.links).toContain("files.text");
 });

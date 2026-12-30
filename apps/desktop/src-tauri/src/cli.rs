@@ -41,6 +41,9 @@ pub struct Cli {
     /// Open a picture in Files' viewer.
     #[arg(long, value_name = "FILE")]
     pub viewer: Option<String>,
+    /// Open a file in Files' text editor.
+    #[arg(long, value_name = "FILE")]
+    pub text: Option<String>,
     /// Open a PDF in Files' PDF reader.
     #[arg(long, value_name = "FILE")]
     pub pdf: Option<String>,
@@ -142,6 +145,8 @@ pub enum LaunchAction {
     OpenLink(String),
     /// `--viewer <file>` or a `files.viewer:` link: the picture in Files' viewer.
     OpenViewer(String),
+    /// `--text <file>` or a `files.text:` link: the file in Files' text editor.
+    OpenText(String),
     /// `--pdf <file>`: the PDF in Files' reader.
     OpenPdf(String),
     /// `--book <file>` or a `files.book:` link: the book in Files' books reader.
@@ -330,6 +335,9 @@ pub fn launch_action(cli: &Cli) -> LaunchAction {
         if let Some(path) = link_path(uri, VIEWER_SCHEME) {
             return LaunchAction::OpenViewer(path);
         }
+        if let Some(path) = link_path(uri, TEXT_SCHEME) {
+            return LaunchAction::OpenText(path);
+        }
         return match link_path(uri, BOOK_SCHEME) {
             Some(path) => LaunchAction::OpenBook(path),
             None => LaunchAction::OpenLink(uri.clone()),
@@ -337,6 +345,9 @@ pub fn launch_action(cli: &Cli) -> LaunchAction {
     }
     if let Some(file) = &cli.viewer {
         return LaunchAction::OpenViewer(file.clone());
+    }
+    if let Some(file) = &cli.text {
+        return LaunchAction::OpenText(file.clone());
     }
     if let Some(file) = &cli.pdf {
         return LaunchAction::OpenPdf(file.clone());
@@ -358,15 +369,17 @@ pub fn launch_action(cli: &Cli) -> LaunchAction {
 
 /// The scheme of viewer links (DESIGN §7.5), registered with Files' links on opt-in.
 pub const VIEWER_SCHEME: &str = "files.viewer";
+/// The scheme of text links (DESIGN §0), registered with Files' links on opt-in.
+pub const TEXT_SCHEME: &str = "files.text";
 
 /// The scheme of book links (DESIGN §7.5), registered with Files' links on opt-in.
 pub const BOOK_SCHEME: &str = "files.book";
 
-/// The file a `<scheme>:<path>` link (files.viewer:, files.book:) names, percent-escapes
-/// undone; None unless it names a full path on one of this PC's drives. A link can come
-/// from any web page (DESIGN 7.5), and a share (`\\host\...`) or a device
-/// (`\\.\pipe\...`) would make Windows reach out to it, handing a stranger's server the
-/// user's sign-in.
+/// The file a `<scheme>:<path>` link (files.viewer:, files.text:, files.book:) names,
+/// percent-escapes undone; None unless it names a full path on one of this PC's drives.
+/// A link can come from any web page (DESIGN 7.5), and a share (`\\host\...`) or a
+/// device (`\\.\pipe\...`) would make Windows reach out to it, handing a stranger's
+/// server the user's sign-in.
 fn link_path(uri: &str, scheme: &str) -> Option<String> {
     let scheme = format!("{scheme}:");
     let head = uri.get(..scheme.len())?;
@@ -696,6 +709,26 @@ mod tests {
             &LaunchAction::OpenViewer(r"C:\a.png".into()),
             false
         ));
+    }
+
+    #[test]
+    fn a_text_file_opens_in_the_editor_from_the_flag_or_a_text_link() {
+        assert_eq!(
+            launch_action(&parse(&["--text", r"C:\src\notes.md"])),
+            LaunchAction::OpenText(r"C:\src\notes.md".to_owned())
+        );
+        assert_eq!(
+            launch_action(&parse(&["--uri", "files.text:C:%5Cmy%20docs%5Ca.txt"])),
+            LaunchAction::OpenText(r"C:\my docs\a.txt".to_owned())
+        );
+        // The viewer's rules hold: a full path on this PC's own drives, or nothing opens.
+        for uri in ["files.text:notes.md", r"files.text:\\host\share\a.txt"] {
+            assert_eq!(
+                launch_action(&parse(&["--uri", uri])),
+                LaunchAction::OpenLink(uri.to_owned()),
+                "{uri}"
+            );
+        }
     }
 
     #[test]

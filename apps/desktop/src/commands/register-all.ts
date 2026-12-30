@@ -3,9 +3,25 @@ import {
   registerBookCommands,
 } from "../features/books/book-commands";
 import {
+  type ByteControls,
+  registerByteCommands,
+} from "../features/editor/byte-commands";
+import {
+  type EditorControls,
+  registerEditorCommands,
+} from "../features/editor/editor-commands";
+import {
+  type JsonTreeControls,
+  registerJsonTreeCommands,
+} from "../features/editor/json-keys";
+import {
   type PdfControls,
   registerPdfCommands,
 } from "../features/pdf/pdf-commands";
+import {
+  registerTerminalCommands,
+  type TerminalControls,
+} from "../features/terminal/terminal-commands";
 import {
   registerViewerCommands,
   type ViewerControls,
@@ -86,6 +102,10 @@ export interface AllControls {
   rename: RenameControls;
   bin: BinControls;
   compare: CompareControls;
+  editor: EditorControls;
+  jsonTree: JsonTreeControls;
+  bytes: ByteControls;
+  terminal: TerminalControls;
 }
 
 /** The main window's whole registry, as the app and the parity suite build it. */
@@ -117,4 +137,8 @@ export function registerAllCommands(controls: AllControls): void {
   registerRenameCommands(controls.rename);
   registerBinCommands(controls.bin);
   registerCompareCommands(controls.compare);
+  registerEditorCommands(controls.editor);
+  registerJsonTreeCommands(controls.jsonTree);
+  registerByteCommands(controls.bytes);
+  registerTerminalCommands(controls.terminal);
 }

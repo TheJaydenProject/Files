@@ -1,4 +1,4 @@
-import { type Command, titleOf } from "../../commands/registry";
+import { type Area, type Command, titleOf } from "../../commands/registry";
 import { fuzzyMatch } from "../../lib/fuzzy";
 
 /** One row of the command palette. `lit` is a toggle's state or live status text. */
@@ -13,24 +13,37 @@ export interface PaletteItem {
   why?: string | null;
 }
 
-const CTX = { area: "main" } as const;
+/** The text editor window's key areas: their commands do nothing in the main window. */
+const EDITOR_AREAS: readonly Area[] = ["editor", "bytes", "jsontree"];
 
-/** The palette's rows: every command it offers whose `when` holds now. */
+/**
+ * The palette's rows: every command it offers whose `when` holds now. A window with
+ * key areas of its own (the text editor) passes the area the keyboard is in, and gets
+ * that area's commands only; the main window's leaves the editor's out.
+ */
 export function paletteItems(
   commands: readonly Command[],
   keysFor: (id: string) => readonly string[],
+  area?: Area,
 ): PaletteItem[] {
+  const ctx = { area: area ?? "main" } as const;
+  const isOffered = (c: Command) =>
+    area === undefined
+      ? !c.areas.every((a) => EDITOR_AREAS.includes(a))
+      : c.areas.includes(area);
   return commands
-    .filter((c) => c.palette !== false && (c.when?.(CTX) ?? true))
+    .filter(
+      (c) => c.palette !== false && isOffered(c) && (c.when?.(ctx) ?? true),
+    )
     .map((c) => {
-      const isEnabled = c.enabled?.(CTX) ?? true;
+      const isEnabled = c.enabled?.(ctx) ?? true;
       return {
         id: c.id,
-        title: titleOf(c, CTX),
+        title: titleOf(c, ctx),
         keys: keysFor(c.id).join(", "),
-        lit: c.lit?.(CTX),
+        lit: c.lit?.(ctx),
         isEnabled,
-        why: isEnabled ? null : (c.why?.(CTX) ?? null),
+        why: isEnabled ? null : (c.why?.(ctx) ?? null),
       };
     });
 }

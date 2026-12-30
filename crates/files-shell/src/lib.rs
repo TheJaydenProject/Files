@@ -48,6 +48,6 @@ pub use thumbs::{
 pub use types::{type_name, type_name_of};
 pub use uri::{
     AppLink, LinkError, parse_files_app, register_scheme, requires_confirmation, scheme_is_ours,
-    unregister_scheme,
+    scheme_opens, unregister_scheme,
 };
 pub use url::parse_icon_url;
