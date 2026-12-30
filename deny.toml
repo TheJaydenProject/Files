@@ -1,5 +1,7 @@
-# Licence and advisory policy (DESIGN C-7). Judged against the Windows dependency
-# graph even when cargo-deny runs on Linux in CI.
+# Licence and advisory policy (DESIGN C-7). Files is GPL-3.0-or-later, so every licence
+# here must be GPL-3.0 compatible: never GPL-2.0-only, AGPL or the unRAR licence.
+# Judged against the Windows dependency graph even when cargo-deny runs on Linux in CI.
+# scripts/check-js-licenses.py reads this same list for the JavaScript that ships.
 [graph]
 targets = ["x86_64-pc-windows-msvc"]
 
@@ -26,6 +28,8 @@ allow = [
   # bzip2's own BSD-style licence: the Rust port of libbzip2 (libbz2-rs-sys), which reads
   # .bz2 archives without a C library.
   "bzip2-1.0.6",
+  # Files' own licence, which its crates and packages carry.
+  "GPL-3.0-or-later",
   # Python's licence: argparse, which markdown-it (the editor's Markdown preview) pulls in.
   "PSF-2.0",
 ]

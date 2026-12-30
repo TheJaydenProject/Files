@@ -69,7 +69,7 @@ pub struct ShellThumbs;
 
 impl ThumbSource for ShellThumbs {
     fn make(&self, path: &Path, px: u32) -> Result<Thumb, ThumbError> {
-        match files_win::shell_thumbnail(path, px) {
+        let shell = match files_win::shell_thumbnail(path, px) {
             Ok(made) => Ok(Thumb {
                 bytes: made.bytes,
                 format: made.format,
@@ -78,7 +78,34 @@ impl ThumbSource for ShellThumbs {
             }),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(ThumbError::None),
             Err(e) => Err(ThumbError::Failed(e.to_string())),
-        }
+        };
+        or_pdf_page(path, px, shell)
+    }
+}
+
+/// The shell's answer; or, for a PDF it has only an icon for (no PDF thumbnailer is
+/// installed, as on a PC with no PDF program), its first page drawn by Windows.Data.Pdf
+/// (DESIGN D-19). A PDF that needs its password keeps the icon.
+fn or_pdf_page(
+    path: &Path,
+    px: u32,
+    shell: Result<Thumb, ThumbError>,
+) -> Result<Thumb, ThumbError> {
+    let is_pdf = path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"));
+    if !is_pdf || shell != Err(ThumbError::None) {
+        return shell;
+    }
+    match files_win::pdf_page_png(path, 0, px) {
+        Ok(page) => Ok(Thumb {
+            bytes: page.bytes,
+            format: ThumbFormat::Png,
+            width: page.width,
+            height: page.height,
+        }),
+        Err(files_win::PdfError::Locked) => Err(ThumbError::None),
+        Err(files_win::PdfError::Unreadable(why)) => Err(ThumbError::Failed(why)),
     }
 }
 
@@ -623,6 +650,51 @@ mod tests {
 
     fn key(n: u64) -> ThumbKey {
         ThumbKey::new(Path::new(r"C:\pictures\one.png"), n, 0, 0, 256)
+    }
+
+    /// files-win's one-page US Letter PDF fixture, upright.
+    const LETTER: &[u8] = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../files-win/tests/fixtures/letter.pdf"
+    ));
+
+    #[test]
+    fn a_pdf_the_shell_has_no_thumbnail_for_gets_its_first_page() {
+        let _com = files_win::ComApartment::enter();
+        let dir = tempfile::tempdir().unwrap();
+        let pdf = dir.path().join("manual.PDF");
+        std::fs::write(&pdf, LETTER).unwrap();
+        let made = or_pdf_page(&pdf, 96, Err(ThumbError::None)).unwrap();
+        assert_eq!(made.format, ThumbFormat::Png);
+        assert_eq!(made.height, 96);
+        assert_eq!(&made.bytes[..4], b"\x89PNG");
+        // The shell's own thumbnail stays, and other kinds keep their icon.
+        assert_eq!(or_pdf_page(&pdf, 96, Ok(thumb(3))), Ok(thumb(3)));
+        let text = dir.path().join("notes.txt");
+        std::fs::write(&text, "hello").unwrap();
+        assert_eq!(
+            or_pdf_page(&text, 96, Err(ThumbError::None)),
+            Err(ThumbError::None)
+        );
+    }
+
+    #[test]
+    fn encrypted_pdf_thumbnail_falls_back_to_icon() {
+        let _com = files_win::ComApartment::enter();
+        let dir = tempfile::tempdir().unwrap();
+        let locked = dir.path().join("locked.pdf");
+        std::fs::write(
+            &locked,
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../files-win/tests/fixtures/locked.pdf"
+            )),
+        )
+        .unwrap();
+        assert_eq!(
+            or_pdf_page(&locked, 96, Err(ThumbError::None)),
+            Err(ThumbError::None)
+        );
     }
 
     fn request(path: &str, visible: bool) -> ThumbRequest {

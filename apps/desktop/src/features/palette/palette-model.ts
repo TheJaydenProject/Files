@@ -7,6 +7,10 @@ export interface PaletteItem {
   title: string;
   keys: string;
   lit?: boolean | string;
+  /** False for a greyed command: it shows, says why where it can, and doesn't run. */
+  isEnabled?: boolean;
+  /** Why a greyed command can't act, where it says; null otherwise. */
+  why?: string | null;
 }
 
 /** The text editor window's key areas: their commands do nothing in the main window. */
@@ -31,12 +35,17 @@ export function paletteItems(
     .filter(
       (c) => c.palette !== false && isOffered(c) && (c.when?.(ctx) ?? true),
     )
-    .map((c) => ({
-      id: c.id,
-      title: titleOf(c, ctx),
-      keys: keysFor(c.id).join(", "),
-      lit: c.lit?.(ctx),
-    }));
+    .map((c) => {
+      const isEnabled = c.enabled?.(ctx) ?? true;
+      return {
+        id: c.id,
+        title: titleOf(c, ctx),
+        keys: keysFor(c.id).join(", "),
+        lit: c.lit?.(ctx),
+        isEnabled,
+        why: isEnabled ? null : (c.why?.(ctx) ?? null),
+      };
+    });
 }
 
 const byTitle = (a: PaletteItem, b: PaletteItem) =>

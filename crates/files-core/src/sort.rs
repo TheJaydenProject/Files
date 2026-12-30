@@ -17,4 +17,10 @@ pub enum SortField {
     Type,
     /// A search result's folder, ignoring case (the Folder column).
     Folder,
+    /// The Books shelf's columns (Part II: they sort by header): the title and authors
+    /// the book names, ignoring case, how far it's read, and its server.
+    Title,
+    Author,
+    Progress,
+    Server,
 }

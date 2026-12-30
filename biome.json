@@ -7,7 +7,11 @@
   },
   "files": {
     "ignoreUnknown": false,
-    "includes": ["**", "!apps/desktop/src/bindings.ts"]
+    "includes": [
+      "**",
+      "!apps/desktop/src/bindings.ts",
+      "!apps/desktop/src/features/books/vendor/foliate-js/**/*.js"
+    ]
   },
   "formatter": {
     "enabled": true,

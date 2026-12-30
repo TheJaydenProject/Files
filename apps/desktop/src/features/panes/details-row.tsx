@@ -1,6 +1,6 @@
 import { type ReactNode, useEffect, useRef } from "react";
 import type { ColumnValue, Row_Serialize } from "../../bindings";
-import { type ColumnDef, valueText } from "./columns";
+import { type ColumnDef, percentText, valueText } from "./columns";
 import { GitMark } from "./git-badge";
 import { GroupHeaderRow } from "./group-header";
 import { iconUrl } from "./icon-url";
@@ -187,7 +187,7 @@ function ValueCell({
     );
   }
   if (value?.kind === "percent") {
-    const words = valueText(value, nowMs);
+    const words = percentText(column.id, value.percent);
     return (
       <Cell className="pane-cell pane-full">
         <span

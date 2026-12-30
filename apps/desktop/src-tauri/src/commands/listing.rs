@@ -164,6 +164,14 @@ pub enum OpenOutcome {
     Text {
         path: String,
     },
+    /// A PDF, for Files' reader (`[pictures] open_in_viewer`: "pictures and PDFs").
+    Pdf {
+        path: String,
+    },
+    /// A book, for Files' books reader.
+    Book {
+        path: String,
+    },
 }
 
 /// The listing's version after a sort or filter change.
@@ -293,6 +301,8 @@ struct PaneEntry {
     searches: Arc<Searches>,
     /// The archives' passwords given this session.
     passwords: Arc<ArchivePasswords>,
+    /// The Books shelf, for `books://Books`.
+    shelf: Arc<Shelf>,
 }
 
 /// Archives' passwords given this session, by the archive's lower-cased path; kept until
@@ -354,6 +364,87 @@ pub struct Panes {
     /// The searches run this session (DESIGN 7.7 `search://<id>`).
     searches: Arc<Searches>,
     passwords: Arc<ArchivePasswords>,
+    /// The Books shelf's folder, and what its columns read.
+    shelf: Arc<Shelf>,
+}
+
+/// What opens a file from a pane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Opener {
+    Viewer,
+    PdfReader,
+    BookReader,
+    /// The program Windows gives it.
+    Windows,
+}
+
+/// What opens the file at `path`: with `[pictures] open_in_viewer` ("Open pictures, PDFs
+/// and books in Files' viewer"), Files' viewer and readers; without it, Windows' program,
+/// books included (final review F30).
+pub(crate) fn opener_of(path: &Path, in_viewer: bool) -> Opener {
+    if !in_viewer {
+        return Opener::Windows;
+    }
+    let extension = path
+        .extension()
+        .map(|ext| ext.to_string_lossy().to_ascii_lowercase());
+    if extension.as_deref().is_some_and(files_media::is_picture) {
+        Opener::Viewer
+    } else if extension.as_deref() == Some("pdf") {
+        Opener::PdfReader
+    } else if crate::commands::readers::book_format(path).is_some() {
+        Opener::BookReader
+    } else {
+        Opener::Windows
+    }
+}
+
+/// The Books shelf (`books://Books`): the folder it shows (`books.folder`, else Files'
+/// own), the reading positions its Progress column reads, and each book's title and
+/// author, read once per version of the file.
+#[derive(Default)]
+pub struct Shelf {
+    folder: Mutex<PathBuf>,
+    reading: Mutex<Option<Arc<crate::commands::readers::Reading>>>,
+    meta: Mutex<HashMap<PictureKey, Option<(String, String)>>>,
+}
+
+impl Shelf {
+    /// How far through the book at `path` the reader is, in whole percent.
+    fn progress(&self, path: &Path) -> Option<u32> {
+        let reading = lock(&self.reading).clone()?;
+        let pos = reading.book(path)?;
+        // In 0..=100 by the clamp, so the cast keeps it whole.
+        Some((pos.progress.clamp(0.0, 1.0) * 100.0).round() as u32)
+    }
+
+    /// What the shelf sorts a book by (Title, Author, Progress): read as its columns are.
+    pub fn sort_keys(&self, path: &Path, size: u64, modified_ms: i64) -> files_vfs::BookKeys {
+        let (title, author) = self.meta(path, size, modified_ms).unwrap_or_default();
+        files_vfs::BookKeys {
+            title,
+            author,
+            progress: self.progress(path),
+        }
+    }
+
+    /// The book's title and author, from the book itself, read once per version of it.
+    fn meta(&self, path: &Path, size: u64, modified_ms: i64) -> Option<(String, String)> {
+        let key = (path.display().to_string(), size, modified_ms);
+        if let Some(known) = lock(&self.meta).get(&key) {
+            return known.clone();
+        }
+        let found = files_media::book_metadata(path)
+            .ok()
+            .map(|meta| (meta.title, meta.author));
+        let mut meta = lock(&self.meta);
+        // SIMPLIFICATION: as the picture sizes, past the cap the cache starts again.
+        if meta.len() >= DIMS_KEPT {
+            meta.clear();
+        }
+        meta.insert(key, found.clone());
+        found
+    }
 }
 
 /// What a row's cells are worked out from, besides the row.
@@ -428,6 +519,7 @@ impl Panes {
                     work_tree: None,
                     searches: Arc::clone(&self.searches),
                     passwords: Arc::clone(&self.passwords),
+                    shelf: Arc::clone(&self.shelf),
                 };
                 let next = begin_read(&mut entry)?;
                 let shared = Arc::new(Mutex::new(entry));
@@ -761,6 +853,24 @@ impl Panes {
                 text: folder.clone(),
             }),
             "deleted" => facts.map_or(V::None, |f| V::Date { ms: f.created_ms }),
+            // The Books shelf's columns: how far the book is read, and what it says it is.
+            "progress" => path
+                .and_then(|p| self.shelf.progress(p))
+                .map_or(V::None, |percent| V::Percent { percent }),
+            "title" | "author" => match (path, facts) {
+                (Some(path), Some(facts)) if !row.is_dir => self
+                    .shelf
+                    .meta(path, facts.size, facts.modified_ms)
+                    .map_or(V::None, |(title, author)| {
+                        let text = if id == "title" { title } else { author };
+                        if text.is_empty() {
+                            V::None
+                        } else {
+                            V::Text { text }
+                        }
+                    }),
+                _ => V::None,
+            },
             "dims" if !row.is_dir && files_vfs::is_picture(&row.name) => match (path, facts) {
                 (Some(path), Some(facts)) => self
                     .picture_size(&path.display().to_string(), facts)
@@ -804,6 +914,21 @@ impl Panes {
     }
 
     /// Uses `store` for the checksum columns and groups, in tabs open now and later.
+    /// Where the Books shelf reads its books: `books.folder`, or Files' own.
+    pub fn set_books_folder(&self, folder: PathBuf) {
+        *lock(&self.shelf.folder) = folder;
+    }
+
+    /// The reading positions the Books shelf's Progress column reads.
+    pub fn use_reading(&self, reading: Arc<crate::commands::readers::Reading>) {
+        *lock(&self.shelf.reading) = Some(reading);
+    }
+
+    /// The Books shelf, whose keys the listings sort its columns by.
+    pub fn shelf(&self) -> Arc<Shelf> {
+        Arc::clone(&self.shelf)
+    }
+
     pub fn use_hashes(&self, store: Arc<HashStore>) {
         *lock(&self.hashes) = Some(Arc::clone(&store));
         for shared in lock(&self.tabs).values() {
@@ -1136,14 +1261,15 @@ impl Panes {
             return Ok(OpenOutcome::Text { path });
         }
         unreachable?;
-        let is_picture = Path::new(&path)
-            .extension()
-            .is_some_and(|ext| files_media::is_picture(&ext.to_string_lossy()));
-        if pictures_in_viewer && is_picture {
-            return Ok(OpenOutcome::Picture { path });
+        match opener_of(Path::new(&path), pictures_in_viewer) {
+            Opener::Viewer => Ok(OpenOutcome::Picture { path }),
+            Opener::PdfReader => Ok(OpenOutcome::Pdf { path }),
+            Opener::BookReader => Ok(OpenOutcome::Book { path }),
+            Opener::Windows => {
+                launch(Path::new(&path))?;
+                Ok(OpenOutcome::Launched)
+            }
         }
-        launch(Path::new(&path))?;
-        Ok(OpenOutcome::Launched)
     }
 
     /// Where a folder's row leads, without going there; None for a file. Ctrl+Enter and
@@ -1290,6 +1416,11 @@ fn begin_read(entry: &mut PaneEntry) -> Result<NextRead, IpcError> {
         Address::Bin => {
             let place: Arc<dyn files_vfs::Place> = Arc::new(crate::commands::bin::BinPlace);
             Some((place, Address::Bin))
+        }
+        Address::Books => {
+            let folder = lock(&entry.shelf.folder).clone();
+            let place: Arc<dyn files_vfs::Place> = Arc::new(files_vfs::BooksPlace::new(folder));
+            Some((place, Address::Books))
         }
         address => {
             let place = place_for(address).ok_or_else(|| {
@@ -1666,6 +1797,24 @@ pub fn entry_open(
             crate::commands::editor::open_in_editor(window.app_handle(), vec![path]);
             Ok(OpenOutcome::Launched)
         }
+        OpenOutcome::Pdf { path } => {
+            crate::commands::readers::open_reader(
+                window.app_handle(),
+                crate::commands::readers::ReaderKind::Pdf,
+                Path::new(&path),
+                Some(window.label()),
+            );
+            Ok(OpenOutcome::Launched)
+        }
+        OpenOutcome::Book { path } => {
+            crate::commands::readers::open_reader(
+                window.app_handle(),
+                crate::commands::readers::ReaderKind::Book,
+                Path::new(&path),
+                Some(window.label()),
+            );
+            Ok(OpenOutcome::Launched)
+        }
         outcome => Ok(outcome),
     }
 }
@@ -1780,7 +1929,8 @@ fn check_chosen(entry: &PaneEntry, generation: u64) -> Result<(), IpcError> {
 //
 // SIMPLIFICATION: copies stay until Windows clears its temporary folder; the program that
 // opened one may still hold it when Files quits. Upgrade: clear copies older than a day.
-/// Where Files puts the copies of files opened from inside archives.
+/// Where files opened from inside archives are copied to: what's saved there is lost
+/// to the archive, so the readers and the editor treat it as read-only.
 pub(crate) fn archive_copies() -> PathBuf {
     std::env::temp_dir().join("Files").join("archive")
 }
@@ -2327,6 +2477,137 @@ mod tests {
     }
 
     #[test]
+    fn a_pdf_opens_in_files_reader_while_pictures_and_pdfs_open_in_files() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("manual.PDF"), b"%PDF-1.7").unwrap();
+        let panes = Panes::default();
+        let rx = open(&panes, &tab(1), &d.path().display().to_string());
+        let generation = last(&rx).generation;
+        let OpenOutcome::Pdf { path } = panes
+            .entry_open(
+                &tab(1),
+                row_id(&panes, "manual.PDF"),
+                generation,
+                true,
+                true,
+            )
+            .unwrap()
+        else {
+            panic!("a PDF opens in Files' reader");
+        };
+        assert_eq!(Path::new(&path), d.path().join("manual.PDF"));
+        panes.close(&tab(1));
+    }
+
+    #[test]
+    fn shelf_shows_progress_from_reading_store() {
+        use crate::commands::readers::Reading;
+        let d = tempfile::tempdir().unwrap();
+        let container: &[u8] = br#"<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>"#;
+        let opf: &[u8] = br#"<package xmlns="http://www.idpf.org/2007/opf"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>The Quiet Town</dc:title><dc:creator>A. Writer</dc:creator></metadata></package>"#;
+        let novel = crate::protocols::tests::epub_in(
+            d.path(),
+            &[
+                ("mimetype", b"application/epub+zip"),
+                ("META-INF/container.xml", container),
+                ("OEBPS/content.opf", opf),
+            ],
+        );
+        std::fs::write(d.path().join("notes.txt"), "not a book").unwrap();
+        let reading = Arc::new(Reading::new(
+            files_settings::ReadingStore::default(),
+            std::time::Duration::from_secs(60),
+            |_: &files_settings::ReadingStore| {},
+        ));
+        let pos = files_settings::BookPos {
+            cfi: "epubcfi(/6/4!/4/2/1:0)".to_owned(),
+            progress: 0.62,
+        };
+        reading.set_book(&novel, pos, 1_000);
+        let panes = Panes::default();
+        panes.use_reading(Arc::clone(&reading));
+        panes.set_books_folder(d.path().to_path_buf());
+        let rx = open(&panes, &tab(1), "books://Books");
+        let done = last(&rx);
+        let columns = ["progress", "title", "author", "server"].map(str::to_owned);
+        let rows = panes
+            .window_with(&tab(1), 0, done.rows_in_view, None, &columns)
+            .unwrap()
+            .rows;
+        // A book on the shelf opens as itself, from where it is.
+        let opened = rows
+            .first()
+            .map(|r| panes.entry_open(&tab(1), r.id, done.generation, true, true));
+        panes.close(&tab(1));
+        let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["novel.epub"], "books only");
+        let values = &rows[0].values;
+        assert!(
+            matches!(values[0], ColumnValue::Percent { percent: 62 }),
+            "{values:?}"
+        );
+        assert!(matches!(&values[1], ColumnValue::Text { text } if text == "The Quiet Town"));
+        assert!(matches!(&values[2], ColumnValue::Text { text } if text == "A. Writer"));
+        // The books' server isn't set up yet (Q-4).
+        assert!(matches!(values[3], ColumnValue::None));
+        let Some(Ok(OpenOutcome::Book { path })) = opened else {
+            panic!("the shelf's book opens in the books reader: {opened:?}");
+        };
+        assert_eq!(Path::new(&path), novel);
+    }
+
+    #[test]
+    fn books_open_in_files_reader_from_any_pane() {
+        let d = tempfile::tempdir().unwrap();
+        for name in [
+            "novel.EPUB",
+            "comic.cbz",
+            "old.mobi",
+            "kindle.azw3",
+            "tale.fb2",
+        ] {
+            std::fs::write(d.path().join(name), b"a book").unwrap();
+        }
+        let panes = Panes::default();
+        let rx = open(&panes, &tab(1), &d.path().display().to_string());
+        let generation = last(&rx).generation;
+        for name in [
+            "novel.EPUB",
+            "comic.cbz",
+            "old.mobi",
+            "kindle.azw3",
+            "tale.fb2",
+        ] {
+            let opened = panes
+                .entry_open(&tab(1), row_id(&panes, name), generation, true, true)
+                .unwrap();
+            let OpenOutcome::Book { path } = opened else {
+                panic!("{name} opens in Files' books reader");
+            };
+            assert_eq!(Path::new(&path), d.path().join(name));
+        }
+        panes.close(&tab(1));
+    }
+
+    #[test]
+    fn books_follow_the_viewer_switch_as_pictures_and_pdfs_do() {
+        // On: Files' viewer and readers. (Off launches Windows' program, which a test
+        // never does: only the choice is checked.)
+        let cases = [
+            ("photo.JPG", Opener::Viewer),
+            ("manual.pdf", Opener::PdfReader),
+            ("novel.epub", Opener::BookReader),
+            ("kindle.azw3", Opener::BookReader),
+            ("notes.txt", Opener::Windows),
+        ];
+        for (name, on) in cases {
+            assert_eq!(opener_of(Path::new(name), true), on, "{name}");
+            // Off, every one of them goes to the program Windows gives it.
+            assert_eq!(opener_of(Path::new(name), false), Opener::Windows, "{name}");
+        }
+    }
+
+    #[test]
     fn a_file_opened_from_a_downloaded_archive_keeps_its_mark() {
         // Explorer keeps a downloaded zip's Mark of the Web on what it opens from it, so
         // Protected View and SmartScreen still look at the copy.
@@ -2664,7 +2945,11 @@ mod tests {
             .unwrap()
         {
             OpenOutcome::Navigated { view } => view,
-            OpenOutcome::Launched | OpenOutcome::Picture { .. } | OpenOutcome::Text { .. } => {
+            OpenOutcome::Launched
+            | OpenOutcome::Picture { .. }
+            | OpenOutcome::Text { .. }
+            | OpenOutcome::Pdf { .. }
+            | OpenOutcome::Book { .. } => {
                 panic!("a drive must open in the pane")
             }
         };
@@ -3148,7 +3433,11 @@ mod tests {
             .unwrap()
         {
             OpenOutcome::Navigated { view } => view,
-            OpenOutcome::Launched | OpenOutcome::Picture { .. } | OpenOutcome::Text { .. } => {
+            OpenOutcome::Launched
+            | OpenOutcome::Picture { .. }
+            | OpenOutcome::Text { .. }
+            | OpenOutcome::Pdf { .. }
+            | OpenOutcome::Book { .. } => {
                 panic!("a folder must navigate")
             }
         };

@@ -41,9 +41,17 @@ export interface ViewerControls {
  * Copy path, Copy, Link to pane.
  */
 export function registerViewerCommands(controls: ViewerControls): void {
+  // Every window registers every command; only a viewer window can run these, so the
+  // main window's palette doesn't offer them.
   const add = (
     command: Omit<Command, "on" | "areas"> & { on?: Command["on"] },
-  ) => registerCommand({ on: "window", areas: ["viewer"], ...command });
+  ) =>
+    registerCommand({
+      on: "window",
+      areas: ["viewer"],
+      palette: false,
+      ...command,
+    });
   const animated = () => controls.isAnimated();
 
   add({

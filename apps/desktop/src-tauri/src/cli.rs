@@ -44,6 +44,12 @@ pub struct Cli {
     /// Open a file in Files' text editor.
     #[arg(long, value_name = "FILE")]
     pub text: Option<String>,
+    /// Open a PDF in Files' PDF reader.
+    #[arg(long, value_name = "FILE")]
+    pub pdf: Option<String>,
+    /// Open a book (EPUB, MOBI, AZW3, FB2, CBZ) in Files' books reader.
+    #[arg(long, value_name = "FILE")]
+    pub book: Option<String>,
     /// A files-app:// link, as Windows passes one (B-11). Nothing may come with it: a
     /// launcher that doesn't escape the link could otherwise append flags.
     #[arg(long, hide = true, exclusive = true)]
@@ -141,6 +147,10 @@ pub enum LaunchAction {
     OpenViewer(String),
     /// `--text <file>` or a `files.text:` link: the file in Files' text editor.
     OpenText(String),
+    /// `--pdf <file>`: the PDF in Files' reader.
+    OpenPdf(String),
+    /// `--book <file>` or a `files.book:` link: the book in Files' books reader.
+    OpenBook(String),
     /// `--update`: the running Files checks now, and installs a newer one once no job runs.
     Update,
     /// Quits, asking first while jobs run.
@@ -216,11 +226,12 @@ fn turn_switches_off(dir: DataDir) -> Result<(), files_settings::EditError> {
 /// What `--uninstall` removes besides the takeover: the files-app link (only while it's
 /// Files' own) and the helper's sign-in start.
 fn remove_registrations(root: &files_shell::RegRoot) -> Result<(), String> {
-    for scheme in [crate::commands::links::SCHEME, VIEWER_SCHEME, TEXT_SCHEME] {
+    for scheme in crate::commands::links::LINK_SCHEMES {
         files_shell::unregister_scheme(root, scheme).map_err(|e| e.to_string())?;
     }
     files_shell::unregister_picture_app(root, &files_media::picture_extensions())
         .map_err(|e| e.to_string())?;
+    files_shell::unregister_pdf_app(root).map_err(|e| e.to_string())?;
     // Which exe it named doesn't matter when it goes.
     files_shell::set_helper_at_login(root, Path::new(""), false).map_err(|e| e.to_string())
 }
@@ -327,13 +338,22 @@ pub fn launch_action(cli: &Cli) -> LaunchAction {
         if let Some(path) = link_path(uri, TEXT_SCHEME) {
             return LaunchAction::OpenText(path);
         }
-        return LaunchAction::OpenLink(uri.clone());
+        return match link_path(uri, BOOK_SCHEME) {
+            Some(path) => LaunchAction::OpenBook(path),
+            None => LaunchAction::OpenLink(uri.clone()),
+        };
     }
     if let Some(file) = &cli.viewer {
         return LaunchAction::OpenViewer(file.clone());
     }
     if let Some(file) = &cli.text {
         return LaunchAction::OpenText(file.clone());
+    }
+    if let Some(file) = &cli.pdf {
+        return LaunchAction::OpenPdf(file.clone());
+    }
+    if let Some(file) = &cli.book {
+        return LaunchAction::OpenBook(file.clone());
     }
     match cli.tray {
         Some(TrayAction::NewWindow) => return LaunchAction::NewWindow(None),
@@ -352,10 +372,14 @@ pub const VIEWER_SCHEME: &str = "files.viewer";
 /// The scheme of text links (DESIGN §0), registered with Files' links on opt-in.
 pub const TEXT_SCHEME: &str = "files.text";
 
-/// The file a `<scheme>:<path>` link names, percent-escapes undone; None unless it names
-/// a full path on one of this PC's drives. A link can come from any web page (DESIGN
-/// 7.5), and a share (`\\host\...`) or a device (`\\.\pipe\...`) would make Windows reach
-/// out to it, handing a stranger's server the user's sign-in.
+/// The scheme of book links (DESIGN §7.5), registered with Files' links on opt-in.
+pub const BOOK_SCHEME: &str = "files.book";
+
+/// The file a `<scheme>:<path>` link (files.viewer:, files.text:, files.book:) names,
+/// percent-escapes undone; None unless it names a full path on one of this PC's drives.
+/// A link can come from any web page (DESIGN 7.5), and a share (`\\host\...`) or a
+/// device (`\\.\pipe\...`) would make Windows reach out to it, handing a stranger's
+/// server the user's sign-in.
 fn link_path(uri: &str, scheme: &str) -> Option<String> {
     let scheme = format!("{scheme}:");
     let head = uri.get(..scheme.len())?;
@@ -373,7 +397,7 @@ fn link_path(uri: &str, scheme: &str) -> Option<String> {
 }
 
 /// `text` with `%XX` escapes undone; None when they don't make UTF-8.
-fn percent_decoded(text: &str) -> Option<String> {
+pub(crate) fn percent_decoded(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut at = 0;
@@ -421,6 +445,13 @@ pub fn opens_just_its_window(action: &LaunchAction, win_e_opens_files: bool) -> 
         LaunchAction::WinE => win_e_opens_files,
         _ => false,
     }
+}
+
+/// Whether a first launch opens only a reader (`--pdf`, `--book`): last time's windows
+/// stay as they were and come back on the next launch that asks for Files (final review
+/// F39), as a picture app opens just its picture.
+pub fn opens_only_its_reader(action: &LaunchAction) -> bool {
+    matches!(action, LaunchAction::OpenPdf(_) | LaunchAction::OpenBook(_))
 }
 
 /// What `--exit` adds while Files holds Win+E and folder opening (Gotcha 7, for Files and
@@ -493,9 +524,13 @@ mod tests {
         let root = &sandbox.0;
         let files = std::path::Path::new(r"C:\Users\me\AppData\Local\Files\files.exe");
         files_shell::register_scheme(root, "files-app", files).unwrap();
+        files_shell::register_scheme(root, BOOK_SCHEME, files).unwrap();
+        files_shell::register_pdf_app(root, files).unwrap();
         files_shell::set_helper_at_login(root, files, true).unwrap();
         remove_registrations(root).unwrap();
         assert!(!files_shell::scheme_is_ours(root, "files-app"));
+        assert!(!files_shell::scheme_is_ours(root, BOOK_SCHEME));
+        assert!(!files_shell::pdf_app_registered(root));
         assert_eq!(files_shell::helper_at_login(root).unwrap(), None);
     }
 
@@ -598,6 +633,24 @@ mod tests {
     }
 
     #[test]
+    fn a_first_launch_for_a_pdf_or_book_opens_only_its_reader() {
+        assert!(opens_only_its_reader(&LaunchAction::OpenPdf(
+            r"C:\docs\manual.pdf".into()
+        )));
+        assert!(opens_only_its_reader(&LaunchAction::OpenBook(
+            r"C:\books\novel.epub".into()
+        )));
+        // A plain start, a folder or a picture bring Files' windows as they always did.
+        for other in [
+            LaunchAction::Front,
+            LaunchAction::NewWindow(None),
+            LaunchAction::OpenViewer(r"C:\photo.jpg".into()),
+        ] {
+            assert!(!opens_only_its_reader(&other), "{other:?}");
+        }
+    }
+
+    #[test]
     fn a_link_carries_nothing_but_itself() {
         // A launcher that doesn't escape the link could append flags to `--uri "%1"`.
         for smuggled in ["--uninstall", "--restore-explorer", "--exit", "--update"] {
@@ -676,6 +729,50 @@ mod tests {
                 "{uri}"
             );
         }
+    }
+
+    #[test]
+    fn a_pdf_opens_in_the_reader_from_the_flag() {
+        assert_eq!(
+            launch_action(&parse(&["--pdf", r"D:\books\manual.pdf"])),
+            LaunchAction::OpenPdf(r"D:\books\manual.pdf".to_owned())
+        );
+        // Like a picture's, a first launch for a PDF opens last time's windows too.
+        assert!(!opens_just_its_window(
+            &LaunchAction::OpenPdf(r"C:\a.pdf".into()),
+            false
+        ));
+    }
+
+    #[test]
+    fn a_book_opens_in_the_reader_from_the_flag_or_a_book_link() {
+        assert_eq!(
+            launch_action(&parse(&["--book", r"D:\books\novel.epub"])),
+            LaunchAction::OpenBook(r"D:\books\novel.epub".to_owned())
+        );
+        assert_eq!(
+            launch_action(&parse(&[
+                "--uri",
+                "files.book:D:%5Cmy%20books%5Cnovel.epub"
+            ])),
+            LaunchAction::OpenBook(r"D:\my books\novel.epub".to_owned())
+        );
+        // Like a viewer link, a book link opens only a full path on this PC's drives.
+        for uri in [
+            "files.book:novel.epub",
+            r"files.book:\\host\share\novel.epub",
+            r"files.book:\\.\pipe\x",
+        ] {
+            assert_eq!(
+                launch_action(&parse(&["--uri", uri])),
+                LaunchAction::OpenLink(uri.to_owned()),
+                "{uri}"
+            );
+        }
+        assert!(!opens_just_its_window(
+            &LaunchAction::OpenBook(r"C:\a.epub".into()),
+            false
+        ));
     }
 
     #[test]

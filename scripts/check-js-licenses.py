@@ -4,7 +4,8 @@
 # ///
 """Fail when a JavaScript package that ships in Files has a licence C-7 doesn't allow.
 
-C-7 allows permissive licences only and deny.toml lists them for cargo-deny; this
+C-7 allows only licences compatible with Files' GPL-3.0-or-later, and deny.toml lists
+them for cargo-deny; this
 checks the same list against what ends up in the UI bundle: the `dependencies` of each
 bun workspace package and everything they pull in, plus the workspace packages' own
 licence fields. devDependencies (compiler, linter, bundler) are build tools that never

@@ -78,20 +78,35 @@ test("srcset, poster and media sources from the web are stripped", () => {
   expect(html).not.toContain("example.com");
 });
 
-test("the preview's stylesheet is the one the app's CSP allows by its hash", async () => {
+test("the preview's stylesheet is one the app's CSP allows", async () => {
   const page = previewPage("<p>hi</p>", true);
   expect(page).toContain(`<style>${PREVIEW_STYLE}</style>`);
   expect(page).toContain('<html class="dark">');
   expect(previewPage("<p>hi</p>", false)).toContain('<html class="light">');
-  // The frame takes the app's CSP too (a srcdoc document inherits it), whose style-src
-  // has no 'unsafe-inline' in release: the stylesheet is allowed by its hash.
+  // The frame takes the app's CSP too (a srcdoc document inherits it). Release
+  // style-src allows inline styles, which the books reader's pages need, and a hash or
+  // nonce beside 'unsafe-inline' turns it off in WebView2: the stylesheet's hash
+  // belongs there only once 'unsafe-inline' goes.
   const hash = createHash("sha256")
     .update(PREVIEW_STYLE, "utf8")
     .digest("base64");
   const conf = await Bun.file(
     new URL("../../../src-tauri/tauri.conf.json", import.meta.url),
   ).json();
-  expect(conf.app.security.csp).toContain(`style-src 'self' 'sha256-${hash}'`);
+  const styleSrc: string[] =
+    (conf.app.security.csp as string)
+      .split(";")
+      .map((directive) => directive.trim().split(/\s+/))
+      .find(([name]) => name === "style-src")
+      ?.slice(1) ?? [];
+  const hashesAndNonces = styleSrc.filter(
+    (source) => source.startsWith("'sha256-") || source.startsWith("'nonce-"),
+  );
+  if (styleSrc.includes("'unsafe-inline'")) {
+    expect(hashesAndNonces).toEqual([]);
+  } else {
+    expect(styleSrc).toContain(`'sha256-${hash}'`);
+  }
 });
 
 test("a Markdown file's relative pictures are found, .. and %20 included", () => {

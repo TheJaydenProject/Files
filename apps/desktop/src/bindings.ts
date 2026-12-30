@@ -218,6 +218,11 @@ export const commands = {
 	duplicatesFound: (request: JobRequest, options?: InvokeOptions) => __TAURI_INVOKE<DuplicateSet[] | null>("duplicates_found", { request }, options),
 	/** Opens `path` for this window's preview: a URL good only in this window. */
 	previewOpen: (request: PreviewOpenRequest, options?: InvokeOptions) => typedError<PreviewFile, IpcError_Serialize>(__TAURI_INVOKE("preview_open", { request }, options)),
+	/**
+	 * Opens a PDF for this window's preview as a picture of its first page, drawn by
+	 * Windows.Data.Pdf (DESIGN D-19).
+	 */
+	previewPdf: (request: PreviewOpenRequest, options?: InvokeOptions) => typedError<PreviewFile, IpcError_Serialize>(__TAURI_INVOKE("preview_pdf", { request }, options)),
 	/** Opens Files' viewer at a picture, beside this window. */
 	viewerOpen: (request: PathRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("viewer_open", { request }, options)),
 	/** What this viewer window shows first: its picture's folder. */
@@ -231,14 +236,56 @@ export const commands = {
 	marksToggle: (request: MarkRequest, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("marks_toggle", { request }, options),
 	/** The pictures marked in a folder this session. */
 	marksList: (request: FolderMarksRequest, options?: InvokeOptions) => __TAURI_INVOKE<string[]>("marks_list", { request }, options),
-	/** Whether Windows is offered Files for pictures ("Open pictures in Files' viewer"). */
+	/** Whether Windows is offered Files for pictures ("Offer Files for pictures"). */
 	viewerDefaultApp: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("viewer_default_app", undefined, options),
 	/**
-	 * "Open pictures in Files' viewer": offers Files to Windows for every kind the viewer
-	 * opens, then opens Default apps at Files, since only you may choose the default; off
-	 * takes the offer back.
+	 * "Offer Files for pictures": offers Files to Windows for every kind the viewer opens,
+	 * then opens Default apps at Files, since only you may choose the default; off takes the
+	 * offer back.
 	 */
 	viewerSetDefaultApp: (on: boolean, options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("viewer_set_default_app", { on }, options)),
+	/** Whether Files is offered for PDFs ("Offer Files for PDFs"). */
+	pdfAppOffered: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("pdf_app_offered", undefined, options),
+	/**
+	 * "Offer Files for PDFs": Files in Open with for PDFs, and among the kinds Default apps
+	 * can give it; off takes the offer back. Only you can make Files the default.
+	 */
+	pdfAppOffer: (on: boolean, options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("pdf_app_offer", { on }, options)),
+	/** What this reader window opened at. */
+	readerFirst: (options?: InvokeOptions) => typedError<ReaderFile, IpcError_Serialize>(__TAURI_INVOKE("reader_first", undefined, options)),
+	/** Opens a PDF for this window's page, with where it was left. */
+	pdfOpen: (request: PathRequest, options?: InvokeOptions) => typedError<DocToken_Serialize, IpcError_Serialize>(__TAURI_INVOKE("pdf_open", { request }, options)),
+	/** Saves the ink drawn in this window's PDF into the file. */
+	pdfSave: (request: PdfSaveRequest, options?: InvokeOptions) => typedError<PdfSaved, IpcError_Serialize>(__TAURI_INVOKE("pdf_save", { request }, options)),
+	/** Whether ink can be saved into this window's PDF, asked as ink is first turned on. */
+	pdfInkCheck: (request: InkCheckRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("pdf_ink_check", { request }, options)),
+	/** Keeps where this window's PDF is now, for the next time it opens. */
+	pdfPosition: (request: PdfPositionRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("pdf_position", { request }, options)),
+	/** The reader heard it was asked to close, and saves its ink before closing itself. */
+	readerCloseAnswer: (options?: InvokeOptions) => __TAURI_INVOKE<void>("reader_close_answer", undefined, options),
+	/**
+	 * The reader kept its window open after all (the ink didn't save): a later close asks
+	 * again.
+	 */
+	readerCloseKept: (options?: InvokeOptions) => __TAURI_INVOKE<void>("reader_close_kept", undefined, options),
+	/**
+	 * Closes this window without asking its page again: the reader saved its ink, or was
+	 * told to close without saving.
+	 */
+	windowCloseNow: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("window_close_now", undefined, options)),
+	/**
+	 * What reading.toml left out as it loaded (entries that didn't read, the file kept as
+	 * `.broken`), said once: the first window to ask shows it (final review M7).
+	 */
+	readingProblem: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("reading_problem", undefined, options),
+	/** Opens a book for this window's page, with where it was left. */
+	bookOpen: (request: PathRequest, options?: InvokeOptions) => typedError<BookToken_Serialize, IpcError_Serialize>(__TAURI_INVOKE("book_open", { request }, options)),
+	/** Keeps where this window's book is now, for the next time it opens. */
+	bookPosition: (request: BookPositionRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("book_position", { request }, options)),
+	/** Where the Books shelf reads now. */
+	booksFolderGet: (options?: InvokeOptions) => __TAURI_INVOKE<BooksFolder>("books_folder_get", undefined, options),
+	/** Books folder… (`books.folder`): the shelf reads the folder chosen, or Files' own. */
+	booksFolderSet: (request: BooksFolderRequest_Deserialize, options?: InvokeOptions) => typedError<BooksFolder, IpcError_Serialize>(__TAURI_INVOKE("books_folder_set", { request }, options)),
 	/** The viewer's Full screen, on or off; whether it's full screen now. */
 	windowToggleFullScreen: (options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("window_toggle_full_screen", undefined, options)),
 	/** Where `name` is in the tab's rows: a linked viewer's picture, for the cursor. */
@@ -476,8 +523,8 @@ export const commands = {
 	 */
 	linksRegistered: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("links_registered", undefined, options),
 	/**
-	 * "Register Files links": registers `files-app://` and `files.viewer:` for this Files,
-	 * or removes them while they're Files' own. Another app's scheme changes nothing.
+	 * "Register Files links": registers Files' links for this Files, or removes them while
+	 * they're Files' own. Another app's scheme changes nothing.
 	 */
 	linksRegister: (on: boolean, options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("links_register", { on }, options)),
 	/**
@@ -511,6 +558,7 @@ export const events = {
 	jobChanged: makeEvent<JobChanged_Serialize, JobChanged_Deserialize>("job-changed"),
 	linkWaiting: makeEvent<LinkWaiting, LinkWaiting>("link-waiting"),
 	quitAsked: makeEvent<QuitAsked, QuitAsked>("quit-asked"),
+	readerCloseAsked: makeEvent<ReaderCloseAsked, ReaderCloseAsked>("reader-close-asked"),
 	settingsChanged: makeEvent<SettingsChanged_Serialize, SettingsChanged_Deserialize>("settings-changed"),
 	staleCopy: makeEvent<StaleCopy, StaleCopy>("stale-copy"),
 	updateNotice: makeEvent<UpdateNotice, UpdateNotice>("update-notice"),
@@ -698,6 +746,199 @@ export type BinRestoreRequest_Serialize = {
 export type BinRestored = {
 	restored: number,
 	problems: string[],
+};
+
+/**  How a book flows: page by page, or one long scroll (`S`). */
+export type BookFlow = "paginated" | "scrolled";
+
+/**  What the books reader reads a book as. */
+export type BookFormat = "epub" | 
+/**  A comic book: pictures in a zip. */
+"cbz" | 
+/**  MOBI, and Kindle's AZW3 (KF8), which is read the same way. */
+"mobi" | "fb2";
+
+/**  A file inside an EPUB or comic book. */
+export type BookPart = {
+	/**  Folders joined by `/`, as the book names it. */
+	name: string,
+	size: number,
+};
+
+/**  Where a book was left: its standard EPUB location and how far through it. */
+export type BookPos = {
+	cfi: string,
+	progress: number | null,
+};
+
+export type BookPositionRequest = {
+	token: string,
+	pos: BookPos,
+};
+
+/**  A book opened for a window's page: where it reads the book's parts. */
+export type BookToken = BookToken_Serialize | BookToken_Deserialize;
+
+/**  A book opened for a window's page: where it reads the book's parts. */
+export type BookToken_Deserialize = {
+	token: string,
+	format: BookFormat,
+	/**
+	 *  An EPUB's or comic's files are read at `http://files-content.localhost/<token>/`
+	 *  and their names; a MOBI or FB2 is the file itself, read in ranges.
+	 */
+	url: string,
+	size: number,
+	/**  The files inside an EPUB or comic book; none for the others. */
+	parts: BookPart[],
+	/**  Where this book was left last time (reading.toml). */
+	resume?: BookPos | null,
+	/**  When it was last read before this opening, in ms since 1970. */
+	lastReadMs?: number | null,
+};
+
+/**  A book opened for a window's page: where it reads the book's parts. */
+export type BookToken_Serialize = {
+	token: string,
+	format: BookFormat,
+	/**
+	 *  An EPUB's or comic's files are read at `http://files-content.localhost/<token>/`
+	 *  and their names; a MOBI or FB2 is the file itself, read in ranges.
+	 */
+	url: string,
+	size: number,
+	/**  The files inside an EPUB or comic book; none for the others. */
+	parts: BookPart[],
+	/**  Where this book was left last time (reading.toml). */
+	resume: BookPos | null,
+	/**  When it was last read before this opening, in ms since 1970. */
+	lastReadMs: number | null,
+};
+
+/**
+ *  `[books]`: the books folder and server, and Part II's reading settings (DESIGN 8.2,
+ *  FR-13). The reader keeps each number in its range and step and each choice among its
+ *  own (the catalog in apps/desktop's books settings-model.ts); unknown keys are kept.
+ */
+export type BooksConfig = BooksConfig_Serialize | BooksConfig_Deserialize;
+
+/**
+ *  `[books]`: the books folder and server, and Part II's reading settings (DESIGN 8.2,
+ *  FR-13). The reader keeps each number in its range and step and each choice among its
+ *  own (the catalog in apps/desktop's books settings-model.ts); unknown keys are kept.
+ */
+export type BooksConfig_Deserialize = {
+	/**  Where the Books shelf reads; empty is Files' own, `<data folder>\books`. */
+	folder?: string,
+	/**  The books' server (Q-4): not set up yet. */
+	server?: string,
+	/**  `book`, `serif` or `sans`. */
+	font?: string,
+	/**  `book` or `cascadia`. */
+	mono?: string,
+	/**  Text size, 50 to 300 %. */
+	size?: number,
+	weight?: number,
+	/**  The smallest text, in pixels; 0 is none. */
+	min_size?: number,
+	line_height?: number | null,
+	/**  Space between paragraphs, in em. */
+	paragraph?: number | null,
+	/**  First-line indent, in em. */
+	indent?: number | null,
+	word_spacing?: number | null,
+	letter_spacing?: number | null,
+	/**  Top and bottom margins, in pixels. */
+	margin?: number,
+	/**  Side margins, in % of the page's width. */
+	gap?: number,
+	/**  Line length, in characters. */
+	measure?: number,
+	/**  `book`, `justify` or `left`. */
+	align?: string,
+	hyphenate?: boolean,
+	chapter_title?: boolean,
+	page_progress?: boolean,
+	progress_line?: boolean,
+	/**  `files`, `light`, `sepia`, `dark` or `custom` ("Your own"). */
+	theme?: string,
+	text_color?: string,
+	page_color?: string,
+	/**  `keep`, `fit` or `replace`. */
+	book_colors?: string,
+	invert_pictures?: boolean,
+	/**  `keep` or `override`. */
+	styles?: string,
+};
+
+/**
+ *  `[books]`: the books folder and server, and Part II's reading settings (DESIGN 8.2,
+ *  FR-13). The reader keeps each number in its range and step and each choice among its
+ *  own (the catalog in apps/desktop's books settings-model.ts); unknown keys are kept.
+ */
+export type BooksConfig_Serialize = {
+	/**  Where the Books shelf reads; empty is Files' own, `<data folder>\books`. */
+	folder: string,
+	/**  The books' server (Q-4): not set up yet. */
+	server: string,
+	/**  `book`, `serif` or `sans`. */
+	font: string,
+	/**  `book` or `cascadia`. */
+	mono: string,
+	/**  Text size, 50 to 300 %. */
+	size: number,
+	weight: number,
+	/**  The smallest text, in pixels; 0 is none. */
+	min_size: number,
+	line_height: number | null,
+	/**  Space between paragraphs, in em. */
+	paragraph: number | null,
+	/**  First-line indent, in em. */
+	indent: number | null,
+	word_spacing: number | null,
+	letter_spacing: number | null,
+	/**  Top and bottom margins, in pixels. */
+	margin: number,
+	/**  Side margins, in % of the page's width. */
+	gap: number,
+	/**  Line length, in characters. */
+	measure: number,
+	/**  `book`, `justify` or `left`. */
+	align: string,
+	hyphenate: boolean,
+	chapter_title: boolean,
+	page_progress: boolean,
+	progress_line: boolean,
+	/**  `files`, `light`, `sepia`, `dark` or `custom` ("Your own"). */
+	theme: string,
+	text_color: string,
+	page_color: string,
+	/**  `keep`, `fit` or `replace`. */
+	book_colors: string,
+	invert_pictures: boolean,
+	/**  `keep` or `override`. */
+	styles: string,
+};
+
+/**
+ *  The folder the Books shelf reads, and whether it's Files' own (Books folder… says
+ *  "Files' own: <path>").
+ */
+export type BooksFolder = {
+	path: string,
+	isOwn: boolean,
+};
+
+export type BooksFolderRequest = BooksFolderRequest_Serialize | BooksFolderRequest_Deserialize;
+
+export type BooksFolderRequest_Deserialize = {
+	/**  None for Files' own. */
+	path?: string | null,
+};
+
+export type BooksFolderRequest_Serialize = {
+	/**  None for Files' own. */
+	path: string | null,
 };
 
 export type BytesCopyAsRequest = {
@@ -943,6 +1184,7 @@ export type Config_Deserialize = {
 	thumbs?: ThumbsConfig_Deserialize,
 	pictures?: PicturesConfig_Deserialize,
 	viewer?: ViewerConfig_Deserialize,
+	books?: BooksConfig_Deserialize,
 	sizes?: SizesConfig_Deserialize,
 	git?: GitConfig_Deserialize,
 	search?: SearchConfig_Deserialize,
@@ -976,6 +1218,7 @@ export type Config_Serialize = {
 	thumbs: ThumbsConfig_Serialize,
 	pictures: PicturesConfig_Serialize,
 	viewer: ViewerConfig_Serialize,
+	books: BooksConfig_Serialize,
 	sizes: SizesConfig_Serialize,
 	git: GitConfig_Serialize,
 	search: SearchConfig_Serialize,
@@ -1064,6 +1307,52 @@ export type DiagnosticsInfo_Serialize = {
 	windowOpens: OpenSummary | null,
 	/**  None until a view first shows a thumbnail. */
 	thumbnails: ThumbSummary_Serialize | null,
+};
+
+/**
+ *  A document opened for a window's page: where it reads the bytes, how many there are,
+ *  and whether anything may be saved into it.
+ */
+export type DocToken = DocToken_Serialize | DocToken_Deserialize;
+
+/**
+ *  A document opened for a window's page: where it reads the bytes, how many there are,
+ *  and whether anything may be saved into it.
+ */
+export type DocToken_Deserialize = {
+	token: string,
+	/**  `http://files-file.localhost/<token>`, read with HTTP ranges. */
+	url: string,
+	size: number,
+	/**  Ink can't be saved here (Part II Gotcha 4). */
+	readOnly: boolean,
+	/**
+	 *  When the file last changed, in ms since 1970: a save checks no one else changed it.
+	 *  (Typed as the number it is in JavaScript; f64 would let it be null.)
+	 */
+	modifiedMs: number,
+	/**  Where this PDF was left last time (reading.toml). */
+	resume?: PdfPos | null,
+};
+
+/**
+ *  A document opened for a window's page: where it reads the bytes, how many there are,
+ *  and whether anything may be saved into it.
+ */
+export type DocToken_Serialize = {
+	token: string,
+	/**  `http://files-file.localhost/<token>`, read with HTTP ranges. */
+	url: string,
+	size: number,
+	/**  Ink can't be saved here (Part II Gotcha 4). */
+	readOnly: boolean,
+	/**
+	 *  When the file last changed, in ms since 1970: a save checks no one else changed it.
+	 *  (Typed as the number it is in JavaScript; f64 would let it be null.)
+	 */
+	modifiedMs: number,
+	/**  Where this PDF was left last time (reading.toml). */
+	resume: PdfPos | null,
 };
 
 /**  A drag of files over the window, told to its page. */
@@ -1781,6 +2070,10 @@ export type Indent =
 /**  Nothing to tell by. */
 { kind: "unknown" };
 
+export type InkCheckRequest = {
+	token: string,
+};
+
 /**  What the inspector found in some bytes. */
 export type Inspection = Inspection_Serialize | Inspection_Deserialize;
 
@@ -2436,13 +2729,21 @@ export type OpenOutcome_Deserialize = { kind: "navigated"; view: PaneView_Deseri
 /**  A picture, for Files' viewer (`[pictures] open_in_viewer`). */
 { kind: "picture"; path: string } | 
 /**  A text file, for Files' editor (`[editor] enter`). */
-{ kind: "text"; path: string };
+{ kind: "text"; path: string } | 
+/**  A PDF, for Files' reader (`[pictures] open_in_viewer`: "pictures and PDFs"). */
+{ kind: "pdf"; path: string } | 
+/**  A book, for Files' books reader. */
+{ kind: "book"; path: string };
 
 export type OpenOutcome_Serialize = { kind: "navigated"; view: PaneView_Serialize } | { kind: "launched" } | 
 /**  A picture, for Files' viewer (`[pictures] open_in_viewer`). */
 { kind: "picture"; path: string } | 
 /**  A text file, for Files' editor (`[editor] enter`). */
-{ kind: "text"; path: string };
+{ kind: "text"; path: string } | 
+/**  A PDF, for Files' reader (`[pictures] open_in_viewer`: "pictures and PDFs"). */
+{ kind: "pdf"; path: string } | 
+/**  A book, for Files' books reader. */
+{ kind: "book"; path: string };
 
 /**  `OpenTimes` in milliseconds. */
 export type OpenSummary = {
@@ -2619,6 +2920,39 @@ export type PastedPicturesConfig_Serialize = {
 export type PathRequest = {
 	path: string,
 };
+
+/**  Where a PDF was left: its page, how far down it (a fraction), its columns and zoom. */
+export type PdfPos = {
+	page: number,
+	scroll: number | null,
+	columns: number,
+	zoom: PdfZoom,
+};
+
+export type PdfPositionRequest = {
+	token: string,
+	pos: PdfPos,
+};
+
+export type PdfSaveRequest = {
+	token: string,
+	/**  How many bytes pdf.js read: the saved file starts with them. */
+	baseSize: number,
+	/**  The modified time from the open or the last save. */
+	modifiedMs: number,
+	/**  pdf.js's update after those bytes. */
+	tail: number[],
+};
+
+export type PdfSaved = {
+	modifiedMs: number,
+};
+
+/**
+ *  A PDF's zoom: `"fit"` to the window, or a scale (1 is 100 %), in the file and over
+ *  IPC alike.
+ */
+export type PdfZoom = ZoomWord | number | null;
 
 export type PictureRequest = PictureRequest_Serialize | PictureRequest_Deserialize;
 
@@ -2802,6 +3136,15 @@ export type ReadWhich =
  *  re-verify).
  */
 "kept";
+
+/**  Sent to a PDF reader asked to close: it saves its ink, then closes itself. */
+export type ReaderCloseAsked = null;
+
+/**  The document a reader window shows. */
+export type ReaderFile = {
+	path: string,
+	name: string,
+};
 
 /**  One recent folder; the window ranks them. */
 export type RecentFolderDto = {
@@ -3338,7 +3681,12 @@ export type SortField = "name" | "size" | "modified" | "created" | "accessed" |
 /**  The type's name, as the Type column shows it. */
 "type" | 
 /**  A search result's folder, ignoring case (the Folder column). */
-"folder";
+"folder" | 
+/**
+ *  The Books shelf's columns (Part II: they sort by header): the title and authors
+ *  the book names, ignoring case, how far it's read, and its server.
+ */
+"title" | "author" | "progress" | "server";
 
 export type SortSpec = {
 	field: SortField,
@@ -3852,34 +4200,59 @@ export type VersionDto = {
 	version: number,
 };
 
-/**
- *  `[viewer]`: the image viewer (DESIGN 8.2, FR-11). The PDF and book keys come with
- *  their slices.
- */
+/**  `[viewer]`: the image viewer and the readers (DESIGN 8.2, FR-11, FR-12, FR-13). */
 export type ViewerConfig = ViewerConfig_Serialize | ViewerConfig_Deserialize;
 
-/**
- *  `[viewer]`: the image viewer (DESIGN 8.2, FR-11). The PDF and book keys come with
- *  their slices.
- */
+/**  `[viewer]`: the image viewer and the readers (DESIGN 8.2, FR-11, FR-12, FR-13). */
 export type ViewerConfig_Deserialize = {
 	/**  The thumbnail strip's pictures, in pixels. */
 	strip_size?: number,
 	strip_rows?: number,
 	/**  A new picture keeps the zoom and position (`K`), until toggled. */
 	keep_zoom?: boolean,
+	/**  The PDF reader's contents sidebar is open (`F4`). */
+	pdf_toc?: boolean,
+	/**  The contents show the whole bookmark tree open, not just its top. */
+	pdf_toc_full?: boolean,
+	/**  The contents sidebar's width, in pixels. */
+	pdf_toc_width?: number,
+	/**  Pages to a row in the PDF reader: 1 to 5 (the reader clamps a hand edit). */
+	pdf_columns?: number,
+	/**  Page 1 alone on the first row, so spreads pair as in a printed book (`B`). */
+	pdf_cover?: boolean,
+	/**  Ink's colour, as `#rrggbb`. */
+	ink_color?: string,
+	/**  Ink's line width, in points. */
+	ink_width?: number | null,
+	book_flow?: BookFlow,
+	/**  Columns of a paginated book: 1 or 2. */
+	book_columns?: number,
 };
 
-/**
- *  `[viewer]`: the image viewer (DESIGN 8.2, FR-11). The PDF and book keys come with
- *  their slices.
- */
+/**  `[viewer]`: the image viewer and the readers (DESIGN 8.2, FR-11, FR-12, FR-13). */
 export type ViewerConfig_Serialize = {
 	/**  The thumbnail strip's pictures, in pixels. */
 	strip_size: number,
 	strip_rows: number,
 	/**  A new picture keeps the zoom and position (`K`), until toggled. */
 	keep_zoom: boolean,
+	/**  The PDF reader's contents sidebar is open (`F4`). */
+	pdf_toc: boolean,
+	/**  The contents show the whole bookmark tree open, not just its top. */
+	pdf_toc_full: boolean,
+	/**  The contents sidebar's width, in pixels. */
+	pdf_toc_width: number,
+	/**  Pages to a row in the PDF reader: 1 to 5 (the reader clamps a hand edit). */
+	pdf_columns: number,
+	/**  Page 1 alone on the first row, so spreads pair as in a printed book (`B`). */
+	pdf_cover: boolean,
+	/**  Ink's colour, as `#rrggbb`. */
+	ink_color: string,
+	/**  Ink's line width, in points. */
+	ink_width: number | null,
+	book_flow: BookFlow,
+	/**  Columns of a paginated book: 1 or 2. */
+	book_columns: number,
 };
 
 /**  One picture of a viewer's folder. */
@@ -4033,6 +4406,9 @@ export type WindowNewRequest_Serialize = {
 export type WindowStateChanged = {
 	maximized: boolean,
 };
+
+/**  The one word a zoom may be instead of a number. */
+export type ZoomWord = "fit";
 
 /* Tauri Specta runtime */
 async function typedError<T, E>(result: Promise<T>): Promise<{ status: "ok"; data: T } | { status: "error"; error: E }> {

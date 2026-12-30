@@ -7,6 +7,7 @@ mod compress;
 mod detect;
 mod extract;
 mod index;
+mod open_zip;
 mod safe_path;
 mod zone;
 
@@ -14,9 +15,10 @@ mod zone;
 mod fixtures;
 
 pub use compress::{NewArchive, Pack, Planned, ToPack, pack, plan_pack};
-pub use detect::is_archive_name;
+pub use detect::{is_archive_name, is_zip};
 pub use extract::{Item, Unpack, Unpacking, check_password, unpack};
 pub use index::{ArchiveEntry, ArchiveIndex, Format, When};
+pub use open_zip::OpenZip;
 pub use safe_path::{UnsafePath, safe_join};
 pub use zone::{mark, zone_of};
 

@@ -34,6 +34,8 @@ import {
 import { CompressDialog } from "./features/archive/compress-dialog";
 import { ExtractToDialog } from "./features/archive/extract-to-dialog";
 import { PasswordDialog } from "./features/archive/password-dialog";
+import { booksFolderOfferNow } from "./features/books/books-actions";
+import { BooksFolderDialog } from "./features/books/books-folder-dialog";
 import { CompareOverlay } from "./features/compare/compare-view";
 import { DiagnosticsPage } from "./features/diagnostics/diagnostics-page";
 import { Frame } from "./features/frame/frame";
@@ -70,6 +72,7 @@ import {
   paletteItems,
 } from "./features/palette/palette-model";
 import { activePane } from "./features/panes/active-pane";
+import { BOOKS_ADDRESS } from "./features/panes/crumbs";
 import { listenForDrags } from "./features/panes/drag";
 import { setGitConfig } from "./features/panes/git-state";
 import { setFavourites } from "./features/places/favourites";
@@ -204,6 +207,9 @@ export function App() {
   // What Extract to… and Compress to zip or 7z… ask about, kept when they opened.
   const extractToAsk = overlay === "extractTo" ? extractToAskNow() : null;
   const compressAsk = overlay === "compress" ? compressAskNow() : null;
+  // The folder Books folder... offers, worked out as it opened (the shelf fills the pane).
+  const booksFolderShown =
+    overlay === "booksFolder" ? booksFolderOfferNow() : "";
 
   // The palette's last commands, from state.toml.
   useEffect(() => {
@@ -358,6 +364,11 @@ export function App() {
       if (found.length === 0) return;
       setLeftPartials(found);
       setOverlay("partials");
+    });
+    // Places in PDFs and books that reading.toml couldn't read, said once (the file as
+    // it was is kept as reading.toml.broken).
+    void commands.readingProblem().then((problem) => {
+      if (problem !== null) notify(problem);
     });
     const asked = events.quitAsked.listen((e) => {
       void askToConfirm(quitQuestion(e.payload)).then((isWanted) => {
@@ -551,6 +562,19 @@ export function App() {
         <DiagnosticsPage
           onClose={() => setOverlay(null)}
           onOpenLogFolder={() => runCommand("app.open-log-folder")}
+        />
+      )}
+      {overlay === "booksFolder" && (
+        <BooksFolderDialog
+          shown={booksFolderShown}
+          onDone={() => {
+            setOverlay(null);
+            // A shelf open now reads the folder it reads from now.
+            if (activePane()?.address() === BOOKS_ADDRESS) {
+              goToPlace(BOOKS_ADDRESS);
+            }
+          }}
+          onClose={() => setOverlay(null)}
         />
       )}
       {overlay === "partials" && (

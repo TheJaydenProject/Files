@@ -27,6 +27,11 @@ const SORTS: Readonly<Record<string, SortField>> = {
   // it went where a folder keeps its Created date.
   origin: "folder",
   deleted: "created",
+  // The Books shelf's columns, as Part II has them sort.
+  title: "title",
+  author: "author",
+  progress: "progress",
+  server: "server",
 };
 
 /**
@@ -57,6 +62,18 @@ export function searchColumns(isContents: boolean): ColumnDef[] {
   return COLUMNS.filter(
     (c) => SEARCH_COLUMNS.has(c.id) || (isContents && c.id === "match"),
   ).sort((a, b) => a.place - b.place);
+}
+
+/** A bar's words: how full a drive is, or how far a book is read. */
+export function percentText(columnId: string, percent: number): string {
+  return columnId === "progress" ? `${percent}% read` : `${percent}% full`;
+}
+
+/** The Books shelf's columns after the name: Progress, Server, Title and Author. */
+export function booksColumns(): ColumnDef[] {
+  return COLUMNS.filter((c) => c.places === "books").sort(
+    (a, b) => a.place - b.place,
+  );
 }
 
 /** The Recycle Bin's columns after the name (B-17): Original location, Date deleted, Size. */

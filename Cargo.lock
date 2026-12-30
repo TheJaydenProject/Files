@@ -1509,6 +1509,7 @@ dependencies = [
  "files-win",
  "tempfile",
  "thiserror 2.0.24",
+ "zip",
 ]
 
 [[package]]

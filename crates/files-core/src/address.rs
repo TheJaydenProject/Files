@@ -20,6 +20,8 @@ pub enum Address {
     },
     /// The Recycle Bin (DESIGN 7.7: `bin://Recycle Bin`, B-17).
     Bin,
+    /// The Books shelf (DESIGN 7.7: `books://Books`): the books folder's books.
+    Books,
 }
 
 const PC_ADDRESS: &str = "pc://This PC";
@@ -27,6 +29,8 @@ const SEARCH_SCHEME: &str = "search://";
 const ARCHIVE_SCHEME: &str = "zip://";
 const BIN_SCHEME: &str = "bin://";
 const BIN_NAME: &str = "Recycle Bin";
+const BOOKS_SCHEME: &str = "books://";
+const BOOKS_NAME: &str = "Books";
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum AddressError {
@@ -78,6 +82,14 @@ impl Address {
                 Err(AddressError::Unsupported)
             };
         }
+        if let Some(name) = strip_prefix_ignore_case(s, BOOKS_SCHEME) {
+            let name = name.trim();
+            return if name.is_empty() || name.eq_ignore_ascii_case(BOOKS_NAME) {
+                Ok(Address::Books)
+            } else {
+                Err(AddressError::Unsupported)
+            };
+        }
         let s = if let Some(rest) = strip_prefix_ignore_case(s, "file:///") {
             percent_decode(rest)
         } else if let Some(rest) =
@@ -118,6 +130,7 @@ impl Address {
             Address::Search(id) => format!("{SEARCH_SCHEME}{id}"),
             Address::Archive { file, inner } => format!("{ARCHIVE_SCHEME}{file}|{inner}"),
             Address::Bin => format!("{BIN_SCHEME}{BIN_NAME}"),
+            Address::Books => format!("{BOOKS_SCHEME}{BOOKS_NAME}"),
         }
     }
 
@@ -149,7 +162,7 @@ impl Address {
                     .to_owned(),
             });
         }
-        if *self == Address::Bin {
+        if matches!(self, Address::Bin | Address::Books) {
             return Some(Address::Pc);
         }
         let Address::Local(s) = self else {
@@ -196,6 +209,9 @@ impl Address {
         }
         if *self == Address::Bin {
             return Some(BIN_NAME.to_owned());
+        }
+        if *self == Address::Books {
+            return Some(BOOKS_NAME.to_owned());
         }
         let Address::Local(s) = self else {
             return None;
@@ -354,6 +370,23 @@ mod tests {
             Address::parse("zip://a.zip|x"),
             Err(AddressError::NotAbsolute)
         );
+    }
+
+    #[test]
+    fn the_books_shelf_is_a_place_of_its_own() {
+        let books = Address::parse("books://Books").unwrap();
+        assert_eq!(books, Address::Books);
+        assert_eq!(books.display(), "books://Books");
+        assert_eq!(Address::parse(" BOOKS://books "), Ok(Address::Books));
+        assert_eq!(Address::parse("books://"), Ok(Address::Books));
+        assert_eq!(
+            Address::parse("books://Shelf"),
+            Err(AddressError::Unsupported)
+        );
+        // Not a folder of its own: the books folder is shown through it.
+        assert_eq!(books.verbatim(), None);
+        assert_eq!(books.parent(), Some(Address::Pc));
+        assert_eq!(books.file_name().as_deref(), Some("Books"));
     }
 
     #[test]

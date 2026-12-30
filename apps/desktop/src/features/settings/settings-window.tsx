@@ -175,7 +175,9 @@ export function SettingsWindow({
       {sectionProps !== null && shows.terminal && (
         <TerminalSection {...sectionProps} />
       )}
-      {shows.windows && <WindowsSection isShown={isShown} />}
+      {shows.windows && (
+        <WindowsSection isShown={isShown} section={sectionProps} />
+      )}
       {sectionProps !== null && shows.git && <GitSection {...sectionProps} />}
       {sectionProps !== null && shows.search && (
         <SearchSection {...sectionProps} />

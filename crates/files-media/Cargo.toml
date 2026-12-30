@@ -9,6 +9,8 @@ rust-version.workspace = true
 [dependencies]
 files-win.workspace = true
 thiserror.workspace = true
+# EPUB and comic books are zips (book metadata); the version files-archive reads with.
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]
 tempfile.workspace = true

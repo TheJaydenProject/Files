@@ -115,7 +115,7 @@ pub fn perform(app: &tauri::AppHandle, request: &LaunchRequest) {
     let args = std::iter::once("files".to_owned()).chain(request.args.iter().cloned());
     let cli = <Cli as clap::Parser>::try_parse_from(args).unwrap_or_default();
     match launch_action(&cli) {
-        LaunchAction::Front => crate::window::bring_forward(app),
+        LaunchAction::Front => crate::window::show_files(app),
         LaunchAction::NewWindow(folder) => {
             let folder = folder.map(|f| resolve_folder(&f, Path::new(&request.cwd)));
             open_window_at(app, folder.as_deref());
@@ -129,6 +129,24 @@ pub fn perform(app: &tauri::AppHandle, request: &LaunchRequest) {
         LaunchAction::OpenText(file) => {
             let file = resolve_folder(&file, Path::new(&request.cwd));
             crate::commands::editor::open_in_editor(app, vec![file]);
+        }
+        LaunchAction::OpenPdf(file) => {
+            let file = resolve_folder(&file, Path::new(&request.cwd));
+            crate::commands::readers::open_reader(
+                app,
+                crate::commands::readers::ReaderKind::Pdf,
+                Path::new(&file),
+                None,
+            );
+        }
+        LaunchAction::OpenBook(file) => {
+            let file = resolve_folder(&file, Path::new(&request.cwd));
+            crate::commands::readers::open_reader(
+                app,
+                crate::commands::readers::ReaderKind::Book,
+                Path::new(&file),
+                None,
+            );
         }
         LaunchAction::Update => crate::updates::update_now(app),
         LaunchAction::Quit => quit(app),

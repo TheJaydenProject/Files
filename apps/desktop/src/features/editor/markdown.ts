@@ -42,9 +42,9 @@ export function sanitizerFor(purify: DOMPurify): (html: string) => string {
 }
 
 /**
- * The preview page's stylesheet: one fixed text, as the app's CSP (which the frame
- * inherits) allows it by its hash; the page's class picks the theme. A change here
- * changes the hash: tauri.conf.json's style-src must follow (markdown.test.ts checks).
+ * The preview page's stylesheet: one fixed text, so the app's CSP (which the frame
+ * inherits) can allow it by its hash should release style-src drop 'unsafe-inline';
+ * the page's class picks the theme. markdown.test.ts checks the CSP allows it.
  */
 export const PREVIEW_STYLE = [
   ":root { --fg: #1b1b1b; --bg: #ffffff; --muted: #5f5f5f; --border: #d4d4d4; --code: #f0f0f0; --link: #005fb8; }",

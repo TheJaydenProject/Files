@@ -29,14 +29,15 @@ pub trait Place: Send + Sync {
 }
 
 /// The place that lists `address`; None for This PC, whose drives the app reads itself,
-/// for searches, which the app keeps, and for the Recycle Bin, which the app reads
-/// through files-shell (not a crate files-vfs may use). An archive is read without a
-/// password here; the app makes its own `ArchivePlace` with one.
+/// for searches, which the app keeps, for the Recycle Bin, which the app reads through
+/// files-shell (not a crate files-vfs may use), and for the Books shelf, whose folder is
+/// a setting the app knows (`BooksPlace`). An archive is read without a password here;
+/// the app makes its own `ArchivePlace` with one.
 pub fn place_for(address: &Address) -> Option<Arc<dyn Place>> {
     match address {
         Address::Local(_) => Some(Arc::new(LocalPlace)),
         Address::Archive { .. } => Some(Arc::new(crate::ArchivePlace::new(None))),
-        Address::Pc | Address::Search(_) | Address::Bin => None,
+        Address::Pc | Address::Search(_) | Address::Bin | Address::Books => None,
     }
 }
 

@@ -6,6 +6,8 @@ import { commands } from "./bindings";
 import { registerAllCommands } from "./commands/register-all";
 import { archiveControls } from "./features/archive/archive-actions";
 import { binControls } from "./features/bin/bin-actions";
+import { bookControls } from "./features/books/active-book";
+import { booksControls } from "./features/books/books-actions";
 import { compareControls } from "./features/compare/compare-actions";
 import { byteControls } from "./features/editor/active-byte-view";
 import { EDITOR_LABEL, editorControls } from "./features/editor/active-editor";
@@ -28,6 +30,7 @@ import {
 } from "./features/panes/active-pane";
 import { gitControls } from "./features/panes/git-state";
 import { scaleStep } from "./features/panes/zoom";
+import { pdfControls } from "./features/pdf/active-pdf";
 import { placesControls } from "./features/places/favourites";
 import { renameControls } from "./features/rename/rename-actions";
 import { searchControls } from "./features/search/search-actions";
@@ -109,6 +112,9 @@ registerAllCommands({
   checksums: checksumControls,
   preview: previewControls,
   viewer: viewerControls,
+  pdf: pdfControls,
+  book: bookControls,
+  books: booksControls,
   marks: {
     showsLocalFolder: () => isLocalFolder(activePane()?.address() ?? ""),
     selectMarked: () => {
@@ -146,17 +152,43 @@ const EditorWindow = lazy(() =>
     default: m.EditorWindow,
   })),
 );
-
-// A viewer window loads the same page and shows the picture instead of panes; the
-// editor window shows its tabs of text.
-const label = getCurrentWindow().label;
-const page = label.startsWith("viewer-") ? (
-  <ViewerWindow />
-) : label === EDITOR_LABEL ? (
-  <Suspense fallback={null}>
-    <EditorWindow />
-  </Suspense>
-) : (
-  <App />
+// The readers bring pdf.js and foliate-js, which the other windows don't load.
+const PdfWindow = lazy(() =>
+  import("./features/pdf/pdf-window").then((m) => ({ default: m.PdfWindow })),
 );
-createRoot(root).render(<StrictMode>{page}</StrictMode>);
+const BookWindow = lazy(() =>
+  import("./features/books/book-window").then((m) => ({
+    default: m.BookWindow,
+  })),
+);
+
+/** What a window shows: the viewer, a reader or the editor's tabs of text, else panes. */
+function windowFor(label: string) {
+  if (label.startsWith("viewer-")) return <ViewerWindow />;
+  if (label === EDITOR_LABEL) {
+    return (
+      <Suspense fallback={null}>
+        <EditorWindow />
+      </Suspense>
+    );
+  }
+  if (label.startsWith("pdf-")) {
+    return (
+      <Suspense fallback={null}>
+        <PdfWindow />
+      </Suspense>
+    );
+  }
+  if (label.startsWith("book-")) {
+    return (
+      <Suspense fallback={null}>
+        <BookWindow />
+      </Suspense>
+    );
+  }
+  return <App />;
+}
+
+createRoot(root).render(
+  <StrictMode>{windowFor(getCurrentWindow().label)}</StrictMode>,
+);

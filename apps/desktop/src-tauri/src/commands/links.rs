@@ -78,27 +78,33 @@ pub fn link_pending(state: tauri::State<'_, AppState>) -> Option<LinkAnswer> {
         .take()
 }
 
-/// Every link Files registers: `files-app://`, `files.viewer:` and `files.text:`.
-const LINKS: [&str; 3] = [SCHEME, crate::cli::VIEWER_SCHEME, crate::cli::TEXT_SCHEME];
+/// The links "Register Files links" registers: `files-app://`, `files.viewer:`,
+/// `files.text:` and `files.book:` (DESIGN §7.5, B-11).
+pub const LINK_SCHEMES: [&str; 4] = [
+    SCHEME,
+    crate::cli::VIEWER_SCHEME,
+    crate::cli::TEXT_SCHEME,
+    crate::cli::BOOK_SCHEME,
+];
 
 /// Whether Files' links open Files now: all of them, so the switch shows off when one
 /// is missing (final review A-M10).
 #[tauri::command(async)]
 pub fn links_registered() -> bool {
     let root = RegRoot::user();
-    LINKS
+    LINK_SCHEMES
         .iter()
         .all(|scheme| files_shell::scheme_is_ours(&root, scheme))
 }
 
 /// The links to register again at start: when `files-app://` opens this very Files (its
 /// switch was turned on with it), each other link of Files' that doesn't, such as
-/// `files.text:`, which came in a later version (final review A-M10).
+/// `files.text:` and `files.book:`, which came in later versions (final review A-M10).
 pub fn links_to_repair(opens_this_files: impl Fn(&str) -> bool) -> Vec<&'static str> {
     if !opens_this_files(SCHEME) {
         return Vec::new();
     }
-    LINKS[1..]
+    LINK_SCHEMES[1..]
         .iter()
         .copied()
         .filter(|scheme| !opens_this_files(scheme))
@@ -119,22 +125,26 @@ pub fn repair_links() {
     }
 }
 
-/// "Register Files links": registers `files-app://` and `files.viewer:` for this Files,
-/// or removes them while they're Files' own. Another app's scheme changes nothing.
+/// "Register Files links": registers Files' links for this Files, or removes them while
+/// they're Files' own. Another app's scheme changes nothing.
 #[tauri::command(async)]
 pub fn links_register(on: bool) -> Result<bool, IpcError> {
-    let root = RegRoot::user();
-    for scheme in LINKS {
+    register_links(&RegRoot::user(), on, &std::env::current_exe()?)?;
+    Ok(links_registered())
+}
+
+/// Registers each of Files' links under `root` to open `files_exe`, or removes them.
+fn register_links(root: &RegRoot, on: bool, files_exe: &std::path::Path) -> Result<(), IpcError> {
+    for scheme in LINK_SCHEMES {
         if on {
-            let files_exe = std::env::current_exe()?;
-            files_shell::register_scheme(&root, scheme, &files_exe)
+            files_shell::register_scheme(root, scheme, files_exe)
                 .map_err(crate::commands::explorer::takeover_error)?;
         } else {
-            files_shell::unregister_scheme(&root, scheme)
+            files_shell::unregister_scheme(root, scheme)
                 .map_err(crate::commands::explorer::takeover_error)?;
         }
     }
-    Ok(links_registered())
+    Ok(())
 }
 
 #[cfg(test)]
@@ -145,6 +155,27 @@ mod tests {
         LinkAnswer::Notice {
             message: message.to_owned(),
         }
+    }
+
+    #[test]
+    fn registering_files_links_takes_book_links_too_and_removing_them_takes_all() {
+        // A registry sandbox of the test's own: nothing Windows reads changes.
+        let root = RegRoot::sandbox(&format!("links-book-{}", std::process::id()));
+        let exe = std::path::Path::new(r"C:\Users\me\AppData\Local\Files\files.exe");
+        assert!(LINK_SCHEMES.contains(&crate::cli::BOOK_SCHEME));
+        register_links(&root, true, exe).unwrap();
+        let ours: Vec<bool> = LINK_SCHEMES
+            .iter()
+            .map(|scheme| files_shell::scheme_is_ours(&root, scheme))
+            .collect();
+        register_links(&root, false, exe).unwrap();
+        let left: Vec<bool> = LINK_SCHEMES
+            .iter()
+            .map(|scheme| files_shell::scheme_is_ours(&root, scheme))
+            .collect();
+        root.remove_sandbox().unwrap();
+        assert_eq!(ours, [true, true, true, true]);
+        assert_eq!(left, [false, false, false, false]);
     }
 
     #[test]
@@ -168,13 +199,15 @@ mod tests {
 
     #[test]
     fn links_switched_on_before_files_text_existed_are_registered_again() {
-        use crate::cli::{TEXT_SCHEME, VIEWER_SCHEME};
+        use crate::cli::{BOOK_SCHEME, TEXT_SCHEME, VIEWER_SCHEME};
         let ours = |set: &'static [&'static str]| move |scheme: &str| set.contains(&scheme);
         assert_eq!(
             links_to_repair(ours(&[SCHEME, VIEWER_SCHEME])),
-            [TEXT_SCHEME]
+            [TEXT_SCHEME, BOOK_SCHEME]
         );
-        assert!(links_to_repair(ours(&[SCHEME, VIEWER_SCHEME, TEXT_SCHEME])).is_empty());
+        assert!(
+            links_to_repair(ours(&[SCHEME, VIEWER_SCHEME, TEXT_SCHEME, BOOK_SCHEME])).is_empty()
+        );
         // Switched off, or switched on by another copy of Files: nothing is registered.
         assert!(links_to_repair(ours(&[VIEWER_SCHEME])).is_empty());
         assert!(links_to_repair(ours(&[])).is_empty());
