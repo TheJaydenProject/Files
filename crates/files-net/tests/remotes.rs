@@ -34,6 +34,111 @@ fn run<T: Send + 'static>(
     remotes.run_watched(work, moved, &mut |_| true)
 }
 
+/// A link on the test server: a junction, which it reports as a link (as a real server
+/// reports a symbolic link).
+fn link(at: &std::path::Path, to: &std::path::Path) {
+    // cmd reads a "/" inside a path ("releases/42") as a switch.
+    let windows_path = |p: &std::path::Path| p.to_string_lossy().replace('/', "\\");
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(windows_path(at))
+        .arg(windows_path(to))
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+}
+
+#[test]
+fn cancel_is_said_only_once_the_work_has_stopped() {
+    // Review G28: work told to stop goes on until it next waits, so a request already on
+    // its way (a rename sent) landed after "Cancelled" when that was said at once.
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    let remotes = Remotes::new().unwrap();
+    let ended = Arc::new(AtomicBool::new(false));
+    let marks = ended.clone();
+    let given_up = remotes.run_watched(
+        async move {
+            // Busy where no abort reaches it, as a request being written is.
+            std::thread::sleep(std::time::Duration::from_millis(600));
+            marks.store(true, Ordering::SeqCst);
+            Ok(())
+        },
+        &AtomicU64::new(0),
+        &mut |_| false,
+    );
+    assert_eq!(given_up.unwrap_err().code, files_core::ErrorCode::Cancelled);
+    assert!(
+        ended.load(Ordering::SeqCst),
+        "Cancelled was said while the work still ran"
+    );
+}
+
+#[test]
+fn a_question_for_a_window_that_closed_is_cancelled_without_being_told() {
+    // Review G29: Tauri's emit_to says Ok when no window has the label, so a question a
+    // Connect asks after its window closed waited for ever, holding a thread and a socket.
+    use files_net::{Answer, Question, QuestionQueue};
+    let queue = QuestionQueue::new();
+    queue.cancel_window("files-2");
+    let told = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let heard = told.clone();
+    let asker = queue.asker_for(
+        Some("files-2".to_owned()),
+        Arc::new(move |_, _: &Question| {
+            heard.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            true
+        }),
+    );
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let answer = rt.block_on(async {
+        let asked = asker.ask(Question::UploadClash {
+            name: "a.txt".to_owned(),
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(2), asked).await
+    });
+    assert_eq!(answer, Ok(Answer::Cancel));
+    assert_eq!(told.load(std::sync::atomic::Ordering::Relaxed), 0);
+    assert!(queue.pending_for("files-2").is_empty());
+}
+
+#[test]
+fn deleting_a_link_on_the_server_deletes_the_link_not_what_it_points_at() {
+    // Review G2: ~/current -> ~/releases/42 keeps every file of release 42.
+    let (_rt, server) = server(ServerOptions::default());
+    std::fs::create_dir_all(server.path("releases/42")).unwrap();
+    std::fs::write(server.path("releases/42/app.bin"), "app").unwrap();
+    std::fs::create_dir(server.path("dir")).unwrap();
+    std::fs::write(server.path("dir/f.txt"), "f").unwrap();
+    link(&server.path("current"), &server.path("releases/42"));
+    link(&server.path("dir/link"), &server.path("releases/42"));
+    link(&server.path("dir/dangling"), &server.path("nowhere"));
+    let remotes = Remotes::new().unwrap();
+    let ask = Script::new(vec![support::password("secret-pw", false)]);
+    remotes
+        .connect_ssh(server.connection("tester"), trusting(&server), ask)
+        .unwrap();
+    let link_to = remotes
+        .link(&server_key("tester", "127.0.0.1", server.port()))
+        .unwrap();
+    let none = std::sync::atomic::AtomicU64::new(0);
+    let l = link_to.clone();
+    let removed = run(
+        &remotes,
+        &none,
+        async move { l.remove_path("/current").await },
+    );
+    // What the link points at stays, whatever the delete said.
+    assert!(server.path("releases/42/app.bin").exists(), "{removed:?}");
+    removed.unwrap();
+    assert!(std::fs::symlink_metadata(server.path("current")).is_err());
+    // A folder holding a link and a link to nothing deletes fully, through neither.
+    let l = link_to.clone();
+    let removed = run(&remotes, &none, async move { l.remove_path("/dir").await });
+    assert!(server.path("releases/42/app.bin").exists(), "{removed:?}");
+    removed.unwrap();
+    assert!(std::fs::symlink_metadata(server.path("dir")).is_err());
+}
+
 #[test]
 fn a_live_server_takes_every_remote_job_operation() {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -56,7 +161,14 @@ fn a_live_server_takes_every_remote_job_operation() {
     let moved = Arc::new(AtomicU64::new(0));
     let (l, counted, from) = (link.clone(), moved.clone(), local.path().join("a.txt"));
     run(&remotes, &moved, async move {
-        l.upload_counted(&from, "/docs/a.txt", 0, &counted).await
+        l.upload_into_counted(
+            &from,
+            "/docs/a.txt.job.files-partial",
+            "/docs/a.txt",
+            0,
+            &counted,
+        )
+        .await
     })
     .unwrap();
     assert_eq!(

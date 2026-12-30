@@ -971,11 +971,19 @@ impl Panes {
             ));
         }
         let listing = &entry.session.listing;
-        let names = listing
+        let names: Vec<String> = listing
             .chosen_ids(cursor)
             .into_iter()
             .filter_map(|id| Some(listing.facts(id)?.name))
             .collect();
+        // A name a server sent that isn't one name would point elsewhere once joined to
+        // the folder (review G24): refused, never acted on.
+        if let Some(bad) = names.iter().find(|name| !files_net::is_one_name(name)) {
+            return Err(IpcError::new(
+                ErrorCode::Invalid,
+                format!("“{bad}” isn't a single name, so Files won't act on it."),
+            ));
+        }
         Ok((entry.session.address.clone(), names))
     }
 

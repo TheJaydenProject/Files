@@ -1714,7 +1714,9 @@ name = "files-desktop"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "bytes",
  "clap",
+ "dav-server",
  "files-archive",
  "files-capture",
  "files-core",
@@ -1728,6 +1730,9 @@ dependencies = [
  "files-vfs",
  "files-win",
  "getrandom 0.3.4",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "minisign",
  "regex",
  "serde",
@@ -1741,6 +1746,7 @@ dependencies = [
  "tempfile",
  "time",
  "tiny_http",
+ "tokio",
  "toml_edit",
  "tracing",
  "tracing-appender",

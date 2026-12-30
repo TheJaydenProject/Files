@@ -39,6 +39,8 @@ pub struct RemoteStat {
     pub is_dir: bool,
     /// Seconds since 1970, as SFTP gives them; 0 when the server gives none.
     pub mtime: i64,
+    /// A symbolic link (only `lstat` says so; `stat` describes what it points at).
+    pub is_link: bool,
 }
 
 /// Bytes asked for in one READ or sent in one WRITE: what OpenSSH's sftp-server takes.
@@ -131,7 +133,8 @@ impl SftpClient {
                 };
                 let mut batch = Vec::with_capacity(name.files.len());
                 for file in name.files {
-                    if file.filename == "." || file.filename == ".." {
+                    // `.`, `..`, and a name no folder can hold are never listed (G24).
+                    if !is_one_name(&file.filename) {
                         continue;
                     }
                     let mut entry = entry_of(&file.filename, &file.attrs);
@@ -169,7 +172,33 @@ impl SftpClient {
             size: attrs.size.unwrap_or(0),
             is_dir: attrs.is_dir(),
             mtime: attrs.mtime.map_or(0, i64::from),
+            is_link: false,
         })
+    }
+
+    /// `path` itself: a link is the link, not what it points at (review G2).
+    pub async fn lstat(&self, path: &str) -> Result<RemoteStat, IpcError> {
+        let path = self.real_path(path).await?;
+        let attrs = self
+            .raw
+            .lstat(path.as_str())
+            .await
+            .map_err(|e| error_of(&self.host, &path, e))?
+            .attrs;
+        Ok(RemoteStat {
+            size: attrs.size.unwrap_or(0),
+            is_dir: attrs.is_dir(),
+            mtime: attrs.mtime.map_or(0, i64::from),
+            is_link: attrs.is_symlink(),
+        })
+    }
+
+    /// The size of the file at `path`; 0 when there is none.
+    pub async fn file_size(&self, path: &str) -> u64 {
+        match self.stat(path).await {
+            Ok(stat) if !stat.is_dir => stat.size,
+            _ => 0,
+        }
     }
 
     /// At most `len` bytes of `path` from `offset`, reading only those.
@@ -295,6 +324,91 @@ impl SftpClient {
         Ok(())
     }
 
+    /// A remote job's upload (review G3, G7): `local` into the partial file `partial`, made
+    /// anew with EXCLUDE when `resume_from` is 0 (never over another file), then renamed to
+    /// `remote` with SSH_FXP_RENAME, which never replaces: when something took the name
+    /// meanwhile it fails and both stay. (`upload`, the edit round trip's, replaces.)
+    pub async fn upload_into(
+        &self,
+        local: &Path,
+        partial: &str,
+        remote: &str,
+        resume_from: u64,
+        progress: &mut (dyn FnMut(u64) + Send),
+    ) -> Result<(), IpcError> {
+        let remote = self.real_path(remote).await?;
+        let partial = self.real_path(partial).await?;
+        let size = tokio::fs::metadata(local)
+            .await
+            .map_err(IpcError::from)?
+            .len();
+        let flags = if resume_from == 0 {
+            OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE
+        } else {
+            OpenFlags::WRITE
+        };
+        let handle = self
+            .raw
+            .open(partial.as_str(), flags, FileAttributes::empty())
+            .await
+            .map_err(|e| error_of(&self.host, &partial, e))?
+            .handle;
+        let written: Result<u64, IpcError> = async {
+            let mut file = tokio::fs::File::open(local).await.map_err(IpcError::from)?;
+            file.seek(std::io::SeekFrom::Start(resume_from))
+                .await
+                .map_err(IpcError::from)?;
+            let mut offset = resume_from;
+            let mut buffer = vec![0u8; CHUNK];
+            loop {
+                let n = file.read(&mut buffer).await.map_err(IpcError::from)?;
+                if n == 0 {
+                    return Ok(offset);
+                }
+                self.raw
+                    .write(handle.clone(), offset, buffer[..n].to_vec())
+                    .await
+                    .map_err(|e| error_of(&self.host, &partial, e))?;
+                offset += n as u64;
+                progress(offset);
+            }
+        }
+        .await;
+        let _ = self.raw.close(handle).await;
+        written?;
+        let landed = self.stat(&partial).await?.size;
+        if landed != size {
+            return Err(IpcError::new(
+                ErrorCode::Internal,
+                format!(
+                    "The upload of {} reached {} as {landed} bytes, not {size}.",
+                    name_of(&remote),
+                    self.host
+                ),
+            )
+            .retryable());
+        }
+        self.raw
+            .rename(partial.as_str(), remote.as_str())
+            .await
+            .map(|_| ())
+            .map_err(|e| error_of(&self.host, &remote, e))
+    }
+
+    /// Gives `path` the modified time `mtime` (seconds since 1970), as SFTP's SETSTAT
+    /// takes it, with the access time the same (review G33).
+    pub async fn set_modified(&self, path: &str, mtime: u32) -> Result<(), IpcError> {
+        let path = self.real_path(path).await?;
+        let mut attrs = FileAttributes::empty();
+        attrs.mtime = Some(mtime);
+        attrs.atime = Some(mtime);
+        self.raw
+            .setstat(path.as_str(), attrs)
+            .await
+            .map(|_| ())
+            .map_err(|e| error_of(&self.host, &path, e))
+    }
+
     /// Downloads `remote` into `local` from byte `from` (appending to what `local` holds),
     /// telling `progress` the bytes so far; the count downloaded in all.
     pub async fn download(
@@ -365,16 +479,33 @@ impl SftpClient {
             .map_err(|e| error_of(&self.host, &to, e))
     }
 
-    /// Deletes a file or an empty folder, for good: there is no recycle bin.
+    /// Deletes a file, a link (only the link) or an empty folder, for good: there is no
+    /// recycle bin. The path is looked at with LSTAT, never through a link (review G2).
     pub async fn remove(&self, path: &str) -> Result<(), IpcError> {
-        let path = self.real_path(path).await?;
-        let is_dir = self.stat(&path).await?.is_dir;
-        let removed = if is_dir {
-            self.raw.rmdir(path.as_str()).await
+        let stat = self.lstat(path).await?;
+        if stat.is_dir && !stat.is_link {
+            self.rmdir(path).await
         } else {
-            self.raw.remove(path.as_str()).await
-        };
-        removed
+            self.unlink(path).await
+        }
+    }
+
+    /// Deletes a file or a link (the link alone).
+    pub async fn unlink(&self, path: &str) -> Result<(), IpcError> {
+        let path = self.real_path(path).await?;
+        self.raw
+            .remove(path.as_str())
+            .await
+            .map(|_| ())
+            .map_err(|e| error_of(&self.host, &path, e))
+    }
+
+    /// Deletes a folder that holds nothing; one holding anything stays and it fails.
+    pub async fn rmdir(&self, path: &str) -> Result<(), IpcError> {
+        let path = self.real_path(path).await?;
+        self.raw
+            .rmdir(path.as_str())
+            .await
             .map(|_| ())
             .map_err(|e| error_of(&self.host, &path, e))
     }
@@ -383,6 +514,12 @@ impl SftpClient {
 /// `<remote>.files-partial`, where an upload writes until it is whole (DESIGN D-16).
 fn partial_of(remote: &str) -> String {
     format!("{remote}.files-partial")
+}
+
+/// Whether a server's name is one name, safe to join to its folder: never empty, `.`,
+/// `..`, or holding `/` or NUL (review G24).
+pub fn is_one_name(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\0'])
 }
 
 fn join(folder: &str, name: &str) -> String {

@@ -1,293 +1,25 @@
-//! Remote jobs (DESIGN 9.3 and 10, review F6 and F8): copies and moves between a server
-//! and this PC, and deletes on a server, through the job queue, against a server held in
-//! memory.
+//! Remote jobs (DESIGN 9.3 and 10; review F6, F8 and the second round G1 to G35):
+//! copies and moves between a server and this PC, and deletes on a server, through the
+//! job queue, against a server held in memory that keeps the real servers' rules
+//! (common/fake_server.rs).
 
 mod common;
 
-use std::collections::BTreeMap;
 use std::fs;
-use std::io::Write;
+use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 
+use common::fake_server::{FakeServer, SERVER_TIME, now_ms};
 use common::{Recorder, ended};
-use files_core::{ErrorCode, IpcError, SafeStyle, safe_name};
+use files_core::{SafeStyle, safe_name};
 use files_jobs::{
     Answer, AnswerDto, CopyMode, JobId, JobProgress, JobState, JobWork, Question, Queue,
-    RemoteCopyJob, RemoteDeleteJob, RemoteEnv, RemoteItem, RemoteSide,
+    RemoteCopyJob, RemoteDeleteJob, RemoteEnv, RemoteSide,
 };
-
-#[derive(Clone, Debug)]
-enum Node {
-    File(Vec<u8>),
-    Dir,
-}
-
-/// A server in memory, with paths like `/srv/a.txt`.
-#[derive(Default)]
-struct FakeServer {
-    nodes: Mutex<BTreeMap<String, Node>>,
-    /// What cut-short uploads left, by the path they were going to.
-    partials: Mutex<BTreeMap<String, Vec<u8>>>,
-    /// The next N uploads drop half way, leaving their partial.
-    drops: AtomicU32,
-    /// The next N uploads end but leave a file one byte short.
-    shorts: AtomicU32,
-    /// The next N downloads drop half way.
-    download_drops: AtomicU32,
-    /// Where each upload started.
-    starts: Mutex<Vec<u64>>,
-    marked: Mutex<Vec<PathBuf>>,
-    /// Runs half way through each transfer (a test cancels the job there).
-    at_half: Mutex<Option<Box<dyn Fn() + Send>>>,
-}
-
-fn name_of(path: &str) -> String {
-    path.rsplit('/').next().unwrap_or(path).to_owned()
-}
-
-fn dropped() -> IpcError {
-    IpcError::new(ErrorCode::RemoteDown, "The connection dropped.").retryable()
-}
-
-fn stopped() -> IpcError {
-    IpcError::new(ErrorCode::Cancelled, "Stopped.")
-}
-
-impl FakeServer {
-    /// Files by path and text; a path ending in `/` is an empty folder.
-    fn with(files: &[(&str, &str)]) -> Arc<Self> {
-        let server = Self::default();
-        {
-            let mut nodes = server.nodes.lock().unwrap();
-            for (path, text) in files {
-                let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
-                let mut at = String::new();
-                for part in &parts[..parts.len() - 1] {
-                    at = format!("{at}/{part}");
-                    nodes.insert(at.clone(), Node::Dir);
-                }
-                let node = if path.ends_with('/') {
-                    Node::Dir
-                } else {
-                    Node::File(text.as_bytes().to_vec())
-                };
-                nodes.insert(format!("/{}", path.trim_matches('/')), node);
-            }
-        }
-        Arc::new(server)
-    }
-
-    fn text(&self, path: &str) -> Option<String> {
-        match self.nodes.lock().unwrap().get(path) {
-            Some(Node::File(bytes)) => Some(String::from_utf8_lossy(bytes).into_owned()),
-            _ => None,
-        }
-    }
-
-    fn paths(&self) -> Vec<String> {
-        self.nodes.lock().unwrap().keys().cloned().collect()
-    }
-
-    fn halfway(&self) {
-        if let Some(hook) = self.at_half.lock().unwrap().as_ref() {
-            hook();
-        }
-    }
-
-    fn item(path: &str, node: &Node) -> RemoteItem {
-        RemoteItem {
-            name: name_of(path),
-            is_dir: matches!(node, Node::Dir),
-            size: match node {
-                Node::File(bytes) => bytes.len() as u64,
-                Node::Dir => 0,
-            },
-            modified_ms: 0,
-        }
-    }
-}
-
-impl RemoteSide for FakeServer {
-    fn host(&self) -> String {
-        "box.lan".to_owned()
-    }
-
-    fn can_resume(&self) -> bool {
-        true
-    }
-
-    fn stat(&self, path: &str) -> Result<RemoteItem, IpcError> {
-        match self.nodes.lock().unwrap().get(path) {
-            Some(node) => Ok(Self::item(path, node)),
-            None => Err(IpcError::new(
-                ErrorCode::NotFound,
-                format!("{path} isn't there."),
-            )),
-        }
-    }
-
-    fn list(&self, path: &str) -> Result<Vec<RemoteItem>, IpcError> {
-        let prefix = format!("{}/", path.trim_end_matches('/'));
-        Ok(self
-            .nodes
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(p, _)| p.starts_with(&prefix) && !p[prefix.len()..].contains('/'))
-            .map(|(p, node)| Self::item(p, node))
-            .collect())
-    }
-
-    fn download(
-        &self,
-        path: &str,
-        local: &Path,
-        from: u64,
-        watch: &mut dyn FnMut(u64) -> bool,
-    ) -> Result<u64, IpcError> {
-        let Some(Node::File(bytes)) = self.nodes.lock().unwrap().get(path).cloned() else {
-            return Err(IpcError::new(ErrorCode::NotFound, "gone"));
-        };
-        let rest = &bytes[usize::try_from(from).unwrap()..];
-        let mut file = fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .append(from > 0)
-            .truncate(from == 0)
-            .open(local)
-            .map_err(IpcError::from)?;
-        let half = rest.len() / 2;
-        file.write_all(&rest[..half]).map_err(IpcError::from)?;
-        self.halfway();
-        if !watch(half as u64) {
-            return Err(stopped());
-        }
-        if self.download_drops.load(Ordering::SeqCst) > 0 {
-            self.download_drops.fetch_sub(1, Ordering::SeqCst);
-            return Err(dropped());
-        }
-        file.write_all(&rest[half..]).map_err(IpcError::from)?;
-        watch(rest.len() as u64);
-        Ok(bytes.len() as u64)
-    }
-
-    fn partial_size(&self, path: &str) -> u64 {
-        self.partials
-            .lock()
-            .unwrap()
-            .get(path)
-            .map_or(0, |p| p.len() as u64)
-    }
-
-    fn upload(
-        &self,
-        local: &Path,
-        path: &str,
-        from: u64,
-        watch: &mut dyn FnMut(u64) -> bool,
-    ) -> Result<(), IpcError> {
-        self.starts.lock().unwrap().push(from);
-        let bytes = fs::read(local).map_err(IpcError::from)?;
-        let mut partial = self
-            .partials
-            .lock()
-            .unwrap()
-            .remove(path)
-            .unwrap_or_default();
-        assert!(
-            partial.len() as u64 >= from,
-            "resumed past what the partial holds"
-        );
-        partial.truncate(usize::try_from(from).unwrap());
-        let rest = &bytes[usize::try_from(from).unwrap()..];
-        let half = rest.len() / 2;
-        partial.extend_from_slice(&rest[..half]);
-        self.halfway();
-        if !watch(half as u64) {
-            self.partials
-                .lock()
-                .unwrap()
-                .insert(path.to_owned(), partial);
-            return Err(stopped());
-        }
-        if self.drops.load(Ordering::SeqCst) > 0 {
-            self.drops.fetch_sub(1, Ordering::SeqCst);
-            self.partials
-                .lock()
-                .unwrap()
-                .insert(path.to_owned(), partial);
-            return Err(dropped());
-        }
-        partial.extend_from_slice(&rest[half..]);
-        if self.shorts.load(Ordering::SeqCst) > 0 {
-            self.shorts.fetch_sub(1, Ordering::SeqCst);
-            partial.pop();
-        }
-        watch(rest.len() as u64);
-        // The partial takes its name; a name already there is refused.
-        let mut nodes = self.nodes.lock().unwrap();
-        if nodes.contains_key(path) {
-            return Err(IpcError::new(
-                ErrorCode::Invalid,
-                format!("{path} is there."),
-            ));
-        }
-        nodes.insert(path.to_owned(), Node::File(partial));
-        Ok(())
-    }
-
-    fn make_folder(&self, path: &str) -> Result<(), IpcError> {
-        let mut nodes = self.nodes.lock().unwrap();
-        if nodes.contains_key(path) {
-            return Err(IpcError::new(
-                ErrorCode::Invalid,
-                format!("{path} is there."),
-            ));
-        }
-        nodes.insert(path.to_owned(), Node::Dir);
-        Ok(())
-    }
-
-    fn rename(&self, from: &str, to: &str) -> Result<(), IpcError> {
-        let mut nodes = self.nodes.lock().unwrap();
-        if nodes.contains_key(to) {
-            return Err(IpcError::new(ErrorCode::Invalid, format!("{to} is there.")));
-        }
-        let moving: Vec<String> = nodes
-            .keys()
-            .filter(|p| *p == from || p.starts_with(&format!("{from}/")))
-            .cloned()
-            .collect();
-        for path in moving {
-            let node = nodes.remove(&path).unwrap();
-            nodes.insert(format!("{to}{}", &path[from.len()..]), node);
-        }
-        Ok(())
-    }
-
-    fn remove(&self, path: &str) -> Result<(), IpcError> {
-        let mut nodes = self.nodes.lock().unwrap();
-        if !nodes.contains_key(path) {
-            return Err(IpcError::new(
-                ErrorCode::NotFound,
-                format!("{path} isn't there."),
-            ));
-        }
-        nodes.retain(|p, _| p != path && !p.starts_with(&format!("{path}/")));
-        Ok(())
-    }
-
-    fn remove_partial(&self, path: &str) {
-        self.partials.lock().unwrap().remove(path);
-    }
-
-    fn mark_downloaded(&self, local: &Path) {
-        self.marked.lock().unwrap().push(local.to_path_buf());
-    }
-}
 
 /// No waiting between tries; each wait asked for is kept, and `also` runs during it.
 fn quick_env(
@@ -304,15 +36,18 @@ fn quick_env(
     }
 }
 
-/// Runs `job`, answering its questions in order from `answers`: its last progress and
-/// every question it asked.
-fn finish(job: impl JobWork + 'static, answers: &[Answer]) -> (JobProgress, Vec<Question>) {
-    finish_with(job, answers, |_, _| {})
+fn answer(answer: Answer) -> AnswerDto {
+    AnswerDto {
+        answer,
+        for_all: false,
+    }
 }
 
-fn finish_with(
+/// Runs `job`, answering each question with what `reply` says: its last progress and
+/// every question it asked. `started` runs once the job is queued.
+fn run_job(
     job: impl JobWork + 'static,
-    answers: &[Answer],
+    mut reply: impl FnMut(&Question) -> AnswerDto,
     started: impl FnOnce(&Arc<Queue>, JobId),
 ) -> (JobProgress, Vec<Question>) {
     let queue = Arc::new(Queue::new(|_| false));
@@ -329,19 +64,47 @@ fn finish_with(
         }
         seq = p.seq;
         let question = p.question.expect("a waiting job has a question");
-        let Some(&answer) = answers.get(asked.len()) else {
-            panic!("the job asked {question:?}");
-        };
+        let given = reply(&question);
         asked.push(question);
-        queue.answer(
-            id,
-            seq,
-            AnswerDto {
-                answer,
-                for_all: false,
-            },
-        );
+        queue.answer(id, seq, given);
     }
+}
+
+/// Runs `job`, answering its questions in order from `answers`.
+fn finish(job: impl JobWork + 'static, answers: &[Answer]) -> (JobProgress, Vec<Question>) {
+    finish_with(job, answers, |_, _| {})
+}
+
+fn finish_with(
+    job: impl JobWork + 'static,
+    answers: &[Answer],
+    started: impl FnOnce(&Arc<Queue>, JobId),
+) -> (JobProgress, Vec<Question>) {
+    let mut at = 0;
+    run_job(
+        job,
+        |question| {
+            let Some(&given) = answers.get(at) else {
+                panic!("the job asked {question:?}");
+            };
+            at += 1;
+            answer(given)
+        },
+        started,
+    )
+}
+
+/// The job queued, once the test hands it over: a hook running inside the job waits here.
+type Slot = Arc<Mutex<Option<(Arc<Queue>, JobId)>>>;
+
+fn wait_for(slot: &Slot) -> (Arc<Queue>, JobId) {
+    for _ in 0..500 {
+        if let Some((queue, id)) = slot.lock().unwrap().as_ref() {
+            return (Arc::clone(queue), *id);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("the job was never handed over");
 }
 
 fn write(path: &Path, text: &str) {
@@ -373,6 +136,20 @@ fn tree(dir: &Path) -> Vec<String> {
     out
 }
 
+fn junction(link: &Path, target: &Path) {
+    let made = Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+}
+
+fn ms_of(time: std::time::SystemTime) -> i64 {
+    i64::try_from(time.duration_since(UNIX_EPOCH).unwrap().as_millis()).unwrap()
+}
+
 fn download(
     server: &Arc<FakeServer>,
     sources: &[&str],
@@ -397,6 +174,10 @@ fn upload(
 ) -> RemoteCopyJob {
     let side: Arc<dyn RemoteSide> = server.clone();
     RemoteCopyJob::upload(side, sources.to_vec(), into.to_owned(), CopyMode::Copy).with_env(env)
+}
+
+fn quick() -> RemoteEnv {
+    quick_env(&Arc::default(), || {})
 }
 
 #[test]
@@ -469,6 +250,87 @@ fn names_windows_cant_take_are_asked_about_before_anything_is_fetched() {
 }
 
 #[test]
+fn a_move_leaves_what_was_skipped_at_the_names_question_on_the_server() {
+    // G1: the skipped name stays, and so does its folder; it counts as skipped (G19).
+    let server = FakeServer::with(&[("/srv/proj/a|b.txt", "pipe"), ("/srv/proj/ok.txt", "fine")]);
+    let dst = tempfile::tempdir().unwrap();
+    let (last, asked) = finish(
+        download(&server, &["/srv/proj"], dst.path(), CopyMode::Move),
+        &[Answer::Skip],
+    );
+    assert!(
+        matches!(asked.first(), Some(Question::Names { .. })),
+        "{asked:?}"
+    );
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    assert_eq!(server.text("/srv/proj/a|b.txt").as_deref(), Some("pipe"));
+    assert_eq!(server.text("/srv/proj/ok.txt"), None);
+    assert_eq!(tree(dst.path()), ["proj\\", "proj\\ok.txt=fine"]);
+    assert!(
+        last.summary.as_ref().unwrap().items_skipped >= 1,
+        "{:?}",
+        last.summary
+    );
+    // The skipped name chosen alone stays too.
+    let dst = tempfile::tempdir().unwrap();
+    finish(
+        download(&server, &["/srv/proj/a|b.txt"], dst.path(), CopyMode::Move),
+        &[Answer::Skip],
+    );
+    assert_eq!(server.text("/srv/proj/a|b.txt").as_deref(), Some("pipe"));
+}
+
+#[test]
+fn a_move_deletes_only_what_it_fetched_and_leaves_what_arrived_meanwhile() {
+    // G4: a file added to the folder while the move runs stays on the server.
+    let server = FakeServer::with(&[("/srv/in/a.txt", "alpha"), ("/srv/in/b.txt", "beta")]);
+    let added = AtomicU32::new(0);
+    *server.at_half.lock().unwrap() = Some(Box::new(move |s: &FakeServer| {
+        if added.fetch_add(1, Ordering::SeqCst) == 0 {
+            s.put("/srv/in/new.txt", "new");
+        }
+    }));
+    let dst = tempfile::tempdir().unwrap();
+    let (last, _) = finish(
+        download(&server, &["/srv/in"], dst.path(), CopyMode::Move),
+        &[],
+    );
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    assert_eq!(server.text("/srv/in/new.txt").as_deref(), Some("new"));
+    assert_eq!(server.text("/srv/in/a.txt"), None);
+    assert_eq!(server.text("/srv/in/b.txt"), None);
+    assert_eq!(
+        tree(dst.path()),
+        ["in\\", "in\\a.txt=alpha", "in\\b.txt=beta"]
+    );
+}
+
+#[test]
+fn a_file_that_changed_on_the_server_while_it_was_moved_stays_there() {
+    // G4: what was fetched arrives, and the server keeps its newer file.
+    let server = FakeServer::with(&[("/srv/log.txt", "line one\n")]);
+    *server.at_half.lock().unwrap() = Some(Box::new(|s: &FakeServer| {
+        s.put("/srv/log.txt", "line one\nline two\n")
+    }));
+    let dst = tempfile::tempdir().unwrap();
+    let (last, _) = finish(
+        download(&server, &["/srv/log.txt"], dst.path(), CopyMode::Move),
+        &[],
+    );
+    assert_eq!(
+        server.text("/srv/log.txt").as_deref(),
+        Some("line one\nline two\n")
+    );
+    assert_eq!(tree(dst.path()), ["log.txt=line one\n"]);
+    assert_eq!(
+        last.summary.as_ref().map(|s| s.items_done),
+        Some(0),
+        "{:?}",
+        last.summary
+    );
+}
+
+#[test]
 fn a_download_never_replaces_a_file_here_unless_told_to() {
     let server = FakeServer::with(&[("/srv/a.txt", "theirs")]);
     let dst = tempfile::tempdir().unwrap();
@@ -495,6 +357,122 @@ fn a_download_never_replaces_a_file_here_unless_told_to() {
 }
 
 #[test]
+fn replace_goes_over_a_read_only_file_here() {
+    // G17: the read-only mark is cleared first, as a local copy does.
+    let server = FakeServer::with(&[("/srv/a.txt", "theirs")]);
+    let dst = tempfile::tempdir().unwrap();
+    let mine = dst.path().join("a.txt");
+    write(&mine, "mine");
+    let mut marks = fs::metadata(&mine).unwrap().permissions();
+    marks.set_readonly(true);
+    fs::set_permissions(&mine, marks).unwrap();
+    let (last, _) = finish(
+        download(&server, &["/srv/a.txt"], dst.path(), CopyMode::Copy),
+        &[Answer::Replace],
+    );
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    assert_eq!(tree(dst.path()), ["a.txt=theirs"]);
+}
+
+#[test]
+fn a_final_move_that_failed_is_tried_again_without_fetching_again() {
+    // G17: the fetched file waits for Retry; it isn't fetched a second time.
+    let server = FakeServer::with(&[("/srv/a.txt", "theirs")]);
+    let dst = tempfile::tempdir().unwrap();
+    let mine = dst.path().join("a.txt");
+    write(&mine, "mine");
+    // Held open with no sharing, as a program might: Replace fails until it's let go.
+    let held = Mutex::new(Some(
+        fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&mine)
+            .unwrap(),
+    ));
+    let (last, _) = run_job(
+        download(&server, &["/srv/a.txt"], dst.path(), CopyMode::Copy),
+        |question| match question {
+            Question::Clash { .. } => answer(Answer::Replace),
+            _ => {
+                held.lock().unwrap().take();
+                answer(Answer::Retry)
+            }
+        },
+        |_, _| {},
+    );
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    assert_eq!(tree(dst.path()), ["a.txt=theirs"]);
+    assert_eq!(
+        server.download_froms.lock().unwrap().len(),
+        1,
+        "fetched once"
+    );
+}
+
+#[test]
+fn two_server_names_that_are_one_name_here_both_arrive() {
+    // G6: Makefile and makefile land side by side; even Replace for all never goes over
+    // a file this job wrote.
+    let server = FakeServer::with(&[("/srv/Makefile", "upper"), ("/srv/makefile", "lower")]);
+    let dst = tempfile::tempdir().unwrap();
+    let (last, _) = run_job(
+        download(
+            &server,
+            &["/srv/Makefile", "/srv/makefile"],
+            dst.path(),
+            CopyMode::Copy,
+        ),
+        |_| AnswerDto {
+            answer: Answer::Replace,
+            for_all: true,
+        },
+        |_, _| {},
+    );
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    assert_eq!(tree(dst.path()), ["Makefile=upper", "makefile (2)=lower"]);
+}
+
+#[test]
+fn a_partial_file_another_job_left_is_never_used_or_taken() {
+    // G7: each job writes partial files of its own, made anew.
+    let server = FakeServer::with(&[("/srv/a.txt", "alpha")]);
+    let dst = tempfile::tempdir().unwrap();
+    write(&dst.path().join("a.txt.files-partial"), "another job's");
+    let (last, _) = finish(
+        download(&server, &["/srv/a.txt"], dst.path(), CopyMode::Copy),
+        &[],
+    );
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    assert_eq!(
+        tree(dst.path()),
+        ["a.txt.files-partial=another job's", "a.txt=alpha"]
+    );
+    // On the server too.
+    let server = FakeServer::with(&[("/srv/", "")]);
+    server.partials.lock().unwrap().insert(
+        "/srv/b.txt.files-partial".to_owned(),
+        b"another job's".to_vec(),
+    );
+    let src = tempfile::tempdir().unwrap();
+    write(&src.path().join("b.txt"), "beta");
+    let (last, _) = finish(
+        upload(&server, &[src.path().join("b.txt")], "/srv", quick()),
+        &[],
+    );
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    assert_eq!(server.text("/srv/b.txt").as_deref(), Some("beta"));
+    assert_eq!(
+        server
+            .partials
+            .lock()
+            .unwrap()
+            .get("/srv/b.txt.files-partial")
+            .cloned(),
+        Some(b"another job's".to_vec())
+    );
+}
+
+#[test]
 fn not_enough_space_here_fails_before_anything_is_fetched() {
     let server = FakeServer::with(&[("/srv/big.bin", "0123456789")]);
     let dst = tempfile::tempdir().unwrap();
@@ -512,6 +490,32 @@ fn not_enough_space_here_fails_before_anything_is_fetched() {
         error.message
     );
     assert!(tree(dst.path()).is_empty());
+}
+
+#[test]
+fn links_to_folders_are_left_and_links_to_files_bring_what_they_point_at() {
+    // G16: no question for each link to a folder; the space needed is what the link to a
+    // file points at (10 bytes), not the links' own sizes.
+    let server = FakeServer::with(&[
+        ("/srv/target-folder/inner.txt", "inner"),
+        ("/srv/files/t.txt", "0123456789"),
+        ("/srv/d/to-folder", "->/srv/target-folder"),
+        ("/srv/d/to-file", "->/srv/files/t.txt"),
+    ]);
+    let dst = tempfile::tempdir().unwrap();
+    let job = download(&server, &["/srv/d"], dst.path(), CopyMode::Copy).with_env(RemoteEnv {
+        free_space: |_| Ok(10),
+        sleep: Arc::new(|_| {}),
+    });
+    let (last, asked) = finish(job, &[]);
+    assert!(asked.is_empty(), "{asked:?}");
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    assert_eq!(tree(dst.path()), ["d\\", "d\\to-file=0123456789"]);
+    assert!(
+        last.summary.as_ref().unwrap().items_skipped >= 1,
+        "{:?}",
+        last.summary
+    );
 }
 
 #[test]
@@ -535,11 +539,55 @@ fn a_failed_download_leaves_no_partial_and_a_cancelled_one_neither() {
         &[],
         |queue, id| {
             let queue = Arc::clone(queue);
-            *server.at_half.lock().unwrap() = Some(Box::new(move || queue.cancel(id)));
+            *server.at_half.lock().unwrap() =
+                Some(Box::new(move |_: &FakeServer| queue.cancel(id)));
         },
     );
     assert_eq!(last.state, JobState::Cancelled);
     assert!(tree(dst.path()).is_empty(), "{:?}", tree(dst.path()));
+}
+
+#[test]
+fn wait_keeps_trying_a_remote_failure_until_it_passes() {
+    // G8: Wait tries again every second by itself, as in the jobs on this PC.
+    let server = FakeServer::with(&[("/srv/a.txt", "alpha")]);
+    server.download_drops.store(2, Ordering::SeqCst);
+    let dst = tempfile::tempdir().unwrap();
+    let (last, asked) = finish(
+        download(&server, &["/srv/a.txt"], dst.path(), CopyMode::Copy),
+        &[Answer::Wait],
+    );
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(tree(dst.path()), ["a.txt=alpha"]);
+}
+
+#[test]
+fn skip_for_all_holds_for_every_remote_failure_after_it() {
+    // G8: one answer for all, not one question per file.
+    let server = FakeServer::with(&[
+        ("/srv/a.txt", "a"),
+        ("/srv/b.txt", "b"),
+        ("/srv/c.txt", "c"),
+    ]);
+    server.download_drops.store(3, Ordering::SeqCst);
+    let dst = tempfile::tempdir().unwrap();
+    let (last, asked) = run_job(
+        download(
+            &server,
+            &["/srv/a.txt", "/srv/b.txt", "/srv/c.txt"],
+            dst.path(),
+            CopyMode::Copy,
+        ),
+        |_| AnswerDto {
+            answer: Answer::Skip,
+            for_all: true,
+        },
+        |_, _| {},
+    );
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    assert_eq!(last.summary.as_ref().map(|s| s.items_skipped), Some(3));
 }
 
 #[test]
@@ -553,6 +601,176 @@ fn a_move_from_the_server_removes_each_source_once_it_is_here() {
     assert_eq!(last.state, JobState::Done, "{:?}", last.error);
     assert_eq!(tree(dst.path()), ["docs\\", "docs\\a.txt=alpha"]);
     assert_eq!(server.paths(), ["/srv", "/srv/keep.txt"]);
+}
+
+#[test]
+fn a_move_whose_server_file_could_not_be_deleted_counts_it_as_skipped() {
+    // G19: copied but not moved is not "moved".
+    let server = FakeServer::with(&[("/srv/a.txt", "alpha")]);
+    server
+        .remove_fails
+        .lock()
+        .unwrap()
+        .insert("/srv/a.txt".to_owned(), u32::MAX);
+    let dst = tempfile::tempdir().unwrap();
+    let (last, _) = finish(
+        download(&server, &["/srv/a.txt"], dst.path(), CopyMode::Move),
+        &[Answer::Skip],
+    );
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    let summary = last.summary.unwrap();
+    assert_eq!((summary.items_done, summary.items_skipped), (0, 1));
+    assert_eq!(server.text("/srv/a.txt").as_deref(), Some("alpha"));
+    assert_eq!(tree(dst.path()), ["a.txt=alpha"]);
+}
+
+#[test]
+fn a_download_stops_when_the_file_grows_past_its_listed_size() {
+    // G20: a file that keeps coming can't fill this PC's disk.
+    let server = FakeServer::with(&[("/srv/stream.log", "0123456789")]);
+    server.grow.store(8 * 1024 * 1024, Ordering::SeqCst);
+    let dst = tempfile::tempdir().unwrap();
+    let (last, asked) = finish(
+        download(&server, &["/srv/stream.log"], dst.path(), CopyMode::Copy),
+        &[Answer::Skip],
+    );
+    let Some(Question::Failed { error, .. }) = asked.first() else {
+        panic!("{asked:?}");
+    };
+    assert!(error.message.contains("kept growing"), "{}", error.message);
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    assert!(tree(dst.path()).is_empty(), "{:?}", tree(dst.path()));
+}
+
+#[test]
+fn a_download_meeting_a_folder_here_asks_before_merging() {
+    // G35: as a local copy does.
+    let server = FakeServer::with(&[("/srv/docs/a.txt", "alpha")]);
+    let dst = tempfile::tempdir().unwrap();
+    write(&dst.path().join("docs").join("x.txt"), "mine");
+    let (last, asked) = finish(
+        download(&server, &["/srv/docs"], dst.path(), CopyMode::Copy),
+        &[Answer::Merge],
+    );
+    assert!(
+        matches!(asked.first(), Some(Question::Clash { source, target }) if source.is_dir && target.is_dir),
+        "{asked:?}"
+    );
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    assert_eq!(
+        tree(dst.path()),
+        ["docs\\", "docs\\a.txt=alpha", "docs\\x.txt=mine"]
+    );
+}
+
+#[test]
+fn an_upload_meeting_a_folder_on_the_server_asks_before_merging() {
+    // G35, the other way.
+    let server = FakeServer::with(&[("/srv/docs/x.txt", "theirs")]);
+    let src = tempfile::tempdir().unwrap();
+    write(&src.path().join("docs").join("a.txt"), "alpha");
+    let (last, asked) = finish(
+        upload(&server, &[src.path().join("docs")], "/srv", quick()),
+        &[Answer::Merge],
+    );
+    assert!(
+        matches!(asked.first(), Some(Question::Clash { source, target }) if source.is_dir && target.is_dir),
+        "{asked:?}"
+    );
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    assert_eq!(server.text("/srv/docs/a.txt").as_deref(), Some("alpha"));
+    assert_eq!(server.text("/srv/docs/x.txt").as_deref(), Some("theirs"));
+}
+
+#[test]
+fn a_tree_deeper_than_16_levels_is_refused_before_anything_is_copied() {
+    // G10: a walk that never ends can't crash Files.
+    let deep = format!(
+        "/srv/{}/leaf.txt",
+        (0..20)
+            .map(|i| format!("d{i}"))
+            .collect::<Vec<_>>()
+            .join("/")
+    );
+    let server = FakeServer::with(&[(deep.as_str(), "leaf")]);
+    let dst = tempfile::tempdir().unwrap();
+    let (last, _) = finish(
+        download(&server, &["/srv/d0"], dst.path(), CopyMode::Copy),
+        &[],
+    );
+    assert_eq!(last.state, JobState::Failed, "{:?}", last.summary);
+    let error = last.error.unwrap();
+    assert!(error.message.contains("16 levels"), "{}", error.message);
+    assert!(tree(dst.path()).is_empty(), "{:?}", tree(dst.path()));
+}
+
+#[test]
+fn pause_stops_a_running_transfer_and_resume_goes_on_from_its_partial() {
+    // G31.
+    let body = "x".repeat(10_000);
+    let server = FakeServer::with(&[("/srv/big.bin", body.as_str())]);
+    let dst = tempfile::tempdir().unwrap();
+    let slot: Slot = Arc::default();
+    let (hook_slot, once) = (Arc::clone(&slot), AtomicU32::new(0));
+    *server.at_half.lock().unwrap() = Some(Box::new(move |_: &FakeServer| {
+        if once.fetch_add(1, Ordering::SeqCst) == 0 {
+            let (queue, id) = wait_for(&hook_slot);
+            queue.pause(id);
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                queue.resume(id);
+            });
+        }
+    }));
+    let (last, _) = finish_with(
+        download(&server, &["/srv/big.bin"], dst.path(), CopyMode::Copy),
+        &[],
+        |queue, id| {
+            *slot.lock().unwrap() = Some((Arc::clone(queue), id));
+        },
+    );
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    assert_eq!(
+        fs::read_to_string(dst.path().join("big.bin")).unwrap(),
+        body
+    );
+    let froms = server.download_froms.lock().unwrap().clone();
+    assert_eq!(froms.len(), 2, "{froms:?}");
+    assert!(froms[1] > 0, "{froms:?}");
+}
+
+#[test]
+fn modified_times_come_over_both_ways() {
+    // G33.
+    let server = FakeServer::with(&[("/srv/a.txt", "alpha")]);
+    let dst = tempfile::tempdir().unwrap();
+    let (last, _) = finish(
+        download(&server, &["/srv/a.txt"], dst.path(), CopyMode::Copy),
+        &[],
+    );
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    let fetched = fs::metadata(dst.path().join("a.txt"))
+        .unwrap()
+        .modified()
+        .unwrap();
+    assert_eq!(ms_of(fetched), SERVER_TIME);
+    let server = FakeServer::with(&[("/srv/", "")]);
+    let src = tempfile::tempdir().unwrap();
+    let file = src.path().join("b.txt");
+    write(&file, "beta");
+    let when = UNIX_EPOCH + Duration::from_millis(1_700_000_000_000);
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(when)
+        .unwrap();
+    let (last, _) = finish(upload(&server, &[file], "/srv", quick()), &[]);
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    assert_eq!(
+        server.times_set.lock().unwrap().as_slice(),
+        [("/srv/b.txt".to_owned(), 1_700_000_000_000)]
+    );
 }
 
 #[test]
@@ -603,6 +821,45 @@ fn an_upload_whose_file_changed_meanwhile_starts_again_from_the_beginning() {
 }
 
 #[test]
+fn a_file_changed_while_it_was_sent_is_sent_again() {
+    // G21: never reported done torn.
+    let server = FakeServer::with(&[("/srv/", "")]);
+    let src = tempfile::tempdir().unwrap();
+    let file = src.path().join("a.txt");
+    write(&file, "first version");
+    let (changed, once) = (file.clone(), AtomicU32::new(0));
+    *server.at_half.lock().unwrap() = Some(Box::new(move |_: &FakeServer| {
+        if once.fetch_add(1, Ordering::SeqCst) == 0 {
+            write(&changed, "second, longer version");
+        }
+    }));
+    let (last, _) = finish(upload(&server, &[file], "/srv", quick()), &[]);
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    assert_eq!(
+        server.text("/srv/a.txt").as_deref(),
+        Some("second, longer version")
+    );
+}
+
+#[test]
+fn a_partial_longer_than_the_file_here_is_dropped_not_resumed() {
+    // G22.
+    let server = FakeServer::with(&[("/srv/", "")]);
+    server.drops.store(1, Ordering::SeqCst);
+    server.partial_extra.store(1_000, Ordering::SeqCst);
+    let src = tempfile::tempdir().unwrap();
+    write(&src.path().join("a.bin"), "0123456789");
+    let (last, asked) = finish(
+        upload(&server, &[src.path().join("a.bin")], "/srv", quick()),
+        &[],
+    );
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    assert!(asked.is_empty(), "{asked:?}");
+    assert_eq!(*server.starts.lock().unwrap(), [0, 0]);
+    assert_eq!(server.text("/srv/a.bin").as_deref(), Some("0123456789"));
+}
+
+#[test]
 fn after_four_tries_an_upload_asks_and_a_short_one_is_sent_once_more() {
     let server = FakeServer::with(&[("/srv/", "")]);
     server.drops.store(5, Ordering::SeqCst);
@@ -631,23 +888,114 @@ fn after_four_tries_an_upload_asks_and_a_short_one_is_sent_once_more() {
         .collect();
     assert_eq!(secs, [1, 2, 4, 8]);
     // Skipped: no partial left on the server, no file.
-    assert_eq!(server.partial_size("/srv/a.bin"), 0);
+    assert!(server.partials.lock().unwrap().is_empty());
     assert_eq!(server.text("/srv/a.bin"), None);
     // One short arrival is sent again whole, from the start.
     let server = FakeServer::with(&[("/srv/", "")]);
     server.shorts.store(1, Ordering::SeqCst);
     let (last, _) = finish(
-        upload(
-            &server,
-            &[src.path().join("a.bin")],
-            "/srv",
-            quick_env(&Arc::default(), || {}),
-        ),
+        upload(&server, &[src.path().join("a.bin")], "/srv", quick()),
         &[],
     );
     assert_eq!(last.state, JobState::Done, "{:?}", last.error);
     assert_eq!(server.text("/srv/a.bin").as_deref(), Some("0123456789"));
     assert_eq!(*server.starts.lock().unwrap(), [0, 0]);
+}
+
+#[test]
+fn cancel_during_a_wait_between_tries_leaves_no_partial_on_the_server() {
+    // G13.
+    let server = FakeServer::with(&[("/srv/", "")]);
+    server.drops.store(1, Ordering::SeqCst);
+    let src = tempfile::tempdir().unwrap();
+    write(&src.path().join("a.bin"), "0123456789");
+    let slot: Slot = Arc::default();
+    let waiting = Arc::clone(&slot);
+    let env = RemoteEnv {
+        free_space: |_| Ok(u64::MAX),
+        sleep: Arc::new(move |_| {
+            let (queue, id) = wait_for(&waiting);
+            queue.cancel(id);
+        }),
+    };
+    let (last, _) = finish_with(
+        upload(&server, &[src.path().join("a.bin")], "/srv", env),
+        &[],
+        |queue, id| {
+            *slot.lock().unwrap() = Some((Arc::clone(queue), id));
+        },
+    );
+    assert_eq!(last.state, JobState::Cancelled);
+    assert!(
+        server.partials.lock().unwrap().is_empty(),
+        "{:?}",
+        server.partials.lock().unwrap().keys().collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn an_upload_asks_when_the_server_cant_say_whether_the_name_is_taken() {
+    // G3: only "not there" means not there; a failed look is asked about.
+    let server = FakeServer::with(&[("/srv/a.txt", "theirs")]);
+    server
+        .stat_fails
+        .lock()
+        .unwrap()
+        .insert("/srv/a.txt".to_owned(), 1);
+    let src = tempfile::tempdir().unwrap();
+    write(&src.path().join("a.txt"), "mine");
+    let (_, asked) = finish(
+        upload(&server, &[src.path().join("a.txt")], "/srv", quick()),
+        &[Answer::Skip],
+    );
+    assert!(
+        matches!(asked.first(), Some(Question::Failed { .. })),
+        "{asked:?}"
+    );
+    assert_eq!(server.text("/srv/a.txt").as_deref(), Some("theirs"));
+}
+
+#[test]
+fn an_upload_never_replaces_a_file_saved_on_the_server_meanwhile() {
+    // G3: the sent file takes its name only where none is; both stay, and it asks.
+    let server = FakeServer::with(&[("/srv/", "")]);
+    *server.at_half.lock().unwrap() = Some(Box::new(|s: &FakeServer| {
+        if s.text("/srv/a.txt").is_none() {
+            s.put("/srv/a.txt", "theirs");
+        }
+    }));
+    let src = tempfile::tempdir().unwrap();
+    write(&src.path().join("a.txt"), "mine, longer");
+    let (_, asked) = finish(
+        upload(&server, &[src.path().join("a.txt")], "/srv", quick()),
+        &[Answer::Skip],
+    );
+    assert_eq!(server.text("/srv/a.txt").as_deref(), Some("theirs"));
+    assert!(
+        matches!(asked.first(), Some(Question::Failed { .. })),
+        "{asked:?}"
+    );
+    assert!(server.partials.lock().unwrap().is_empty());
+}
+
+#[test]
+fn the_upload_clash_shows_when_the_file_here_was_changed() {
+    // G11: this PC's real modified time, not 1 Jan 1970.
+    let server = FakeServer::with(&[("/srv/a.txt", "theirs")]);
+    let src = tempfile::tempdir().unwrap();
+    write(&src.path().join("a.txt"), "mine");
+    let (_, asked) = finish(
+        upload(&server, &[src.path().join("a.txt")], "/srv", quick()),
+        &[Answer::Skip],
+    );
+    let Some(Question::Clash { source, .. }) = asked.first() else {
+        panic!("{asked:?}");
+    };
+    assert!(
+        (now_ms() - source.modified_ms).abs() < 86_400_000,
+        "{}",
+        source.modified_ms
+    );
 }
 
 #[test]
@@ -657,7 +1005,7 @@ fn an_upload_clash_keeps_both_or_replaces_through_a_free_name() {
     write(&src.path().join("a.txt"), "mine");
     let sources = [src.path().join("a.txt")];
     let (_, asked) = finish(
-        upload(&server, &sources, "/srv", quick_env(&Arc::default(), || {})),
+        upload(&server, &sources, "/srv", quick()),
         &[Answer::KeepBoth],
     );
     assert!(
@@ -666,12 +1014,63 @@ fn an_upload_clash_keeps_both_or_replaces_through_a_free_name() {
     );
     assert_eq!(server.text("/srv/a (2).txt").as_deref(), Some("mine"));
     assert_eq!(server.text("/srv/a.txt").as_deref(), Some("theirs"));
-    let (_, _) = finish(
-        upload(&server, &sources, "/srv", quick_env(&Arc::default(), || {})),
+    finish(
+        upload(&server, &sources, "/srv", quick()),
         &[Answer::Replace],
     );
     assert_eq!(server.text("/srv/a.txt").as_deref(), Some("mine"));
     assert_eq!(server.paths(), ["/srv", "/srv/a (2).txt", "/srv/a.txt"]);
+}
+
+#[test]
+fn a_replace_whose_rename_failed_tries_only_the_rename_again() {
+    // G14: the old file is gone, the new one waits under its free name: Retry renames it.
+    let server = FakeServer::with(&[("/srv/a.txt", "theirs")]);
+    server.rename_fails.store(1, Ordering::SeqCst);
+    let src = tempfile::tempdir().unwrap();
+    write(&src.path().join("a.txt"), "mine");
+    let (last, asked) = finish(
+        upload(&server, &[src.path().join("a.txt")], "/srv", quick()),
+        &[Answer::Replace, Answer::Retry],
+    );
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    assert_eq!(asked.len(), 2, "{asked:?}");
+    assert_eq!(server.text("/srv/a.txt").as_deref(), Some("mine"));
+    assert_eq!(server.paths(), ["/srv", "/srv/a.txt"]);
+    assert_eq!(last.summary.as_ref().map(|s| s.items_done), Some(1));
+}
+
+#[test]
+fn a_name_plain_paths_miss_is_sent_by_its_own_path() {
+    // G15: notes. is read through its \\?\ path, never as notes beside it.
+    let server = FakeServer::with(&[("/srv/", "")]);
+    let src = tempfile::tempdir().unwrap();
+    write(&src.path().join("notes"), "the other one");
+    let dotted = src.path().join("notes.");
+    fs::write(files_win::verbatim(&dotted), "dotted").unwrap();
+    let (last, _) = finish(upload(&server, &[dotted], "/srv", quick()), &[]);
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    assert_eq!(server.text("/srv/notes.").as_deref(), Some("dotted"));
+}
+
+#[test]
+fn an_unreadable_entry_here_is_noted_and_the_rest_is_sent() {
+    // G18: a link to nothing is said beside the counts; it doesn't stop the job.
+    let server = FakeServer::with(&[("/srv/", "")]);
+    let src = tempfile::tempdir().unwrap();
+    write(&src.path().join("docs").join("a.txt"), "alpha");
+    junction(
+        &src.path().join("docs").join("gone"),
+        &src.path().join("nowhere"),
+    );
+    let (last, asked) = finish(
+        upload(&server, &[src.path().join("docs")], "/srv", quick()),
+        &[],
+    );
+    assert!(asked.is_empty(), "{asked:?}");
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    assert_eq!(server.text("/srv/docs/a.txt").as_deref(), Some("alpha"));
+    assert!(last.error.is_some(), "a note says what was left out");
 }
 
 #[test]
@@ -686,7 +1085,7 @@ fn a_move_to_the_server_deletes_each_file_here_once_it_arrived() {
         "/srv".to_owned(),
         CopyMode::Move,
     )
-    .with_env(quick_env(&Arc::default(), || {}));
+    .with_env(quick());
     let (last, _) = finish(job, &[]);
     assert_eq!(last.state, JobState::Done, "{:?}", last.error);
     assert_eq!(server.text("/srv/docs/a.txt").as_deref(), Some("alpha"));
@@ -708,4 +1107,69 @@ fn a_remote_delete_removes_for_good_and_counts_each_item() {
     assert_eq!(last.state, JobState::Done, "{:?}", last.error);
     assert_eq!(last.items_done, 2);
     assert_eq!(server.paths(), ["/srv", "/srv/keep.txt"]);
+}
+
+#[test]
+fn deleting_a_link_deletes_the_link_not_what_it_points_at() {
+    // G2.
+    let server = FakeServer::with(&[
+        ("/srv/releases/42/app.bin", "app"),
+        ("/srv/current", "->/srv/releases/42"),
+    ]);
+    let side: Arc<dyn RemoteSide> = server.clone();
+    let (last, _) = finish(
+        RemoteDeleteJob::new(side, vec!["/srv/current".to_owned()]),
+        &[],
+    );
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    assert_eq!(
+        server.text("/srv/releases/42/app.bin").as_deref(),
+        Some("app")
+    );
+    assert!(
+        !server.paths().contains(&"/srv/current".to_owned()),
+        "{:?}",
+        server.paths()
+    );
+}
+
+#[test]
+fn a_folder_holding_links_deletes_fully_and_leaves_what_they_point_at() {
+    // G2: a link inside, and a link to nothing, go as links.
+    let server = FakeServer::with(&[
+        ("/srv/keep/data.txt", "data"),
+        ("/srv/dir/link", "->/srv/keep"),
+        ("/srv/dir/dangling", "->/srv/gone"),
+        ("/srv/dir/f.txt", "f"),
+    ]);
+    let side: Arc<dyn RemoteSide> = server.clone();
+    let (last, _) = finish(RemoteDeleteJob::new(side, vec!["/srv/dir".to_owned()]), &[]);
+    assert_eq!(last.state, JobState::Done, "{:?}", last.error);
+    assert_eq!(server.paths(), ["/srv", "/srv/keep", "/srv/keep/data.txt"]);
+}
+
+#[test]
+fn cancel_stops_a_remote_delete_between_entries() {
+    // G9: a mistaken delete of a big folder stops when told.
+    let files: Vec<String> = (0..50).map(|i| format!("/srv/big/f{i:02}.txt")).collect();
+    let listed: Vec<(&str, &str)> = files.iter().map(|p| (p.as_str(), "x")).collect();
+    let server = FakeServer::with(&listed);
+    let slot: Slot = Arc::default();
+    let waiting = Arc::clone(&slot);
+    *server.at_removed.lock().unwrap() = Some(Box::new(move |count| {
+        if count == 10 {
+            let (queue, id) = wait_for(&waiting);
+            queue.cancel(id);
+        }
+    }));
+    let side: Arc<dyn RemoteSide> = server.clone();
+    let (last, _) = finish_with(
+        RemoteDeleteJob::new(side, vec!["/srv/big".to_owned()]),
+        &[],
+        |queue, id| {
+            *slot.lock().unwrap() = Some((Arc::clone(queue), id));
+        },
+    );
+    assert_eq!(last.state, JobState::Cancelled);
+    assert!(server.paths().len() > 30, "{}", server.paths().len());
 }

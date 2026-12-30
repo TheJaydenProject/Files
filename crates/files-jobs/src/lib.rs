@@ -20,6 +20,7 @@ mod journal;
 mod leftovers;
 mod queue;
 mod remote;
+mod remote_side;
 mod rename;
 #[cfg(test)]
 mod rename_props;
@@ -45,7 +46,8 @@ pub use held::{Checked, Held, HeldBy, what_holds};
 pub use journal::{Journal, OpRecord, now_ms};
 pub use leftovers::partials_in;
 pub use queue::{JobCtx, Queue};
-pub use remote::{RemoteCopyJob, RemoteDeleteJob, RemoteEnv, RemoteItem, RemoteSide};
+pub use remote::{RemoteCopyJob, RemoteDeleteJob};
+pub use remote_side::{RemoteEnv, RemoteItem, RemoteSide};
 pub use rename::rename;
 pub use sync::{
     CompareBy, CompareRow, CompareState, Seen, SyncAction, SyncDirection, SyncEntry, SyncEnv,

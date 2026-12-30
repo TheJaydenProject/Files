@@ -51,13 +51,24 @@ pub fn edit_refusal(name: &str, size: u64, free: u64) -> Option<IpcError> {
     })
 }
 
-/// A new name for a server's file: one name, never a path.
+/// Free bytes on the disk that holds `path`, asked of its nearest folder that exists: a
+/// folder Files hasn't made yet has no free space of its own (review G34). u64::MAX when
+/// Windows can't say, so nothing is refused on a guess.
+pub fn free_space_near(path: &Path) -> u64 {
+    path.ancestors()
+        .find(|folder| folder.is_dir())
+        .and_then(|folder| files_win::free_space(folder).ok())
+        .unwrap_or(u64::MAX)
+}
+
+/// A new name for a server's file: one name, never a path, and no control characters
+/// (NUL included), which no listing could show (review G25).
 fn checked_name(name: &str) -> Result<&str, IpcError> {
     let name = name.trim();
-    if name.is_empty() || name == "." || name == ".." || name.contains('/') {
+    if !files_net::is_one_name(name) || name.chars().any(char::is_control) {
         return Err(IpcError::new(
             ErrorCode::Invalid,
-            "A name can't be empty, “.” or “..”, or hold “/”.",
+            "A name can't be empty, “.” or “..”, or hold “/” or control characters.",
         ));
     }
     Ok(name)
@@ -114,6 +125,37 @@ impl LinkSide {
     ) -> Result<T, IpcError> {
         self.remotes.block_on(work)?
     }
+
+    /// Runs a transfer the job watches; after one given up mid-flight, the SFTP session is
+    /// opened again so no late reply is taken for the next request's (review G32).
+    fn watched<T: Send + 'static>(
+        &self,
+        work: impl Future<Output = Result<T, IpcError>> + Send + 'static,
+        moved: &AtomicU64,
+        watch: &mut dyn FnMut(u64) -> bool,
+    ) -> Result<T, IpcError> {
+        let result = self.remotes.run_watched(work, moved, watch);
+        if matches!(&result, Err(e) if e.code == ErrorCode::Cancelled) {
+            let _ = self.remotes.reopen_sftp(&self.server);
+        }
+        result
+    }
+}
+
+/// A server's answer about `path` as the jobs take it.
+fn item_of(path: &str, stat: &files_net::RemoteStat) -> RemoteItem {
+    RemoteItem {
+        name: path
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .unwrap_or(path)
+            .to_owned(),
+        is_dir: stat.is_dir,
+        is_link: stat.is_link,
+        size: stat.size,
+        modified_ms: stat.mtime.saturating_mul(1000),
+    }
 }
 
 impl RemoteSide for LinkSide {
@@ -128,18 +170,14 @@ impl RemoteSide for LinkSide {
 
     fn stat(&self, path: &str) -> Result<RemoteItem, IpcError> {
         let (link, at) = (self.link()?, path.to_owned());
+        let stat = self.run(async move { link.lstat_path(&at).await })?;
+        Ok(item_of(path, &stat))
+    }
+
+    fn stat_target(&self, path: &str) -> Result<RemoteItem, IpcError> {
+        let (link, at) = (self.link()?, path.to_owned());
         let stat = self.run(async move { link.stat_path(&at).await })?;
-        Ok(RemoteItem {
-            name: path
-                .trim_end_matches('/')
-                .rsplit('/')
-                .next()
-                .unwrap_or(path)
-                .to_owned(),
-            is_dir: stat.is_dir,
-            size: stat.size,
-            modified_ms: stat.mtime.saturating_mul(1000),
-        })
+        Ok(item_of(path, &stat))
     }
 
     fn list(&self, path: &str) -> Result<Vec<RemoteItem>, IpcError> {
@@ -149,8 +187,9 @@ impl RemoteSide for LinkSide {
             .iter()
             .map(|entry| RemoteItem {
                 name: String::from_utf16_lossy(&entry.name),
-                // A link to a folder isn't followed: it comes over as what it is.
-                is_dir: entry.is_dir() && !entry.is_link(),
+                // For a link, whether it points at a folder; the job never goes through it.
+                is_dir: entry.is_dir(),
+                is_link: entry.is_link(),
                 size: entry.size,
                 modified_ms: ticks_to_ms(entry.modified),
             })
@@ -167,35 +206,40 @@ impl RemoteSide for LinkSide {
         let link = self.link()?;
         let moved = Arc::new(AtomicU64::new(0));
         let (counted, at, into) = (moved.clone(), path.to_owned(), local.to_path_buf());
-        self.remotes.run_watched(
+        self.watched(
             async move { link.download_counted(&at, &into, from, &counted).await },
             &moved,
             watch,
         )
     }
 
-    fn partial_size(&self, path: &str) -> u64 {
+    fn partial_size(&self, partial: &str) -> u64 {
         let Ok(link) = self.link() else {
             return 0;
         };
-        let at = path.to_owned();
+        let at = partial.to_owned();
         self.remotes
             .block_on(async move { link.partial_size(&at).await })
             .unwrap_or(0)
     }
 
-    fn upload(
+    fn upload_into(
         &self,
         local: &Path,
+        partial: &str,
         path: &str,
         from: u64,
         watch: &mut dyn FnMut(u64) -> bool,
     ) -> Result<(), IpcError> {
         let link = self.link()?;
         let moved = Arc::new(AtomicU64::new(0));
-        let (counted, at, file) = (moved.clone(), path.to_owned(), local.to_path_buf());
-        self.remotes.run_watched(
-            async move { link.upload_counted(&file, &at, from, &counted).await },
+        let (counted, file) = (moved.clone(), local.to_path_buf());
+        let (partial, at) = (partial.to_owned(), path.to_owned());
+        self.watched(
+            async move {
+                link.upload_into_counted(&file, &partial, &at, from, &counted)
+                    .await
+            },
             &moved,
             watch,
         )
@@ -211,23 +255,49 @@ impl RemoteSide for LinkSide {
         self.run(async move { link.rename_path(&from, &to).await })
     }
 
-    fn remove(&self, path: &str) -> Result<(), IpcError> {
+    fn remove_file(&self, path: &str) -> Result<(), IpcError> {
         let (link, at) = (self.link()?, path.to_owned());
-        self.run(async move { link.remove_path(&at).await })
+        self.run(async move { link.remove_file(&at).await })
     }
 
-    fn remove_partial(&self, path: &str) {
-        // Only SFTP keeps a partial file between tries.
-        if let Ok(link) = self.link()
-            && link.can_resume()
-        {
-            let at = format!("{path}.files-partial");
-            let _ = self.run(async move { link.remove_path(&at).await });
+    fn remove_empty_folder(&self, path: &str) -> Result<(), IpcError> {
+        let (link, at) = (self.link()?, path.to_owned());
+        self.run(async move { link.remove_empty_folder(&at).await })
+    }
+
+    fn remove_tree(&self, path: &str, watch: &mut dyn FnMut(u64) -> bool) -> Result<(), IpcError> {
+        let link = self.link()?;
+        let removed = Arc::new(AtomicU64::new(0));
+        let (counted, at) = (removed.clone(), path.to_owned());
+        self.watched(
+            async move { link.remove_tree_counted(&at, &counted).await },
+            &removed,
+            watch,
+        )
+    }
+
+    fn remove_partial(&self, partial: &str) {
+        if let Ok(link) = self.link() {
+            let at = partial.to_owned();
+            let _ = self.run(async move {
+                link.remove_partial_file(&at).await;
+                Ok(())
+            });
         }
     }
 
     fn mark_downloaded(&self, local: &Path) {
         files_net::mark_of_the_web(local, &self.host_url);
+    }
+
+    fn set_modified(&self, path: &str, modified_ms: i64) {
+        if let Ok(link) = self.link() {
+            let at = path.to_owned();
+            let _ = self.run(async move {
+                link.set_modified(&at, modified_ms).await;
+                Ok(())
+            });
+        }
     }
 }
 
@@ -343,8 +413,11 @@ pub fn net_ops_start(
                 let (at, names) = remote_items(&state, &label, items)?;
                 let (side, server, folder) = side_for(&state, &at)?;
                 let sources = names.iter().map(|n| join_remote(&folder, n)).collect();
+                // In journal.db while it runs, so a stop half way offers its partial files
+                // at the next start (review G27).
                 let job =
-                    RemoteCopyJob::download(side, sources, PathBuf::from(target.trim()), mode);
+                    RemoteCopyJob::download(side, sources, PathBuf::from(target.trim()), mode)
+                        .journal(state.journal.clone());
                 (Box::new(job), word(mode), server, folder)
             }
             NetOpSpec::Upload {
@@ -445,9 +518,26 @@ pub async fn net_new_folder(
     .await
 }
 
+// Jobs driven through LinkSide against the WebDAV test server, and Panes' server tabs
+// (review G12): their own file, so they also run against the first round's code.
+#[cfg(test)]
+#[path = "net_ops_tests.rs"]
+mod server_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn free_space_is_asked_of_the_nearest_folder_that_exists() {
+        // Review G34: remote-edits\ doesn't exist before the first edit, and Windows has
+        // no free space for a folder that isn't there.
+        let d = tempfile::tempdir().unwrap();
+        let unmade = d.path().join("remote-edits").join("box");
+        assert!(files_win::free_space(&unmade).is_err());
+        let near = free_space_near(&unmade);
+        assert!(near > 0 && near < u64::MAX, "{near}");
+    }
 
     #[test]
     fn edit_fetches_at_once_only_files_up_to_64_mb_with_room_for_them() {

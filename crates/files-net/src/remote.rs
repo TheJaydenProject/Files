@@ -16,10 +16,26 @@ use crate::{Connection, DavClient, Questions, SecretStore, SftpClient, SshContex
 pub struct LiveServer {
     pub key: String,
     pub session: SshSession,
-    pub sftp: SftpClient,
+    /// Opened again on the same session after a request was given up (`reopen_sftp`).
+    sftp: Mutex<Arc<SftpClient>>,
     pub home: String,
     /// When it connected, in milliseconds since 1970.
     pub since_ms: i64,
+}
+
+impl LiveServer {
+    /// The SFTP session requests go on now.
+    pub fn sftp(&self) -> Arc<SftpClient> {
+        Arc::clone(&lock(&self.sftp))
+    }
+
+    /// Opens a fresh SFTP session on the same signed-in connection, so a reply to a
+    /// request that was given up mid-flight can never be taken for another's (review G32).
+    pub async fn reopen_sftp(&self) -> Result<(), IpcError> {
+        let fresh = SftpClient::open(&self.session).await?;
+        *lock(&self.sftp) = Arc::new(fresh);
+        Ok(())
+    }
 }
 
 /// The name a live server is kept under: `user@host:port`, the host in lower case.
@@ -190,12 +206,29 @@ impl Remotes {
                 Err(RecvTimeoutError::Timeout) => {
                     if !watch(moved.load(Ordering::Relaxed)) {
                         task.abort();
+                        // Cancelled is said only once the work has stopped, so nothing it
+                        // sent can land after (review G28).
+                        let (done_tx, done_rx) = std::sync::mpsc::sync_channel(1);
+                        self.runtime.spawn(async move {
+                            let _ = task.await;
+                            let _ = done_tx.send(());
+                        });
+                        let _ = done_rx.recv_timeout(std::time::Duration::from_secs(10));
                         return Err(IpcError::new(ErrorCode::Cancelled, "Cancelled."));
                     }
                 }
                 Err(RecvTimeoutError::Disconnected) => return Err(stopped()),
             }
         }
+    }
+
+    /// Opens a fresh SFTP session for the server kept as `key`, after a request on it was
+    /// given up mid-flight (review G32); a WebDAV server keeps no session.
+    pub fn reopen_sftp(&self, key: &str) -> Result<(), IpcError> {
+        let Some(live) = self.get(key) else {
+            return Ok(());
+        };
+        self.block_on(async move { live.reopen_sftp().await })?
     }
 
     /// Connects to `connection`'s server, or hands back the live one already there.
@@ -221,7 +254,7 @@ impl Remotes {
             Ok::<_, IpcError>(LiveServer {
                 key,
                 session,
-                sftp,
+                sftp: Mutex::new(Arc::new(sftp)),
                 home,
                 since_ms: now_ms(),
             })
@@ -309,7 +342,7 @@ impl Remotes {
                 let _ = batches.send(Ok(Some(batch)));
             };
             let result = match &server {
-                RemoteLink::Sftp(live) => live.sftp.list(&path, &mut hand_over).await,
+                RemoteLink::Sftp(live) => live.sftp().list(&path, &mut hand_over).await,
                 RemoteLink::Dav(live) => live.client.list(&path, &mut hand_over).await,
             };
             let _ = tx.send(result.map(|()| None));

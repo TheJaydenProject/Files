@@ -210,9 +210,15 @@ pub(crate) async fn off_the_workers<T: Send + 'static>(
 
 /// Tells each question to `window` alone: other windows neither see nor answer it.
 fn tell_window(app: &tauri::AppHandle, window: &str) -> files_net::Tell {
+    use tauri::Manager;
     use tauri_specta::Event;
     let (app, window) = (app.clone(), window.to_owned());
     Arc::new(move |id, question: &Question| {
+        // emit_to says Ok when no window has the label: a question for a window that's
+        // gone would wait for an answer nobody can give (review G29).
+        if app.get_webview_window(&window).is_none() {
+            return false;
+        }
         let event = NetQuestionEvent {
             id: u32::try_from(id).unwrap_or(u32::MAX),
             question: question_dto(question),
@@ -1328,13 +1334,15 @@ fn edit_now(state: &AppState, request: &NetPlaceRequest) -> Result<RemoteEditDto
         .ok_or_else(|| not_connected(&address))?;
     // Fetched at once, so only up to 64 MB and with room for it; a bigger file is copied
     // with F7, a job with progress and cancel (review F8).
-    let (looked, at) = (link.clone(), path.clone());
-    let size = remotes
-        .block_on(async move { looked.stat_path(&at).await })??
-        .size;
-    let free = files_win::free_space(&state.net.edits_dir).unwrap_or(u64::MAX);
-    if let Some(refused) = crate::commands::net_ops::edit_refusal(&name, size, free) {
-        return Err(refused);
+    if edit_fetches(state.net.edits.as_deref(), &server, &path) {
+        let (looked, at) = (link.clone(), path.clone());
+        let size = remotes
+            .block_on(async move { looked.stat_path(&at).await })??
+            .size;
+        let free = crate::commands::net_ops::free_space_near(&state.net.edits_dir);
+        if let Some(refused) = crate::commands::net_ops::edit_refusal(&name, size, free) {
+            return Err(refused);
+        }
     }
     let store = state.net.edit_store()?;
     let dir = state.net.edits_dir.clone();
@@ -1347,6 +1355,15 @@ fn edit_now(state: &AppState, request: &NetPlaceRequest) -> Result<RemoteEditDto
     let edit = fetched??;
     files_win::shell_open(&edit.local)?;
     Ok(edit_dto(&edit))
+}
+
+/// Whether Edit fetches `path` from `server` anew, so its size and the room for it are
+/// checked first: not when its copy holds changes the server hasn't got, which opens as
+/// it is however big the server's file grew (review G26).
+fn edit_fetches(store: Option<&files_net::EditStore>, server: &str, path: &str) -> bool {
+    !store
+        .and_then(|store| store.get(server, path))
+        .is_some_and(|open| open.local.exists() && files_net::has_unsent_change(&open))
 }
 
 /// The remote edits Files keeps, for the Cache dialog.
@@ -1743,6 +1760,41 @@ mod tests {
                 "yes".to_owned(),
             )]),
         }
+    }
+
+    #[test]
+    fn edit_checks_size_and_room_only_when_it_fetches() {
+        // Review G26: a copy with changes the server hasn't got opens as it is, so its
+        // server file growing past 64 MB never keeps it from opening.
+        let d = tempfile::tempdir().unwrap();
+        let store = files_net::EditStore::open_in_memory().unwrap();
+        let local = d.path().join("big.log");
+        std::fs::write(&local, "mine").unwrap();
+        let mut edit = files_net::RemoteEdit {
+            server: "me@box.lan:22".to_owned(),
+            path: "/srv/big.log".to_owned(),
+            local: local.clone(),
+            base_size: 4,
+            base_mtime: 0,
+            local_size: 4,
+            local_mtime: 0,
+            state: files_net::EditState::Edited,
+        };
+        store.put(&edit).unwrap();
+        assert!(!edit_fetches(Some(&store), "me@box.lan:22", "/srv/big.log"));
+        // Clean and unchanged since it was fetched: fetched again, so checked.
+        let (size, mtime) = files_net::copy_stamp(&local).unwrap();
+        edit.state = files_net::EditState::Clean;
+        edit.local_size = size;
+        edit.local_mtime = mtime;
+        store.put(&edit).unwrap();
+        assert!(edit_fetches(Some(&store), "me@box.lan:22", "/srv/big.log"));
+        assert!(edit_fetches(
+            Some(&store),
+            "me@box.lan:22",
+            "/srv/other.txt"
+        ));
+        assert!(edit_fetches(None, "me@box.lan:22", "/srv/big.log"));
     }
 
     #[test]

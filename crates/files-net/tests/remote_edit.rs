@@ -75,6 +75,7 @@ impl RemoteFiles for FakeServer {
             size: bytes.len() as u64,
             is_dir: false,
             mtime: *mtime,
+            is_link: false,
         })
     }
 

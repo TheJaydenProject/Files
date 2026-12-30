@@ -509,12 +509,21 @@ fn attrs_of(meta: &fs::Metadata) -> FileAttributes {
         atime: secs(meta.accessed()),
         ..FileAttributes::empty()
     };
-    attrs.set_type(if meta.is_dir() {
+    // A link (here a junction, as a test makes it) is a link, as on a real server.
+    attrs.set_type(if is_link(meta) {
+        FileMode::LNK
+    } else if meta.is_dir() {
         FileMode::DIR
     } else {
         FileMode::REG
     });
     attrs
+}
+
+fn is_link(meta: &fs::Metadata) -> bool {
+    use std::os::windows::fs::FileTypeExt;
+    let kind = meta.file_type();
+    kind.is_symlink() || kind.is_symlink_dir() || kind.is_symlink_file()
 }
 
 /// The two strings of a posix-rename request.
@@ -685,7 +694,13 @@ impl russh_sftp::server::Handler for Sftp {
     }
 
     async fn lstat(&mut self, id: u32, path: String) -> Result<Attrs, Self::Error> {
-        self.stat(id, path).await
+        self.count("lstat");
+        // The link itself, never what it points at.
+        let meta = fs::symlink_metadata(self.local(&path)).map_err(|e| status_of(&e))?;
+        Ok(Attrs {
+            id,
+            attrs: attrs_of(&meta),
+        })
     }
 
     async fn fstat(
@@ -721,7 +736,16 @@ impl russh_sftp::server::Handler for Sftp {
 
     async fn remove(&mut self, id: u32, filename: String) -> Result<Status, Self::Error> {
         self.count("remove");
-        fs::remove_file(self.local(&filename)).map_err(|e| status_of(&e))?;
+        let path = self.local(&filename);
+        // Unlinking a link removes the link alone; Windows takes a junction away as a
+        // folder, never what it points at.
+        let meta = fs::symlink_metadata(&path).map_err(|e| status_of(&e))?;
+        let removed = if std::os::windows::fs::FileTypeExt::is_symlink_dir(&meta.file_type()) {
+            fs::remove_dir(&path)
+        } else {
+            fs::remove_file(&path)
+        };
+        removed.map_err(|e| status_of(&e))?;
         Ok(ok(id))
     }
 
@@ -736,7 +760,14 @@ impl russh_sftp::server::Handler for Sftp {
     }
 
     async fn rmdir(&mut self, id: u32, path: String) -> Result<Status, Self::Error> {
-        fs::remove_dir(self.local(&path)).map_err(|e| status_of(&e))?;
+        self.count("rmdir");
+        let local = self.local(&path);
+        // A real server's rmdir refuses a link (it isn't a folder).
+        let meta = fs::symlink_metadata(&local).map_err(|e| status_of(&e))?;
+        if is_link(&meta) {
+            return Err(StatusCode::Failure);
+        }
+        fs::remove_dir(&local).map_err(|e| status_of(&e))?;
         Ok(ok(id))
     }
 

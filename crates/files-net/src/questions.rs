@@ -2,7 +2,7 @@
 //! queue): a new host key, a key's passphrase, a password, a server's own prompts, and a
 //! clash on upload.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::AtomicU64;
@@ -98,6 +98,10 @@ pub struct QuestionQueue {
     pending: Mutex<HashMap<u64, Waiting>>,
     next: AtomicU64,
     closed: Mutex<Option<Closed>>,
+    /// The windows that closed. The app never gives a label again in a run, so the label
+    /// names the window itself, and a question asked for one later is cancelled at once
+    /// (review G29). Always locked after `pending`.
+    gone_windows: Mutex<HashSet<String>>,
 }
 
 impl QuestionQueue {
@@ -158,11 +162,15 @@ impl QuestionQueue {
         waiting
     }
 
-    /// Answers `window`'s own questions with Cancel: it closed, so nobody will answer them.
+    /// Answers `window`'s own questions with Cancel, and any it asks later: it closed, so
+    /// nobody will answer them.
     pub fn cancel_window(&self, window: &str) {
+        // Under the questions' lock, so one asked meanwhile is cancelled here or refused
+        // in ask, never left waiting.
+        let mut pending = self.pending();
+        lock(&self.gone_windows).insert(window.to_owned());
         // Dropping each sender answers its question as Cancel.
-        self.pending()
-            .retain(|_, w| w.window.as_deref() != Some(window));
+        pending.retain(|_, w| w.window.as_deref() != Some(window));
     }
 
     /// Answers every waiting question with Cancel.
@@ -210,14 +218,24 @@ impl Questions for Asker {
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             + 1;
         let (tx, rx) = tokio::sync::oneshot::channel();
-        self.queue.pending().insert(
-            id,
-            Waiting {
-                window: self.window.clone(),
-                question: question.clone(),
-                answer: tx,
-            },
-        );
+        {
+            let mut pending = self.queue.pending();
+            let is_gone = self
+                .window
+                .as_ref()
+                .is_some_and(|window| lock(&self.queue.gone_windows).contains(window));
+            if is_gone {
+                return Box::pin(async { Answer::Cancel });
+            }
+            pending.insert(
+                id,
+                Waiting {
+                    window: self.window.clone(),
+                    question: question.clone(),
+                    answer: tx,
+                },
+            );
+        }
         if !(self.tell)(id, &question) {
             // No window heard it: nobody will answer.
             self.queue.pending().remove(&id);

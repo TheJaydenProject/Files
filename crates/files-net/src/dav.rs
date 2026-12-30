@@ -211,16 +211,7 @@ impl DavClient {
     ) -> Result<(), IpcError> {
         let folder = format!("{}/", path.trim_end_matches('/'));
         let props = self.propfind(&folder, "1").await?;
-        let own = folder.trim_end_matches('/');
-        let entries = props
-            .iter()
-            .filter(|p| p.path.trim_end_matches('/') != own)
-            .filter_map(|p| {
-                let name = name_of(p.path.trim_end_matches('/'));
-                (!name.is_empty()).then(|| entry_of(name, p))
-            })
-            .collect();
-        on_batch(entries);
+        on_batch(listed(folder.trim_end_matches('/'), &props));
         Ok(())
     }
 
@@ -237,7 +228,16 @@ impl DavClient {
             } else {
                 found.modified / TICKS_PER_SEC - EPOCH_GAP_SECS
             },
+            is_link: false,
         })
+    }
+
+    /// The size of the file at `path`; 0 when there is none.
+    pub async fn size_of(&self, path: &str) -> u64 {
+        match self.stat(path).await {
+            Ok(stat) if !stat.is_dir => stat.size,
+            _ => 0,
+        }
     }
 
     /// At most `len` bytes of `path` from `offset`, asking the server for those alone.
@@ -328,6 +328,82 @@ impl DavClient {
             .header("Overwrite", "T");
         self.send(move_over, remote).await?;
         Ok(())
+    }
+
+    /// A remote job's upload (review G3, G7): `local` PUT to the partial file `partial` with
+    /// If-None-Match: * (never over another file), then MOVEd to `remote` with Overwrite: F,
+    /// which never replaces: when something took the name meanwhile it fails and both
+    /// stay. (`upload`, the edit round trip's, replaces.) A PUT can't resume.
+    pub async fn upload_into(
+        &self,
+        local: &Path,
+        partial: &str,
+        remote: &str,
+        progress: &mut (dyn FnMut(u64) + Send),
+    ) -> Result<(), IpcError> {
+        let size = tokio::fs::metadata(local)
+            .await
+            .map_err(IpcError::from)?
+            .len();
+        let mut file = tokio::fs::File::open(local).await.map_err(IpcError::from)?;
+        let (tx, rx) = tokio::sync::mpsc::channel::<Result<Vec<u8>, std::io::Error>>(4);
+        let request = self
+            .request(Method::PUT, partial)
+            .header("Content-Length", size)
+            .header("If-None-Match", "*")
+            .body(reqwest::Body::wrap_stream(Chunks(rx)));
+        let feed = async move {
+            let mut sent = 0u64;
+            let mut buffer = vec![0u8; CHUNK];
+            loop {
+                match file.read(&mut buffer).await {
+                    Ok(0) => return,
+                    Ok(n) => {
+                        if tx.send(Ok(buffer[..n].to_vec())).await.is_err() {
+                            return;
+                        }
+                        sent += n as u64;
+                        progress(sent);
+                    }
+                    Err(e) => {
+                        let _ = tx.send(Err(e)).await;
+                        return;
+                    }
+                }
+            }
+        };
+        let (sent, ()) = tokio::join!(self.send(request, partial), feed);
+        match sent {
+            // If-None-Match: * with the partial's name taken (RFC 9110 13.1.2).
+            Err(e) if e.detail.as_deref() == Some("HTTP 412") => {
+                return Err(already_there(partial));
+            }
+            other => other?,
+        };
+        self.move_or_copy(b"MOVE", partial, remote).await
+    }
+
+    /// Deletes a file (or a collection with all it holds: WebDAV has no other DELETE).
+    pub async fn remove_file(&self, path: &str) -> Result<(), IpcError> {
+        self.send(self.request(Method::DELETE, path), path)
+            .await
+            .map(|_| ())
+    }
+
+    /// Deletes a folder that holds nothing; one holding anything stays and it fails.
+    pub async fn remove_empty_folder(&self, path: &str) -> Result<(), IpcError> {
+        let mut held = 0usize;
+        self.list(path, &mut |batch| held += batch.len()).await?;
+        if held > 0 {
+            return Err(IpcError::new(
+                ErrorCode::Invalid,
+                format!("{} isn't empty.", shown_name(path)),
+            ));
+        }
+        let folder = format!("{}/", path.trim_end_matches('/'));
+        self.send(self.request(Method::DELETE, &folder), path)
+            .await
+            .map(|_| ())
     }
 
     /// Downloads `remote` into `local` from byte `from` (appending to what `local` holds),
@@ -591,6 +667,20 @@ fn name_of(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
+/// The entries of the folder `own` in a PROPFIND reply: only what is one name below it.
+/// The folder itself, `.`, `..`, and a row that isn't a single name below it (a broken
+/// server's `..`, a name holding an encoded `/`) are left out (review G24).
+fn listed(own: &str, props: &[DavProps]) -> Vec<RawEntry> {
+    let prefix = format!("{}/", own.trim_end_matches('/'));
+    props
+        .iter()
+        .filter_map(|p| {
+            let name = p.path.trim_end_matches('/').strip_prefix(prefix.as_str())?;
+            crate::is_one_name(name).then(|| entry_of(name, p))
+        })
+        .collect()
+}
+
 /// A file's or folder's name as messages give it; `/` for the root.
 fn shown_name(path: &str) -> &str {
     match name_of(path.trim_end_matches('/')) {
@@ -631,6 +721,34 @@ fn entry_of(name: &str, props: &DavProps) -> RawEntry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_listing_keeps_only_what_is_one_name_below_the_folder() {
+        // Review G24: a broken server's ".." row, or a name holding an encoded "/", would
+        // point outside the folder once joined.
+        let row = |path: &str| DavProps {
+            path: path.to_owned(),
+            is_dir: false,
+            size: 1,
+            modified: 0,
+        };
+        let props = [
+            row("/docs/"),
+            row("/docs/a.txt"),
+            row("/docs/./"),
+            row("/docs/../"),
+            row("/docs/x/y.txt"),
+            row("/other/b.txt"),
+            row("/docs/c.txt"),
+        ];
+        let names: Vec<String> = listed("/docs", &props)
+            .iter()
+            .map(|e| String::from_utf16_lossy(&e.name))
+            .collect();
+        assert_eq!(names, ["a.txt", "c.txt"]);
+        // The root's own row is left out too.
+        assert_eq!(listed("", &[row("/"), row("/a.txt")]).len(), 1);
+    }
 
     #[test]
     fn urls_encode_each_name_and_keep_a_folders_slash() {

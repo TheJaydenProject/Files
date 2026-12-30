@@ -128,28 +128,28 @@ impl RemoteFiles for crate::DavClient {
 impl RemoteFiles for crate::RemoteLink {
     fn host(&self) -> &str {
         match self {
-            crate::RemoteLink::Sftp(live) => live.sftp.host(),
+            crate::RemoteLink::Sftp(live) => live.session.host(),
             crate::RemoteLink::Dav(live) => live.client.host(),
         }
     }
 
     async fn stat(&self, path: &str) -> Result<RemoteStat, IpcError> {
         match self {
-            crate::RemoteLink::Sftp(live) => RemoteFiles::stat(&live.sftp, path).await,
+            crate::RemoteLink::Sftp(live) => RemoteFiles::stat(&*live.sftp(), path).await,
             crate::RemoteLink::Dav(live) => RemoteFiles::stat(&live.client, path).await,
         }
     }
 
     async fn download_to(&self, path: &str, local: &Path) -> Result<u64, IpcError> {
         match self {
-            crate::RemoteLink::Sftp(live) => live.sftp.download_to(path, local).await,
+            crate::RemoteLink::Sftp(live) => live.sftp().download_to(path, local).await,
             crate::RemoteLink::Dav(live) => live.client.download_to(path, local).await,
         }
     }
 
     async fn upload_from(&self, local: &Path, path: &str) -> Result<(), IpcError> {
         match self {
-            crate::RemoteLink::Sftp(live) => live.sftp.upload_from(local, path).await,
+            crate::RemoteLink::Sftp(live) => live.sftp().upload_from(local, path).await,
             crate::RemoteLink::Dav(live) => live.client.upload_from(local, path).await,
         }
     }
@@ -719,6 +719,7 @@ pub async fn upload_edit<F: RemoteFiles>(
             size: std::fs::metadata(&edit.local).map_or(0, |m| m.len()),
             is_dir: false,
             mtime: 0,
+            is_link: false,
         },
     };
     if target != path {

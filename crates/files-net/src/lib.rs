@@ -40,7 +40,7 @@ pub use remote_edit::{
     discard_edit, edit_copy_path, has_program_to_open, has_unsent_change, host_url, is_program,
     is_program_with, mark_of_the_web, start_edit, upload_edit,
 };
-pub use sftp::{RemoteCaps, RemoteStat, SFTP_CAPS, SftpClient};
+pub use sftp::{RemoteCaps, RemoteStat, SFTP_CAPS, SftpClient, is_one_name};
 pub use smb::{
     DriveMaps, WindowsWnet, Wnet, WnetError, disconnect_drive, free_letters, list_shares,
     map_drive, server_and_share, sign_in, wnet_error,
