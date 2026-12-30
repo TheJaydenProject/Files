@@ -14,6 +14,8 @@ pub enum MediaError {
     /// A PDF that opens only with its password: its first page can't be drawn.
     #[error("This PDF opens only with its password.")]
     Locked,
+    #[error("This book couldn't be read: {0}")]
+    BookUnreadable(String),
 }
 
 /// What to install, by kind: the Store's extension Windows offers for it.

@@ -7,6 +7,8 @@ export type MenuEntry =
       title: string;
       keys: readonly string[];
       isEnabled: boolean;
+      /** Why a greyed item can't act, where its command says; null otherwise. */
+      why: string | null;
       /** A toggle's state (Folders first); null for an item that isn't a toggle. */
       isOn: boolean | null;
       /** The menu it opens in its place (View, Sort By); null for a plain item. */
@@ -40,12 +42,14 @@ export function menuEntries(
     }
     group = place.group;
     const lit = command.lit?.(ctx);
+    const isEnabled = command.enabled?.(ctx) ?? true;
     entries.push({
       kind: "item",
       id: command.id,
       title: command.menuText?.(ctx) ?? titleOf(command, ctx),
       keys: keysFor(command.id),
-      isEnabled: command.enabled?.(ctx) ?? true,
+      isEnabled,
+      why: isEnabled ? null : (command.why?.(ctx) ?? null),
       // `lit` text is live status, such as "3 running", not an on or off.
       isOn: typeof lit === "boolean" ? lit : null,
       submenu: command.submenu ?? null,

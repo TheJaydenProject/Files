@@ -7,6 +7,7 @@ import { registerAllCommands } from "./commands/register-all";
 import { archiveControls } from "./features/archive/archive-actions";
 import { binControls } from "./features/bin/bin-actions";
 import { bookControls } from "./features/books/active-book";
+import { booksControls } from "./features/books/books-actions";
 import { compareControls } from "./features/compare/compare-actions";
 import { frameControls } from "./features/frame/active-frame";
 import { windowTabControls } from "./features/frame/active-window-tabs";
@@ -109,6 +110,7 @@ registerAllCommands({
   viewer: viewerControls,
   pdf: pdfControls,
   book: bookControls,
+  books: booksControls,
   marks: {
     showsLocalFolder: () => isLocalFolder(activePane()?.address() ?? ""),
     selectMarked: () => {

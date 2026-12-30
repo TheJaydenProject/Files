@@ -297,6 +297,8 @@ struct PaneEntry {
     searches: Arc<Searches>,
     /// The archives' passwords given this session.
     passwords: Arc<ArchivePasswords>,
+    /// The Books shelf, for `books://Books`.
+    shelf: Arc<Shelf>,
 }
 
 /// Archives' passwords given this session, by the archive's lower-cased path; kept until
@@ -358,6 +360,46 @@ pub struct Panes {
     /// The searches run this session (DESIGN 7.7 `search://<id>`).
     searches: Arc<Searches>,
     passwords: Arc<ArchivePasswords>,
+    /// The Books shelf's folder, and what its columns read.
+    shelf: Arc<Shelf>,
+}
+
+/// The Books shelf (`books://Books`): the folder it shows (`books.folder`, else Files'
+/// own), the reading positions its Progress column reads, and each book's title and
+/// author, read once per version of the file.
+#[derive(Default)]
+pub struct Shelf {
+    folder: Mutex<PathBuf>,
+    reading: Mutex<Option<Arc<crate::commands::readers::Reading>>>,
+    meta: Mutex<HashMap<PictureKey, Option<(String, String)>>>,
+}
+
+impl Shelf {
+    /// How far through the book at `path` the reader is, in whole percent.
+    fn progress(&self, path: &Path) -> Option<u32> {
+        let reading = lock(&self.reading).clone()?;
+        let pos = reading.book(path)?;
+        // In 0..=100 by the clamp, so the cast keeps it whole.
+        Some((pos.progress.clamp(0.0, 1.0) * 100.0).round() as u32)
+    }
+
+    /// The book's title and author, from the book itself.
+    fn meta(&self, path: &Path, facts: &EntryFacts) -> Option<(String, String)> {
+        let key = (path.display().to_string(), facts.size, facts.modified_ms);
+        if let Some(known) = lock(&self.meta).get(&key) {
+            return known.clone();
+        }
+        let found = files_media::book_metadata(path)
+            .ok()
+            .map(|meta| (meta.title, meta.author));
+        let mut meta = lock(&self.meta);
+        // SIMPLIFICATION: as the picture sizes, past the cap the cache starts again.
+        if meta.len() >= DIMS_KEPT {
+            meta.clear();
+        }
+        meta.insert(key, found.clone());
+        found
+    }
 }
 
 /// What a row's cells are worked out from, besides the row.
@@ -432,6 +474,7 @@ impl Panes {
                     work_tree: None,
                     searches: Arc::clone(&self.searches),
                     passwords: Arc::clone(&self.passwords),
+                    shelf: Arc::clone(&self.shelf),
                 };
                 let next = begin_read(&mut entry)?;
                 let shared = Arc::new(Mutex::new(entry));
@@ -765,6 +808,25 @@ impl Panes {
                 text: folder.clone(),
             }),
             "deleted" => facts.map_or(V::None, |f| V::Date { ms: f.created_ms }),
+            // The Books shelf's columns: how far the book is read, and what it says it is.
+            "progress" => path
+                .and_then(|p| self.shelf.progress(p))
+                .map_or(V::None, |percent| V::Percent { percent }),
+            "title" | "author" => match (path, facts) {
+                (Some(path), Some(facts)) if !row.is_dir => {
+                    self.shelf
+                        .meta(path, facts)
+                        .map_or(V::None, |(title, author)| {
+                            let text = if id == "title" { title } else { author };
+                            if text.is_empty() {
+                                V::None
+                            } else {
+                                V::Text { text }
+                            }
+                        })
+                }
+                _ => V::None,
+            },
             "dims" if !row.is_dir && files_vfs::is_picture(&row.name) => match (path, facts) {
                 (Some(path), Some(facts)) => self
                     .picture_size(&path.display().to_string(), facts)
@@ -808,6 +870,16 @@ impl Panes {
     }
 
     /// Uses `store` for the checksum columns and groups, in tabs open now and later.
+    /// Where the Books shelf reads its books: `books.folder`, or Files' own.
+    pub fn set_books_folder(&self, folder: PathBuf) {
+        *lock(&self.shelf.folder) = folder;
+    }
+
+    /// The reading positions the Books shelf's Progress column reads.
+    pub fn use_reading(&self, reading: Arc<crate::commands::readers::Reading>) {
+        *lock(&self.shelf.reading) = Some(reading);
+    }
+
     pub fn use_hashes(&self, store: Arc<HashStore>) {
         *lock(&self.hashes) = Some(Arc::clone(&store));
         for shared in lock(&self.tabs).values() {
@@ -1291,6 +1363,11 @@ fn begin_read(entry: &mut PaneEntry) -> Result<NextRead, IpcError> {
         Address::Bin => {
             let place: Arc<dyn files_vfs::Place> = Arc::new(crate::commands::bin::BinPlace);
             Some((place, Address::Bin))
+        }
+        Address::Books => {
+            let folder = lock(&entry.shelf.folder).clone();
+            let place: Arc<dyn files_vfs::Place> = Arc::new(files_vfs::BooksPlace::new(folder));
+            Some((place, Address::Books))
         }
         address => {
             let place = place_for(address).ok_or_else(|| {
@@ -2340,6 +2417,63 @@ mod tests {
         };
         assert_eq!(Path::new(&path), d.path().join("manual.PDF"));
         panes.close(&tab(1));
+    }
+
+    #[test]
+    fn shelf_shows_progress_from_reading_store() {
+        use crate::commands::readers::Reading;
+        let d = tempfile::tempdir().unwrap();
+        let container: &[u8] = br#"<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>"#;
+        let opf: &[u8] = br#"<package xmlns="http://www.idpf.org/2007/opf"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>The Quiet Town</dc:title><dc:creator>A. Writer</dc:creator></metadata></package>"#;
+        let novel = crate::protocols::tests::epub_in(
+            d.path(),
+            &[
+                ("mimetype", b"application/epub+zip"),
+                ("META-INF/container.xml", container),
+                ("OEBPS/content.opf", opf),
+            ],
+        );
+        std::fs::write(d.path().join("notes.txt"), "not a book").unwrap();
+        let reading = Arc::new(Reading::new(
+            files_settings::ReadingStore::default(),
+            std::time::Duration::from_secs(60),
+            |_: &files_settings::ReadingStore| {},
+        ));
+        let pos = files_settings::BookPos {
+            cfi: "epubcfi(/6/4!/4/2/1:0)".to_owned(),
+            progress: 0.62,
+        };
+        reading.set_book(&novel, pos, 1_000);
+        let panes = Panes::default();
+        panes.use_reading(Arc::clone(&reading));
+        panes.set_books_folder(d.path().to_path_buf());
+        let rx = open(&panes, &tab(1), "books://Books");
+        let done = last(&rx);
+        let columns = ["progress", "title", "author", "server"].map(str::to_owned);
+        let rows = panes
+            .window_with(&tab(1), 0, done.rows_in_view, None, &columns)
+            .unwrap()
+            .rows;
+        // A book on the shelf opens as itself, from where it is.
+        let opened = rows
+            .first()
+            .map(|r| panes.entry_open(&tab(1), r.id, done.generation, true));
+        panes.close(&tab(1));
+        let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["novel.epub"], "books only");
+        let values = &rows[0].values;
+        assert!(
+            matches!(values[0], ColumnValue::Percent { percent: 62 }),
+            "{values:?}"
+        );
+        assert!(matches!(&values[1], ColumnValue::Text { text } if text == "The Quiet Town"));
+        assert!(matches!(&values[2], ColumnValue::Text { text } if text == "A. Writer"));
+        // The books' server isn't set up yet (Q-4).
+        assert!(matches!(values[3], ColumnValue::None));
+        let Some(Ok(OpenOutcome::Book { path })) = opened else {
+            panic!("the shelf's book opens in the books reader: {opened:?}");
+        };
+        assert_eq!(Path::new(&path), novel);
     }
 
     #[test]

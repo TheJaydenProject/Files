@@ -28,6 +28,7 @@ import {
 import { CompressDialog } from "./features/archive/compress-dialog";
 import { ExtractToDialog } from "./features/archive/extract-to-dialog";
 import { PasswordDialog } from "./features/archive/password-dialog";
+import { BooksFolderDialog } from "./features/books/books-folder-dialog";
 import { CompareOverlay } from "./features/compare/compare-view";
 import { DiagnosticsPage } from "./features/diagnostics/diagnostics-page";
 import { Frame } from "./features/frame/frame";
@@ -49,6 +50,7 @@ import { HeldDialog } from "./features/ops/held-dialog";
 import { JobCards } from "./features/ops/job-cards";
 import { NewFileDialog } from "./features/ops/new-file-dialog";
 import {
+  isLocalFolder,
   opsControls,
   refreshClipboard,
   setConfirmsDeletes,
@@ -64,6 +66,7 @@ import {
   paletteItems,
 } from "./features/palette/palette-model";
 import { activePane } from "./features/panes/active-pane";
+import { BOOKS_ADDRESS } from "./features/panes/crumbs";
 import { listenForDrags } from "./features/panes/drag";
 import { setGitConfig } from "./features/panes/git-state";
 import { setFavourites } from "./features/places/favourites";
@@ -532,6 +535,23 @@ export function App() {
         <DiagnosticsPage
           onClose={() => setOverlay(null)}
           onOpenLogFolder={() => runCommand("app.open-log-folder")}
+        />
+      )}
+      {overlay === "booksFolder" && (
+        <BooksFolderDialog
+          shown={
+            isLocalFolder(activePane()?.address() ?? "")
+              ? (activePane()?.address() ?? "")
+              : ""
+          }
+          onDone={() => {
+            setOverlay(null);
+            // A shelf open now reads the folder it reads from now.
+            if (activePane()?.address() === BOOKS_ADDRESS) {
+              goToPlace(BOOKS_ADDRESS);
+            }
+          }}
+          onClose={() => setOverlay(null)}
         />
       )}
       {overlay === "partials" && (

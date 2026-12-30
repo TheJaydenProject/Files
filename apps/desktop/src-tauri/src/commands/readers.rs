@@ -326,6 +326,89 @@ pub fn pdf_position(
     Ok(())
 }
 
+/// The folder the Books shelf shows: `books.folder`, else Files' own, `<data
+/// folder>\books`, made the first time it's needed.
+pub fn books_folder(
+    dir: &files_settings::DataDir,
+    books: &files_settings::BooksConfig,
+) -> std::path::PathBuf {
+    let chosen = books.folder.trim();
+    if !chosen.is_empty() {
+        return std::path::PathBuf::from(chosen);
+    }
+    let own = dir.root().join("books");
+    if let Err(e) = std::fs::create_dir_all(&own) {
+        tracing::warn!(error = %e, "Files' own books folder wasn't made");
+    }
+    own
+}
+
+/// What Books folder… keeps as `books.folder`: the folder chosen, which must be one, or
+/// "" for Files' own.
+pub fn chosen_books_folder(path: Option<&str>) -> Result<String, IpcError> {
+    let Some(path) = path.map(str::trim).filter(|p| !p.is_empty()) else {
+        return Ok(String::new());
+    };
+    let full = full_path(path)?;
+    if !full.is_dir() {
+        return Err(IpcError::new(
+            ErrorCode::NotFound,
+            format!("There's no folder at “{}”.", full.display()),
+        ));
+    }
+    Ok(full.display().to_string())
+}
+
+/// The folder the Books shelf reads, and whether it's Files' own (Books folder… says
+/// "Files' own: <path>").
+#[derive(Debug, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct BooksFolder {
+    pub path: String,
+    pub is_own: bool,
+}
+
+fn books_folder_now(state: &AppState) -> BooksFolder {
+    let books = state.settings.config().books.clone();
+    BooksFolder {
+        path: books_folder(state.settings.dir(), &books)
+            .display()
+            .to_string(),
+        is_own: books.folder.trim().is_empty(),
+    }
+}
+
+/// Where the Books shelf reads now.
+#[tauri::command(async)]
+pub fn books_folder_get(state: tauri::State<'_, AppState>) -> BooksFolder {
+    books_folder_now(&state)
+}
+
+#[derive(Debug, Deserialize, specta::Type)]
+pub struct BooksFolderRequest {
+    /// None for Files' own.
+    pub path: Option<String>,
+}
+
+/// Books folder… (`books.folder`): the shelf reads the folder chosen, or Files' own.
+#[tauri::command(async)]
+pub fn books_folder_set(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    request: BooksFolderRequest,
+) -> Result<BooksFolder, IpcError> {
+    let chosen = chosen_books_folder(request.path.as_deref())?;
+    let config = state
+        .settings
+        .set_config("books.folder", toml_edit::value(chosen))
+        .map_err(crate::commands::settings::to_ipc_error)?;
+    state
+        .panes
+        .set_books_folder(books_folder(state.settings.dir(), &config.books));
+    crate::commands::settings::announce(&app, &state);
+    Ok(books_folder_now(&state))
+}
+
 /// What the books reader reads a book as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "lowercase")]
@@ -536,6 +619,42 @@ mod tests {
             columns: 2,
             zoom: PdfZoom::FIT,
         }
+    }
+
+    #[test]
+    fn the_books_folder_must_be_a_folder() {
+        let d = tempfile::tempdir().unwrap();
+        let folder = d.path().display().to_string();
+        assert_eq!(chosen_books_folder(Some(&folder)).unwrap(), folder);
+        // Nothing chosen, or only spaces: Files' own again.
+        assert_eq!(chosen_books_folder(None).unwrap(), "");
+        assert_eq!(chosen_books_folder(Some("  ")).unwrap(), "");
+        let file = d.path().join("a.txt");
+        std::fs::write(&file, "x").unwrap();
+        for wrong in [file.display().to_string(), r"C:\no\such\folder".to_owned()] {
+            let refused = chosen_books_folder(Some(&wrong)).unwrap_err();
+            assert_eq!(refused.code, ErrorCode::NotFound, "{wrong}");
+        }
+        assert_eq!(
+            chosen_books_folder(Some("books")).unwrap_err().code,
+            ErrorCode::Invalid,
+            "a full path"
+        );
+    }
+
+    #[test]
+    fn the_shelf_reads_the_books_folder_or_files_own() {
+        let d = tempfile::tempdir().unwrap();
+        let data = files_settings::DataDir::at(d.path().join("data"));
+        let mut books = files_settings::BooksConfig::default();
+        // Files' own, made the first time the shelf needs it.
+        let own = books_folder(&data, &books);
+        assert_eq!(own, d.path().join("data").join("books"));
+        assert!(own.is_dir());
+        books.folder = r"D:\Library".to_owned();
+        assert_eq!(books_folder(&data, &books), PathBuf::from(r"D:\Library"));
+        books.folder = "  ".to_owned();
+        assert_eq!(books_folder(&data, &books), own);
     }
 
     #[test]

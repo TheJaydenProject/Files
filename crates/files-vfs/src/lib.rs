@@ -2,6 +2,7 @@
 //! Folder listings: the model each pane shows, built from batches as they arrive.
 
 mod archive_place;
+mod books_place;
 mod columns;
 mod groups;
 mod listing;
@@ -16,6 +17,7 @@ mod watch;
 pub use archive_place::{
     ArchivePlace, archive_index, archive_index_until, error_of as archive_error,
 };
+pub use books_place::{BOOK_EXTENSIONS, BooksPlace, is_book_name};
 pub use columns::{
     COLUMNS, ColumnDef, ColumnKind, ColumnValue, GitBadge, Places, Subject, attr_letters, column,
     dims_of, is_picture, picture_dims, type_name, use_type_names,

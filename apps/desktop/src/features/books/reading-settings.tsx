@@ -1,4 +1,5 @@
 import { type KeyboardEvent, useRef, useState } from "react";
+import { NO_BOOKS_SERVER } from "../../commands/books-commands";
 import {
   BOOK_SETTINGS,
   type BookGroup,
@@ -31,9 +32,6 @@ const GROUPS = new Set<string>([
   "colours",
   "styles",
 ]);
-
-/** Part II's words for the books' server, which waits on Q-4. */
-export const NO_BOOKS_SERVER = "Needs the books' server, not set up yet.";
 
 /** Where the reader is in the book, for the Progress tab. */
 export interface BookProgress {

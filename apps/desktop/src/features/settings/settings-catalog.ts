@@ -100,6 +100,14 @@ export const ROW_WORDS = {
     "photos",
     "viewer",
   ],
+  pdfApp: [
+    "Offer Files for PDFs",
+    "Windows",
+    "Open with",
+    "Default apps",
+    "PDF",
+    "reader",
+  ],
   restartExplorer: ["Restart File Explorer", "Windows"],
   gitShow: ["Show git state", "git.show", "Git", "badges", "branch"],
   gitClean: [
@@ -136,6 +144,7 @@ export const SECTION_ROWS = {
     ROW_WORDS.trayWinE,
     ROW_WORDS.links,
     ROW_WORDS.pictureApp,
+    ROW_WORDS.pdfApp,
     ROW_WORDS.restartExplorer,
   ],
   git: [ROW_WORDS.gitShow, ROW_WORDS.gitClean],

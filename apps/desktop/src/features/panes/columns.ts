@@ -59,6 +59,13 @@ export function searchColumns(isContents: boolean): ColumnDef[] {
   ).sort((a, b) => a.place - b.place);
 }
 
+/** The Books shelf's columns after the name: Progress, Server, Title and Author. */
+export function booksColumns(): ColumnDef[] {
+  return COLUMNS.filter((c) => c.places === "books").sort(
+    (a, b) => a.place - b.place,
+  );
+}
+
 /** The Recycle Bin's columns after the name (B-17): Original location, Date deleted, Size. */
 export function binColumns(): ColumnDef[] {
   return COLUMNS.filter((c) => c.places === "bin" || c.id === "size").sort(

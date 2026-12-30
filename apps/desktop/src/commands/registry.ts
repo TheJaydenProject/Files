@@ -57,6 +57,7 @@ export interface Command {
   submenu?: MenuArea; // choosing it in a menu opens this menu there instead
   when?: (c: Ctx) => boolean; // false: hidden
   enabled?: (c: Ctx) => boolean; // false: shown greyed
+  why?: (c: Ctx) => string | undefined; // why it's greyed, said on its menu item
   lit?: (c: Ctx) => boolean | string; // toggle state or live status text
   inFields?: boolean; // works while typing
   everywhere?: boolean; // offered from any window

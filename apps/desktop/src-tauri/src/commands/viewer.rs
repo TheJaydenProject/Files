@@ -346,6 +346,31 @@ pub fn marks_list(state: tauri::State<'_, AppState>, request: FolderMarksRequest
     state.marks.list(&request.folder)
 }
 
+/// Whether Files is offered for PDFs ("Offer Files for PDFs").
+#[tauri::command(async)]
+pub fn pdf_app_offered() -> bool {
+    files_shell::pdf_app_registered(&files_shell::RegRoot::user())
+}
+
+/// "Offer Files for PDFs": Files in Open with for PDFs, and among the kinds Default apps
+/// can give it; off takes the offer back. Only you can make Files the default.
+#[tauri::command(async)]
+pub fn pdf_app_offer(on: bool) -> Result<bool, IpcError> {
+    let root = files_shell::RegRoot::user();
+    let changed = if on {
+        files_shell::register_pdf_app(&root, &std::env::current_exe()?)
+    } else {
+        files_shell::unregister_pdf_app(&root)
+    };
+    changed.map_err(|e| {
+        IpcError::new(
+            ErrorCode::AccessDenied,
+            format!("Windows refused a registry change: {e}"),
+        )
+    })?;
+    Ok(pdf_app_offered())
+}
+
 /// Whether Windows is offered Files for pictures ("Open pictures in Files' viewer").
 #[tauri::command(async)]
 pub fn viewer_default_app() -> bool {

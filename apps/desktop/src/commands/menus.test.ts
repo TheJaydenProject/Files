@@ -74,6 +74,8 @@ test("items carry their keys, their menu text and whether they work", () => {
     title: "Close Downloads",
     keys: ["Ctrl+W", "Ctrl+F4"],
     isEnabled: false,
+    // It says no reason: none is shown.
+    why: null,
     isOn: null,
     submenu: null,
   });

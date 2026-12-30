@@ -3,6 +3,7 @@ import { formatDate } from "../../lib/format-date";
 import { formatSize } from "../../lib/format-size";
 import {
   binColumns,
+  booksColumns,
   fitWidth,
   gridTemplate,
   searchColumns,
@@ -31,6 +32,13 @@ test("a folder tab shows its columns in Part II's places; This PC its drive colu
 
 test("the Recycle Bin shows Name, Original location, Date deleted and Size, each sortable", () => {
   expect(ids(binColumns())).toEqual(["origin", "deleted", "size"]);
+  // The Books shelf: Progress, Server, Title and Author, in Part II's places.
+  expect(ids(booksColumns())).toEqual([
+    "progress",
+    "server",
+    "title",
+    "author",
+  ]);
   // The bin's columns are its own.
   expect(ids(shownColumns(["origin", "deleted", "size"], false))).toEqual([
     "size",

@@ -54,7 +54,22 @@ test("without follow, nothing opens by itself", () => {
     follow: false,
     expanded: new Set(),
   });
-  expect(rows.map((r) => r.label)).toEqual(["Home", "This PC"]);
+  expect(rows.map((r) => r.label)).toEqual(["Home", "This PC", "Books"]);
+});
+
+test("the Books shelf is a place of its own after This PC, selected while it shows", () => {
+  const rows = treeModel({ ...base, activePath: "books://Books" });
+  const books = row(rows, "Books");
+  expect([books?.kind, books?.place, books?.depth, books?.canExpand]).toEqual([
+    "books",
+    "books://Books",
+    0,
+    false,
+  ]);
+  expect(rows.at(-1)?.label).toBe("Books");
+  expect(rows.filter((r) => r.isSelected).map((r) => r.label)).toEqual([
+    "Books",
+  ]);
 });
 
 test("loaded folders show under an expanded drive in Rust's order", () => {
@@ -113,7 +128,8 @@ test("This PC opens in the pane, and is selected while it shows there", () => {
 test("the Recycle Bin sits under This PC after the drives, selected while it shows", () => {
   const rows = treeModel({ ...base, activePath: "bin://Recycle Bin" });
   const pcRow = rows.findIndex((r) => r.label === "This PC");
-  expect(rows.slice(pcRow + 1).map((r) => r.label)).toEqual([
+  // This PC's rows end with the bin; the Books shelf comes after, at the top level.
+  expect(rows.slice(pcRow + 1, -1).map((r) => r.label)).toEqual([
     "Local Disk (C:)",
     "Data (D:)",
     "Recycle Bin",

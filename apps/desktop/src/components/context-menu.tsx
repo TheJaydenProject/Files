@@ -131,6 +131,7 @@ export function ContextMenu({
             data-id={entry.id}
             tabIndex={-1}
             aria-disabled={!entry.isEnabled}
+            title={entry.why ?? undefined}
             onClick={() => {
               if (entry.isEnabled) onRun(entry.id);
             }}

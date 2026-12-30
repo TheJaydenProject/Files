@@ -226,6 +226,7 @@ fn remove_registrations(root: &files_shell::RegRoot) -> Result<(), String> {
     }
     files_shell::unregister_picture_app(root, &files_media::picture_extensions())
         .map_err(|e| e.to_string())?;
+    files_shell::unregister_pdf_app(root).map_err(|e| e.to_string())?;
     // Which exe it named doesn't matter when it goes.
     files_shell::set_helper_at_login(root, Path::new(""), false).map_err(|e| e.to_string())
 }
@@ -503,9 +504,13 @@ mod tests {
         let root = &sandbox.0;
         let files = std::path::Path::new(r"C:\Users\me\AppData\Local\Files\files.exe");
         files_shell::register_scheme(root, "files-app", files).unwrap();
+        files_shell::register_scheme(root, BOOK_SCHEME, files).unwrap();
+        files_shell::register_pdf_app(root, files).unwrap();
         files_shell::set_helper_at_login(root, files, true).unwrap();
         remove_registrations(root).unwrap();
         assert!(!files_shell::scheme_is_ours(root, "files-app"));
+        assert!(!files_shell::scheme_is_ours(root, BOOK_SCHEME));
+        assert!(!files_shell::pdf_app_registered(root));
         assert_eq!(files_shell::helper_at_login(root).unwrap(), None);
     }
 

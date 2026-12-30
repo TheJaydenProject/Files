@@ -244,6 +244,13 @@ export const commands = {
 	 * takes the offer back.
 	 */
 	viewerSetDefaultApp: (on: boolean, options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("viewer_set_default_app", { on }, options)),
+	/** Whether Files is offered for PDFs ("Offer Files for PDFs"). */
+	pdfAppOffered: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("pdf_app_offered", undefined, options),
+	/**
+	 * "Offer Files for PDFs": Files in Open with for PDFs, and among the kinds Default apps
+	 * can give it; off takes the offer back. Only you can make Files the default.
+	 */
+	pdfAppOffer: (on: boolean, options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("pdf_app_offer", { on }, options)),
 	/** What this reader window opened at. */
 	readerFirst: (options?: InvokeOptions) => typedError<ReaderFile, IpcError_Serialize>(__TAURI_INVOKE("reader_first", undefined, options)),
 	/** Opens a PDF for this window's page, with where it was left. */
@@ -256,6 +263,10 @@ export const commands = {
 	bookOpen: (request: PathRequest, options?: InvokeOptions) => typedError<BookToken_Serialize, IpcError_Serialize>(__TAURI_INVOKE("book_open", { request }, options)),
 	/** Keeps where this window's book is now, for the next time it opens. */
 	bookPosition: (request: BookPositionRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("book_position", { request }, options)),
+	/** Where the Books shelf reads now. */
+	booksFolderGet: (options?: InvokeOptions) => __TAURI_INVOKE<BooksFolder>("books_folder_get", undefined, options),
+	/** Books folder… (`books.folder`): the shelf reads the folder chosen, or Files' own. */
+	booksFolderSet: (request: BooksFolderRequest_Deserialize, options?: InvokeOptions) => typedError<BooksFolder, IpcError_Serialize>(__TAURI_INVOKE("books_folder_set", { request }, options)),
 	/** The viewer's Full screen, on or off; whether it's full screen now. */
 	windowToggleFullScreen: (options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("window_toggle_full_screen", undefined, options)),
 	/** Where `name` is in the tab's rows: a linked viewer's picture, for the cursor. */
@@ -765,6 +776,27 @@ export type BooksConfig_Serialize = {
 	invert_pictures: boolean,
 	/**  `keep` or `override`. */
 	styles: string,
+};
+
+/**
+ *  The folder the Books shelf reads, and whether it's Files' own (Books folder… says
+ *  "Files' own: <path>").
+ */
+export type BooksFolder = {
+	path: string,
+	isOwn: boolean,
+};
+
+export type BooksFolderRequest = BooksFolderRequest_Serialize | BooksFolderRequest_Deserialize;
+
+export type BooksFolderRequest_Deserialize = {
+	/**  None for Files' own. */
+	path?: string | null,
+};
+
+export type BooksFolderRequest_Serialize = {
+	/**  None for Files' own. */
+	path: string | null,
 };
 
 /**  `[captures]`: the resident helper, and screen captures from Slice 9 (DESIGN 8.2). */

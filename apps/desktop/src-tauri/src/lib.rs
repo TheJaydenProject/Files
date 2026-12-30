@@ -108,8 +108,8 @@ pub struct AppState {
     pub size_walks: commands::sizes::SizeWalks,
     /// Each tab's disk-usage view.
     pub usages: commands::sizes::Usages,
-    /// Where each PDF and book was left (reading.toml).
-    pub reading: commands::readers::Reading,
+    /// Where each PDF and book was left (reading.toml); the Books shelf reads it too.
+    pub reading: Arc<commands::readers::Reading>,
 }
 
 impl AppState {
@@ -358,7 +358,7 @@ pub fn run(cli: cli::Cli) {
         tracing::warn!(problem = %problem, "the reading positions start afresh");
     }
     let reading_dir = settings.clone();
-    let reading = commands::readers::Reading::new(
+    let reading = Arc::new(commands::readers::Reading::new(
         reading_store,
         commands::readers::READING_SAVE_EVERY,
         move |r: &files_settings::ReadingStore| {
@@ -366,7 +366,12 @@ pub fn run(cli: cli::Cli) {
                 tracing::warn!(error = %e, "the reading positions weren't saved");
             }
         },
-    );
+    ));
+    panes.use_reading(Arc::clone(&reading));
+    panes.set_books_folder(commands::readers::books_folder(
+        settings.dir(),
+        &settings.config().books,
+    ));
     let admin = commands::admin::new_helper(settings.config().admin.minutes);
     let jobs = commands::ops::new_queue();
     jobs.set_elevator(admin.clone());
@@ -641,6 +646,13 @@ fn broadcast(handle: &tauri::AppHandle, settings: &Settings, event: &SettingsEve
                 .state::<AppState>()
                 .panes
                 .set_git(config.git.show, config.git.clean);
+            handle
+                .state::<AppState>()
+                .panes
+                .set_books_folder(commands::readers::books_folder(
+                    settings.dir(),
+                    &config.books,
+                ));
             handle
                 .state::<AppState>()
                 .admin

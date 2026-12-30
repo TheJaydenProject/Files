@@ -2,10 +2,12 @@
 //! go through WIC first, and that transcode.
 #![forbid(unsafe_code)]
 
+mod book_meta;
 mod image;
 mod pdf_thumb;
 mod wic;
 
+pub use book_meta::{BookMeta, book_metadata};
 pub use image::{
     is_cmyk_jpeg, is_picture, needs_transcode, needs_transcode_file, picture_extensions,
     shows_natively,

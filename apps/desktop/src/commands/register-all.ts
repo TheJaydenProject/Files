@@ -16,6 +16,7 @@ import {
   registerArchiveCommands,
 } from "./archive-commands";
 import { type BinControls, registerBinCommands } from "./bin-commands";
+import { type BooksControls, registerBooksCommands } from "./books-commands";
 import {
   type ChecksumControls,
   registerChecksumCommands,
@@ -76,6 +77,7 @@ export interface AllControls {
   viewer: ViewerControls;
   pdf: PdfControls;
   book: BookControls;
+  books: BooksControls;
   marks: MarksControls;
   sizes: SizesControls;
   git: GitControls;
@@ -106,6 +108,7 @@ export function registerAllCommands(controls: AllControls): void {
   registerViewerCommands(controls.viewer);
   registerPdfCommands(controls.pdf);
   registerBookCommands(controls.book);
+  registerBooksCommands(controls.books);
   registerMarksCommands(controls.marks);
   registerSizesCommands(controls.sizes);
   registerGitCommands(controls.git);
