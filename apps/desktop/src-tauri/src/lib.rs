@@ -108,6 +108,8 @@ pub struct AppState {
     pub usages: commands::sizes::Usages,
     /// Files waiting for the editor window, and big files' line indexes.
     pub editors: commands::editor::Editors,
+    /// The editor's byte view: each file's edits over its bytes.
+    pub byte_files: commands::editor_bytes::ByteFiles,
 }
 
 impl AppState {
@@ -404,6 +406,7 @@ pub fn run(cli: cli::Cli) {
             size_walks: commands::sizes::SizeWalks::default(),
             usages: commands::sizes::Usages::default(),
             editors: commands::editor::Editors::default(),
+            byte_files: commands::editor_bytes::ByteFiles::default(),
         })
         .on_window_event(|window, event| match event {
             // Closed by the user; Exit closes windows without asking, and keeps them all.
@@ -446,6 +449,7 @@ pub fn run(cli: cli::Cli) {
                 commands::viewer::forget(window.app_handle(), window.label());
                 if window.label() == commands::editor::EDITOR {
                     commands::editor::forget(window.app_handle());
+                    state.byte_files.clear();
                 }
                 state.max_buttons.forget(window.label());
                 let mut zones = state.drop_zones.lock().unwrap_or_else(PoisonError::into_inner);

@@ -39,6 +39,8 @@ export interface EditorControls {
   copyJsonPath(): void;
   inspectorShown(): boolean;
   toggleInspector(): void;
+  bytesShown(): boolean;
+  toggleBytes(): void;
 }
 
 /**
@@ -270,6 +272,13 @@ export function registerEditorCommands(controls: EditorControls): void {
     title: "Copy JSON path",
     keys: ["Ctrl+Shift+C"],
     run: () => controls.copyJsonPath(),
+  });
+  add({
+    id: "editor.byte-view",
+    title: "Byte view",
+    keys: ["Ctrl+Shift+H"],
+    lit: () => controls.bytesShown(),
+    run: () => controls.toggleBytes(),
   });
   add({
     id: "editor.inspector",

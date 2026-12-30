@@ -31,7 +31,7 @@ pub enum JsonKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct NodeView {
-    #[specta(type = f64)]
+    #[specta(type = u32)]
     pub node: NodeId,
     /// A member's key, or `[26]` for an element or a record.
     pub key: String,

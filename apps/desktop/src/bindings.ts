@@ -338,6 +338,24 @@ export const commands = {
 	editorJsonValue: (request: JsonNodeRequest, options?: InvokeOptions) => typedError<string, IpcError_Serialize>(__TAURI_INVOKE("editor_json_value", { request }, options)),
 	/** The picture a JSON string holds (base64 or a data: URL), if it holds one. */
 	editorFindPicture: (request: FindPictureRequest, options?: InvokeOptions) => __TAURI_INVOKE<JsonPicture | null>("editor_find_picture", { request }, options),
+	/** Opens a file in the byte view (or tells how it stands there). */
+	bytesOpen: (request: BytesPathRequest, options?: InvokeOptions) => typedError<BytesInfo, IpcError_Serialize>(__TAURI_INVOKE("bytes_open", { request }, options)),
+	/** Some bytes, as base64 (a window of rows; at most 1 MB). */
+	bytesRead: (request: BytesReadRequest, options?: InvokeOptions) => typedError<string, IpcError_Serialize>(__TAURI_INVOKE("bytes_read", { request }, options)),
+	/** Overwrites or inserts bytes. */
+	bytesEdit: (request: BytesEditRequest, options?: InvokeOptions) => typedError<BytesInfo, IpcError_Serialize>(__TAURI_INVOKE("bytes_edit", { request }, options)),
+	/** Fill with zeros: the range's bytes become 0. */
+	bytesFillZero: (request: BytesRangeRequest, options?: InvokeOptions) => typedError<BytesInfo, IpcError_Serialize>(__TAURI_INVOKE("bytes_fill_zero", { request }, options)),
+	/** Saves the byte view's edits to the file (Ctrl+S in the byte view). */
+	bytesSave: (request: BytesPathRequest, options?: InvokeOptions) => typedError<BytesInfo, IpcError_Serialize>(__TAURI_INVOKE("bytes_save", { request }, options)),
+	/** Save range as…: the range's bytes, as edited, in a file of their own. */
+	bytesSaveRange: (request: BytesSaveRangeRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("bytes_save_range", { request }, options)),
+	/** F7 and Shift+F7 after Compare with…: the next or previous byte where the two differ. */
+	bytesNextDifference: (request: BytesDifferenceRequest, options?: InvokeOptions) => typedError<number | null, IpcError_Serialize>(__TAURI_INVOKE("bytes_next_difference", { request }, options)),
+	/** Copy as…: the selection, as a paste-ready literal, on the clipboard. */
+	bytesCopyAs: (request: BytesCopyAsRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("bytes_copy_as", { request }, options)),
+	/** Leaves a file's byte view, dropping its unsaved edits. */
+	bytesClose: (request: BytesPathRequest, options?: InvokeOptions) => __TAURI_INVOKE<void>("bytes_close", { request }, options),
 	/** A folder's entries for the editor's folder pane. */
 	editorFolderList: (request: FolderListRequest, options?: InvokeOptions) => typedError<FolderEntry[], IpcError_Serialize>(__TAURI_INVOKE("editor_folder_list", { request }, options)),
 	/**
@@ -635,6 +653,59 @@ export type BinRestored = {
 	problems: string[],
 };
 
+export type BytesCopyAsRequest = {
+	path: string,
+	offset: number | null,
+	len: number,
+	form: CopyAs,
+	upper: boolean,
+};
+
+export type BytesDifferenceRequest = {
+	path: string,
+	other: string,
+	from: number | null,
+	forward: boolean,
+};
+
+export type BytesEditRequest = {
+	path: string,
+	offset: number | null,
+	/**  The bytes, as base64. */
+	bytes: string,
+	/**  Insert (the Insert key's mode) rather than overwrite. */
+	insert: boolean,
+};
+
+/**  A file in the byte view: its length and whether it holds unsaved edits. */
+export type BytesInfo = {
+	len: number,
+	isChanged: boolean,
+};
+
+export type BytesPathRequest = {
+	path: string,
+};
+
+export type BytesRangeRequest = {
+	path: string,
+	offset: number | null,
+	len: number | null,
+};
+
+export type BytesReadRequest = {
+	path: string,
+	offset: number | null,
+	len: number,
+};
+
+export type BytesSaveRangeRequest = {
+	path: string,
+	offset: number | null,
+	len: number | null,
+	target: string,
+};
+
 /**  `byteswidth`: a number of bytes a row, or a word (`"fit"`: as many as the window shows). */
 export type BytesWidth = number | string;
 
@@ -881,6 +952,9 @@ export type ContextMenuConfig_Serialize = {
 	timeout_ms: number,
 	pinned: PinnedEntry[],
 };
+
+/**  The forms Copy as… writes. */
+export type CopyAs = "hex" | "cArray" | "rustArray" | "pythonBytes" | "base64" | "textColumn";
 
 export type CopyMode = "copy" | "move";
 
@@ -2183,7 +2257,7 @@ export type NodeView = NodeView_Serialize | NodeView_Deserialize;
 
 /**  One child as the tree shows it. */
 export type NodeView_Deserialize = {
-	node: number | null,
+	node: number,
 	/**  A member's key, or `[26]` for an element or a record. */
 	key: string,
 	kind: JsonKind,
@@ -2195,7 +2269,7 @@ export type NodeView_Deserialize = {
 
 /**  One child as the tree shows it. */
 export type NodeView_Serialize = {
-	node: number | null,
+	node: number,
 	/**  A member's key, or `[26]` for an element or a record. */
 	key: string,
 	kind: JsonKind,

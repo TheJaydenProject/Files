@@ -15,6 +15,7 @@ import {
   type OpenedText_Serialize,
   type SettingValue,
 } from "../../bindings";
+import { activeByteView } from "./active-byte-view";
 import { fileByteToPosition, parseGoTo, timestamp } from "./editor-model";
 import {
   activeTab,
@@ -308,6 +309,7 @@ function tabOf(
     topLine: 0,
     stamp: null,
     formatOn: false,
+    bytesOn: opened.isBinary,
   };
 }
 
@@ -378,6 +380,7 @@ export function newText(): void {
     topLine: 0,
     stamp: null,
     formatOn: false,
+    bytesOn: false,
   };
   const state = makeState(tab, "", 0);
   states.set(tab.id, state);
@@ -432,6 +435,8 @@ function stateOf(tab: Tab): EditorState | undefined {
 
 /** Saves `tab` to `path`, in its encoding and line ends; false when it wasn't saved. */
 export async function saveTab(tab: Tab, path: string): Promise<boolean> {
+  // A tab in the byte view saves its bytes, never its (older) text over them.
+  if (tab.bytesOn) return saveBytes(tab, path);
   const state = stateOf(tab);
   if (state === undefined) return false;
   const config = getStore().config;
@@ -482,15 +487,49 @@ export async function saveTab(tab: Tab, path: string): Promise<boolean> {
   return true;
 }
 
+/**
+ * The byte view's Save and Save as: its edits over the bytes, in the file itself, or in
+ * a new file that the tab then shows (the old file stays as it was, as with text).
+ */
+async function saveBytes(tab: Tab, path: string): Promise<boolean> {
+  const from = tab.path;
+  if (from === null) return false;
+  const failed = (message: string) => {
+    setStore({ problem: message });
+    return false;
+  };
+  if (path !== from) {
+    const info = await commands.bytesOpen({ path: from });
+    if (info.status === "error") return failed(info.error.message);
+    const saved = await commands.bytesSaveRange({
+      path: from,
+      offset: 0,
+      len: info.data.len,
+      target: path,
+    });
+    if (saved.status === "error") return failed(saved.error.message);
+    await commands.bytesClose({ path: from });
+    updateTab(tab.id, { path, name: nameOf(path), isChanged: false });
+    return true;
+  }
+  const result = await commands.bytesSave({ path });
+  if (result.status === "error") return failed(result.error.message);
+  updateTab(tab.id, { isChanged: false });
+  if (tab.id === getStore().activeId) activeByteView()?.reopen();
+  setStore({ problem: null });
+  return true;
+}
+
 /** Ctrl+S and Ctrl+Shift+S: a new text, or Save as, asks where. */
 export async function save(asNew: boolean): Promise<void> {
   const tab = activeTab();
-  if (tab === undefined || !tab.isText) return;
+  if (tab === undefined || (!tab.isText && !tab.bytesOn)) return;
   if (asNew || tab.path === null) {
     setStore({ prompt: { kind: "save-as", text: tab.path ?? "" } });
     return;
   }
-  if (tab.readOnly) {
+  // The read-only bound is the text's; the byte view edits a big file over pieces.
+  if (tab.readOnly && !tab.bytesOn) {
     setStore({ problem: tab.note ?? "This file opened read-only." });
     return;
   }
@@ -505,6 +544,7 @@ function refill(tab: Tab, opened: OpenedText_Serialize, toEnd: boolean): void {
     topLine: tab.topLine,
     stamp: tab.stamp,
     formatOn: tab.formatOn,
+    bytesOn: tab.bytesOn || opened.isBinary,
   };
   if (fresh.isText) {
     const text = opened.text ?? "";
@@ -534,6 +574,12 @@ export async function reload(force = false): Promise<void> {
   if (tab === undefined || tab.path === null) return;
   if (tab.isChanged && !force) {
     setStore({ prompt: { kind: "reload", id: tab.id } });
+    return;
+  }
+  const bytes = tab.bytesOn ? activeByteView() : null;
+  if (bytes !== null) {
+    bytes.reopen();
+    setStore({ prompt: null });
     return;
   }
   const result = await commands.editorOpen({ path: tab.path });

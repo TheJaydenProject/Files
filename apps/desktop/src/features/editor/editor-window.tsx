@@ -4,9 +4,11 @@ import { createDispatcher, fieldKeepsKey } from "../../commands/dispatcher";
 import { buildKeymap } from "../../commands/keymap";
 import { type Area, getCommand, listCommands } from "../../commands/registry";
 import { Titlebar } from "../frame/titlebar";
+import { activeByteView } from "./active-byte-view";
 import { type EditorWindowControls, setActiveEditor } from "./active-editor";
 import { hasJsonTree, jsonTreeControls } from "./active-json-tree";
 import { BigFileView } from "./big-file-view";
+import { ByteView } from "./byte-view";
 import {
   activate,
   attachView,
@@ -195,6 +197,40 @@ const controls: EditorWindowControls = {
         setStore({ problem: result.error.message });
     });
   },
+  bytesShown: () => activeTab()?.bytesOn ?? false,
+  toggleBytes: () => {
+    const tab = activeTab();
+    if (tab === undefined) return;
+    if (tab.path === null) {
+      setStore({
+        problem: "Save the text first: the byte view shows a file's bytes.",
+      });
+      return;
+    }
+    if (tab.isBinary) {
+      setStore({ problem: "A binary file shows only its bytes." });
+      return;
+    }
+    if (tab.isChanged) {
+      setStore({
+        problem: tab.bytesOn
+          ? "Save the byte view's edits first (Ctrl+S)."
+          : "Save first: the byte view shows the file as it is on disk.",
+      });
+      return;
+    }
+    if (tab.bytesOn) {
+      // Back to the text, read again: the bytes may have been saved.
+      void commands.bytesClose({ path: tab.path });
+      updateTab(tab.id, { bytesOn: false });
+      void reload(true);
+      return;
+    }
+    updateTab(tab.id, { bytesOn: true });
+    requestAnimationFrame(() =>
+      document.querySelector<HTMLElement>(".editor-bytes")?.focus(),
+    );
+  },
   inspectorShown: () => getStore().inspectorShown,
   toggleInspector: () =>
     setStore({ inspectorShown: !getStore().inspectorShown }),
@@ -257,6 +293,14 @@ function PaneResizer(props: { width: number }) {
   );
 }
 
+/** The byte view's edits mark its tab unsaved (a stable function, for its effect). */
+function markBytesChanged(isChanged: boolean): void {
+  const tab = activeTab();
+  if (tab !== undefined && tab.isChanged !== isChanged) {
+    updateTab(tab.id, { isChanged });
+  }
+}
+
 /** A problem to show under the tabs (a stable function, for effects that take it). */
 function showProblem(message: string): void {
   setStore({ problem: message });
@@ -305,6 +349,12 @@ function PromptBar(props: { prompt: Prompt; tabs: readonly Tab[] }) {
       }
     } else if (prompt.kind === "go-to") {
       void goTo(text);
+    } else if (
+      prompt.kind === "bytes-save-range" ||
+      prompt.kind === "bytes-compare"
+    ) {
+      setStore({ prompt: null });
+      activeByteView()?.submitPrompt(prompt.kind, text);
     } else if (prompt.kind === "open-folder") {
       const folder = text.trim().replace(/\\+$/, "") || text.trim();
       setStore({ prompt: null });
@@ -416,6 +466,8 @@ function PromptBar(props: { prompt: Prompt; tabs: readonly Tab[] }) {
     "open-folder": "Open a folder in the folder pane",
     "save-as": "Save as",
     "go-to": "Go to a line, 50% or @byte",
+    "bytes-save-range": "Save the selected bytes as",
+    "bytes-compare": "Compare the bytes with",
   };
   const label = labels[prompt.kind] ?? "";
   return (
@@ -446,11 +498,13 @@ function PromptBar(props: { prompt: Prompt; tabs: readonly Tab[] }) {
         />
       </label>
       <button type="submit" className="button">
-        {prompt.kind === "save-as"
+        {prompt.kind === "save-as" || prompt.kind === "bytes-save-range"
           ? "Save"
           : prompt.kind === "go-to"
             ? "Go"
-            : "Open"}
+            : prompt.kind === "bytes-compare"
+              ? "Compare"
+              : "Open"}
       </button>
       <button type="button" className="button" onClick={cancel}>
         Cancel
@@ -612,9 +666,11 @@ export function EditorWindow() {
   const language = tab === undefined ? "text" : languageOf(tab.name);
   const isPreviewing =
     store.preview !== null && tab?.isText === true && language === "markdown";
+  const isBytes = tab?.bytesOn === true;
   const isTree =
     tab?.formatOn === true &&
     !tab.isBinary &&
+    !isBytes &&
     (language === "json" || language === "jsonl");
   const applied =
     store.config === null ? null : { ...store.config, ...store.vimOverrides };
@@ -817,9 +873,18 @@ export function EditorWindow() {
             tab === undefined ||
             !tab.isText ||
             isTree ||
+            isBytes ||
             (isPreviewing && store.preview?.toSide === false)
           }
         />
+        {isBytes && tab?.path != null && applied !== null && (
+          <ByteView
+            key={tab.path}
+            path={tab.path}
+            config={applied}
+            onChanged={markBytesChanged}
+          />
+        )}
         {isTree && tab !== undefined && (
           <JsonTree
             text={tab.isText ? store.previewText : null}
@@ -838,6 +903,7 @@ export function EditorWindow() {
           !tab.isText &&
           !tab.isBinary &&
           !isTree &&
+          !isBytes &&
           tab.path !== null && (
             <BigFileView
               path={tab.path}

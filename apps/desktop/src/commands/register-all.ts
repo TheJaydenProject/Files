@@ -1,4 +1,8 @@
 import {
+  type ByteControls,
+  registerByteCommands,
+} from "../features/editor/byte-commands";
+import {
   type EditorControls,
   registerEditorCommands,
 } from "../features/editor/editor-commands";
@@ -84,6 +88,7 @@ export interface AllControls {
   compare: CompareControls;
   editor: EditorControls;
   jsonTree: JsonTreeControls;
+  bytes: ByteControls;
 }
 
 /** The main window's whole registry, as the app and the parity suite build it. */
@@ -114,4 +119,5 @@ export function registerAllCommands(controls: AllControls): void {
   registerCompareCommands(controls.compare);
   registerEditorCommands(controls.editor);
   registerJsonTreeCommands(controls.jsonTree);
+  registerByteCommands(controls.bytes);
 }

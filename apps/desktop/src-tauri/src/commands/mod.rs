@@ -6,6 +6,7 @@ pub mod clipboard;
 pub mod compare;
 pub mod dragdrop;
 pub mod editor;
+pub mod editor_bytes;
 pub mod editor_folder;
 pub mod explorer;
 pub mod git;

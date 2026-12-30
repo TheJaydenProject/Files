@@ -31,6 +31,8 @@ export interface Tab {
   stamp: { size: number; modifiedMs: number } | null;
   /** The file kind's format mode (Alt+T, the first chip): JSON tree, Markdown styling. */
   formatOn: boolean;
+  /** The byte view shows (Ctrl+Shift+H; a binary file opens in it). */
+  bytesOn: boolean;
 }
 
 /** What the bar under the tabs asks. */
@@ -41,7 +43,9 @@ export type Prompt =
   | { kind: "go-to"; text: string }
   | { kind: "unsaved"; which: CloseWhich; ids: number[] }
   | { kind: "reload"; id: number }
-  | { kind: "close-window" };
+  | { kind: "close-window" }
+  | { kind: "bytes-save-range"; text: string }
+  | { kind: "bytes-compare"; text: string };
 
 /** The status line's cursor facts for a text tab. */
 export interface Caret {

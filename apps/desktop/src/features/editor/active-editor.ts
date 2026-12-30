@@ -62,4 +62,6 @@ export const editorControls: EditorControls = {
   copyJsonPath: () => active?.copyJsonPath(),
   inspectorShown: () => active?.inspectorShown() ?? false,
   toggleInspector: () => active?.toggleInspector(),
+  bytesShown: () => active?.bytesShown() ?? false,
+  toggleBytes: () => active?.toggleBytes(),
 };
