@@ -14,7 +14,6 @@ use files_net::{
 use files_settings::ConnectionConfig;
 use files_vfs::ListingEvent;
 use serde::{Deserialize, Serialize};
-use tauri::ipc::Channel;
 
 use crate::AppState;
 use crate::commands::settings::{announce, to_ipc_error};
@@ -194,6 +193,48 @@ pub fn net_connection_remove(
         }
     }
     Ok(())
+}
+
+/// Runs `work` on the blocking threads: a remote call waits on the network, or on a
+/// window's answer, without holding one of the few async workers every command shares.
+async fn off_the_workers<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, IpcError> + Send + 'static,
+) -> Result<T, IpcError> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|e| {
+            IpcError::new(ErrorCode::Internal, "Something unexpected went wrong.")
+                .with_detail(e.to_string())
+        })?
+}
+
+/// Tells each question to `window` alone: other windows neither see nor answer it.
+fn tell_window(app: &tauri::AppHandle, window: &str) -> files_net::Tell {
+    use tauri_specta::Event;
+    let (app, window) = (app.clone(), window.to_owned());
+    Arc::new(move |id, question: &Question| {
+        let event = NetQuestionEvent {
+            id: u32::try_from(id).unwrap_or(u32::MAX),
+            question: question_dto(question),
+        };
+        event.emit_to(&app, window.as_str()).is_ok()
+    })
+}
+
+/// From now on, every window hears when a question stops waiting (answered in any window,
+/// its window closed, or its work gave up), and closes it.
+pub fn tell_question_ends(app: &tauri::AppHandle) {
+    use tauri_specta::Event;
+    let handle = app.clone();
+    let state = tauri::Manager::state::<AppState>(app);
+    state.net.questions.on_closed(Arc::new(move |id| {
+        let ended = NetQuestionClosed {
+            id: u32::try_from(id).unwrap_or(u32::MAX),
+        };
+        if let Err(e) = ended.emit(&handle) {
+            tracing::warn!(error = %e, "a question's end didn't reach the windows");
+        }
+    }));
 }
 
 /// What config.toml's connections hold that Files left out (an entry, or a secret-looking
@@ -406,14 +447,6 @@ pub struct NetPromptDto {
     pub echo: bool,
 }
 
-/// What arrives on a connect's channel: a question, by its id.
-#[derive(Debug, Clone, Serialize, specta::Type)]
-#[serde(rename_all = "camelCase")]
-pub struct NetEvent {
-    pub id: u32,
-    pub question: NetQuestionDto,
-}
-
 /// The window's answer.
 #[derive(Debug, Clone, Deserialize, specta::Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -521,6 +554,12 @@ pub struct Net {
 }
 
 impl Net {
+    /// A window closed: the questions it asked are answered Cancel, so the work waiting
+    /// on them ends instead of waiting for an answer nobody can give.
+    pub fn window_closed(&self, label: &str) {
+        self.questions.cancel_window(label);
+    }
+
     /// `pinned` is state.toml's `[ssh_keys]`; `~/.ssh/known_hosts` is read as it stands.
     pub fn new(settings: Arc<files_settings::Settings>, pinned: BTreeMap<String, String>) -> Net {
         let known_hosts = home()
@@ -810,25 +849,31 @@ pub struct NetConnected {
     pub notes: Vec<String>,
 }
 
-/// Connect…: connects to an `ssh://` place, asking on `channel` what the server asks
-/// (a new host key, a password), and says where to open the pane.
-#[tauri::command(async)]
-pub fn net_connect(
-    state: tauri::State<'_, AppState>,
+/// Connect…: connects to an `ssh://` or WebDAV place, asking the window that asked what
+/// the server asks (a new host key, a password), and says where to open the pane.
+#[tauri::command]
+pub async fn net_connect(
+    app: tauri::AppHandle,
+    window: tauri::Window,
     request: NetConnectRequest,
-    channel: Channel<NetEvent>,
 ) -> Result<NetConnected, IpcError> {
+    let window = window.label().to_owned();
+    off_the_workers(move || connect_now(&app, &window, &request)).await
+}
+
+fn connect_now(
+    app: &tauri::AppHandle,
+    window: &str,
+    request: &NetConnectRequest,
+) -> Result<NetConnected, IpcError> {
+    let state = tauri::Manager::state::<AppState>(app);
     let address = Address::parse(&request.address)
         .map_err(|e| IpcError::new(ErrorCode::Invalid, e.to_string()))?;
     let remotes = state.net.running()?;
-    let tell: files_net::Tell = Arc::new(move |id, question: &Question| {
-        let event = NetEvent {
-            id: u32::try_from(id).unwrap_or(u32::MAX),
-            question: question_dto(question),
-        };
-        channel.send(event).is_ok()
-    });
-    let asker = state.net.questions.asker(tell);
+    let asker = state
+        .net
+        .questions
+        .asker_for(Some(window.to_owned()), tell_window(app, window));
     if matches!(address, Address::Dav { .. }) {
         let secrets: Arc<dyn files_net::SecretStore> =
             Arc::new(files_net::CredentialStore::default());
@@ -860,16 +905,38 @@ pub struct NetAnswerRequest {
     pub answer: NetAnswerDto,
 }
 
-/// The window's answer to a question a connection waits on; false when none waits.
+/// This window's answer to a question waiting on it; false when none waits under that id,
+/// or another window asked it.
 #[tauri::command(async)]
 pub fn net_answer(
+    window: tauri::Window,
     state: tauri::State<'_, AppState>,
     request: NetAnswerRequest,
 ) -> Result<bool, IpcError> {
+    Ok(state.net.questions.answer_from(
+        window.label(),
+        u64::from(request.id),
+        answer_of(request.answer),
+    ))
+}
+
+/// The questions waiting for this window (its own and the edit watch's), oldest first,
+/// for a window that loads or reloads while they wait.
+#[tauri::command(async)]
+pub fn net_pending_questions(
+    window: tauri::Window,
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<NetQuestionEvent>, IpcError> {
     Ok(state
         .net
         .questions
-        .answer(u64::from(request.id), answer_of(request.answer)))
+        .pending_for(window.label())
+        .into_iter()
+        .map(|(id, question)| NetQuestionEvent {
+            id: u32::try_from(id).unwrap_or(u32::MAX),
+            question: question_dto(&question),
+        })
+        .collect())
 }
 
 #[derive(Debug, Clone, Serialize, specta::Type)]
@@ -903,16 +970,21 @@ pub struct NetDisconnectRequest {
 }
 
 /// Ends a live connection; its panes show their cached listings.
-#[tauri::command(async)]
-pub fn net_disconnect(
-    state: tauri::State<'_, AppState>,
+#[tauri::command]
+pub async fn net_disconnect(
+    app: tauri::AppHandle,
     request: NetDisconnectRequest,
 ) -> Result<bool, IpcError> {
-    let key = Address::parse(&request.server)
-        .ok()
-        .and_then(|at| server_and_path(&at))
-        .map_or(request.server, |(key, _)| key);
-    Ok(state.net.remotes().is_some_and(|r| r.disconnect(&key)))
+    off_the_workers(move || {
+        let state = tauri::Manager::state::<AppState>(&app);
+        let key = Address::parse(&request.server)
+            .ok()
+            .and_then(|at| server_and_path(&at))
+            .map_or(request.server, |(key, _)| key);
+        // Saying goodbye waits on the server.
+        Ok(state.net.remotes().is_some_and(|r| r.disconnect(&key)))
+    })
+    .await
 }
 
 #[derive(Debug, Clone, Deserialize, specta::Type)]
@@ -1215,11 +1287,15 @@ pub struct NetEditRequest {
 /// Edit (Shift+F4): fetches a remote file into its copy under `remote-edits\` and opens
 /// the copy in its program; programs and types that run one are refused first. Each save
 /// of the copy goes back (the edit watch sends it).
-#[tauri::command(async)]
-pub fn net_edit(
-    state: tauri::State<'_, AppState>,
+#[tauri::command]
+pub async fn net_edit(
+    app: tauri::AppHandle,
     request: NetPlaceRequest,
 ) -> Result<RemoteEditDto, IpcError> {
+    off_the_workers(move || edit_now(&tauri::Manager::state::<AppState>(&app), &request)).await
+}
+
+fn edit_now(state: &AppState, request: &NetPlaceRequest) -> Result<RemoteEditDto, IpcError> {
     let address = Address::parse(&request.address)
         .map_err(|e| IpcError::new(ErrorCode::Invalid, e.to_string()))?;
     let (server, path) = server_and_path(&address).ok_or_else(|| {
@@ -1297,22 +1373,24 @@ fn upload_now(
     })?
 }
 
-/// Upload again: sends an edited copy whose upload failed or waited.
-#[tauri::command(async)]
-pub fn net_edit_upload(
-    state: tauri::State<'_, AppState>,
+/// Upload again: sends an edited copy whose upload failed or waited, asking the window
+/// that asked when the server's copy changed meanwhile.
+#[tauri::command]
+pub async fn net_edit_upload(
+    app: tauri::AppHandle,
+    window: tauri::Window,
     request: NetEditRequest,
-    channel: Channel<NetEvent>,
 ) -> Result<RemoteEditDto, IpcError> {
-    let tell: files_net::Tell = Arc::new(move |id, question: &Question| {
-        let event = NetEvent {
-            id: u32::try_from(id).unwrap_or(u32::MAX),
-            question: question_dto(question),
-        };
-        channel.send(event).is_ok()
-    });
-    let asker = state.net.questions.asker(tell);
-    upload_now(&state.net, &request.server, &request.path, asker).map(|e| edit_dto(&e))
+    let window = window.label().to_owned();
+    off_the_workers(move || {
+        let state = tauri::Manager::state::<AppState>(&app);
+        let asker = state
+            .net
+            .questions
+            .asker_for(Some(window.clone()), tell_window(&app, &window));
+        upload_now(&state.net, &request.server, &request.path, asker).map(|e| edit_dto(&e))
+    })
+    .await
 }
 
 /// Delete here: the copy and its record go (the window has said "Its changes are lost"
@@ -1358,11 +1436,15 @@ pub struct NetDownloadRequest {
 
 /// Copy to other pane: a remote file downloaded into a folder on this PC, through a
 /// partial name; where it landed.
-#[tauri::command(async)]
-pub fn net_download(
-    state: tauri::State<'_, AppState>,
+#[tauri::command]
+pub async fn net_download(
+    app: tauri::AppHandle,
     request: NetDownloadRequest,
 ) -> Result<String, IpcError> {
+    off_the_workers(move || download_now(&tauri::Manager::state::<AppState>(&app), &request)).await
+}
+
+fn download_now(state: &AppState, request: &NetDownloadRequest) -> Result<String, IpcError> {
     use files_net::RemoteFiles;
     let address = Address::parse(&request.address)
         .map_err(|e| IpcError::new(ErrorCode::Invalid, e.to_string()))?;
@@ -1400,6 +1482,14 @@ pub fn net_download(
 pub struct NetQuestionEvent {
     pub id: u32,
     pub question: NetQuestionDto,
+}
+
+/// A question stopped waiting (answered in some window, its window closed, or its work
+/// gave up): every window showing it closes it.
+#[derive(Debug, Clone, Serialize, specta::Type, tauri_specta::Event)]
+#[serde(rename_all = "camelCase")]
+pub struct NetQuestionClosed {
+    pub id: u32,
 }
 
 /// Words from the edit watch for the window to show ("Uploaded a.conf").
@@ -1491,14 +1581,18 @@ pub struct SmbServerRequest {
 
 /// A server's disk shares; one that wants a sign-in answers needs_answer with Part II's
 /// words, and the window opens smb.signin.
-#[tauri::command(async)]
-pub fn smb_shares(
-    state: tauri::State<'_, AppState>,
+#[tauri::command]
+pub async fn smb_shares(
+    app: tauri::AppHandle,
     request: SmbServerRequest,
 ) -> Result<Vec<String>, IpcError> {
-    let server = request.server.trim().trim_start_matches(['\\', '/']);
-    let server = server.split(['\\', '/']).next().unwrap_or(server);
-    files_net::list_shares(&state.net.wnet, server)
+    off_the_workers(move || {
+        let state = tauri::Manager::state::<AppState>(&app);
+        let server = request.server.trim().trim_start_matches(['\\', '/']);
+        let server = server.split(['\\', '/']).next().unwrap_or(server);
+        files_net::list_shares(&state.net.wnet, server)
+    })
+    .await
 }
 
 #[derive(Debug, Clone, Deserialize, specta::Type)]
@@ -1513,11 +1607,12 @@ pub struct SmbSignInRequest {
 }
 
 /// smb.signin: "<place> wants a sign-in".
-#[tauri::command(async)]
-pub fn smb_sign_in(
-    state: tauri::State<'_, AppState>,
-    request: SmbSignInRequest,
-) -> Result<(), IpcError> {
+#[tauri::command]
+pub async fn smb_sign_in(app: tauri::AppHandle, request: SmbSignInRequest) -> Result<(), IpcError> {
+    off_the_workers(move || sign_in_now(&tauri::Manager::state::<AppState>(&app), &request)).await
+}
+
+fn sign_in_now(state: &AppState, request: &SmbSignInRequest) -> Result<(), IpcError> {
     let place = request.place.trim().to_owned();
     // A server alone is signed in to through its IPC$ share, as Windows does.
     let unc = match files_net::server_and_share(&place) {
@@ -1587,8 +1682,12 @@ pub struct SmbMapRequest {
 }
 
 /// smb.map: maps a share to a free letter.
-#[tauri::command(async)]
-pub fn smb_map(state: tauri::State<'_, AppState>, request: SmbMapRequest) -> Result<(), IpcError> {
+#[tauri::command]
+pub async fn smb_map(app: tauri::AppHandle, request: SmbMapRequest) -> Result<(), IpcError> {
+    off_the_workers(move || map_now(&tauri::Manager::state::<AppState>(&app), &request)).await
+}
+
+fn map_now(state: &AppState, request: &SmbMapRequest) -> Result<(), IpcError> {
     let letter = request
         .letter
         .trim()
@@ -1627,18 +1726,22 @@ pub struct SmbDisconnectRequest {
 
 /// Disconnect drive: only a drive Files mapped; with open files it answers needs_answer
 /// and the window asks smb.ask's "Disconnect M: anyway?".
-#[tauri::command(async)]
-pub fn smb_disconnect(
-    state: tauri::State<'_, AppState>,
+#[tauri::command]
+pub async fn smb_disconnect(
+    app: tauri::AppHandle,
     request: SmbDisconnectRequest,
 ) -> Result<(), IpcError> {
-    let letter = request
-        .letter
-        .trim()
-        .chars()
-        .next()
-        .ok_or_else(|| IpcError::new(ErrorCode::Invalid, "Which drive?"))?;
-    files_net::disconnect_drive(&state.net.wnet, &state.net.drives, letter, request.force)
+    off_the_workers(move || {
+        let state = tauri::Manager::state::<AppState>(&app);
+        let letter = request
+            .letter
+            .trim()
+            .chars()
+            .next()
+            .ok_or_else(|| IpcError::new(ErrorCode::Invalid, "Which drive?"))?;
+        files_net::disconnect_drive(&state.net.wnet, &state.net.drives, letter, request.force)
+    })
+    .await
 }
 
 /// Whether Files mapped `letter` (the Disconnect drive item shows for those only).
@@ -1958,6 +2061,50 @@ mod tests {
         );
         // A copy that's gone is skipped.
         assert!(due_copies(&edits, &mut tried, &fetching, &|_| None).is_empty());
+    }
+
+    #[test]
+    fn long_remote_work_never_holds_the_thread_that_awaits_it() {
+        use std::sync::mpsc::{Receiver, Sender, channel};
+        use std::task::Poll;
+        // Each waits for the other: run on the thread polling them, the first would hold
+        // it and the second never start (as commands holding Tauri's workers do).
+        let waits_for = |tell: Sender<()>, heard: Receiver<()>, other: &'static str| {
+            move || {
+                tell.send(()).ok();
+                heard
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .map_err(|_| IpcError::new(ErrorCode::Internal, format!("{other} never ran")))
+            }
+        };
+        let (to_b, from_a) = channel();
+        let (to_a, from_b) = channel();
+        let (a, b) = tauri::async_runtime::block_on(async move {
+            let mut a = std::pin::pin!(off_the_workers(waits_for(to_b, from_b, "b")));
+            let mut b = std::pin::pin!(off_the_workers(waits_for(to_a, from_a, "a")));
+            let (mut done_a, mut done_b) = (None, None);
+            std::future::poll_fn(|cx| {
+                if done_a.is_none()
+                    && let Poll::Ready(r) = a.as_mut().poll(cx)
+                {
+                    done_a = Some(r);
+                }
+                if done_b.is_none()
+                    && let Poll::Ready(r) = b.as_mut().poll(cx)
+                {
+                    done_b = Some(r);
+                }
+                if done_a.is_some() && done_b.is_some() {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            })
+            .await;
+            (done_a, done_b)
+        });
+        assert!(matches!(a, Some(Ok(()))), "{a:?}");
+        assert!(matches!(b, Some(Ok(()))), "{b:?}");
     }
 
     #[test]

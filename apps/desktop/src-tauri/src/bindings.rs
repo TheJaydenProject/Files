@@ -139,6 +139,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::commands::net::net_connection_remove,
             crate::commands::net::net_connect,
             crate::commands::net::net_answer,
+            crate::commands::net::net_pending_questions,
             crate::commands::net::net_live,
             crate::commands::net::net_disconnect,
             crate::commands::net::net_forget_key,
@@ -174,6 +175,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             git::GitChanged,
             crate::updates::UpdateNotice,
             crate::commands::net::NetQuestionEvent,
+            crate::commands::net::NetQuestionClosed,
             crate::commands::net::NetNote
         ])
         // Part II's column table, so the UI's headers and menus and Rust's cells share it.

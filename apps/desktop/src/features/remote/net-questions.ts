@@ -1,12 +1,12 @@
 // The questions a remote place asks (DESIGN Part II net.dialog, which doubles as the
 // question queue): each waits its turn; the dialog opens for the first and closes after
 // the last is answered.
-import { Channel } from "@tauri-apps/api/core";
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { useSyncExternalStore } from "react";
 import {
   commands,
+  events,
   type NetAnswerDto,
-  type NetEvent,
   type NetQuestionDto,
 } from "../../bindings";
 
@@ -22,8 +22,10 @@ function changed(): void {
   for (const listener of listeners) listener();
 }
 
-/** A question from a connect, or a remote edit's upload, joins the queue. */
+/** A question from a connect, or a remote edit's upload, joins the queue, once: a
+ * loading window both fetches what waits and hears it told. */
 export function pushQuestion(ask: NetAsk): void {
+  if (asks.some((a) => a.id === ask.id)) return;
   asks = [...asks, ask];
   changed();
 }
@@ -70,22 +72,25 @@ export function dropQuestion(id: number): void {
   changed();
 }
 
+let isListening = false;
+
 /**
- * Runs `work` with a channel whose questions join the queue; once it ends, a question it
- * no longer waits for goes with it.
+ * Questions this window asked, and the edit watch's, join the queue; one answered in
+ * another window, or no longer waited for, leaves it. What waits already (a window
+ * loading, or loading again) is fetched. Once per window.
  */
-export async function withQuestions<T>(
-  work: (channel: Channel<NetEvent>) => Promise<T>,
-): Promise<T> {
-  const channel = new Channel<NetEvent>();
-  const asked: number[] = [];
-  channel.onmessage = (event) => {
-    asked.push(event.id);
-    pushQuestion(event);
-  };
-  const result = await work(channel);
-  for (const id of asked) dropQuestion(id);
-  return result;
+export function listenToQuestions(): void {
+  if (isListening) return;
+  isListening = true;
+  // Through this window: another window's questions never arrive here.
+  void events
+    .netQuestionEvent(getCurrentWebviewWindow())
+    .listen((e) => pushQuestion(e.payload));
+  void events.netQuestionClosed.listen((e) => dropQuestion(e.payload.id));
+  void commands.netPendingQuestions().then((result) => {
+    if (result.status !== "ok") return;
+    for (const ask of result.data) pushQuestion(ask);
+  });
 }
 
 /** Answers question `id` and shows the next. */
@@ -97,6 +102,10 @@ export function answerQuestion(id: number, answer: NetAnswerDto): void {
 export function resetQuestionsForTests(): void {
   asks = [];
   changed();
+}
+
+export function waitingIdsForTests(): number[] {
+  return asks.map((a) => a.id);
 }
 
 /** A file's own name from its full path. */

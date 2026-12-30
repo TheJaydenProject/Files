@@ -78,12 +78,26 @@ pub trait Questions: Send + Sync {
 /// Hands a question to the window with its id; false when it couldn't be told.
 pub type Tell = Arc<dyn Fn(u64, &Question) -> bool + Send + Sync>;
 
-/// Questions waiting for the window's answer, by id: each one is told to the window, and
-/// waits until `answer` names it.
+/// Told a question's id once it stops waiting (answered, cancelled, or its work gave up),
+/// so every window showing it closes it.
+pub type Closed = Arc<dyn Fn(u64) + Send + Sync>;
+
+/// A question waiting for its answer.
+struct Waiting {
+    /// The window that asked, which alone may answer; None for a question any window may
+    /// answer (the edit watch's).
+    window: Option<String>,
+    question: Question,
+    answer: tokio::sync::oneshot::Sender<Answer>,
+}
+
+/// Questions waiting for a window's answer, by id: each one is told to its window, and
+/// waits until that window answers it, closes, or the work stops waiting.
 #[derive(Default)]
 pub struct QuestionQueue {
-    pending: Mutex<HashMap<u64, tokio::sync::oneshot::Sender<Answer>>>,
+    pending: Mutex<HashMap<u64, Waiting>>,
     next: AtomicU64,
+    closed: Mutex<Option<Closed>>,
 }
 
 impl QuestionQueue {
@@ -91,39 +105,100 @@ impl QuestionQueue {
         Arc::new(QuestionQueue::default())
     }
 
-    /// A `Questions` that tells each question to `tell` and waits for its answer.
+    /// Where the end of each question is told from now on.
+    pub fn on_closed(&self, closed: Closed) {
+        *lock(&self.closed) = Some(closed);
+    }
+
+    /// A `Questions` any window may answer, telling each question to `tell`.
     pub fn asker(self: &Arc<Self>, tell: Tell) -> Arc<dyn Questions> {
+        self.asker_for(None, tell)
+    }
+
+    /// A `Questions` whose questions belong to `window` (None: any window's).
+    pub fn asker_for(self: &Arc<Self>, window: Option<String>, tell: Tell) -> Arc<dyn Questions> {
         Arc::new(Asker {
             queue: Arc::clone(self),
+            window,
             tell,
         })
     }
 
-    /// Answers question `id`; false when no question waits under it.
+    /// Answers question `id`, whichever window asked; false when none waits under it.
     pub fn answer(&self, id: u64, answer: Answer) -> bool {
         match self.pending().remove(&id) {
-            Some(waiting) => waiting.send(answer).is_ok(),
+            Some(waiting) => waiting.answer.send(answer).is_ok(),
             None => false,
         }
     }
 
+    /// `window`'s answer to question `id`: false when none waits under it, or another
+    /// window asked it.
+    pub fn answer_from(&self, window: &str, id: u64, answer: Answer) -> bool {
+        let mut pending = self.pending();
+        let is_theirs = pending.get(&id).is_some_and(|w| is_for(w, window));
+        if !is_theirs {
+            return false;
+        }
+        pending
+            .remove(&id)
+            .is_some_and(|waiting| waiting.answer.send(answer).is_ok())
+    }
+
+    /// The questions waiting for `window`, oldest first: its own and any window's, for a
+    /// window that loads (or loads again) while they wait.
+    pub fn pending_for(&self, window: &str) -> Vec<(u64, Question)> {
+        let mut waiting: Vec<(u64, Question)> = self
+            .pending()
+            .iter()
+            .filter(|(_, w)| is_for(w, window))
+            .map(|(id, w)| (*id, w.question.clone()))
+            .collect();
+        waiting.sort_by_key(|(id, _)| *id);
+        waiting
+    }
+
+    /// Answers `window`'s own questions with Cancel: it closed, so nobody will answer them.
+    pub fn cancel_window(&self, window: &str) {
+        // Dropping each sender answers its question as Cancel.
+        self.pending()
+            .retain(|_, w| w.window.as_deref() != Some(window));
+    }
+
     /// Answers every waiting question with Cancel.
     pub fn cancel_all(&self) {
-        // Dropping each sender answers its question as Cancel.
         self.pending().clear();
     }
 
-    fn pending(
-        &self,
-    ) -> std::sync::MutexGuard<'_, HashMap<u64, tokio::sync::oneshot::Sender<Answer>>> {
-        self.pending
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    fn pending(&self) -> std::sync::MutexGuard<'_, HashMap<u64, Waiting>> {
+        lock(&self.pending)
     }
+
+    fn tell_closed(&self, id: u64) {
+        let closed = lock(&self.closed).clone();
+        if let Some(closed) = closed {
+            closed(id);
+        }
+    }
+}
+
+/// Whether `window` may see and answer this question.
+fn is_for(waiting: &Waiting, window: &str) -> bool {
+    waiting
+        .window
+        .as_deref()
+        .is_none_or(|asked| asked == window)
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 struct Asker {
     queue: Arc<QuestionQueue>,
+    window: Option<String>,
     tell: Tell,
 }
 
@@ -135,13 +210,41 @@ impl Questions for Asker {
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             + 1;
         let (tx, rx) = tokio::sync::oneshot::channel();
-        self.queue.pending().insert(id, tx);
+        self.queue.pending().insert(
+            id,
+            Waiting {
+                window: self.window.clone(),
+                question: question.clone(),
+                answer: tx,
+            },
+        );
         if !(self.tell)(id, &question) {
             // No window heard it: nobody will answer.
             self.queue.pending().remove(&id);
             return Box::pin(async { Answer::Cancel });
         }
-        Box::pin(async move { rx.await.unwrap_or(Answer::Cancel) })
+        let open = Open {
+            queue: Arc::clone(&self.queue),
+            id,
+        };
+        Box::pin(async move {
+            let _open = open;
+            rx.await.unwrap_or(Answer::Cancel)
+        })
+    }
+}
+
+/// A question being waited on: however the wait ends (an answer, a closed window, or the
+/// work dropping it), the question leaves the queue and every window is told.
+struct Open {
+    queue: Arc<QuestionQueue>,
+    id: u64,
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        self.queue.pending().remove(&self.id);
+        self.queue.tell_closed(self.id);
     }
 }
 
@@ -195,6 +298,76 @@ mod tests {
             assert_eq!(waiting.await.unwrap(), Answer::Yes);
             // Answered once only.
             assert!(!queue.answer(id, Answer::Yes));
+        });
+    }
+
+    /// An asker whose told ids land in the returned list.
+    fn told_to(
+        queue: &Arc<QuestionQueue>,
+        window: Option<&str>,
+    ) -> (Arc<dyn Questions>, Arc<Mutex<Vec<u64>>>) {
+        let told: Arc<Mutex<Vec<u64>>> = Arc::default();
+        let seen = told.clone();
+        let tell: Tell = Arc::new(move |id, _: &Question| {
+            seen.lock().unwrap().push(id);
+            true
+        });
+        (queue.asker_for(window.map(str::to_owned), tell), told)
+    }
+
+    #[test]
+    fn a_question_is_answered_only_from_its_window_and_goes_when_that_window_does() {
+        let queue = QuestionQueue::new();
+        let (asker, told) = told_to(&queue, Some("w2"));
+        runtime().block_on(async {
+            let waiting = tokio::spawn(async move { asker.ask(passphrase()).await });
+            until_told(&told).await;
+            let id = told.lock().unwrap()[0];
+            // Another window neither finds nor answers it.
+            assert!(queue.pending_for("main").is_empty());
+            assert!(!queue.answer_from("main", id, Answer::Yes));
+            // Its own window, loading again, finds it waiting.
+            assert_eq!(queue.pending_for("w2"), [(id, passphrase())]);
+            // Closing that window answers it Cancel.
+            queue.cancel_window("w2");
+            assert_eq!(waiting.await.unwrap(), Answer::Cancel);
+            assert!(queue.pending_for("w2").is_empty());
+        });
+    }
+
+    #[test]
+    fn a_question_for_every_window_is_listed_for_each_and_its_end_is_told() {
+        let queue = QuestionQueue::new();
+        let ended: Arc<Mutex<Vec<u64>>> = Arc::default();
+        let ends = ended.clone();
+        queue.on_closed(Arc::new(move |id| ends.lock().unwrap().push(id)));
+        let (asker, told) = told_to(&queue, None);
+        let rt = runtime();
+        rt.block_on(async {
+            let shared = asker.clone();
+            let waiting = tokio::spawn(async move { shared.ask(passphrase()).await });
+            until_told(&told).await;
+            let id = told.lock().unwrap()[0];
+            assert_eq!(queue.pending_for("main"), [(id, passphrase())]);
+            assert_eq!(queue.pending_for("w2"), [(id, passphrase())]);
+            // A window closing leaves it for the others; one of them answers it.
+            queue.cancel_window("w2");
+            assert!(queue.answer_from("main", id, Answer::Yes));
+            assert_eq!(waiting.await.unwrap(), Answer::Yes);
+            // Every window is told it ended, so the others close it.
+            assert_eq!(ended.lock().unwrap().as_slice(), [id]);
+        });
+        // Work that stops waiting (a connect given up) ends its question too.
+        rt.block_on(async {
+            let waiting = tokio::spawn(async move { asker.ask(passphrase()).await });
+            while told.lock().unwrap().len() < 2 {
+                tokio::task::yield_now().await;
+            }
+            let id = told.lock().unwrap()[1];
+            waiting.abort();
+            let _ = waiting.await;
+            assert!(queue.pending_for("main").is_empty());
+            assert_eq!(ended.lock().unwrap().last(), Some(&id));
         });
     }
 

@@ -443,6 +443,7 @@ pub fn run(cli: cli::Cli) {
                 zones.remove(window.label());
                 drop(zones);
                 commands::dragdrop::forget(window.label());
+                state.net.window_closed(window.label());
             }
             tauri::WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
                 let state = window.state::<AppState>();
@@ -465,6 +466,7 @@ pub fn run(cli: cli::Cli) {
             // The offline cache keeps to [cache] while Files runs.
             commands::net::start_cleanups(app.handle().clone());
             commands::net::start_edit_watch(app.handle().clone());
+            commands::net::tell_question_ends(app.handle());
             // Sorting by Type follows the names the Type column shows (the shell's).
             files_vfs::use_type_names(files_shell::type_name_of);
             commands::admin::tell_windows(app.handle());

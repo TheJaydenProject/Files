@@ -385,12 +385,20 @@ export const commands = {
 	/** Removes a saved connection and the password Credential Manager keeps for it. */
 	netConnectionRemove: (request: ConnectionRemoveRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("net_connection_remove", { request }, options)),
 	/**
-	 * Connect…: connects to an `ssh://` place, asking on `channel` what the server asks
-	 * (a new host key, a password), and says where to open the pane.
+	 * Connect…: connects to an `ssh://` or WebDAV place, asking the window that asked what
+	 * the server asks (a new host key, a password), and says where to open the pane.
 	 */
-	netConnect: (request: NetConnectRequest, channel: Channel<NetEvent>, options?: InvokeOptions) => typedError<NetConnected, IpcError_Serialize>(__TAURI_INVOKE("net_connect", { request, channel }, options)),
-	/** The window's answer to a question a connection waits on; false when none waits. */
+	netConnect: (request: NetConnectRequest, options?: InvokeOptions) => typedError<NetConnected, IpcError_Serialize>(__TAURI_INVOKE("net_connect", { request }, options)),
+	/**
+	 * This window's answer to a question waiting on it; false when none waits under that id,
+	 * or another window asked it.
+	 */
 	netAnswer: (request: NetAnswerRequest, options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("net_answer", { request }, options)),
+	/**
+	 * The questions waiting for this window (its own and the edit watch's), oldest first,
+	 * for a window that loads or reloads while they wait.
+	 */
+	netPendingQuestions: (options?: InvokeOptions) => typedError<NetQuestionEvent[], IpcError_Serialize>(__TAURI_INVOKE("net_pending_questions", undefined, options)),
 	/** The connections Files holds now. */
 	netLive: (options?: InvokeOptions) => typedError<LiveConnectionDto[], IpcError_Serialize>(__TAURI_INVOKE("net_live", undefined, options)),
 	/** Ends a live connection; its panes show their cached listings. */
@@ -439,8 +447,11 @@ export const commands = {
 	netEdit: (request: NetPlaceRequest, options?: InvokeOptions) => typedError<RemoteEditDto, IpcError_Serialize>(__TAURI_INVOKE("net_edit", { request }, options)),
 	/** The remote edits Files keeps, for the Cache dialog. */
 	netEdits: (options?: InvokeOptions) => typedError<RemoteEditDto[], IpcError_Serialize>(__TAURI_INVOKE("net_edits", undefined, options)),
-	/** Upload again: sends an edited copy whose upload failed or waited. */
-	netEditUpload: (request: NetEditRequest, channel: Channel<NetEvent>, options?: InvokeOptions) => typedError<RemoteEditDto, IpcError_Serialize>(__TAURI_INVOKE("net_edit_upload", { request, channel }, options)),
+	/**
+	 * Upload again: sends an edited copy whose upload failed or waited, asking the window
+	 * that asked when the server's copy changed meanwhile.
+	 */
+	netEditUpload: (request: NetEditRequest, options?: InvokeOptions) => typedError<RemoteEditDto, IpcError_Serialize>(__TAURI_INVOKE("net_edit_upload", { request }, options)),
 	/**
 	 * Delete here: the copy and its record go (the window has said "Its changes are lost"
 	 * when the copy held changes not sent).
@@ -462,6 +473,7 @@ export const events = {
 	jobChanged: makeEvent<JobChanged_Serialize, JobChanged_Deserialize>("job-changed"),
 	linkWaiting: makeEvent<LinkWaiting, LinkWaiting>("link-waiting"),
 	netNote: makeEvent<NetNote, NetNote>("net-note"),
+	netQuestionClosed: makeEvent<NetQuestionClosed, NetQuestionClosed>("net-question-closed"),
 	netQuestionEvent: makeEvent<NetQuestionEvent, NetQuestionEvent>("net-question-event"),
 	quitAsked: makeEvent<QuitAsked, QuitAsked>("quit-asked"),
 	settingsChanged: makeEvent<SettingsChanged_Serialize, SettingsChanged_Deserialize>("settings-changed"),
@@ -2074,12 +2086,6 @@ export type NetEditRequest = {
 	path: string,
 };
 
-/**  What arrives on a connect's channel: a question, by its id. */
-export type NetEvent = {
-	id: number,
-	question: NetQuestionDto,
-};
-
 export type NetForgetKeyRequest = {
 	host: string,
 	port: number,
@@ -2119,6 +2125,14 @@ export type NetPromptDto = {
 	text: string,
 	/**  False hides what is typed. */
 	echo: boolean,
+};
+
+/**
+ *  A question stopped waiting (answered in some window, its window closed, or its work
+ *  gave up): every window showing it closes it.
+ */
+export type NetQuestionClosed = {
+	id: number,
 };
 
 /**  A question as the window shows it. */

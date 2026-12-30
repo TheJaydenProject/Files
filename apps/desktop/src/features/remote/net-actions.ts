@@ -18,7 +18,6 @@ import {
   hostKeyChange,
   isRemoteAddress,
 } from "./net-model";
-import { withQuestions } from "./net-questions";
 import * as smb from "./smb-actions";
 
 const NONE: NetConnectionsDto = { connections: [], problems: [] };
@@ -62,9 +61,8 @@ export async function connectRemote(address: string): Promise<void> {
     openRemote(address);
     return;
   }
-  const result = await withQuestions((channel) =>
-    commands.netConnect({ address }, channel),
-  );
+  // What the server asks arrives in this window's question queue meanwhile.
+  const result = await commands.netConnect({ address });
   // A changed host key is blocked; the window shows both keys and the deliberate step.
   const change = result.status === "error" ? hostKeyChange(result.error) : null;
   if (change !== null && result.status === "error") {

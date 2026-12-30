@@ -7,6 +7,7 @@ import {
   questionWords,
   resetQuestionsForTests,
   safeFocus,
+  waitingIdsForTests,
 } from "./net-questions";
 
 beforeEach(() => resetQuestionsForTests());
@@ -105,6 +106,17 @@ test("Enter answers from a field; on a button it does what that button says", ()
   expect(enterSubmits({ onButton: false, asksText: true })).toBe(true);
   // A question without fields has no default for Enter.
   expect(enterSubmits({ onButton: false, asksText: false })).toBe(false);
+});
+
+test("a question heard twice waits once, and its end closes it", () => {
+  // A loading window fetches what waits and hears the event too: one question, once.
+  const ask = { id: 7, question: { kind: "uploadClash", name: "a" } } as const;
+  pushQuestion(ask);
+  pushQuestion(ask);
+  expect(waitingIdsForTests()).toEqual([7]);
+  // Answered in another window: its end reaches this one, which drops it.
+  dropQuestion(7);
+  expect(currentQuestion()).toBe(null);
 });
 
 test("questions wait in turn; dropping one shows the next", () => {

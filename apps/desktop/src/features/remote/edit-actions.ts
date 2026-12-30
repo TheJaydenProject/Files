@@ -8,7 +8,6 @@ import { isLocalFolder } from "../ops/ops-actions";
 import { activePane } from "../panes/active-pane";
 import { remoteChild } from "./edit-model";
 import { isRemoteAddress } from "./net-model";
-import { pushQuestion, withQuestions } from "./net-questions";
 
 /** Edit (Shift+F4) on a remote file; the words to show when it can't, else null. */
 export async function editRemote(address: string): Promise<string | null> {
@@ -63,11 +62,12 @@ export async function listEdits(): Promise<RemoteEditDto[]> {
   return result.status === "ok" ? result.data : [];
 }
 
-/** Upload again; the words to show. */
+/** Upload again (a clash it meets is asked in this window); the words to show. */
 export async function uploadAgain(edit: RemoteEditDto): Promise<string> {
-  const result = await withQuestions((channel) =>
-    commands.netEditUpload({ server: edit.server, path: edit.path }, channel),
-  );
+  const result = await commands.netEditUpload({
+    server: edit.server,
+    path: edit.path,
+  });
   if (result.status === "error") return result.error.message;
   const name = edit.path.split("/").at(-1) ?? edit.path;
   return result.data.state === "clean"
@@ -86,10 +86,10 @@ export async function deleteHere(edit: RemoteEditDto): Promise<string | null> {
 
 let isListening = false;
 
-/** The edit watch's questions join the queue; its words show as notes. Once per window. */
+/** The edit watch's words show as notes (its questions arrive through
+ * listenToQuestions). Once per window. */
 export function listenToEditWatch(): void {
   if (isListening) return;
   isListening = true;
-  void events.netQuestionEvent.listen((e) => pushQuestion(e.payload));
   void events.netNote.listen((e) => notify(e.payload.text));
 }
