@@ -1,4 +1,5 @@
 import "pdfjs-dist/web/pdf_viewer.css";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import type { EventBus, PDFViewer } from "pdfjs-dist/web/pdf_viewer.mjs";
 import {
@@ -691,7 +692,11 @@ export function PdfWindow() {
     closeAfterSaving();
   });
   useEffect(() => {
-    const asked = events.readerCloseAsked.listen(() => onCloseAsked());
+    // This window's asks only: a global listener hears an event sent to any window, so
+    // closing one reader would close every other one too.
+    const asked = events
+      .readerCloseAsked(getCurrentWindow())
+      .listen(() => onCloseAsked());
     return () => {
       void asked.then((stop) => stop());
     };
