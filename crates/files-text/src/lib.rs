@@ -19,7 +19,7 @@ pub use compare::next_difference;
 pub use copy_as::{CopyAs, copy_as};
 pub use document::{OpenedText, open_text, prepare_save};
 pub use encoding::{Detected, EncodeError, decode, detect, encode, encoding_named};
-pub use eol_indent::{Eol, detect_eol};
+pub use eol_indent::{Eol, Indent, convert_indent, detect_eol, detect_indent};
 pub use inspector::{Inspection, inspect};
 pub use json_index::{JsonIndex, JsonKind, NodeId, NodeView, ROOT};
 pub use line_index::LineIndex;

@@ -1,4 +1,4 @@
-import { type Command, titleOf } from "../../commands/registry";
+import { type Area, type Command, titleOf } from "../../commands/registry";
 import { fuzzyMatch } from "../../lib/fuzzy";
 
 /** One row of the command palette. `lit` is a toggle's state or live status text. */
@@ -9,20 +9,29 @@ export interface PaletteItem {
   lit?: boolean | string;
 }
 
-const CTX = { area: "main" } as const;
-
-/** The palette's rows: every command it offers whose `when` holds now. */
+/**
+ * The palette's rows: every command it offers whose `when` holds now. A window with
+ * key areas of its own (the text editor) passes the area the keyboard is in, and gets
+ * that area's commands only.
+ */
 export function paletteItems(
   commands: readonly Command[],
   keysFor: (id: string) => readonly string[],
+  area?: Area,
 ): PaletteItem[] {
+  const ctx = { area: area ?? "main" } as const;
   return commands
-    .filter((c) => c.palette !== false && (c.when?.(CTX) ?? true))
+    .filter(
+      (c) =>
+        c.palette !== false &&
+        (area === undefined || c.areas.includes(area)) &&
+        (c.when?.(ctx) ?? true),
+    )
     .map((c) => ({
       id: c.id,
-      title: titleOf(c, CTX),
+      title: titleOf(c, ctx),
       keys: keysFor(c.id).join(", "),
-      lit: c.lit?.(CTX),
+      lit: c.lit?.(ctx),
     }));
 }
 

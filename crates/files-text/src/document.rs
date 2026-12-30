@@ -7,7 +7,7 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::encoding::{Detected, EncodeError, decode, detect, encode, encoding_named};
-use crate::eol_indent::{Eol, detect_eol};
+use crate::eol_indent::{Eol, Indent, detect_eol, detect_indent};
 
 /// A file as the editor opens it.
 #[derive(Debug, Clone, PartialEq, Serialize, specta::Type)]
@@ -26,6 +26,8 @@ pub struct OpenedText {
     #[specta(type = u32)]
     pub size: u64,
     pub is_binary: bool,
+    /// How the text indents (`detect_indent` decides whether the editor uses it).
+    pub indent: Indent,
 }
 
 /// How much of a file says whether it's text, and which encoding and line ends it has
@@ -57,6 +59,7 @@ pub fn open_text(path: &Path, bound_bytes: u64) -> io::Result<OpenedText> {
             )),
             size,
             is_binary,
+            indent: Indent::Unknown,
         });
     }
     let bytes = std::fs::read(path)?;
@@ -75,6 +78,7 @@ pub fn open_text(path: &Path, bound_bytes: u64) -> io::Result<OpenedText> {
             ),
             size,
             is_binary: true,
+            indent: Indent::Unknown,
         });
     }
     let (text, had_errors) = decode(&bytes, &d);
@@ -91,7 +95,6 @@ pub fn open_text(path: &Path, bound_bytes: u64) -> io::Result<OpenedText> {
         )
     });
     Ok(OpenedText {
-        text: Some(text),
         encoding,
         bom: d.bom,
         eol,
@@ -99,6 +102,8 @@ pub fn open_text(path: &Path, bound_bytes: u64) -> io::Result<OpenedText> {
         note,
         size,
         is_binary: false,
+        indent: detect_indent(&text),
+        text: Some(text),
     })
 }
 
@@ -210,6 +215,16 @@ mod tests {
             (opened.text.as_deref(), opened.eol),
             (Some("a\r\nb\n"), Eol::Mixed)
         );
+    }
+
+    #[test]
+    fn a_files_indent_is_found_when_it_opens() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("main.rs");
+        fs::write(&path, b"fn a() {\r\n  b();\r\n}\r\n").unwrap();
+        assert_eq!(open_text(&path, BOUND).unwrap().indent, Indent::Spaces(2));
+        fs::write(&path, b"fn a() {\n\tb();\n}\n").unwrap();
+        assert_eq!(open_text(&path, BOUND).unwrap().indent, Indent::Tabs);
     }
 
     #[test]

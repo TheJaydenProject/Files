@@ -536,6 +536,17 @@
   font-size: 12px;
 }
 
+.editor-bytes-head > * {
+  white-space: nowrap;
+}
+
+/* The compared file's path gives way first. */
+.editor-bytes-head > :last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .editor-bytes {
   flex: 1;
   overflow: auto;
@@ -796,6 +807,24 @@
 
 .editor-setting-check {
   justify-content: flex-start;
+}
+
+.editor-file-actions {
+  margin: 0;
+  border: 0;
+}
+
+/* Floated, the legend is a plain flex item beside the buttons. */
+.editor-file-actions legend {
+  float: left;
+  padding: 0;
+}
+
+.editor-setting-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
 }
 
 .editor-setting input[type="text"],

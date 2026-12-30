@@ -340,6 +340,8 @@ export const commands = {
 	editorFindPicture: (request: FindPictureRequest, options?: InvokeOptions) => __TAURI_INVOKE<JsonPicture | null>("editor_find_picture", { request }, options),
 	/** The inspector's look at a file (Alt+I). */
 	editorInspect: (request: EditorPathRequest, options?: InvokeOptions) => typedError<Inspection_Serialize, IpcError_Serialize>(__TAURI_INVOKE("editor_inspect", { request }, options)),
+	/** Convert indentation to spaces / to tabs / Indent with…: the text re-indented. */
+	editorConvertIndent: (request: ConvertIndentRequest, options?: InvokeOptions) => __TAURI_INVOKE<string>("editor_convert_indent", { request }, options),
 	/** Opens a file in the byte view (or tells how it stands there). */
 	bytesOpen: (request: BytesPathRequest, options?: InvokeOptions) => typedError<BytesInfo, IpcError_Serialize>(__TAURI_INVOKE("bytes_open", { request }, options)),
 	/** Some bytes, as base64 (a window of rows; at most 1 MB). */
@@ -953,6 +955,13 @@ export type ContextMenuConfig_Serialize = {
 	/**  A pinned entry slower than this is reported, not silently dropped. */
 	timeout_ms: number,
 	pinned: PinnedEntry[],
+};
+
+export type ConvertIndentRequest = {
+	text: string,
+	to: Indent,
+	/**  The columns a level takes in the text as it is (a tab reaches the next stop). */
+	tabWidth: number,
 };
 
 /**  The forms Copy as… writes. */
@@ -1672,6 +1681,13 @@ export type HeldBy = {
 /**  Sent to the windows after main restarted a helper that stopped answering (§10). */
 export type HelperRestarted = null;
 
+/**  How a text indents. */
+export type Indent = 
+/**  This many spaces a level. */
+{ kind: "spaces"; width: number } | { kind: "tabs" } | 
+/**  Nothing to tell by. */
+{ kind: "unknown" };
+
 /**  What the inspector found in some bytes. */
 export type Inspection = Inspection_Serialize | Inspection_Deserialize;
 
@@ -2362,6 +2378,8 @@ export type OpenedText_Deserialize = {
 	note?: string | null,
 	size: number,
 	isBinary: boolean,
+	/**  How the text indents (`detect_indent` decides whether the editor uses it). */
+	indent: Indent,
 };
 
 /**  A file as the editor opens it. */
@@ -2380,6 +2398,8 @@ export type OpenedText_Serialize = {
 	note: string | null,
 	size: number,
 	isBinary: boolean,
+	/**  How the text indents (`detect_indent` decides whether the editor uses it). */
+	indent: Indent,
 };
 
 export type OpsAnswerRequest = {

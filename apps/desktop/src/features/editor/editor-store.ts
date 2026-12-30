@@ -3,6 +3,7 @@
 
 import { useSyncExternalStore } from "react";
 import type { EditorConfig_Serialize, Eol } from "../../bindings";
+import type { Area } from "../../commands/registry";
 import type { CloseWhich } from "./editor-tabs";
 
 /** One tab: a file (or a new text) and how it was read. */
@@ -33,6 +34,9 @@ export interface Tab {
   formatOn: boolean;
   /** The byte view shows (Ctrl+Shift+H; a binary file opens in it). */
   bytesOn: boolean;
+  /** The file's own indent unit ("  ", "\t"), found when it opened (`detect_indent`)
+   * or set by Convert/Indent with…; null for the settings'. */
+  indent: string | null;
 }
 
 /** What the bar under the tabs asks. */
@@ -45,7 +49,8 @@ export type Prompt =
   | { kind: "reload"; id: number }
   | { kind: "close-window" }
   | { kind: "bytes-save-range"; text: string }
-  | { kind: "bytes-compare"; text: string };
+  | { kind: "bytes-compare"; text: string }
+  | { kind: "indent-with"; text: string };
 
 /** The status line's cursor facts for a text tab. */
 export interface Caret {
@@ -85,6 +90,10 @@ export interface EditorStore {
   searchOpen: boolean;
   /** Alt+I. */
   inspectorShown: boolean;
+  /** The palette (Ctrl+Shift+P) is open over this key area's commands. */
+  paletteArea: Area | null;
+  /** The palette's commands run last, most recent first (this session). */
+  paletteRecent: readonly string[];
   /** Ctrl+Shift+V (in place of the text) or Ctrl+K V (beside it). */
   preview: { toSide: boolean } | null;
   /** The text the preview or the JSON tree shows: the tab's, a moment after each change. */
@@ -117,6 +126,8 @@ let store: EditorStore = {
   finderOpen: false,
   searchOpen: false,
   inspectorShown: false,
+  paletteArea: null,
+  paletteRecent: [],
   preview: null,
   previewText: "",
 };

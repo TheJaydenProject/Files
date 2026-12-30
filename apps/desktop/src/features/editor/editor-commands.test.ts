@@ -133,6 +133,47 @@ test("find, wrap, minimap, text size and the settings have their keys", () => {
   expect(calls).toEqual(["textSize bigger", "toggleWrap"]);
 });
 
+test("the indentation commands are in the palette, for the text", () => {
+  const titled = (id: string) => {
+    const command = getCommand(id);
+    return command === undefined
+      ? `${id} missing`
+      : `${titleOf(command, { area: "editor" })} ${command.areas.join(",")}`;
+  };
+  expect(
+    [
+      "editor.indent-to-spaces",
+      "editor.indent-to-tabs",
+      "editor.indent-with",
+      "editor.expandtab",
+    ].map(titled),
+  ).toEqual([
+    "Convert indentation to spaces editor",
+    "Convert indentation to tabs editor",
+    "Indent with… editor",
+    "Indent with spaces editor",
+  ]);
+  void getCommand("editor.indent-to-tabs")?.run({ area: "editor" });
+  void getCommand("editor.indent-with")?.run({ area: "editor" });
+  void getCommand("editor.expandtab")?.run({ area: "editor" });
+  expect(calls).toEqual([
+    "convertIndent tabs",
+    "indentWith",
+    "toggleExpandtab",
+  ]);
+});
+
+test("Ctrl+Shift+P opens the editor's own palette in each of its areas", () => {
+  const map = keymap();
+  for (const area of ["editor", "bytes", "jsontree"] as const) {
+    expect(`${area} ${map.lookup(area, "Ctrl+Shift+P")}`).toBe(
+      `${area} editor.palette`,
+    );
+  }
+  void getCommand("editor.palette")?.run({ area: "bytes" });
+  expect(calls).toEqual(["openPalette"]);
+});
+
 test("the editor's commands act on the editor window", () => {
   for (const id of ["editor.save", "editor.next-tab", "editor.go-to"]) {
     void getCommand(id)?.run({ area: "editor" });

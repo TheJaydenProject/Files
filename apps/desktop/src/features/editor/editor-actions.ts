@@ -12,6 +12,7 @@ import { EditorState, StateEffect, type Text } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import {
   commands,
+  type Indent,
   type OpenedText_Serialize,
   type SettingValue,
 } from "../../bindings";
@@ -33,6 +34,7 @@ import {
   tabFor,
   unsavedAmong,
 } from "./editor-tabs";
+import { indentEdits, levelWidth, unitOf } from "./indent-model";
 import { buildExtensions, languageSlot, loadLanguage, wrapsFor } from "./setup";
 import { languageOf, nextTextSize, textToSave } from "./status";
 
@@ -169,6 +171,7 @@ function extensionsFor(tab: Tab) {
     readOnly: tab.readOnly,
     keepsCr: tab.eol === "Mixed",
     formatOn: tab.formatOn,
+    indent: tab.indent,
   });
 }
 
@@ -310,6 +313,8 @@ function tabOf(
     stamp: null,
     formatOn: false,
     bytesOn: opened.isBinary,
+    indent:
+      getStore().config?.detect_indent === false ? null : unitOf(opened.indent),
   };
 }
 
@@ -381,6 +386,7 @@ export function newText(): void {
     stamp: null,
     formatOn: false,
     bytesOn: false,
+    indent: null,
   };
   const state = makeState(tab, "", 0);
   states.set(tab.id, state);
@@ -589,6 +595,57 @@ export async function reload(force = false): Promise<void> {
   }
   refill(tab, result.data, false);
   setStore({ prompt: null });
+}
+
+/**
+ * Convert indentation to spaces / to tabs / Indent with…: every line's indent written
+ * as `to`, a level being the width the text indents by now; one undo step takes it back.
+ */
+export async function convertIndent(to: Indent): Promise<void> {
+  const tab = activeTab();
+  const config = effectiveConfig();
+  if (view === null || tab === undefined || !tab.isText || config === null)
+    return;
+  if (tab.readOnly) {
+    setStore({ problem: tab.note ?? "This file opened read-only." });
+    return;
+  }
+  const shown = view;
+  const before = shown.state.doc.toString();
+  const after = await commands.editorConvertIndent({
+    text: before,
+    to,
+    tabWidth: levelWidth(tab.indent, config),
+  });
+  // Typed into meanwhile: converting the old text would undo the typing.
+  if (shown.state.doc.toString() !== before || activeTab()?.id !== tab.id) {
+    return;
+  }
+  const changes = indentEdits(before, after);
+  if (changes.length > 0) shown.dispatch({ changes });
+  updateTab(tab.id, { indent: unitOf(to) });
+  reconfigureTab(tab.id);
+}
+
+/** Whether the text shown indents with spaces: its own indent, else `expandtab`. */
+export function indentsWithSpaces(): boolean {
+  const tab = activeTab();
+  if (tab?.indent != null) return tab.indent !== "\t";
+  return effectiveConfig()?.expandtab ?? true;
+}
+
+/** "Indent with spaces" (the `expandtab` switch, a palette command too): the setting,
+ * and new indents in the text shown. Indents already there stay; Convert changes them. */
+export function toggleExpandtab(): void {
+  const config = effectiveConfig();
+  if (config === null) return;
+  const spaces = !indentsWithSpaces();
+  saveSetting("expandtab", { kind: "bool", value: spaces });
+  const tab = activeTab();
+  if (tab === undefined || !tab.isText) return;
+  const width = levelWidth(null, { ...config, expandtab: true });
+  updateTab(tab.id, { indent: spaces ? " ".repeat(width) : "\t" });
+  reconfigureTab(tab.id);
 }
 
 /** F4: the local date and time at the cursor. */

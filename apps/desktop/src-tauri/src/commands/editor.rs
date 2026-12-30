@@ -455,6 +455,21 @@ pub fn editor_inspect(
     )
 }
 
+#[derive(Debug, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ConvertIndentRequest {
+    pub text: String,
+    pub to: files_text::Indent,
+    /// The columns a level takes in the text as it is (a tab reaches the next stop).
+    pub tab_width: u8,
+}
+
+/// Convert indentation to spaces / to tabs / Indent with…: the text re-indented.
+#[tauri::command(async)]
+pub fn editor_convert_indent(request: ConvertIndentRequest) -> String {
+    files_text::convert_indent(&request.text, request.to, request.tab_width.clamp(1, 16))
+}
+
 /// Text as the clipboard keeps it (CF_UNICODETEXT): UTF-16, ending in a NUL.
 fn text_to_clip(text: &str) -> Vec<u8> {
     text.encode_utf16()

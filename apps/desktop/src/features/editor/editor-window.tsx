@@ -3,7 +3,10 @@ import { commands, events } from "../../bindings";
 import { createDispatcher, fieldKeepsKey } from "../../commands/dispatcher";
 import { buildKeymap } from "../../commands/keymap";
 import { type Area, getCommand, listCommands } from "../../commands/registry";
+import { formatSize } from "../../lib/format-size";
 import { Titlebar } from "../frame/titlebar";
+import { Palette } from "../palette/palette";
+import { paletteItems } from "../palette/palette-model";
 import { activeByteView } from "./active-byte-view";
 import { type EditorWindowControls, setActiveEditor } from "./active-editor";
 import { hasJsonTree, jsonTreeControls } from "./active-json-tree";
@@ -14,10 +17,12 @@ import {
   attachView,
   changeTextSize,
   close,
+  convertIndent,
   find,
   focusText,
   followOnce,
   goTo,
+  indentsWithSpaces,
   insertTime,
   isTextFocused,
   isWrapped,
@@ -31,6 +36,7 @@ import {
   saveTab,
   stepTabBy,
   textAndCursor,
+  toggleExpandtab,
   toggleMinimap,
   toggleWrap,
 } from "./editor-actions";
@@ -38,6 +44,7 @@ import { editorKeepsKey, editorTitle } from "./editor-model";
 import { EditorSettings } from "./editor-settings";
 import {
   activeTab,
+  effectiveConfig,
   getStore,
   type Prompt,
   setStore,
@@ -48,6 +55,7 @@ import {
 import { keptTabs } from "./editor-tabs";
 import { FileFinder, FolderSearch } from "./finder";
 import { FolderPane, folderOf } from "./folder-pane";
+import { levelWidth, parseIndentWith } from "./indent-model";
 import { Inspector } from "./inspector";
 import { JsonTree } from "./json-tree";
 import { pathAt } from "./json-tree-model";
@@ -232,6 +240,25 @@ const controls: EditorWindowControls = {
       document.querySelector<HTMLElement>(".editor-bytes")?.focus(),
     );
   },
+  convertIndent: (to) => {
+    const tab = activeTab();
+    const config = effectiveConfig();
+    if (tab === undefined || config === null) return;
+    void convertIndent(
+      to === "tabs"
+        ? { kind: "tabs" }
+        : { kind: "spaces", width: levelWidth(tab.indent, config) },
+    );
+  },
+  indentWith: () => {
+    if (activeTab()?.isText === true) {
+      setStore({ prompt: { kind: "indent-with", text: "" } });
+    }
+  },
+  indentsWithSpaces,
+  toggleExpandtab,
+  openPalette: () =>
+    setStore({ paletteArea: areaOf(document.activeElement), prompt: null }),
   inspectorShown: () => getStore().inspectorShown,
   toggleInspector: () =>
     setStore({ inspectorShown: !getStore().inspectorShown }),
@@ -350,6 +377,16 @@ function PromptBar(props: { prompt: Prompt; tabs: readonly Tab[] }) {
       }
     } else if (prompt.kind === "go-to") {
       void goTo(text);
+    } else if (prompt.kind === "indent-with") {
+      const to = parseIndentWith(text);
+      if (to === null) {
+        setStore({
+          problem: "Indent with takes a number of spaces (1 to 16) or tabs.",
+        });
+        return;
+      }
+      setStore({ prompt: null });
+      void convertIndent(to);
     } else if (
       prompt.kind === "bytes-save-range" ||
       prompt.kind === "bytes-compare"
@@ -469,8 +506,16 @@ function PromptBar(props: { prompt: Prompt; tabs: readonly Tab[] }) {
     "go-to": "Go to a line, 50% or @byte",
     "bytes-save-range": "Save the selected bytes as",
     "bytes-compare": "Compare the bytes with",
+    "indent-with": "Indent with (2, 4 spaces, or tabs)",
   };
   const label = labels[prompt.kind] ?? "";
+  const actions: Record<string, string> = {
+    "save-as": "Save",
+    "bytes-save-range": "Save",
+    "go-to": "Go",
+    "bytes-compare": "Compare",
+    "indent-with": "Indent",
+  };
   return (
     <form
       className="editor-prompt"
@@ -499,13 +544,7 @@ function PromptBar(props: { prompt: Prompt; tabs: readonly Tab[] }) {
         />
       </label>
       <button type="submit" className="button">
-        {prompt.kind === "save-as" || prompt.kind === "bytes-save-range"
-          ? "Save"
-          : prompt.kind === "go-to"
-            ? "Go"
-            : prompt.kind === "bytes-compare"
-              ? "Compare"
-              : "Open"}
+        {actions[prompt.kind] ?? "Open"}
       </button>
       <button type="button" className="button" onClick={cancel}>
         Cancel
@@ -520,6 +559,10 @@ function statusOf(
   store: ReturnType<typeof getStore>,
 ): { left: string; right: string } {
   const { caret } = store;
+  // The byte view has its own line (offset, length, mode); lines and indents aren't its.
+  if (tab.bytesOn) {
+    return { left: "Byte view", right: formatSize(tab.size, 1024) };
+  }
   const config =
     store.config === null ? null : { ...store.config, ...store.vimOverrides };
   const eol = tab.eol === "CrLf" ? "CRLF" : tab.eol === "Lf" ? "LF" : "Mixed";
@@ -529,7 +572,7 @@ function statusOf(
     sizeBytes: tab.size,
     encoding: tab.encoding,
     eol,
-    indent: config === null ? "" : indentLabel(config, null),
+    indent: config === null ? "" : indentLabel(config, tab.indent),
     language: languageOf(tab.name),
     selectedLines: tab.isText ? caret.selectedLines : 0,
     column: tab.isText ? caret.column : undefined,
@@ -829,7 +872,8 @@ export function EditorWindow() {
           </button>
         </div>
       )}
-      {tab !== undefined && tab.note !== null && (
+      {/* The read-only notes are the text's; the byte view edits such files. */}
+      {tab !== undefined && tab.note !== null && !tab.bytesOn && (
         <p className="editor-note">{tab.note}</p>
       )}
       <div className="editor-body">
@@ -955,10 +999,61 @@ export function EditorWindow() {
           }}
         />
       )}
+      {store.paletteArea !== null && (
+        <Palette
+          items={paletteItems(
+            listCommands(),
+            (id) => keymap.keysFor(id),
+            store.paletteArea,
+          )}
+          recent={store.paletteRecent}
+          onRun={(id) => {
+            setStore({
+              paletteArea: null,
+              paletteRecent: [
+                id,
+                ...getStore().paletteRecent.filter((x) => x !== id),
+              ].slice(0, 20),
+            });
+            runCommand(id);
+          }}
+          onGo={(place) => {
+            setStore({ paletteArea: null });
+            void openPaths([place]);
+          }}
+          onClose={() => setStore({ paletteArea: null })}
+        />
+      )}
       {store.settingsOpen && store.config !== null && (
         <EditorSettings
           config={store.config}
-          fileActions={null}
+          fileActions={
+            tab?.isText === true && (
+              <fieldset className="editor-setting editor-file-actions">
+                <legend>This file</legend>
+                <div className="editor-setting-actions">
+                  {[
+                    ["editor.indent-to-spaces", "Convert to spaces"],
+                    ["editor.indent-to-tabs", "Convert to tabs"],
+                    ["editor.indent-with", "Indent with…"],
+                  ].map(([id = "", label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      className="button"
+                      onClick={() => {
+                        setStore({ settingsOpen: false });
+                        focusText();
+                        runCommand(id);
+                      }}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </fieldset>
+            )
+          }
           onClose={() => {
             setStore({ settingsOpen: false });
             focusText();

@@ -130,6 +130,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             editor::editor_json_value,
             editor::editor_find_picture,
             editor::editor_inspect,
+            editor::editor_convert_indent,
             crate::commands::editor_bytes::bytes_open,
             crate::commands::editor_bytes::bytes_read,
             crate::commands::editor_bytes::bytes_edit,

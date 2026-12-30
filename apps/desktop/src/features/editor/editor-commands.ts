@@ -41,6 +41,11 @@ export interface EditorControls {
   toggleInspector(): void;
   bytesShown(): boolean;
   toggleBytes(): void;
+  convertIndent(to: "spaces" | "tabs"): void;
+  indentWith(): void;
+  indentsWithSpaces(): boolean;
+  toggleExpandtab(): void;
+  openPalette(): void;
 }
 
 /**
@@ -279,6 +284,37 @@ export function registerEditorCommands(controls: EditorControls): void {
     keys: ["Ctrl+Shift+H"],
     lit: () => controls.bytesShown(),
     run: () => controls.toggleBytes(),
+  });
+  // The window's own palette: the byte view's and the indentation commands have no
+  // keys (Part II), so this is where they are run. Ctrl+K is Ctrl+K V's start here.
+  add({
+    id: "editor.palette",
+    title: "Command palette…",
+    keys: ["Ctrl+Shift+P"],
+    palette: false,
+    run: () => controls.openPalette(),
+  });
+  // Part II's indentation converters: palette commands with no keys.
+  text({
+    id: "editor.indent-to-spaces",
+    title: "Convert indentation to spaces",
+    run: () => controls.convertIndent("spaces"),
+  });
+  text({
+    id: "editor.indent-to-tabs",
+    title: "Convert indentation to tabs",
+    run: () => controls.convertIndent("tabs"),
+  });
+  text({
+    id: "editor.indent-with",
+    title: "Indent with…",
+    run: () => controls.indentWith(),
+  });
+  text({
+    id: "editor.expandtab",
+    title: "Indent with spaces",
+    lit: () => controls.indentsWithSpaces(),
+    run: () => controls.toggleExpandtab(),
   });
   add({
     id: "editor.inspector",

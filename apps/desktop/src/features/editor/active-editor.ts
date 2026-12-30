@@ -64,4 +64,9 @@ export const editorControls: EditorControls = {
   toggleInspector: () => active?.toggleInspector(),
   bytesShown: () => active?.bytesShown() ?? false,
   toggleBytes: () => active?.toggleBytes(),
+  convertIndent: (to) => active?.convertIndent(to),
+  indentWith: () => active?.indentWith(),
+  indentsWithSpaces: () => active?.indentsWithSpaces() ?? false,
+  toggleExpandtab: () => active?.toggleExpandtab(),
+  openPalette: () => active?.openPalette(),
 };
