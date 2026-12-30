@@ -26,6 +26,8 @@ allow = [
   # bzip2's own BSD-style licence: the Rust port of libbzip2 (libbz2-rs-sys), which reads
   # .bz2 archives without a C library.
   "bzip2-1.0.6",
+  # Python's licence: argparse, which markdown-it (the editor's Markdown preview) pulls in.
+  "PSF-2.0",
 ]
 
 [bans]
