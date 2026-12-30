@@ -402,6 +402,7 @@ export function quitQuestion(busy: {
   message: string;
   detail: string;
   confirm: string;
+  losesWork: true;
 } {
   const said: string[] = [];
   const details: string[] = [];
@@ -436,6 +437,7 @@ export function quitQuestion(busy: {
     message: message.charAt(0).toUpperCase() + message.slice(1),
     detail: details.join(" "),
     confirm: "Quit anyway",
+    losesWork: true,
   };
 }
 

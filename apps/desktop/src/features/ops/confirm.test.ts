@@ -3,6 +3,7 @@ import { closeOverlay, getOverlay, setOverlay } from "../../overlay";
 import {
   answerConfirmation,
   askToConfirm,
+  firstAnswer,
   pendingConfirmation,
 } from "./confirm";
 
@@ -28,6 +29,18 @@ test("Esc or Cancel answers no", async () => {
   const answer = askToConfirm(question);
   answerConfirmation(false);
   expect(await answer).toBe(false);
+});
+
+test("a question whose yes loses work starts on Cancel; Delete's starts on yes", () => {
+  // Review H9: a stray Enter or a held key mustn't quit and lose unsaved work.
+  expect(
+    firstAnswer({ ...question, confirm: "Quit anyway", losesWork: true }),
+  ).toBe("cancel");
+  expect(firstAnswer(question)).toBe("confirm");
+  // A notice has only its one button.
+  expect(firstAnswer({ ...question, confirm: "OK", isNotice: true })).toBe(
+    "confirm",
+  );
 });
 
 test("another overlay opening answers no", async () => {

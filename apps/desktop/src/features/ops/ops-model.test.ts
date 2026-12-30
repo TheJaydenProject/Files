@@ -506,6 +506,8 @@ test("quitting with jobs running says how many stop", () => {
     detail:
       "It stops where it is; an unfinished copy's partial file is listed when Files starts again.",
     confirm: "Quit anyway",
+    // Review H9: Cancel has the focus, and Quit anyway takes a deliberate press.
+    losesWork: true,
   });
   expect(quitQuestion(jobs(3)).message).toBe(
     "3 jobs are still running. Quit anyway?",
@@ -517,6 +519,7 @@ test("quitting says what else would be lost: unsaved text, terminal programs", (
     message: "The text editor has unsaved changes. Quit anyway?",
     detail: "Its changes are lost.",
     confirm: "Quit anyway",
+    losesWork: true,
   });
   expect(quitQuestion({ jobs: 0, unsaved: false, programs: 2 }).message).toBe(
     "2 programs are running in terminals. Quit anyway?",
