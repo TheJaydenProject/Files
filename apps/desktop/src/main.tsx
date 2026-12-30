@@ -6,6 +6,7 @@ import { commands } from "./bindings";
 import { registerAllCommands } from "./commands/register-all";
 import { archiveControls } from "./features/archive/archive-actions";
 import { binControls } from "./features/bin/bin-actions";
+import { bookControls } from "./features/books/active-book";
 import { compareControls } from "./features/compare/compare-actions";
 import { frameControls } from "./features/frame/active-frame";
 import { windowTabControls } from "./features/frame/active-window-tabs";
@@ -107,6 +108,7 @@ registerAllCommands({
   preview: previewControls,
   viewer: viewerControls,
   pdf: pdfControls,
+  book: bookControls,
   marks: {
     showsLocalFolder: () => isLocalFolder(activePane()?.address() ?? ""),
     selectMarked: () => {
@@ -134,9 +136,14 @@ if (import.meta.env.VITE_E2E === "1") {
 const root = document.getElementById("root");
 if (!root) throw new Error("index.html has no #root element");
 
-// The PDF reader brings pdf.js, which the other windows don't load.
+// The readers bring pdf.js and foliate-js, which the other windows don't load.
 const PdfWindow = lazy(() =>
   import("./features/pdf/pdf-window").then((m) => ({ default: m.PdfWindow })),
+);
+const BookWindow = lazy(() =>
+  import("./features/books/book-window").then((m) => ({
+    default: m.BookWindow,
+  })),
 );
 
 /** What a window shows: the viewer or a reader for a document window, else panes. */
@@ -146,6 +153,13 @@ function windowFor(label: string) {
     return (
       <Suspense fallback={null}>
         <PdfWindow />
+      </Suspense>
+    );
+  }
+  if (label.startsWith("book-")) {
+    return (
+      <Suspense fallback={null}>
+        <BookWindow />
       </Suspense>
     );
   }

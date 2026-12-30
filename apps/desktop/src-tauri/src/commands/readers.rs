@@ -321,6 +321,158 @@ pub fn pdf_position(
     Ok(())
 }
 
+/// What the books reader reads a book as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "lowercase")]
+pub enum BookFormat {
+    Epub,
+    /// A comic book: pictures in a zip.
+    Cbz,
+    /// MOBI, and Kindle's AZW3 (KF8), which is read the same way.
+    Mobi,
+    Fb2,
+}
+
+/// The books Files reads (DESIGN FR-13), by extension.
+pub fn book_format(path: &Path) -> Option<BookFormat> {
+    let extension = path.extension()?.to_string_lossy().to_ascii_lowercase();
+    match extension.as_str() {
+        "epub" => Some(BookFormat::Epub),
+        "cbz" => Some(BookFormat::Cbz),
+        "mobi" | "azw3" | "azw" | "prc" => Some(BookFormat::Mobi),
+        "fb2" => Some(BookFormat::Fb2),
+        _ => None,
+    }
+}
+
+/// A file inside an EPUB or comic book.
+#[derive(Debug, Serialize, specta::Type)]
+pub struct BookPart {
+    /// Folders joined by `/`, as the book names it.
+    pub name: String,
+    #[specta(type = u32)]
+    pub size: u64,
+}
+
+/// A book opened for a window's page: where it reads the book's parts.
+#[derive(Debug, Serialize, specta::Type)]
+pub struct BookToken {
+    pub token: String,
+    pub format: BookFormat,
+    /// An EPUB's or comic's files are read at `http://files-content.localhost/<token>/`
+    /// and their names; a MOBI or FB2 is the file itself, read in ranges.
+    pub url: String,
+    #[specta(type = u32)]
+    pub size: u64,
+    /// The files inside an EPUB or comic book; none for the others.
+    pub parts: Vec<BookPart>,
+    /// Where this book was left last time (reading.toml).
+    pub resume: Option<BookPos>,
+}
+
+/// A token for the book at `path` in `window`, by the book's kind.
+pub fn book_token(
+    files: &FileTokens,
+    contents: &crate::protocols::ContentTokens,
+    window: &str,
+    path: &Path,
+) -> Result<BookToken, IpcError> {
+    let format = book_format(path).ok_or_else(|| {
+        IpcError::new(
+            ErrorCode::Invalid,
+            format!("Files doesn't read “{}” as a book.", path.display()),
+        )
+    })?;
+    if matches!(format, BookFormat::Mobi | BookFormat::Fb2) {
+        let doc = doc_token(files, window, path)?;
+        return Ok(BookToken {
+            token: doc.token,
+            format,
+            url: doc.url,
+            size: doc.size,
+            parts: Vec::new(),
+            resume: None,
+        });
+    }
+    let size = std::fs::metadata(path)
+        .map_err(|_| {
+            IpcError::new(
+                ErrorCode::NotFound,
+                format!("There's no file at “{}”.", path.display()),
+            )
+        })?
+        .len();
+    let index = files_archive::ArchiveIndex::open(path, None).map_err(|e| {
+        let why = match e {
+            files_archive::ArchiveError::Unsupported => {
+                "This book is damaged: it isn't the zip EPUB and comic books are.".to_owned()
+            }
+            other => format!("This book couldn't be opened: it {other}."),
+        };
+        IpcError::new(ErrorCode::Invalid, why)
+    })?;
+    let parts = index
+        .entries
+        .iter()
+        .filter(|e| !e.is_dir)
+        .map(|e| BookPart {
+            name: e.path.replace('\\', "/"),
+            size: e.size,
+        })
+        .collect();
+    let token = contents.mint(window, path.to_path_buf(), index);
+    Ok(BookToken {
+        url: format!("http://files-content.localhost/{token}/"),
+        token,
+        format,
+        size,
+        parts,
+        resume: None,
+    })
+}
+
+/// Opens a book for this window's page, with where it was left.
+#[tauri::command(async)]
+pub fn book_open(
+    window: tauri::Window,
+    state: tauri::State<'_, AppState>,
+    request: PathRequest,
+) -> Result<BookToken, IpcError> {
+    let path = full_path(&request.path)?;
+    let mut book = book_token(
+        &state.file_tokens,
+        &state.content_tokens,
+        window.label(),
+        &path,
+    )?;
+    book.resume = state.reading.book(&path);
+    Ok(book)
+}
+
+#[derive(Debug, Deserialize, specta::Type)]
+pub struct BookPositionRequest {
+    pub token: String,
+    pub pos: BookPos,
+}
+
+/// Keeps where this window's book is now, for the next time it opens.
+#[tauri::command(async)]
+pub fn book_position(
+    window: tauri::Window,
+    state: tauri::State<'_, AppState>,
+    request: BookPositionRequest,
+) -> Result<(), IpcError> {
+    let path = state
+        .content_tokens
+        .path(window.label(), &request.token)
+        .or_else(|| state.file_tokens.path(window.label(), &request.token))
+        .ok_or_else(|| IpcError::new(ErrorCode::NotFound, "This book isn't open here any more."))?;
+    state
+        .reading
+        .set_book(&path, request.pos, crate::commands::places::now_ms());
+    Ok(())
+}
+
 /// Windows' code for a write-protected disk.
 const ERROR_WRITE_PROTECT: i32 = 19;
 
@@ -372,6 +524,59 @@ mod tests {
             columns: 2,
             zoom: PdfZoom::FIT,
         }
+    }
+
+    #[test]
+    fn a_book_is_read_by_its_kind_through_a_token_of_its_window() {
+        use crate::protocols::ContentTokens;
+        let d = tempfile::tempdir().unwrap();
+        let epub = crate::protocols::tests::epub_in(
+            d.path(),
+            &[
+                ("mimetype", b"application/epub+zip"),
+                ("OEBPS/content.opf", b"<package/>"),
+                ("OEBPS/text/one.xhtml", b"<html/>"),
+            ],
+        );
+        let (files, contents) = (FileTokens::default(), ContentTokens::default());
+        // An EPUB's files are read one by one through files-content.
+        let book = book_token(&files, &contents, "book-2", &epub).unwrap();
+        assert_eq!(book.format, BookFormat::Epub);
+        assert_eq!(
+            book.url,
+            format!("http://files-content.localhost/{}/", book.token)
+        );
+        assert_eq!(contents.path("book-2", &book.token), Some(epub.clone()));
+        assert_eq!(contents.path("main", &book.token), None);
+        let parts: Vec<(&str, u64)> = book
+            .parts
+            .iter()
+            .map(|p| (p.name.as_str(), p.size))
+            .collect();
+        assert!(parts.contains(&("OEBPS/text/one.xhtml", 7)), "{parts:?}");
+        assert!(
+            parts
+                .iter()
+                .all(|(name, _)| *name != "OEBPS" && !name.contains('\\')),
+            "files only, named as the book names them: {parts:?}"
+        );
+        // A MOBI or AZW3 is read in ranges from the file itself.
+        let mobi = d.path().join("novel.AZW3");
+        std::fs::write(&mobi, vec![0u8; 100]).unwrap();
+        let book = book_token(&files, &contents, "book-2", &mobi).unwrap();
+        assert_eq!(book.format, BookFormat::Mobi);
+        assert_eq!(book.size, 100);
+        assert_eq!(files.path("book-2", &book.token), Some(mobi));
+        assert!(book.parts.is_empty());
+        // An EPUB that isn't a zip says so.
+        let broken = d.path().join("broken.epub");
+        std::fs::write(&broken, b"not a zip at all").unwrap();
+        let refused = book_token(&files, &contents, "book-2", &broken).unwrap_err();
+        assert!(refused.message.contains("damaged"), "{}", refused.message);
+        assert_eq!(book_format(Path::new("notes.txt")), None);
+        assert_eq!(book_format(Path::new("A.FB2")), Some(BookFormat::Fb2));
+        assert_eq!(book_format(Path::new("comic.cbz")), Some(BookFormat::Cbz));
+        assert_eq!(book_format(Path::new("old.mobi")), Some(BookFormat::Mobi));
     }
 
     #[test]

@@ -29,8 +29,8 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self' ipc: http://ipc.localhost http://files-file.localhost; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' data: blob: http://files-icon.localhost http://files-thumb.localhost http://files-file.localhost; font-src 'self' data:; object-src 'none'; frame-src 'none'",
-      "devCsp": "default-src 'self' ipc: http://ipc.localhost ws://localhost:1420 http://files-file.localhost; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http://files-icon.localhost http://files-thumb.localhost http://files-file.localhost; object-src 'none'; frame-src 'none'"
+      "csp": "default-src 'self' ipc: http://ipc.localhost http://files-file.localhost http://files-content.localhost; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' blob: 'unsafe-inline'; img-src 'self' data: blob: http://files-icon.localhost http://files-thumb.localhost http://files-file.localhost; font-src 'self' data: blob:; media-src 'self' blob: http://files-file.localhost; object-src 'none'; frame-src blob:",
+      "devCsp": "default-src 'self' ipc: http://ipc.localhost ws://localhost:1420 http://files-file.localhost http://files-content.localhost; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' blob: 'unsafe-inline'; img-src 'self' data: blob: http://files-icon.localhost http://files-thumb.localhost http://files-file.localhost; font-src 'self' data: blob:; media-src 'self' blob: http://files-file.localhost; object-src 'none'; frame-src blob:"
     }
   },
   "plugins": {

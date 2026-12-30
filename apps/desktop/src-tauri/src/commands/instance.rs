@@ -136,6 +136,15 @@ pub fn perform(app: &tauri::AppHandle, request: &LaunchRequest) {
                 None,
             );
         }
+        LaunchAction::OpenBook(file) => {
+            let file = resolve_folder(&file, Path::new(&request.cwd));
+            crate::commands::readers::open_reader(
+                app,
+                crate::commands::readers::ReaderKind::Book,
+                Path::new(&file),
+                None,
+            );
+        }
         LaunchAction::Update => crate::updates::update_now(app),
         LaunchAction::Quit => quit(app),
     }

@@ -252,6 +252,10 @@ export const commands = {
 	pdfSave: (request: PdfSaveRequest, options?: InvokeOptions) => typedError<PdfSaved, IpcError_Serialize>(__TAURI_INVOKE("pdf_save", { request }, options)),
 	/** Keeps where this window's PDF is now, for the next time it opens. */
 	pdfPosition: (request: PdfPositionRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("pdf_position", { request }, options)),
+	/** Opens a book for this window's page, with where it was left. */
+	bookOpen: (request: PathRequest, options?: InvokeOptions) => typedError<BookToken_Serialize, IpcError_Serialize>(__TAURI_INVOKE("book_open", { request }, options)),
+	/** Keeps where this window's book is now, for the next time it opens. */
+	bookPosition: (request: BookPositionRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("book_position", { request }, options)),
 	/** The viewer's Full screen, on or off; whether it's full screen now. */
 	windowToggleFullScreen: (options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("window_toggle_full_screen", undefined, options)),
 	/** Where `name` is in the tab's rows: a linked viewer's picture, for the cursor. */
@@ -369,8 +373,8 @@ export const commands = {
 	/** Whether `files-app://` links open this Files now. */
 	linksRegistered: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("links_registered", undefined, options),
 	/**
-	 * "Register Files links": registers `files-app://` and `files.viewer:` for this Files,
-	 * or removes them while they're Files' own. Another app's scheme changes nothing.
+	 * "Register Files links": registers Files' links for this Files, or removes them while
+	 * they're Files' own. Another app's scheme changes nothing.
 	 */
 	linksRegister: (on: boolean, options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("links_register", { on }, options)),
 	/**
@@ -593,6 +597,66 @@ export type BinRestored = {
 
 /**  How a book flows: page by page, or one long scroll (`S`). */
 export type BookFlow = "paginated" | "scrolled";
+
+/**  What the books reader reads a book as. */
+export type BookFormat = "epub" | 
+/**  A comic book: pictures in a zip. */
+"cbz" | 
+/**  MOBI, and Kindle's AZW3 (KF8), which is read the same way. */
+"mobi" | "fb2";
+
+/**  A file inside an EPUB or comic book. */
+export type BookPart = {
+	/**  Folders joined by `/`, as the book names it. */
+	name: string,
+	size: number,
+};
+
+/**  Where a book was left: its standard EPUB location and how far through it. */
+export type BookPos = {
+	cfi: string,
+	progress: number | null,
+};
+
+export type BookPositionRequest = {
+	token: string,
+	pos: BookPos,
+};
+
+/**  A book opened for a window's page: where it reads the book's parts. */
+export type BookToken = BookToken_Serialize | BookToken_Deserialize;
+
+/**  A book opened for a window's page: where it reads the book's parts. */
+export type BookToken_Deserialize = {
+	token: string,
+	format: BookFormat,
+	/**
+	 *  An EPUB's or comic's files are read at `http://files-content.localhost/<token>/`
+	 *  and their names; a MOBI or FB2 is the file itself, read in ranges.
+	 */
+	url: string,
+	size: number,
+	/**  The files inside an EPUB or comic book; none for the others. */
+	parts: BookPart[],
+	/**  Where this book was left last time (reading.toml). */
+	resume?: BookPos | null,
+};
+
+/**  A book opened for a window's page: where it reads the book's parts. */
+export type BookToken_Serialize = {
+	token: string,
+	format: BookFormat,
+	/**
+	 *  An EPUB's or comic's files are read at `http://files-content.localhost/<token>/`
+	 *  and their names; a MOBI or FB2 is the file itself, read in ranges.
+	 */
+	url: string,
+	size: number,
+	/**  The files inside an EPUB or comic book; none for the others. */
+	parts: BookPart[],
+	/**  Where this book was left last time (reading.toml). */
+	resume: BookPos | null,
+};
 
 /**  `[captures]`: the resident helper, and screen captures from Slice 9 (DESIGN 8.2). */
 export type CapturesConfig = CapturesConfig_Serialize | CapturesConfig_Deserialize;
@@ -1878,13 +1942,17 @@ export type OpenOutcome_Deserialize = { kind: "navigated"; view: PaneView_Deseri
 /**  A picture, for Files' viewer (`[pictures] open_in_viewer`). */
 { kind: "picture"; path: string } | 
 /**  A PDF, for Files' reader (`[pictures] open_in_viewer`: "pictures and PDFs"). */
-{ kind: "pdf"; path: string };
+{ kind: "pdf"; path: string } | 
+/**  A book, for Files' books reader. */
+{ kind: "book"; path: string };
 
 export type OpenOutcome_Serialize = { kind: "navigated"; view: PaneView_Serialize } | { kind: "launched" } | 
 /**  A picture, for Files' viewer (`[pictures] open_in_viewer`). */
 { kind: "picture"; path: string } | 
 /**  A PDF, for Files' reader (`[pictures] open_in_viewer`: "pictures and PDFs"). */
-{ kind: "pdf"; path: string };
+{ kind: "pdf"; path: string } | 
+/**  A book, for Files' books reader. */
+{ kind: "book"; path: string };
 
 /**  `OpenTimes` in milliseconds. */
 export type OpenSummary = {

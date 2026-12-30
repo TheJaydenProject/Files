@@ -1,4 +1,8 @@
 import {
+  type BookControls,
+  registerBookCommands,
+} from "../features/books/book-commands";
+import {
   type PdfControls,
   registerPdfCommands,
 } from "../features/pdf/pdf-commands";
@@ -71,6 +75,7 @@ export interface AllControls {
   preview: PreviewControls;
   viewer: ViewerControls;
   pdf: PdfControls;
+  book: BookControls;
   marks: MarksControls;
   sizes: SizesControls;
   git: GitControls;
@@ -100,6 +105,7 @@ export function registerAllCommands(controls: AllControls): void {
   registerPreviewCommands(controls.preview);
   registerViewerCommands(controls.viewer);
   registerPdfCommands(controls.pdf);
+  registerBookCommands(controls.book);
   registerMarksCommands(controls.marks);
   registerSizesCommands(controls.sizes);
   registerGitCommands(controls.git);

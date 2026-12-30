@@ -1,0 +1,581 @@
+import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { commands, type SettingsDto_Serialize } from "../../bindings";
+import { createDispatcher } from "../../commands/dispatcher";
+import { buildKeymap } from "../../commands/keymap";
+import { getCommand, listCommands, titleOf } from "../../commands/registry";
+import { Titlebar } from "../frame/titlebar";
+import { startJob } from "../ops/jobs";
+import { setActiveBook } from "./active-book";
+import { type BookControls, bookToolbar } from "./book-commands";
+import { createBookView, openBook, whyBookNotOpened } from "./open-book";
+import type { FoliateBook, TocItem } from "./vendor/foliate-js/book";
+import type { RelocateDetail, View } from "./vendor/foliate-js/view.js";
+import "../viewer/viewer.css";
+import "./book.css";
+
+const CTX = { area: "book" as const };
+
+/** Where the reader is goes to Rust this long after the pages stop turning; Rust writes
+ * reading.toml at most every 2 s. */
+const POSITION_SAVE_DELAY_MS = 400;
+
+/** `books.size` (Part II): 50 to 300 %, in steps of 10. */
+const SIZE = { least: 50, most: 300, step: 10, normal: 100 } as const;
+
+/** Segoe Fluent Icons for the toolbar's buttons that have one. */
+const GLYPHS: Record<string, string> = {
+  "book.previous": "\uE76B",
+  "book.next": "\uE76C",
+  "book.larger": "\uE8E8",
+  "book.smaller": "\uE8E7",
+  "book.fit": "\uE9A6",
+  "book.contents": "\uE8FD",
+  "book.mark": "\uE734",
+  "book.rename": "\uE8AC",
+  "book.delete": "\uE74D",
+  "book.copy-path": "\uE8C8",
+  "book.copy": "\uE8C8",
+  "book.link": "\uE71B",
+};
+
+/** What the prompt under the toolbar asks. */
+type Prompt = { kind: "rename"; text: string } | { kind: "delete" };
+
+function runCommand(id: string): void {
+  const command = getCommand(id);
+  if (command === undefined) return;
+  (async () => command.run(CTX))().catch((e: unknown) => {
+    console.error(`Command ${id} failed:`, e);
+  });
+}
+
+function folderOf(path: string): string {
+  const at = path.lastIndexOf("\\");
+  return at <= 2 ? path.slice(0, at + 1) : path.slice(0, at);
+}
+
+function joinPath(folder: string, name: string): string {
+  return folder.endsWith("\\") ? `${folder}${name}` : `${folder}\\${name}`;
+}
+
+/** The reader's own styles for the book's pages: the text size, for now. */
+function bookCss(size: number): string {
+  return `html { font-size: ${size}% !important; }`;
+}
+
+/** The contents as nested lists; the chapter being read is marked. */
+function BookContents({
+  items,
+  current,
+  onChoose,
+}: {
+  items: readonly TocItem[];
+  current: string | null;
+  onChoose(href: string): void;
+}) {
+  const list = (level: readonly TocItem[]) => (
+    <ul>
+      {level.map((item) => (
+        <li key={`${item.href}|${item.label}`}>
+          <button
+            type="button"
+            className="book-contents-entry"
+            aria-current={item.href === current ? "true" : undefined}
+            onClick={() => onChoose(item.href)}
+          >
+            {item.label.trim() || item.href}
+          </button>
+          {item.subitems != null && item.subitems.length > 0
+            ? list(item.subitems)
+            : null}
+        </li>
+      ))}
+    </ul>
+  );
+  return (
+    <nav className="book-contents" aria-label="Contents">
+      {items.length === 0 ? (
+        <p className="book-contents-empty">This book has no contents.</p>
+      ) : (
+        list(items)
+      )}
+    </nav>
+  );
+}
+
+/**
+ * The books reader (DESIGN FR-13, Part II "Books"): foliate-js lays the book out in its
+ * frames, its files read from Rust through the window's token; a book's own scripts
+ * never run.
+ */
+export function BookWindow() {
+  const [settings, setSettings] = useState<SettingsDto_Serialize | null>(null);
+  const [isSettled, setIsSettled] = useState(false);
+  /** The file the window opened; a rename opens the book again at its new name. */
+  const [opened, setOpened] = useState<string | null>(null);
+  const [path, setPath] = useState<string | null>(null);
+  const [name, setName] = useState("");
+  const [problem, setProblem] = useState<string | null>(null);
+  const [location, setLocation] = useState<RelocateDetail | null>(null);
+  const [toc, setToc] = useState<readonly TocItem[]>([]);
+  const [isFixedLayout, setIsFixedLayout] = useState(false);
+  const [isContentsShown, setIsContentsShown] = useState(false);
+  const [columns, setColumns] = useState<1 | 2>(1);
+  const [isScrolled, setIsScrolled] = useState(false);
+  const [size, setSize] = useState<number>(SIZE.normal);
+  const [zoom, setZoom] = useState<"fit-page" | "fit-width">("fit-page");
+  const [isFullScreen, setIsFullScreen] = useState(false);
+  const [isMarked, setIsMarked] = useState(false);
+  const [isLinked, setIsLinked] = useState(false);
+  const [prompt, setPrompt] = useState<Prompt | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const hostRef = useRef<HTMLDivElement>(null);
+  const viewRef = useRef<View | null>(null);
+  /** The window's token for the book, for its position. */
+  const tokenRef = useRef("");
+  /** Where the reader is, kept across opening the book again after a rename. */
+  const cfiRef = useRef<string | null>(null);
+
+  // What this window shows, and the settings the reader starts from.
+  useEffect(() => {
+    void commands
+      .settingsGet()
+      .then((result) => {
+        if (result.status !== "ok") return;
+        const viewer = result.data.config.viewer;
+        setSettings(result.data);
+        setColumns(viewer.book_columns === 2 ? 2 : 1);
+        setIsScrolled(viewer.book_flow === "scrolled");
+      })
+      .finally(() => setIsSettled(true));
+    void commands.readerFirst().then((result) => {
+      if (result.status === "ok") {
+        setOpened(result.data.path);
+        setPath(result.data.path);
+        setName(result.data.name);
+      } else {
+        setProblem(result.error.message);
+      }
+    });
+  }, []);
+
+  const onRelocate = useEffectEvent((detail: RelocateDetail) => {
+    setLocation(detail);
+    cfiRef.current = detail.cfi;
+  });
+
+  /** Lays the book out as the reader is set now: paginated or scrolled, one column or
+   * two, the text's size; a comic's zoom. */
+  const applyLayout = useEffectEvent(() => {
+    const view = viewRef.current;
+    if (view === null) return;
+    const { renderer } = view;
+    if (view.isFixedLayout) {
+      renderer.setAttribute("zoom", zoom);
+      return;
+    }
+    renderer.setAttribute("flow", isScrolled ? "scrolled" : "paginated");
+    renderer.setAttribute("max-column-count", String(columns));
+    renderer.setStyles?.(bookCss(size));
+  });
+
+  // The book: a token for this window, foliate-js laying it out, then where it was left.
+  useEffect(() => {
+    const host = hostRef.current;
+    if (opened === null || !isSettled || host === null) return;
+    let isCurrent = true;
+    let view: View | null = null;
+    let book: FoliateBook | null = null;
+    const bookName = opened.slice(opened.lastIndexOf("\\") + 1);
+    void (async () => {
+      const result = await commands.bookOpen({ path: opened });
+      if (!isCurrent) return;
+      if (result.status === "error") {
+        setProblem(result.error.message);
+        return;
+      }
+      tokenRef.current = result.data.token;
+      book = await openBook(result.data, bookName);
+      const shown = await createBookView();
+      if (!isCurrent) {
+        book.destroy?.();
+        return;
+      }
+      view = shown;
+      view.className = "book-view";
+      view.addEventListener("relocate", (e) =>
+        onRelocate((e as CustomEvent<RelocateDetail>).detail),
+      );
+      host.append(view);
+      await view.open(book);
+      viewRef.current = view;
+      setIsFixedLayout(view.isFixedLayout);
+      setToc(book.toc ?? []);
+      // Laid out before its first page loads, so that page isn't laid out twice.
+      applyLayout();
+      const resume = cfiRef.current ?? result.data.resume?.cfi ?? null;
+      await view.init({ lastLocation: resume, showTextStart: false });
+    })().catch((e: unknown) => {
+      if (isCurrent) setProblem(whyBookNotOpened(e));
+    });
+    return () => {
+      isCurrent = false;
+      viewRef.current = null;
+      view?.close();
+      view?.remove();
+      book?.destroy?.();
+    };
+  }, [opened, isSettled]);
+
+  // Laid out again whenever one of its settings changes.
+  useEffect(() => {
+    void isScrolled;
+    void columns;
+    void size;
+    void zoom;
+    applyLayout();
+  }, [isScrolled, columns, size, zoom]);
+
+  // Where the reader is, kept for next time once the pages stop turning.
+  const savePosition = useEffectEvent(() => {
+    if (location === null || tokenRef.current === "") return;
+    void commands.bookPosition({
+      token: tokenRef.current,
+      pos: { cfi: location.cfi, progress: location.fraction },
+    });
+  });
+  useEffect(() => {
+    if (location === null) return;
+    const timer = window.setTimeout(savePosition, POSITION_SAVE_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [location]);
+
+  // A linked pane follows the book (L).
+  useEffect(() => {
+    if (!isLinked || path === null) return;
+    void commands.viewerShowing({ path });
+  }, [isLinked, path]);
+
+  // The mark, as the session keeps it for the book's folder.
+  useEffect(() => {
+    if (path === null) return;
+    void commands.marksList({ folder: folderOf(path) }).then((names) => {
+      setIsMarked(names.includes(name));
+    });
+  }, [path, name]);
+
+  const saveViewer = (key: string, value: number | string) => {
+    void commands.settingsSet({
+      key: `viewer.${key}`,
+      value:
+        typeof value === "string"
+          ? { kind: "str", value }
+          : { kind: "int", value },
+    });
+  };
+
+  /** The text selected in the book's pages, if any. */
+  const selectedText = (): string => {
+    const contents = viewRef.current?.renderer.getContents() ?? [];
+    for (const { doc } of contents) {
+      const text = doc.getSelection()?.toString() ?? "";
+      if (text !== "") return text;
+    }
+    return window.getSelection()?.toString() ?? "";
+  };
+
+  const turn = (way: "previous" | "next" | "left" | "right") => {
+    const view = viewRef.current;
+    if (view === null) return;
+    const turned =
+      way === "previous"
+        ? view.prev()
+        : way === "next"
+          ? view.next()
+          : way === "left"
+            ? view.goLeft()
+            : view.goRight();
+    void turned.catch((e: unknown) => setNotice(whyBookNotOpened(e)));
+  };
+
+  const controls: BookControls = {
+    previous: () => turn("previous"),
+    next: () => turn("next"),
+    left: () => turn("left"),
+    right: () => turn("right"),
+    start: () => void viewRef.current?.goToFraction(0),
+    end: () => void viewRef.current?.goToFraction(1),
+    textSize: (way) =>
+      setSize((now) =>
+        way === "reset"
+          ? SIZE.normal
+          : Math.min(
+              SIZE.most,
+              Math.max(
+                SIZE.least,
+                now + (way === "larger" ? SIZE.step : -SIZE.step),
+              ),
+            ),
+      ),
+    zoom: () => {
+      if (isFixedLayout) {
+        setZoom((z) => (z === "fit-page" ? "fit-width" : "fit-page"));
+      } else {
+        setNotice("Zoom is for comics and fixed-layout books.");
+      }
+    },
+    contentsShown: () => isContentsShown,
+    toggleContents: () => setIsContentsShown(!isContentsShown),
+    back: () => viewRef.current?.history.back(),
+    forward: () => viewRef.current?.history.forward(),
+    columns: () => columns,
+    setColumns: (n) => {
+      setColumns(n);
+      saveViewer("book_columns", n);
+    },
+    isScrolled: () => isScrolled,
+    toggleScrolled: () => {
+      setIsScrolled(!isScrolled);
+      saveViewer("book_flow", isScrolled ? "paginated" : "scrolled");
+    },
+    isFullScreen: () => isFullScreen,
+    toggleFullScreen: () =>
+      void commands.windowToggleFullScreen().then((result) => {
+        if (result.status === "ok") setIsFullScreen(result.data);
+      }),
+    leave: () => {
+      if (prompt !== null) setPrompt(null);
+      else if (isFullScreen) controls.toggleFullScreen();
+      else void commands.windowClose();
+    },
+    isMarked: () => isMarked,
+    toggleMark: () => {
+      if (path === null) return;
+      void commands
+        .marksToggle({ folder: folderOf(path), name })
+        .then(setIsMarked);
+    },
+    rename: () => setPrompt({ kind: "rename", text: name }),
+    delete: (permanently) => {
+      if (permanently) setPrompt({ kind: "delete" });
+      else void deleteShown(false);
+    },
+    copyPath: () => {
+      if (path !== null) {
+        void commands.clipboardCopyPaths({
+          items: { kind: "paths", paths: [path] },
+        });
+      }
+    },
+    copy: () => {
+      const text = selectedText();
+      if (text !== "") {
+        void navigator.clipboard.writeText(text);
+      } else if (path !== null) {
+        void commands.clipboardCopy({
+          items: { kind: "paths", paths: [path] },
+          cut: false,
+        });
+      }
+    },
+    isLinked: () => isLinked,
+    toggleLink: () => {
+      if (isLinked) void commands.viewerShowing({ path: null });
+      setIsLinked((l) => !l);
+    },
+  };
+
+  /** Deletes the book and closes the window; the job's card is the main window's. */
+  const deleteShown = async (permanently: boolean) => {
+    if (path === null) return;
+    const job = await startJob(
+      { kind: "delete", items: { kind: "paths", paths: [path] }, permanently },
+      setProblem,
+    );
+    if (job !== null) void commands.windowClose();
+  };
+
+  const submitPrompt = async (text: string) => {
+    const asked = prompt;
+    setPrompt(null);
+    if (asked?.kind !== "rename" || path === null || text === name) return;
+    const renamed = await commands.opsRename({ path, name: text });
+    if (renamed.status === "error") {
+      setProblem(renamed.error.message);
+      return;
+    }
+    const next = joinPath(folderOf(path), text);
+    setPath(next);
+    setName(text);
+    // The book's parts are read through its name: it opens again where it was.
+    setOpened(next);
+  };
+
+  useEffect(() => {
+    setActiveBook(controls);
+    return () => setActiveBook(null);
+  });
+
+  // The reader's keys (Part II's "book" area), in the window and in the book's pages.
+  const keymap = buildKeymap(listCommands(), settings?.config.keys ?? {});
+  useEffect(() => {
+    const dispatcher = createDispatcher(keymap, runCommand);
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as { tagName?: string } | null;
+      const inField = target?.tagName === "INPUT";
+      if (dispatcher.handle(e, "book", inField)) e.preventDefault();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    const host = hostRef.current;
+    // A page's frame keeps the keys pressed in it: they're the reader's too.
+    const onLoad = (e: Event) =>
+      (e as CustomEvent<{ doc: Document }>).detail.doc.addEventListener(
+        "keydown",
+        onKeyDown,
+      );
+    host?.addEventListener("load", onLoad, true);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      host?.removeEventListener("load", onLoad, true);
+    };
+  }, [keymap]);
+
+  // Links out of the book are the book's words, not places to go: they stay closed.
+  useEffect(() => {
+    const host = hostRef.current;
+    if (host === null) return;
+    const onExternal = (e: Event) => {
+      e.preventDefault();
+      setNotice("Links out of a book don't open from the reader.");
+    };
+    host.addEventListener("external-link", onExternal, true);
+    return () => host.removeEventListener("external-link", onExternal, true);
+  }, []);
+
+  const toolbar = bookToolbar(listCommands());
+  const pressed: Record<string, boolean> = {
+    "book.contents": isContentsShown,
+    "book.one-column": columns === 1,
+    "book.two-columns": columns === 2,
+    "book.scrolled": isScrolled,
+    "book.mark": isMarked,
+    "book.link": isLinked,
+  };
+  const toolButton = (id: string) => {
+    const command = getCommand(id);
+    if (command === undefined) return null;
+    const title = titleOf(command, CTX);
+    const lit = pressed[id];
+    const glyph = id === "book.mark" && isMarked ? "\uE735" : GLYPHS[id];
+    return (
+      <button
+        key={id}
+        type="button"
+        className="viewer-button"
+        aria-label={title}
+        aria-pressed={typeof lit === "boolean" ? lit : undefined}
+        title={title}
+        onClick={() => runCommand(id)}
+      >
+        {glyph === undefined ? (
+          <span className="viewer-button-text">{command.short ?? title}</span>
+        ) : (
+          <span className="viewer-glyph" aria-hidden="true">
+            {glyph}
+          </span>
+        )}
+      </button>
+    );
+  };
+  const percent =
+    location === null ? null : Math.round(location.fraction * 100);
+  return (
+    <div className="viewer book" data-full-screen={isFullScreen}>
+      {!isFullScreen && (
+        <Titlebar
+          title={isMarked ? `★ ${name}` : name || "Files"}
+          showsMenu={false}
+        >
+          <div
+            className="viewer-toolbar"
+            role="toolbar"
+            aria-label="Books reader"
+          >
+            {toolbar.map((c) => toolButton(c.id))}
+          </div>
+        </Titlebar>
+      )}
+      {prompt !== null && (
+        <form
+          className="viewer-prompt"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const text = new FormData(e.currentTarget).get("text");
+            void submitPrompt(typeof text === "string" ? text : "");
+          }}
+        >
+          {prompt.kind === "delete" ? (
+            <>
+              <span>
+                Delete “{name}” permanently? It won't go to the recycle bin.
+              </span>
+              <button
+                type="button"
+                className="button"
+                onClick={() => {
+                  setPrompt(null);
+                  void deleteShown(true);
+                }}
+              >
+                Delete permanently
+              </button>
+            </>
+          ) : (
+            <label className="viewer-prompt-field">
+              <span>New name</span>
+              <input
+                // biome-ignore lint/a11y/noAutofocus: the prompt opened by key wants the text box at once.
+                autoFocus
+                name="text"
+                defaultValue={prompt.text}
+                spellCheck={false}
+                autoComplete="off"
+              />
+            </label>
+          )}
+          <button
+            type="button"
+            className="button"
+            onClick={() => setPrompt(null)}
+          >
+            Cancel
+          </button>
+        </form>
+      )}
+      <div className="book-body">
+        {isContentsShown && (
+          <BookContents
+            items={toc}
+            current={location?.tocItem?.href ?? null}
+            onChoose={(href) => void viewRef.current?.goTo(href)}
+          />
+        )}
+        <div className="book-pages">
+          {problem !== null && (
+            <p className="viewer-problem book-problem" role="alert">
+              {problem}
+            </p>
+          )}
+          <div ref={hostRef} className="book-host" />
+        </div>
+      </div>
+      <p className="viewer-status" role="status">
+        <span>{location?.tocItem?.label?.trim() ?? ""}</span>
+        <span>{percent === null ? "" : `${percent}%`}</span>
+        {size !== SIZE.normal && <span>Text {size}%</span>}
+        {isLinked && <span>Linked to the pane</span>}
+        {notice !== null && <span>{notice}</span>}
+      </p>
+    </div>
+  );
+}

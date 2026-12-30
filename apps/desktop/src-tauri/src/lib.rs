@@ -98,6 +98,8 @@ pub struct AppState {
     pub duplicates: commands::index::FoundDuplicates,
     /// Documents opened for a window's pages (the `files-file` protocol), by token.
     pub file_tokens: protocols::FileTokens,
+    /// Books whose files a book window reads (the `files-content` protocol), by token.
+    pub content_tokens: protocols::ContentTokens,
     /// The image viewer windows open, and what each opened at.
     pub viewers: commands::viewer::Viewers,
     /// Pictures marked in a viewer (Space), per folder, for the session.
@@ -375,6 +377,7 @@ pub fn run(cli: cli::Cli) {
         .register_asynchronous_uri_scheme_protocol("files-icon", protocols::serve_icon)
         .register_asynchronous_uri_scheme_protocol("files-thumb", protocols::serve_thumb)
         .register_asynchronous_uri_scheme_protocol("files-file", protocols::serve_file)
+        .register_asynchronous_uri_scheme_protocol("files-content", protocols::serve_content)
         .manage(AppState {
             settings: settings.clone(),
             panes,
@@ -414,6 +417,7 @@ pub fn run(cli: cli::Cli) {
             hashes: std::sync::OnceLock::new(),
             duplicates: commands::index::FoundDuplicates::default(),
             file_tokens: protocols::FileTokens::default(),
+            content_tokens: protocols::ContentTokens::default(),
             viewers: commands::viewer::Viewers::default(),
             marks: commands::viewer::Marks::default(),
             size_walks: commands::sizes::SizeWalks::default(),
@@ -450,6 +454,7 @@ pub fn run(cli: cli::Cli) {
                 state.size_walks.stop_quiet_window(window.label());
                 state.panes.close_window(window.label());
                 state.file_tokens.forget_window(window.label());
+                state.content_tokens.forget_window(window.label());
                 commands::viewer::forget(window.app_handle(), window.label());
                 state.max_buttons.forget(window.label());
                 let mut zones = state.drop_zones.lock().unwrap_or_else(PoisonError::into_inner);
@@ -515,6 +520,16 @@ pub fn run(cli: cli::Cli) {
                     commands::readers::open_reader(
                         app.handle(),
                         commands::readers::ReaderKind::Pdf,
+                        std::path::Path::new(&file),
+                        Some("main"),
+                    );
+                }
+                cli::LaunchAction::OpenBook(file) => {
+                    let cwd = std::env::current_dir().unwrap_or_default();
+                    let file = cli::resolve_folder(file, &cwd);
+                    commands::readers::open_reader(
+                        app.handle(),
+                        commands::readers::ReaderKind::Book,
                         std::path::Path::new(&file),
                         Some("main"),
                     );

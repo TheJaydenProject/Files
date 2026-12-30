@@ -164,6 +164,10 @@ pub enum OpenOutcome {
     Pdf {
         path: String,
     },
+    /// A book, for Files' books reader.
+    Book {
+        path: String,
+    },
 }
 
 /// The listing's version after a sort or filter change.
@@ -1136,6 +1140,9 @@ impl Panes {
         if pictures_in_viewer && extension.as_deref() == Some("pdf") {
             return Ok(OpenOutcome::Pdf { path });
         }
+        if crate::commands::readers::book_format(Path::new(&path)).is_some() {
+            return Ok(OpenOutcome::Book { path });
+        }
         files_win::shell_open(Path::new(&path))?;
         Ok(OpenOutcome::Launched)
     }
@@ -1643,6 +1650,15 @@ pub fn entry_open(
             crate::commands::readers::open_reader(
                 window.app_handle(),
                 crate::commands::readers::ReaderKind::Pdf,
+                Path::new(&path),
+                Some(window.label()),
+            );
+            Ok(OpenOutcome::Launched)
+        }
+        OpenOutcome::Book { path } => {
+            crate::commands::readers::open_reader(
+                window.app_handle(),
+                crate::commands::readers::ReaderKind::Book,
                 Path::new(&path),
                 Some(window.label()),
             );
@@ -2327,6 +2343,41 @@ mod tests {
     }
 
     #[test]
+    fn books_open_in_files_reader_from_any_pane() {
+        let d = tempfile::tempdir().unwrap();
+        for name in [
+            "novel.EPUB",
+            "comic.cbz",
+            "old.mobi",
+            "kindle.azw3",
+            "tale.fb2",
+        ] {
+            std::fs::write(d.path().join(name), b"a book").unwrap();
+        }
+        let panes = Panes::default();
+        let rx = open(&panes, &tab(1), &d.path().display().to_string());
+        let generation = last(&rx).generation;
+        for name in [
+            "novel.EPUB",
+            "comic.cbz",
+            "old.mobi",
+            "kindle.azw3",
+            "tale.fb2",
+        ] {
+            // Windows has no reader of its own to send them to, so the viewer setting
+            // doesn't matter (a ruling).
+            let opened = panes
+                .entry_open(&tab(1), row_id(&panes, name), generation, false)
+                .unwrap();
+            let OpenOutcome::Book { path } = opened else {
+                panic!("{name} opens in Files' books reader");
+            };
+            assert_eq!(Path::new(&path), d.path().join(name));
+        }
+        panes.close(&tab(1));
+    }
+
+    #[test]
     fn a_file_opened_from_a_downloaded_archive_keeps_its_mark() {
         // Explorer keeps a downloaded zip's Mark of the Web on what it opens from it, so
         // Protected View and SmartScreen still look at the copy.
@@ -2663,7 +2714,10 @@ mod tests {
             .unwrap()
         {
             OpenOutcome::Navigated { view } => view,
-            OpenOutcome::Launched | OpenOutcome::Picture { .. } | OpenOutcome::Pdf { .. } => {
+            OpenOutcome::Launched
+            | OpenOutcome::Picture { .. }
+            | OpenOutcome::Pdf { .. }
+            | OpenOutcome::Book { .. } => {
                 panic!("a drive must open in the pane")
             }
         };
@@ -3085,7 +3139,10 @@ mod tests {
         let inner = panes.window(&tab(1), 0, 10).unwrap().rows[0].id;
         let view = match panes.entry_open(&tab(1), inner, parent, false).unwrap() {
             OpenOutcome::Navigated { view } => view,
-            OpenOutcome::Launched | OpenOutcome::Picture { .. } | OpenOutcome::Pdf { .. } => {
+            OpenOutcome::Launched
+            | OpenOutcome::Picture { .. }
+            | OpenOutcome::Pdf { .. }
+            | OpenOutcome::Book { .. } => {
                 panic!("a folder must navigate")
             }
         };

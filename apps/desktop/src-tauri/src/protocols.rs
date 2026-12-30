@@ -1,9 +1,10 @@
 //! The window's protocols: `files-icon` (file icons as PNG, the URLs files_shell's),
-//! `files-thumb` (a row's thumbnail) and `files-file` (a document opened for a page,
-//! by token), served at `http://<scheme>.localhost/` on Windows.
+//! `files-thumb` (a row's thumbnail), `files-file` (a document opened for a page, by
+//! token) and `files-content` (the files inside a book, by token), served at
+//! `http://<scheme>.localhost/` on Windows.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use files_shell::{Thumb, ThumbError, ThumbKey, ThumbRequest};
 use files_vfs::EntryId;
@@ -216,16 +217,7 @@ impl FileTokens {
     }
 
     fn mint_as(&self, window: &str, path: PathBuf, serve: Serve) -> String {
-        let mut bytes = [0u8; 16];
-        // The system's random source; if it ever failed, a token of zeros would be
-        // guessable, so the time and a counter stand in, as unguessable as can be had.
-        if getrandom::fill(&mut bytes).is_err() {
-            let fallback = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos());
-            bytes = fallback.to_le_bytes();
-        }
-        let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        let token = random_token();
         let mut tokens = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let kept = tokens.iter().filter(|t| t.window == window).count();
         if kept >= TOKENS_PER_WINDOW
@@ -258,6 +250,213 @@ impl FileTokens {
             .unwrap_or_else(PoisonError::into_inner)
             .retain(|t| t.window != window);
     }
+}
+
+/// 128 random bits as hex.
+fn random_token() -> String {
+    let mut bytes = [0u8; 16];
+    // The system's random source; if it ever failed, a token of zeros would be
+    // guessable, so the time and a counter stand in, as unguessable as can be had.
+    if getrandom::fill(&mut bytes).is_err() {
+        let fallback = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        bytes = fallback.to_le_bytes();
+    }
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// EPUBs and comic books opened for a book window (`files-content`, DESIGN 7.2): each
+/// token is random, 128 bits, and good for one book in the window it was made for; a
+/// request names a file inside it, and nothing outside it can be named.
+#[derive(Default)]
+pub struct ContentTokens(Mutex<Vec<ContentToken>>);
+
+struct ContentToken {
+    token: String,
+    window: String,
+    path: PathBuf,
+    index: Arc<files_archive::ArchiveIndex>,
+}
+
+impl ContentTokens {
+    /// A new token for the book at `path`, whose files `index` lists, in `window`.
+    pub fn mint(&self, window: &str, path: PathBuf, index: files_archive::ArchiveIndex) -> String {
+        let token = random_token();
+        let mut tokens = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let kept = tokens.iter().filter(|t| t.window == window).count();
+        if kept >= TOKENS_PER_WINDOW
+            && let Some(oldest) = tokens.iter().position(|t| t.window == window)
+        {
+            tokens.remove(oldest);
+        }
+        tokens.push(ContentToken {
+            token: token.clone(),
+            window: window.to_owned(),
+            path,
+            index: Arc::new(index),
+        });
+        token
+    }
+
+    /// The book `token` names, when it was made for `window`.
+    pub fn path(&self, window: &str, token: &str) -> Option<PathBuf> {
+        self.find(window, token, |t| t.path.clone())
+    }
+
+    fn index(&self, window: &str, token: &str) -> Option<Arc<files_archive::ArchiveIndex>> {
+        self.find(window, token, |t| Arc::clone(&t.index))
+    }
+
+    fn find<T>(&self, window: &str, token: &str, take: impl Fn(&ContentToken) -> T) -> Option<T> {
+        let tokens = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        tokens
+            .iter()
+            .find(|t| t.token == token && t.window == window)
+            .map(take)
+    }
+
+    /// A closed window's tokens.
+    pub fn forget_window(&self, window: &str) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|t| t.window != window);
+    }
+}
+
+/// The most one file inside a book unpacks to: a chapter, a picture or a font is far
+/// smaller, and an entry past it (a zip bomb) stops here.
+const CONTENT_MAX: u64 = 64 << 20;
+
+/// Collects what's written until `left` runs out, then fails: an entry that says it's
+/// small but unpacks to more stops there.
+struct Capped<'a> {
+    out: &'a mut Vec<u8>,
+    left: u64,
+}
+
+impl std::io::Write for Capped<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let len = buf.len() as u64;
+        if len > self.left {
+            return Err(std::io::Error::other("past the most a book's file holds"));
+        }
+        self.left -= len;
+        self.out.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The answer to `/<token>/<path inside>` from `window`: that file of the book, with the
+/// headers every document carries, so no script runs in it and nothing guesses its
+/// type; 404 for a token or a name that isn't the window's.
+fn content_answer(
+    tokens: &ContentTokens,
+    window: &str,
+    url_path: &str,
+    range: Option<&str>,
+) -> Response<Vec<u8>> {
+    let Some((token, inner)) = url_path.trim_start_matches('/').split_once('/') else {
+        return status(404);
+    };
+    let (Some(index), Some(inner)) = (
+        tokens.index(window, token),
+        crate::cli::percent_decoded(inner),
+    ) else {
+        return status(404);
+    };
+    // A book names its files with `/`, the index with `\`. Only a name the index holds
+    // is read, so `..` or a full path can't reach past the book.
+    let inner = inner
+        .split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect::<Vec<_>>()
+        .join("\\");
+    let found = index
+        .entries
+        .iter()
+        .filter(|e| !e.is_dir)
+        .find(|e| e.path == inner)
+        // Books made on Windows sometimes name a file in another case than they hold it.
+        .or_else(|| {
+            index
+                .entries
+                .iter()
+                .filter(|e| !e.is_dir)
+                .find(|e| e.path.eq_ignore_ascii_case(&inner))
+        });
+    let Some(entry) = found else {
+        return status(404);
+    };
+    if entry.size > CONTENT_MAX {
+        return status(413);
+    }
+    let mut body = Vec::with_capacity(usize::try_from(entry.size).unwrap_or(0));
+    let mut capped = Capped {
+        out: &mut body,
+        left: CONTENT_MAX,
+    };
+    match index.extract_entry(&entry.path, None, &mut capped) {
+        Ok(_) => bytes_response(body, content_mime(&entry.path), range),
+        Err(e) => {
+            tracing::debug!(error = %e, name = %entry.path, "a book's file wasn't read");
+            status(500)
+        }
+    }
+}
+
+/// The type a book's file is served as, by its extension.
+fn content_mime(name: &str) -> &'static str {
+    let extension = name
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    match extension.as_str() {
+        "xhtml" | "xht" => "application/xhtml+xml",
+        "html" | "htm" => "text/html",
+        "css" => "text/css",
+        "opf" => "application/oebps-package+xml",
+        "ncx" => "application/x-dtbncx+xml",
+        "xml" | "smil" => "application/xml",
+        "ttf" => "font/ttf",
+        "otf" => "font/otf",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        "mp3" => "audio/mpeg",
+        "mp4" | "m4a" => "audio/mp4",
+        _ => mime_of(Path::new(name)),
+    }
+}
+
+/// The `files-content` protocol (DESIGN 7.2): `/<token>/<path inside>` is a file inside
+/// the book a token was made for, in the window that asks.
+pub fn serve_content(
+    ctx: UriSchemeContext<'_, tauri::Wry>,
+    request: Request<Vec<u8>>,
+    responder: UriSchemeResponder,
+) {
+    let window = ctx.webview_label().to_owned();
+    let url_path = request.uri().path().to_owned();
+    let header_text = |name| {
+        request
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned)
+    };
+    let (range, origin) = (header_text(header::RANGE), header_text(header::ORIGIN));
+    let app = ctx.app_handle().clone();
+    // Off the window's thread: a file inside is unpacked to answer.
+    tauri::async_runtime::spawn_blocking(move || {
+        let tokens = &app.state::<AppState>().content_tokens;
+        let answer = content_answer(tokens, &window, &url_path, range.as_deref());
+        responder.respond(with_origin(answer, origin.as_deref()));
+    });
 }
 
 /// What part of a file a request's `Range` asks for.
@@ -472,7 +671,7 @@ fn status(code: u16) -> Response<Vec<u8>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use files_shell::StaPool;
 
     use super::*;
@@ -594,6 +793,77 @@ mod tests {
         assert_eq!(refused.headers()["content-range"], "bytes */10");
         assert_eq!(
             file_response(&dir.path().join("gone.txt"), None).status(),
+            404
+        );
+    }
+
+    /// A small EPUB: its files, `/` between folders, as a zip.
+    pub(crate) fn epub_in(dir: &Path, files: &[(&str, &[u8])]) -> PathBuf {
+        use std::io::Write as _;
+        let path = dir.join("novel.epub");
+        let mut writer = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+        for (name, data) in files {
+            writer
+                .start_file(*name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(data).unwrap();
+        }
+        writer.finish().unwrap();
+        path
+    }
+
+    #[test]
+    fn epub_resources_come_from_content_tokens() {
+        let d = tempfile::tempdir().unwrap();
+        let page = b"<html xmlns=\"http://www.w3.org/1999/xhtml\"><body>One</body></html>";
+        let epub = epub_in(
+            d.path(),
+            &[
+                ("mimetype", b"application/epub+zip"),
+                ("OEBPS/chapter 1.xhtml", page),
+                ("OEBPS/style.css", b"p { margin: 0 }"),
+            ],
+        );
+        let tokens = ContentTokens::default();
+        let index = files_archive::ArchiveIndex::open(&epub, None).unwrap();
+        let token = tokens.mint("book-1", epub.clone(), index);
+        assert_eq!(token.len(), 32, "128 bits as hex");
+        assert_eq!(tokens.path("book-1", &token), Some(epub.clone()));
+        let answer = |window: &str, path: String| content_answer(&tokens, window, &path, None);
+        // A file inside, by its name in the book, escapes undone.
+        let chapter = answer("book-1", format!("/{token}/OEBPS/chapter%201.xhtml"));
+        assert_eq!(chapter.status(), 200);
+        assert_eq!(chapter.headers()["content-type"], "application/xhtml+xml");
+        // Whatever the book holds, no script runs in it and nothing guesses its type.
+        assert_eq!(
+            chapter.headers()["content-security-policy"],
+            "script-src 'none'"
+        );
+        assert_eq!(chapter.headers()["x-content-type-options"], "nosniff");
+        assert_eq!(chapter.body(), page);
+        let style = answer("book-1", format!("/{token}/OEBPS/style.css"));
+        assert_eq!(style.headers()["content-type"], "text/css");
+        // Another window's token, a name the book doesn't hold, a way out of it, no token.
+        for (window, path) in [
+            ("main", format!("/{token}/OEBPS/style.css")),
+            ("book-1", format!("/{token}/OEBPS/missing.css")),
+            ("book-1", format!("/{token}/../novel.epub")),
+            ("book-1", format!("/{token}/%2E%2E%5Cnovel.epub")),
+            ("book-1", format!("/{token}")),
+            (
+                "book-1",
+                "/0123456789abcdef0123456789abcdef/OEBPS/style.css".to_owned(),
+            ),
+        ] {
+            assert_eq!(
+                answer(window, path.clone()).status(),
+                404,
+                "{window} {path}"
+            );
+        }
+        tokens.forget_window("book-1");
+        assert_eq!(
+            answer("book-1", format!("/{token}/OEBPS/style.css")).status(),
             404
         );
     }
