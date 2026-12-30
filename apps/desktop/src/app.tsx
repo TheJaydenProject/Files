@@ -73,6 +73,10 @@ import { RecentDialog } from "./features/places/recent-dialog";
 import { CacheDialog } from "./features/remote/cache-dialog";
 import { ConnectDialog } from "./features/remote/connect-dialog";
 import { ConnectionsView } from "./features/remote/connections-view";
+import {
+  KeyChangedDialog,
+  keyChangeNow,
+} from "./features/remote/key-changed-dialog";
 import { QuestionDialog } from "./features/remote/question-dialog";
 import { smbAskNow } from "./features/remote/smb-actions";
 import { SmbDialog } from "./features/remote/smb-dialogs";
@@ -201,6 +205,7 @@ export function App() {
   const extractToAsk = overlay === "extractTo" ? extractToAskNow() : null;
   const compressAsk = overlay === "compress" ? compressAskNow() : null;
   const smbAsk = overlay === "smb" ? smbAskNow() : null;
+  const keyChange = overlay === "keyChanged" ? keyChangeNow() : null;
 
   // The palette's last commands, from state.toml.
   useEffect(() => {
@@ -591,6 +596,9 @@ export function App() {
       {overlay === "cache" && <CacheDialog onClose={() => setOverlay(null)} />}
       {overlay === "smb" && smbAsk !== null && (
         <SmbDialog ask={smbAsk} onClose={() => setOverlay(null)} />
+      )}
+      {overlay === "keyChanged" && keyChange !== null && (
+        <KeyChangedDialog change={keyChange} onClose={() => setOverlay(null)} />
       )}
       {menu !== null && (
         <ContextMenu

@@ -52,30 +52,45 @@ impl HostKeys {
         }
     }
 
-    /// What is known of `key`, presented by `host` on `port`.
+    /// What is known of `key`, presented by `host` on `port`. Any recorded key that isn't
+    /// this one makes it changed, whatever its type: a server offering only another type
+    /// of key is how a man in the middle would avoid the block.
     pub fn check(&self, host: &str, port: u16, key: &PublicKey) -> HostKeyCheck {
         let recorded = self.recorded(host, port);
-        let presented = fingerprint(key);
         let same = |r: &Recorded| r.key.key_data() == key.key_data();
         if recorded.iter().any(|r| r.revoked && same(r)) {
             return HostKeyCheck::Changed {
-                old: presented.clone(),
-                new: presented,
+                old: described(key),
+                new: described(key),
             };
         }
         if recorded.iter().any(|r| !r.revoked && same(r)) {
             return HostKeyCheck::Known;
         }
-        match recorded
+        // The recorded key of the same type when there is one, else the first recorded.
+        let old = recorded
             .iter()
-            .find(|r| !r.revoked && r.key.algorithm() == key.algorithm())
-        {
+            .filter(|r| !r.revoked)
+            .find(|r| r.key.algorithm() == key.algorithm())
+            .or_else(|| recorded.iter().find(|r| !r.revoked));
+        match old {
             Some(old) => HostKeyCheck::Changed {
-                old: fingerprint(&old.key),
-                new: presented,
+                old: described(&old.key),
+                new: described(key),
             },
-            None => HostKeyCheck::New(presented),
+            None => HostKeyCheck::New(fingerprint(key)),
         }
+    }
+
+    /// The types of the keys recorded for `host:port`, to ask the server for those first.
+    pub fn recorded_algorithms(&self, host: &str, port: u16) -> Vec<russh::keys::Algorithm> {
+        let mut out: Vec<russh::keys::Algorithm> = Vec::new();
+        for r in self.recorded(host, port).into_iter().filter(|r| !r.revoked) {
+            if !out.contains(&r.key.algorithm()) {
+                out.push(r.key.algorithm());
+            }
+        }
+        out
     }
 
     /// Pins `key` for `host:port`, as the person confirmed it; the `[ssh_keys]` entry to
@@ -92,9 +107,22 @@ impl HostKeys {
         (name, value)
     }
 
-    /// Forgets the key pinned for `host:port`; false when none was.
+    /// Forgets the keys recorded for `host:port`, pinned or in known_hosts (which Files
+    /// never edits): the entry becomes "forgotten", so the next connection asks about the
+    /// key the server offers, as for a server Files hasn't met. False when nothing was
+    /// recorded.
     pub fn forget(&mut self, host: &str, port: u16) -> bool {
-        self.pinned.remove(&pin_name(host, port)).is_some()
+        let had = !self.recorded(host, port).is_empty();
+        self.pinned
+            .insert(pin_name(host, port), FORGOTTEN.to_owned());
+        had
+    }
+
+    /// The `[ssh_keys]` entry for `host:port` as it stands, to keep it in state.toml.
+    pub fn entry(&self, host: &str, port: u16) -> (String, Option<String>) {
+        let name = pin_name(host, port);
+        let value = self.pinned.get(&name).cloned();
+        (name, value)
     }
 
     /// The `[ssh_keys]` table as it stands.
@@ -112,11 +140,12 @@ impl HostKeys {
             format!("[{host}]:{port}")
         };
         let mut out = Vec::new();
-        if let Some(key) = self
-            .pinned
-            .get(&pin_name(&host, port))
-            .and_then(|value| key_of(value))
-        {
+        let pinned = self.pinned.get(&pin_name(&host, port));
+        // Forgotten on purpose: known_hosts' keys for it are set aside too.
+        if pinned.map(String::as_str) == Some(FORGOTTEN) {
+            return out;
+        }
+        if let Some(key) = pinned.and_then(|value| key_of(value)) {
             out.push(Recorded {
                 key,
                 revoked: false,
@@ -145,6 +174,14 @@ struct Recorded {
 /// `[ssh_keys]` names: the host in lower case, a colon, the port.
 fn pin_name(host: &str, port: u16) -> String {
     format!("{}:{port}", host.to_ascii_lowercase())
+}
+
+/// The `[ssh_keys]` value of a server whose keys were forgotten on purpose.
+const FORGOTTEN: &str = "forgotten";
+
+/// A key as a changed-key message shows it: its type and fingerprint.
+fn described(key: &PublicKey) -> Fingerprint {
+    Fingerprint(format!("{} {}", key.algorithm().as_str(), fingerprint(key)))
 }
 
 /// The key of a `type base64 [anything]` text.
@@ -309,8 +346,8 @@ mod tests {
         assert_eq!(
             keys.check("server.example.com", 22, &new),
             HostKeyCheck::Changed {
-                old: fingerprint(&old),
-                new: fingerprint(&new),
+                old: described(&old),
+                new: described(&new),
             }
         );
         // A revoked key never passes.
@@ -342,8 +379,8 @@ mod tests {
         assert_eq!(
             keys.check("server.example.com", 2222, &b),
             HostKeyCheck::Changed {
-                old: fingerprint(&a),
-                new: fingerprint(&b),
+                old: described(&a),
+                new: described(&b),
             }
         );
         // Read back from state.toml, the entry still works.

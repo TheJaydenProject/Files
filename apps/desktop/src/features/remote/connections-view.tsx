@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { events, type SavedConnectionDto } from "../../bindings";
+import { commands, events, type SavedConnectionDto } from "../../bindings";
 import { useModalDialog } from "../../components/use-modal-dialog";
 import "../palette/palette.css";
 import "./remote.css";
+import { rowLabel } from "./edit-model";
 import {
   connectSaved,
   disconnect,
@@ -56,6 +57,20 @@ export function ConnectionsView({ onClose }: ConnectionsViewProps) {
     await connectSaved(c);
   };
 
+  // Forget key: the next connection asks about the key the server offers, as for a
+  // server Files hasn't met (the deliberate step after a changed key).
+  const forget = async (c: SavedConnectionDto) => {
+    const result = await commands.netForgetKey({
+      host: c.host.trim().toLowerCase(),
+      port: c.port ?? 22,
+    });
+    setError(
+      result.status === "error"
+        ? result.error.message
+        : `Files forgot ${c.name}'s key. Connecting asks about the key it offers.`,
+    );
+  };
+
   const remove = async (c: SavedConnectionDto) => {
     const failure = await removeConnection(c.id);
     if (failure !== null) {
@@ -84,6 +99,7 @@ export function ConnectionsView({ onClose }: ConnectionsViewProps) {
               <button
                 type="button"
                 className="connect-button"
+                aria-label={rowLabel("Disconnect", c.server)}
                 onClick={() =>
                   void disconnect(c.server).then(() =>
                     setLive((now) => now.filter((l) => l.server !== c.server)),
@@ -124,13 +140,25 @@ export function ConnectionsView({ onClose }: ConnectionsViewProps) {
                 ref={i === 0 ? firstRef : undefined}
                 type="button"
                 className="connect-button connect-button-main"
+                aria-label={rowLabel("Connect", c.name)}
                 onClick={() => void open(c)}
               >
                 Connect
               </button>
+              {c.kind === "ssh" && (
+                <button
+                  type="button"
+                  className="connect-button"
+                  aria-label={rowLabel("Forget the key of", c.name)}
+                  onClick={() => void forget(c)}
+                >
+                  Forget key
+                </button>
+              )}
               <button
                 type="button"
                 className="connect-button"
+                aria-label={rowLabel("Remove", c.name)}
                 onClick={() => void remove(c)}
               >
                 Remove

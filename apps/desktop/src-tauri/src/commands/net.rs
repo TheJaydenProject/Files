@@ -1,7 +1,7 @@
 //! Remote places (DESIGN FR-10): saved connections, the sessions Files holds to remote
 //! servers, and the places that list them. Nothing here connects on its own.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
@@ -482,8 +482,12 @@ pub struct Net {
     edits: Option<Arc<files_net::EditStore>>,
     /// `remote-edits\` in the data folder: edited copies, never the cache.
     edits_dir: PathBuf,
-    /// Each edited copy's time when last fetched, sent or seen, to notice saves.
-    seen: Mutex<HashMap<(String, String), std::time::SystemTime>>,
+    /// Each edited copy's size and time the watch last tried to send, so a save that
+    /// couldn't go isn't tried every look; only a later, different one is.
+    tried: Mutex<HashMap<(String, String), (u64, i64)>>,
+    /// Edits whose copy is being fetched: the watch leaves them alone while the new copy
+    /// is swapped in.
+    fetching: Mutex<HashSet<(String, String)>>,
 }
 
 impl Net {
@@ -507,6 +511,20 @@ impl Net {
             }
         };
         let root = settings.dir().root().to_path_buf();
+        let edits = files_net::EditStore::open(&root.join("journal.db"))
+            .inspect_err(|e| {
+                tracing::warn!(problem = %e.message, "remote edits can't be recorded");
+            })
+            .ok()
+            .map(Arc::new);
+        // An upload cut short by an exit, or a copy saved while Files wasn't running,
+        // reads as a change to send, never as clean.
+        if let Some(store) = &edits {
+            let changed = store.recover();
+            if changed > 0 {
+                tracing::info!(changed, "remote edits with unsent changes found at start");
+            }
+        }
         Net {
             source: Arc::new(RemoteSource::new(remotes, cache, settings.clone())),
             host_keys: Arc::new(Mutex::new(files_net::HostKeys::new(known_hosts, pinned))),
@@ -515,14 +533,10 @@ impl Net {
             last_cleanup: Mutex::new(None),
             wnet: files_net::WindowsWnet,
             drives: files_net::DriveMaps::default(),
-            edits: files_net::EditStore::open(&root.join("journal.db"))
-                .inspect_err(|e| {
-                    tracing::warn!(problem = %e.message, "remote edits can't be recorded");
-                })
-                .ok()
-                .map(Arc::new),
+            edits,
             edits_dir: root.join("remote-edits"),
-            seen: Mutex::new(HashMap::new()),
+            tried: Mutex::new(HashMap::new()),
+            fetching: Mutex::new(HashSet::new()),
         }
     }
 
@@ -533,13 +547,6 @@ impl Net {
                 "Files can't record remote edits: journal.db couldn't be opened.",
             )
         })
-    }
-
-    /// Notes `edit`'s copy as it is now, so only a later save sends it.
-    fn saw(&self, edit: &files_net::RemoteEdit) {
-        if let Ok(time) = std::fs::metadata(&edit.local).and_then(|m| m.modified()) {
-            lock(&self.seen).insert((edit.server.clone(), edit.path.clone()), time);
-        }
     }
 
     /// What the listing threads read remote folders through.
@@ -570,8 +577,9 @@ impl Net {
             .map(|text| files_net::parse_ssh_config(&text))
             .unwrap_or_default();
         let settings = self.settings.clone();
-        let keep: files_net::KeepPins = Arc::new(move |table: &BTreeMap<String, String>| {
-            if let Err(e) = files_settings::save_ssh_keys(settings.dir(), table) {
+        // Only the entry pinned is written, onto state.toml as it is now.
+        let keep: files_net::KeepPins = Arc::new(move |name: &str, value: &str| {
+            if let Err(e) = files_settings::update_ssh_key(settings.dir(), name, Some(value)) {
                 tracing::warn!(error = %e, "a pinned host key wasn't kept in state.toml");
             }
         });
@@ -1127,6 +1135,9 @@ pub struct RemoteEditDto {
 fn edit_dto(edit: &files_net::RemoteEdit) -> RemoteEditDto {
     use files_net::EditState;
     let (state, tries) = match edit.state {
+        // A copy saved since it was fetched or sent holds a change, whatever the record
+        // has caught up with.
+        EditState::Clean if files_net::has_unsent_change(edit) => ("edited", 0),
         EditState::Clean => ("clean", 0),
         EditState::Edited => ("edited", 0),
         EditState::Uploading => ("uploading", 0),
@@ -1141,26 +1152,31 @@ fn edit_dto(edit: &files_net::RemoteEdit) -> RemoteEditDto {
     }
 }
 
-/// The edits whose copies changed since last seen; a copy seen for the first time (one
-/// left from the last run) is only noted, and an upload already going isn't started again.
-fn changed_copies(
+/// The edits whose copies were saved since last fetched or sent (their size and time
+/// differ from what the record keeps), each once: a save already tried isn't tried again
+/// until it changes. An edit being fetched or sending is left alone.
+fn due_copies(
     edits: &[files_net::RemoteEdit],
-    seen: &mut HashMap<(String, String), std::time::SystemTime>,
-    time_of: &dyn Fn(&std::path::Path) -> Option<std::time::SystemTime>,
+    tried: &mut HashMap<(String, String), (u64, i64)>,
+    fetching: &HashSet<(String, String)>,
+    stamp_of: &dyn Fn(&std::path::Path) -> Option<(u64, i64)>,
 ) -> Vec<files_net::RemoteEdit> {
-    let mut changed = Vec::new();
+    let mut due = Vec::new();
     for edit in edits {
-        let Some(now) = time_of(&edit.local) else {
+        let key = (edit.server.clone(), edit.path.clone());
+        if edit.state == files_net::EditState::Uploading || fetching.contains(&key) {
+            continue;
+        }
+        let Some(now) = stamp_of(&edit.local) else {
             continue;
         };
-        let before = seen.insert((edit.server.clone(), edit.path.clone()), now);
-        if before.is_some_and(|before| before != now)
-            && edit.state != files_net::EditState::Uploading
-        {
-            changed.push(edit.clone());
+        if now == (edit.local_size, edit.local_mtime) || tried.get(&key) == Some(&now) {
+            continue;
         }
+        tried.insert(key, now);
+        due.push(edit.clone());
     }
-    changed
+    due
 }
 
 #[derive(Debug, Clone, Deserialize, specta::Type)]
@@ -1192,10 +1208,13 @@ pub fn net_edit(
         .ok_or_else(|| not_connected(&address))?;
     let store = state.net.edit_store()?;
     let dir = state.net.edits_dir.clone();
-    let edit = remotes.block_on(async move {
-        files_net::start_edit(&link, &store, &dir, &server, &path).await
-    })??;
-    state.net.saw(&edit);
+    // While the copy is fetched and swapped in, the watch leaves it alone.
+    let key = (server.clone(), path.clone());
+    lock(&state.net.fetching).insert(key.clone());
+    let fetched = remotes
+        .block_on(async move { files_net::start_edit(&link, &store, &dir, &server, &path).await });
+    lock(&state.net.fetching).remove(&key);
+    let edit = fetched??;
     files_win::shell_open(&edit.local)?;
     Ok(edit_dto(&edit))
 }
@@ -1219,27 +1238,24 @@ fn upload_now(
     ask: Arc<dyn files_net::Questions>,
 ) -> Result<files_net::RemoteEdit, IpcError> {
     let remotes = net.running()?;
+    let store = net.edit_store()?;
     let name = path.rsplit('/').next().unwrap_or(path);
-    let link = remotes.link(server).ok_or_else(|| {
-        IpcError::new(
+    let Some(link) = remotes.link(server) else {
+        // Not sent: the record says the copy holds a change, so nothing fetches over it
+        // and the Cache dialog offers Upload again.
+        store.mark_unsent(server, path)?;
+        return Err(IpcError::new(
             ErrorCode::RemoteDown,
             format!(
                 "{name} wasn't uploaded: its server isn't connected. Its change is kept on \
                  this PC; connect, then Upload again."
             ),
-        )
-    })?;
-    let store = net.edit_store()?;
+        ));
+    };
     let (server, path) = (server.to_owned(), path.to_owned());
-    let result = remotes.block_on({
-        let store = store.clone();
-        let (server, path) = (server.clone(), path.clone());
-        async move { files_net::upload_edit(&link, &store, &server, &path, ask.as_ref()).await }
-    })?;
-    if let Ok(edit) = &result {
-        net.saw(edit);
-    }
-    result
+    remotes.block_on(async move {
+        files_net::upload_edit(&link, &store, &server, &path, ask.as_ref()).await
+    })?
 }
 
 /// Upload again: sends an edited copy whose upload failed or waited.
@@ -1269,7 +1285,7 @@ pub fn net_edit_discard(
 ) -> Result<(), IpcError> {
     let store = state.net.edit_store()?;
     files_net::discard_edit(&store, &request.server, &request.path)?;
-    lock(&state.net.seen).remove(&(request.server, request.path));
+    lock(&state.net.tried).remove(&(request.server, request.path));
     Ok(())
 }
 
@@ -1354,7 +1370,9 @@ pub struct NetNote {
     pub text: String,
 }
 
-/// Every 2 seconds, sends each edited copy that was saved since last seen.
+/// Every 2 seconds, sends each edited copy that was saved since it was last fetched or
+/// sent; a save is marked as a change before anything is tried, so a send that can't
+/// happen leaves it unsent, never clean.
 // SIMPLIFICATION: a 2-second look at each copy's time, not a ReadDirectoryChangesW watch;
 // the ceiling is a stat per open edit per look (a handful). Upgrade: watch remote-edits\.
 pub fn start_edit_watch(app: tauri::AppHandle) {
@@ -1368,10 +1386,14 @@ pub fn start_edit_watch(app: tauri::AppHandle) {
                 let Some(store) = state.net.edits.clone() else {
                     continue;
                 };
-                let changed = changed_copies(&store.all(), &mut lock(&state.net.seen), &|p| {
-                    std::fs::metadata(p).and_then(|m| m.modified()).ok()
+                let fetching = lock(&state.net.fetching).clone();
+                let due = due_copies(&store.all(), &mut lock(&state.net.tried), &fetching, &|p| {
+                    files_net::copy_stamp(p)
                 });
-                for edit in changed {
+                for edit in due {
+                    if let Err(e) = store.mark_unsent(&edit.server, &edit.path) {
+                        tracing::warn!(error = %e.message, "a saved copy couldn't be marked");
+                    }
                     let handle = app.clone();
                     let tell: files_net::Tell = Arc::new(move |id, question: &Question| {
                         let event = NetQuestionEvent {
@@ -1560,14 +1582,14 @@ pub fn net_forget_key(
     state: tauri::State<'_, AppState>,
     request: NetForgetKeyRequest,
 ) -> Result<bool, IpcError> {
-    let (forgot, table) = {
+    let (forgot, (name, value)) = {
         let mut keys = lock(&state.net.host_keys);
         let forgot = keys.forget(&request.host, request.port);
-        (forgot, keys.pinned().clone())
+        (forgot, keys.entry(&request.host, request.port))
     };
-    if forgot {
-        files_settings::save_ssh_keys(state.settings.dir(), &table).map_err(to_ipc_error)?;
-    }
+    // Only this server's entry is written, onto state.toml as it is now.
+    files_settings::update_ssh_key(state.settings.dir(), &name, value.as_deref())
+        .map_err(to_ipc_error)?;
     Ok(forgot)
 }
 
@@ -1824,35 +1846,65 @@ mod tests {
     }
 
     #[test]
-    fn a_saved_copy_is_picked_up_once_and_a_first_sight_only_noted() {
-        use std::time::{Duration, SystemTime};
+    fn a_saved_copy_is_sent_once_and_never_while_it_is_fetched_or_sending() {
         let edit = |path: &str, state: files_net::EditState| files_net::RemoteEdit {
             server: "me@box.lan:22".to_owned(),
             path: path.to_owned(),
             local: PathBuf::from(format!(r"C:\edits{}", path.replace('/', r"\"))),
             base_size: 1,
             base_mtime: 1,
+            // What was last fetched or sent.
+            local_size: 10,
+            local_mtime: 100,
             state,
         };
         let edits = [
             edit("/a.txt", files_net::EditState::Clean),
             edit("/b.txt", files_net::EditState::Uploading),
+            edit("/c.txt", files_net::EditState::Clean),
         ];
-        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(100);
-        let t1 = t0 + Duration::from_secs(5);
-        let mut seen = std::collections::HashMap::new();
-        // First sight: noted, nothing sent (a copy left from the last run waits for
-        // Upload again).
-        assert!(changed_copies(&edits, &mut seen, &|_| Some(t0)).is_empty());
-        // Saved: picked up once; an upload already going isn't started again.
-        let changed = changed_copies(&edits, &mut seen, &|_| Some(t1));
+        let fetching =
+            std::collections::HashSet::from([("me@box.lan:22".to_owned(), "/c.txt".to_owned())]);
+        let mut tried = HashMap::new();
+        // As fetched or sent: nothing to do.
+        assert!(due_copies(&edits, &mut tried, &fetching, &|_| Some((10, 100))).is_empty());
+        // Saved (a later, different time): sent once; not one already sending, nor one
+        // being fetched (its copy is being swapped in).
+        let saved = due_copies(&edits, &mut tried, &fetching, &|_| Some((12, 150)));
         assert_eq!(
-            changed.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(),
+            saved.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(),
             ["/a.txt"]
         );
-        assert!(changed_copies(&edits, &mut seen, &|_| Some(t1)).is_empty());
+        // The same save isn't sent again after a failure; a newer one is.
+        assert!(due_copies(&edits, &mut tried, &fetching, &|_| Some((12, 150))).is_empty());
+        assert_eq!(
+            due_copies(&edits, &mut tried, &fetching, &|_| Some((13, 160))).len(),
+            1
+        );
         // A copy that's gone is skipped.
-        assert!(changed_copies(&edits, &mut seen, &|_| None).is_empty());
+        assert!(due_copies(&edits, &mut tried, &fetching, &|_| None).is_empty());
+    }
+
+    #[test]
+    fn the_cache_dialog_shows_a_changed_copy_as_edited() {
+        let d = tempfile::tempdir().unwrap();
+        let local = d.path().join("a.txt");
+        std::fs::write(&local, "saved").unwrap();
+        let (size, mtime) = files_net::copy_stamp(&local).unwrap();
+        let edit = |local_size| files_net::RemoteEdit {
+            server: "me@h:22".to_owned(),
+            path: "/a.txt".to_owned(),
+            local: local.clone(),
+            base_size: 1,
+            base_mtime: 1,
+            local_size,
+            local_mtime: mtime,
+            state: files_net::EditState::Clean,
+        };
+        assert_eq!(edit_dto(&edit(size)).state, "clean");
+        // The copy differs from what was fetched or sent: Upload again shows, and Delete
+        // here asks first.
+        assert_eq!(edit_dto(&edit(size + 1)).state, "edited");
     }
 
     #[test]

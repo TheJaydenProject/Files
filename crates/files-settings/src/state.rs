@@ -342,6 +342,22 @@ pub fn save_ssh_keys(
     save_keys(dir, &Keys { ssh_keys: keys }, &["ssh_keys"])
 }
 
+/// Sets (or, with None, removes) one `[ssh_keys]` entry, reading the table from
+/// state.toml as it is now, so a hand edit made while Files runs is kept.
+pub fn update_ssh_key(dir: &DataDir, name: &str, value: Option<&str>) -> Result<(), EditError> {
+    let (state, _) = State::load(dir);
+    let mut keys = state.ssh_keys;
+    match value {
+        Some(value) => {
+            keys.insert(name.to_owned(), value.to_owned());
+        }
+        None => {
+            keys.remove(name);
+        }
+    }
+    save_ssh_keys(dir, &keys)
+}
+
 /// Saves `[flags]` and keeps the rest of `state.toml`.
 pub fn save_flags(dir: &DataDir, flags: &Flags) -> Result<(), EditError> {
     #[derive(Serialize)]

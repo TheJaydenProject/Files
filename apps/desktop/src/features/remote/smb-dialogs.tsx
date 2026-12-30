@@ -5,6 +5,7 @@ import "../archive/archive.css";
 import "../palette/palette.css";
 import "./remote.css";
 import { notify } from "../notifications/notes";
+import { enterSubmits } from "./net-questions";
 import {
   disconnectDrive,
   refreshMapped,
@@ -81,6 +82,9 @@ function MapDialog({ place, onClose }: { place: string; onClose(): void }) {
 
   const onKeyDown = (e: KeyboardEvent<HTMLDialogElement>) => {
     if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+    // On a button, Enter does what that button says (Cancel cancels).
+    const onButton = e.target instanceof HTMLButtonElement;
+    if (!enterSubmits({ onButton, asksText: true })) return;
     e.preventDefault();
     void map();
   };
@@ -170,11 +174,16 @@ function SignInDialog({ place, onClose }: { place: string; onClose(): void }) {
   const [user, setUser] = useState("");
   const [password, setPassword] = useState("");
   const [save, setSave] = useState(false);
+  const [isSigningIn, setIsSigningIn] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useModalDialog(dialogRef, userRef);
 
   const signIn = async () => {
+    // One sign-in at a time: a double-click or a held Enter sends it once.
+    if (isSigningIn) return;
+    setIsSigningIn(true);
     const result = await commands.smbSignIn({ place, user, password, save });
+    setIsSigningIn(false);
     if (result.status === "error") {
       setError(result.error.message);
       return;
@@ -185,6 +194,8 @@ function SignInDialog({ place, onClose }: { place: string; onClose(): void }) {
 
   const onKeyDown = (e: KeyboardEvent<HTMLDialogElement>) => {
     if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+    const onButton = e.target instanceof HTMLButtonElement;
+    if (!enterSubmits({ onButton, asksText: true })) return;
     e.preventDefault();
     void signIn();
   };
@@ -244,6 +255,7 @@ function SignInDialog({ place, onClose }: { place: string; onClose(): void }) {
         <button
           type="button"
           className="connect-button connect-button-main"
+          disabled={isSigningIn}
           onClick={() => void signIn()}
         >
           Sign in

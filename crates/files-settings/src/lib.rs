@@ -22,7 +22,7 @@ pub use settings::{Settings, SettingsEvent};
 pub use state::{
     Flags, FrameState, PaletteState, PaneState, RecentFolder, RecentState, STATE_VERSION,
     SavedWindow, State, TabState, WindowGeometry, WindowTabState, save_flags, save_palette,
-    save_recent, save_ssh_keys, save_windows,
+    save_recent, save_ssh_keys, save_windows, update_ssh_key,
 };
 pub use store::{EditError, SettingsProblem, TomlStore};
 pub use time::{datetime_from_unix_ms, unix_ms_of};

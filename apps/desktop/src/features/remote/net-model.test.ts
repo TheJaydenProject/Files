@@ -8,7 +8,9 @@ import {
   duplicateNameMessage,
   firstFieldLabel,
   firstFieldPlaceholder,
+  hostKeyChange,
   isRemoteAddress,
+  sshHostPort,
 } from "./net-model";
 
 const MINUTE = 60_000;
@@ -57,6 +59,43 @@ test("remote addresses are told from local ones", () => {
   // WebDAV places are plain https:// and http:// addresses.
   expect(isRemoteAddress("https://dav.example.com/files")).toBe(true);
   expect(isRemoteAddress("HTTP://127.0.0.1:8080/")).toBe(true);
+});
+
+test("a changed host key's error gives both keys; other errors give nothing", () => {
+  expect(
+    hostKeyChange({
+      code: "access_denied",
+      message: "The host key of box.lan changed, so Files didn't connect.",
+      detail:
+        "Old key: ssh-ed25519 SHA256:old\nNew key: ecdsa-sha2-nistp256 SHA256:new",
+    }),
+  ).toEqual({
+    oldKey: "ssh-ed25519 SHA256:old",
+    newKey: "ecdsa-sha2-nistp256 SHA256:new",
+  });
+  expect(
+    hostKeyChange({ code: "access_denied", message: "No.", detail: null }),
+  ).toBe(null);
+  expect(
+    hostKeyChange({
+      code: "remote_down",
+      message: "x",
+      detail: "Old key: a\nNew key: b",
+    }),
+  ).toBe(null);
+});
+
+test("an ssh address names the server whose key Files keeps", () => {
+  expect(sshHostPort("ssh://me@Box.LAN:2222/srv")).toEqual({
+    host: "box.lan",
+    port: 2222,
+  });
+  expect(sshHostPort("ssh://box.lan")).toEqual({ host: "box.lan", port: 22 });
+  expect(sshHostPort("ssh://[::1]:2200/x")).toEqual({
+    host: "::1",
+    port: 2200,
+  });
+  expect(sshHostPort("https://h/")).toBe(null);
 });
 
 test("the first field's label changes with the kind", () => {

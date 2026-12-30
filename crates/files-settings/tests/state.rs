@@ -150,6 +150,36 @@ fn pinned_host_keys_save_under_ssh_keys_and_keep_the_rest() {
 }
 
 #[test]
+fn one_host_key_entry_is_kept_without_writing_back_the_others() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = DataDir::at(d.path());
+    let mut start = std::collections::BTreeMap::new();
+    start.insert(
+        "a.lan:22".to_owned(),
+        "ssh-ed25519 AAAA SHA256:a".to_owned(),
+    );
+    files_settings::save_ssh_keys(&dir, &start).unwrap();
+    // Edited by hand while Files runs: another server pinned, Files doesn't know it.
+    let mut by_hand = start.clone();
+    by_hand.insert(
+        "b.lan:22".to_owned(),
+        "ssh-ed25519 BBBB SHA256:b".to_owned(),
+    );
+    files_settings::save_ssh_keys(&dir, &by_hand).unwrap();
+    // Files pins c.lan: the hand edit stays.
+    files_settings::update_ssh_key(&dir, "c.lan:22", Some("ssh-ed25519 CCCC SHA256:c")).unwrap();
+    let keys = State::load(&dir).0.ssh_keys;
+    assert_eq!(keys.len(), 3, "{keys:?}");
+    // Forgetting one takes only that one.
+    files_settings::update_ssh_key(&dir, "a.lan:22", None).unwrap();
+    let keys = State::load(&dir).0.ssh_keys;
+    assert_eq!(
+        keys.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["b.lan:22", "c.lan:22"]
+    );
+}
+
+#[test]
 fn flags_save_and_keep_the_rest_of_state_toml() {
     let d = tempfile::tempdir().unwrap();
     let dir = DataDir::at(d.path());

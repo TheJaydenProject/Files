@@ -42,6 +42,17 @@ pub fn key_from_seed(seed: u8) -> PrivateKey {
     .unwrap()
 }
 
+/// A fresh ECDSA P-256 key: a host key of another type than the Ed25519 ones.
+pub fn ecdsa_key() -> PrivateKey {
+    PrivateKey::random(
+        &mut rand::rng(),
+        russh::keys::Algorithm::Ecdsa {
+            curve: russh::keys::EcdsaCurve::NistP256,
+        },
+    )
+    .unwrap()
+}
+
 /// What the server accepts and how it behaves.
 #[derive(Clone)]
 pub struct ServerOptions {
@@ -74,6 +85,8 @@ impl Default for ServerOptions {
 
 struct State {
     host_key: Mutex<PrivateKey>,
+    /// Keys the server offers as well as its own.
+    extra_keys: Mutex<Vec<PrivateKey>>,
     options: ServerOptions,
     root: PathBuf,
     file_bytes_sent: AtomicU64,
@@ -118,6 +131,7 @@ impl TestServer {
     pub async fn start_serving(options: ServerOptions, root: PathBuf, port: u16) -> TestServer {
         let state = Arc::new(State {
             host_key: Mutex::new(key_from_seed(200)),
+            extra_keys: Mutex::new(Vec::new()),
             options,
             root: root.clone(),
             file_bytes_sent: AtomicU64::new(0),
@@ -176,6 +190,16 @@ impl TestServer {
     /// another key.
     pub fn swap_host_key(&self) {
         *lock(&self.state.host_key) = key_from_seed(201);
+    }
+
+    /// The server comes back with a key of another type (ECDSA P-256) only.
+    pub fn swap_host_key_to_ecdsa(&self) {
+        *lock(&self.state.host_key) = ecdsa_key();
+    }
+
+    /// The server offers `key` as well as its own, for the client to choose between.
+    pub fn offer_also(&self, key: PrivateKey) {
+        lock(&self.state.extra_keys).push(key);
     }
 
     /// File bytes sent in READ replies so far.
@@ -238,6 +262,7 @@ fn config_of(state: &State) -> server::Config {
     config.auth_rejection_time = Duration::from_millis(5);
     config.auth_rejection_time_initial = Some(Duration::ZERO);
     config.keys = vec![lock(&state.host_key).clone()];
+    config.keys.extend(lock(&state.extra_keys).iter().cloned());
     config.inactivity_timeout = Some(Duration::from_secs(120));
     config
 }

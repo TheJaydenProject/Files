@@ -42,6 +42,28 @@ export function useCurrentQuestion(): NetAsk | null {
   }, currentQuestion);
 }
 
+/**
+ * Where a question's focus starts: the answer a stray Enter or a held key can't hurt
+ * with. An upload clash starts on Download theirs and compare (never Overwrite theirs), a
+ * new host key on Cancel (never Accept), a question with fields in its first field.
+ */
+export function safeFocus(
+  question: NetQuestionDto,
+): "downloadTheirsAndCompare" | "cancel" | "field" {
+  if (question.kind === "uploadClash") return "downloadTheirsAndCompare";
+  if (question.kind === "hostKey") return "cancel";
+  return "field";
+}
+
+/** Whether Enter answers with the dialog's default: only from a field of a question
+ * that asks for text; on a button, Enter does what that button says. */
+export function enterSubmits(press: {
+  onButton: boolean;
+  asksText: boolean;
+}): boolean {
+  return !press.onButton && press.asksText;
+}
+
 /** Takes question `id` out of the queue, answered or not. */
 export function dropQuestion(id: number): void {
   asks = asks.filter((a) => a.id !== id);

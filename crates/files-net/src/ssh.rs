@@ -3,7 +3,6 @@
 //! a passphrase when one is encrypted), then a password or the server's own prompts
 //! (Credential Manager first, then asking, with Save offered).
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -63,7 +62,9 @@ impl SecretStore for CredentialStore {
 }
 
 /// Keeps the `[ssh_keys]` table in state.toml after a key is pinned.
-pub type KeepPins = Arc<dyn Fn(&BTreeMap<String, String>) + Send + Sync>;
+/// Keeps one pinned `[ssh_keys]` entry (name, value) in state.toml; only that entry is
+/// written, so a hand edit of the others while Files runs stays.
+pub type KeepPins = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
 /// What connecting reads and writes besides the connection itself.
 pub struct SshContext {
@@ -261,12 +262,22 @@ enum Refused {
     Failed(IpcError),
 }
 
-fn client_config() -> client::Config {
+fn client_config(recorded: &[russh::keys::Algorithm]) -> client::Config {
     let mut config = client::Config::default();
     config.nodelay = true;
     // Asked every 15 s while idle; three missed answers end the connection.
     config.keepalive_interval = Some(Duration::from_secs(15));
     config.keepalive_max = 3;
+    // The types of key Files has recorded for the server go first, so a server holding
+    // several keys shows the one Files can check.
+    let family = |a: &russh::keys::Algorithm| match a {
+        russh::keys::Algorithm::Rsa { .. } => "rsa".to_owned(),
+        other => other.as_str().to_owned(),
+    };
+    let wanted: Vec<String> = recorded.iter().map(family).collect();
+    let mut keys = config.preferred.key.to_vec();
+    keys.sort_by_key(|a| !wanted.contains(&family(a)));
+    config.preferred.key = std::borrow::Cow::Owned(keys);
     config
 }
 
@@ -280,11 +291,12 @@ async fn handshake(target: &Target, ctx: &SshContext) -> Result<client::Handle<C
         host_keys: ctx.host_keys.clone(),
         seen: seen.clone(),
     };
+    let recorded = lock(&ctx.host_keys).recorded_algorithms(&target.host, target.port);
     let attempt = async {
         let stream = tokio::net::TcpStream::connect((target.host.as_str(), target.port))
             .await
             .map_err(|e| unreachable(target, &e))?;
-        client::connect_stream(Arc::new(client_config()), stream, handler)
+        client::connect_stream(Arc::new(client_config(&recorded)), stream, handler)
             .await
             .map_err(|e| lost(target, &e))
     };
@@ -339,13 +351,12 @@ fn changed(target: &Target, old: &crate::Fingerprint, new: &crate::Fingerprint) 
     IpcError::new(
         ErrorCode::AccessDenied,
         format!(
-            "The host key of {} changed, so Files didn't connect. If you know the server was \
-             rebuilt, forget its old key in Connections (or remove its line from known_hosts) \
-             and connect again.",
+            "The host key of {} changed, so Files didn't connect.",
             target.label()
         ),
     )
-    .with_detail(format!("Old key: {old}. New key: {new}."))
+    // Two lines the window reads to show both keys beside Forget the old key.
+    .with_detail(format!("Old key: {old}\nNew key: {new}"))
 }
 
 fn cancelled(target: &Target) -> IpcError {
@@ -376,13 +387,9 @@ pub async fn connect(
             if ask.ask(question).await != Answer::Yes {
                 return Err(cancelled(&target));
             }
-            let pinned = {
-                let mut keys = lock(&ctx.host_keys);
-                keys.pin(&target.host, target.port, &key);
-                keys.pinned().clone()
-            };
+            let (name, value) = lock(&ctx.host_keys).pin(&target.host, target.port, &key);
             if let Some(keep) = &ctx.on_pin {
-                keep(&pinned);
+                keep(&name, &value);
             }
             // Again with the key now known; any other key this time is refused.
             match handshake(&target, ctx).await {

@@ -422,7 +422,8 @@ pub fn ops_start(
         state.panes.chosen(&key, generation, cursor)
     };
     let word = job_word(&request.spec);
-    let links = LinksMode::from_setting(&state.settings.config().copying.links);
+    // A copy within this PC (a remote one goes through RemoteJob).
+    let links = links_for_copy(false, &state.settings.config().copying.links);
     let work = job_of(
         request.spec,
         &chosen,
@@ -802,6 +803,17 @@ pub(crate) fn resolve(
     paths_of(items, &chosen)
 }
 
+/// What a copy does with links: within this PC they're made as links, as always;
+/// `copying.links` ("Links when copying between places") decides only between a server
+/// and this PC.
+pub(crate) fn links_for_copy(between_places: bool, setting: &str) -> LinksMode {
+    if between_places {
+        LinksMode::from_setting(setting)
+    } else {
+        LinksMode::Make
+    }
+}
+
 /// The job a request asks for; a copy treats links as `links` says (`copying.links`).
 fn job_of(
     spec: OpSpec,
@@ -1137,6 +1149,16 @@ mod tests {
             refused(copy(&[r"\\.\PhysicalDrive0"], r"D:\")),
             Some(ErrorCode::Invalid)
         );
+    }
+
+    #[test]
+    fn local_copies_make_links_without_asking_and_the_setting_is_for_between_places() {
+        // Within this PC links are made as links, as before, whatever copying.links says.
+        assert_eq!(links_for_copy(false, "ask"), LinksMode::Make);
+        assert_eq!(links_for_copy(false, "skip"), LinksMode::Make);
+        // Between a server and this PC the setting decides (ask by default).
+        assert_eq!(links_for_copy(true, "ask"), LinksMode::Ask);
+        assert_eq!(links_for_copy(true, "copy"), LinksMode::CopyTargets);
     }
 
     #[test]

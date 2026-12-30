@@ -1,12 +1,16 @@
-import { type KeyboardEvent, useRef, useState } from "react";
+import { type KeyboardEvent, useEffect, useRef, useState } from "react";
+import type { NetAnswerDto } from "../../bindings";
 import { useModalDialog } from "../../components/use-modal-dialog";
 import "../archive/archive.css";
 import "../palette/palette.css";
 import "./remote.css";
+import { mayAnswer } from "../ops/ops-model";
 import {
   answerQuestion,
+  enterSubmits,
   type NetAsk,
   questionWords,
+  safeFocus,
   useCurrentQuestion,
 } from "./net-questions";
 
@@ -22,11 +26,33 @@ export function QuestionDialog() {
   return <QuestionAsk key={ask.id} ask={ask} />;
 }
 
+/** The monotonic clock, read in effects and handlers only, never while rendering. */
+function clockMs(): number {
+  return performance.now();
+}
+
 function QuestionAsk({ ask }: { ask: NetAsk }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const firstRef = useRef<HTMLInputElement & HTMLButtonElement>(null);
   const { question } = ask;
   const words = questionWords(question);
+  const focus = safeFocus(question);
+  const [isAnswered, setIsAnswered] = useState(false);
+  // When it showed: a press from before then, or a held key, answers nothing.
+  const shownAt = useRef(Number.POSITIVE_INFINITY);
+  useEffect(() => {
+    shownAt.current = clockMs();
+  }, []);
+  const answer = (given: NetAnswerDto, isRepeat = false) => {
+    const press = {
+      isRepeat,
+      shownMs: clockMs() - shownAt.current,
+      isAnswered,
+    };
+    if (!mayAnswer(press)) return;
+    setIsAnswered(true);
+    answerQuestion(ask.id, given);
+  };
   const prompts =
     question.kind === "prompts"
       ? question.prompts
@@ -46,21 +72,23 @@ function QuestionAsk({ ask }: { ask: NetAsk }) {
   const [save, setSave] = useState(false);
   useModalDialog(dialogRef, firstRef);
 
+  // Cancel always goes through: it can't hurt.
   const cancel = () => answerQuestion(ask.id, { kind: "cancel" });
 
-  const submit = () => {
+  const submit = (isRepeat = false) => {
     if (question.kind === "prompts") {
-      answerQuestion(ask.id, { kind: "texts", texts });
+      answer({ kind: "texts", texts }, isRepeat);
     } else if (words.asksText) {
-      answerQuestion(ask.id, { kind: "text", text: texts[0] ?? "", save });
+      answer({ kind: "text", text: texts[0] ?? "", save }, isRepeat);
     }
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLDialogElement>) => {
-    if (e.key !== "Enter" || e.nativeEvent.isComposing || !words.asksText)
-      return;
+    if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+    const onButton = e.target instanceof HTMLButtonElement;
+    if (!enterSubmits({ onButton, asksText: words.asksText })) return;
     e.preventDefault();
-    submit();
+    submit(e.repeat);
   };
 
   return (
@@ -90,7 +118,7 @@ function QuestionAsk({ ask }: { ask: NetAsk }) {
             <label key={keys[i]} className="connect-field">
               <span>{p.text}</span>
               <input
-                ref={i === 0 ? firstRef : undefined}
+                ref={i === 0 && focus === "field" ? firstRef : undefined}
                 className="connect-input"
                 type={p.echo ? "text" : "password"}
                 value={texts[i] ?? ""}
@@ -117,15 +145,20 @@ function QuestionAsk({ ask }: { ask: NetAsk }) {
         </label>
       )}
       <div className="connect-buttons">
-        <button type="button" className="connect-button" onClick={cancel}>
+        <button
+          ref={focus === "cancel" ? firstRef : undefined}
+          type="button"
+          className="connect-button"
+          onClick={cancel}
+        >
           Cancel
         </button>
         {question.kind === "hostKey" && (
           <button
-            ref={firstRef}
             type="button"
             className="connect-button connect-button-main"
-            onClick={() => answerQuestion(ask.id, { kind: "yes" })}
+            disabled={isAnswered}
+            onClick={() => answer({ kind: "yes" })}
           >
             Accept and remember
           </button>
@@ -133,13 +166,12 @@ function QuestionAsk({ ask }: { ask: NetAsk }) {
         {question.kind === "uploadClash" && (
           <>
             <button
+              ref={focus === "downloadTheirsAndCompare" ? firstRef : undefined}
               type="button"
-              className="connect-button"
+              className="connect-button connect-button-main"
+              disabled={isAnswered}
               onClick={() =>
-                answerQuestion(ask.id, {
-                  kind: "choice",
-                  choice: "downloadTheirsAndCompare",
-                })
+                answer({ kind: "choice", choice: "downloadTheirsAndCompare" })
               }
             >
               Download theirs and compare
@@ -147,21 +179,17 @@ function QuestionAsk({ ask }: { ask: NetAsk }) {
             <button
               type="button"
               className="connect-button"
-              onClick={() =>
-                answerQuestion(ask.id, { kind: "choice", choice: "keepBoth" })
-              }
+              disabled={isAnswered}
+              onClick={() => answer({ kind: "choice", choice: "keepBoth" })}
             >
               Keep both
             </button>
             <button
-              ref={firstRef}
               type="button"
-              className="connect-button connect-button-main"
+              className="connect-button"
+              disabled={isAnswered}
               onClick={() =>
-                answerQuestion(ask.id, {
-                  kind: "choice",
-                  choice: "overwriteTheirs",
-                })
+                answer({ kind: "choice", choice: "overwriteTheirs" })
               }
             >
               Overwrite theirs
@@ -172,7 +200,8 @@ function QuestionAsk({ ask }: { ask: NetAsk }) {
           <button
             type="button"
             className="connect-button connect-button-main"
-            onClick={submit}
+            disabled={isAnswered}
+            onClick={() => submit()}
           >
             OK
           </button>

@@ -393,10 +393,31 @@ pub(crate) fn safe_part(part: &str) -> String {
         })
         .collect();
     // Windows drops a trailing dot or space from a name.
-    match safe.trim_end_matches(['.', ' ']) {
+    let safe = match safe.trim_end_matches(['.', ' ']) {
         trimmed if trimmed.len() == safe.len() => safe,
         _ => format!("{safe}_"),
+    };
+    // A device name, with or without an extension (aux, nul.txt), would open the device.
+    let (stem, rest) = safe.split_at(safe.find('.').unwrap_or(safe.len()));
+    if is_device_name(stem) {
+        format!("{stem}_{rest}")
+    } else {
+        safe
     }
+}
+
+/// CON, PRN, AUX, NUL, COM1 to COM9 and LPT1 to LPT9 (and Windows' superscript ¹²³ forms).
+fn is_device_name(stem: &str) -> bool {
+    let lower = stem.to_lowercase();
+    if matches!(lower.as_str(), "con" | "prn" | "aux" | "nul") {
+        return true;
+    }
+    let mut chars = lower.chars();
+    let head: String = chars.by_ref().take(3).collect();
+    let tail: Vec<char> = chars.collect();
+    (head == "com" || head == "lpt")
+        && tail.len() == 1
+        && matches!(tail[0], '1'..='9' | '¹' | '²' | '³')
 }
 
 #[cfg(test)]
@@ -557,5 +578,24 @@ mod tests {
         let shown = path.strip_prefix(d.path()).unwrap().display().to_string();
         assert!(!shown.contains(':') && !shown.contains('?'), "{shown}");
         assert!(shown.starts_with(r"remote\me@h_22\srv\"), "{shown}");
+    }
+
+    #[test]
+    fn reserved_windows_names_become_plain_files() {
+        // A remote "aux" folder (LaTeX projects have them) and a file named "nul" must
+        // land in real files, never in the AUX or NUL device.
+        for (name, safe) in [
+            ("aux", "aux_"),
+            ("NUL", "NUL_"),
+            ("con.txt", "con_.txt"),
+            ("Com1.log", "Com1_.log"),
+            ("lpt9", "lpt9_"),
+            ("prn.tar.gz", "prn_.tar.gz"),
+            ("auxiliary", "auxiliary"),
+            ("com10", "com10"),
+            ("nul.", "nul_._"),
+        ] {
+            assert_eq!(safe_part(name), safe, "{name}");
+        }
     }
 }

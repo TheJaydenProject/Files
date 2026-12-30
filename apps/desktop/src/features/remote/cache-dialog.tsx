@@ -6,7 +6,7 @@ import { useNow } from "../../lib/use-now";
 import "../palette/palette.css";
 import "./remote.css";
 import { deleteHere, listEdits, uploadAgain } from "./edit-actions";
-import { discardQuestion, editStateWords } from "./edit-model";
+import { discardQuestion, editStateWords, rowLabel } from "./edit-model";
 import { cacheReport } from "./net-model";
 
 interface CacheDialogProps {
@@ -169,6 +169,7 @@ function EditedCopies() {
                 <button
                   type="button"
                   className="connect-button"
+                  aria-label={rowLabel("Upload again", edit.path)}
                   onClick={() => send(edit)}
                 >
                   Upload again
@@ -182,6 +183,7 @@ function EditedCopies() {
               <button
                 type="button"
                 className="connect-button"
+                aria-label={rowLabel("Delete here", edit.path)}
                 onClick={() =>
                   question === null || asking === key
                     ? drop(edit)
@@ -194,6 +196,7 @@ function EditedCopies() {
                 <button
                   type="button"
                   className="connect-button"
+                  aria-label={rowLabel("Keep", edit.path)}
                   onClick={() => setAsking(null)}
                 >
                   Keep it

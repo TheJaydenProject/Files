@@ -81,6 +81,38 @@ export function isRemoteAddress(address: string): boolean {
   return /^(ssh|https?):\/\//i.test(address);
 }
 
+/** Both keys of a changed host key, from the error connecting gave (its detail holds
+ * "Old key: …" and "New key: …" lines); null for any other error. */
+export function hostKeyChange(error: {
+  code: string;
+  message: string;
+  detail?: string | null;
+}): { oldKey: string; newKey: string } | null {
+  if (error.code !== "access_denied" || !error.detail) return null;
+  const line = (label: string) =>
+    error.detail
+      ?.split("\n")
+      .find((l) => l.startsWith(label))
+      ?.slice(label.length)
+      .trim();
+  const oldKey = line("Old key:");
+  const newKey = line("New key:");
+  return oldKey && newKey ? { oldKey, newKey } : null;
+}
+
+/** The server an ssh:// address names, as Files keeps its key: host in lower case and
+ * port (22 when none is written); null for any other address. */
+export function sshHostPort(
+  address: string,
+): { host: string; port: number } | null {
+  const match = /^ssh:\/\/(?:[^@/]*@)?(\[[^\]]+\]|[^:/]+)(?::(\d+))?/i.exec(
+    address,
+  );
+  if (match === null) return null;
+  const host = (match[1] ?? "").replace(/^\[|\]$/g, "").toLowerCase();
+  return { host, port: match[2] === undefined ? 22 : Number(match[2]) };
+}
+
 export function duplicateNameMessage(name: string): string {
   return `A connection named "${name}" is already there.`;
 }

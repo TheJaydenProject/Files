@@ -2,9 +2,11 @@ import { beforeEach, expect, test } from "bun:test";
 import {
   currentQuestion,
   dropQuestion,
+  enterSubmits,
   pushQuestion,
   questionWords,
   resetQuestionsForTests,
+  safeFocus,
 } from "./net-questions";
 
 beforeEach(() => resetQuestionsForTests());
@@ -77,6 +79,32 @@ test("a server's own prompts and an upload clash read plainly", () => {
   expect(questionWords({ kind: "uploadClash", name: "a.conf" }).title).toBe(
     "a.conf changed on the server while you edited it",
   );
+});
+
+test("questions focus the safe answer: never Overwrite theirs or Accept", () => {
+  expect(safeFocus({ kind: "uploadClash", name: "a.conf" })).toBe(
+    "downloadTheirsAndCompare",
+  );
+  expect(
+    safeFocus({
+      kind: "hostKey",
+      host: "h",
+      port: 22,
+      keyType: "ssh-ed25519",
+      fingerprint: "SHA256:x",
+    }),
+  ).toBe("cancel");
+  expect(
+    safeFocus({ kind: "password", user: "me", host: "h", wrong: false }),
+  ).toBe("field");
+});
+
+test("Enter answers from a field; on a button it does what that button says", () => {
+  // A focused button takes Enter itself (Cancel cancels), never the dialog's default.
+  expect(enterSubmits({ onButton: true, asksText: true })).toBe(false);
+  expect(enterSubmits({ onButton: false, asksText: true })).toBe(true);
+  // A question without fields has no default for Enter.
+  expect(enterSubmits({ onButton: false, asksText: false })).toBe(false);
 });
 
 test("questions wait in turn; dropping one shows the next", () => {

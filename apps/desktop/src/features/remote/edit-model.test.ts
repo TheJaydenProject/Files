@@ -1,5 +1,10 @@
 import { expect, test } from "bun:test";
-import { discardQuestion, editStateWords, remoteChild } from "./edit-model";
+import {
+  discardQuestion,
+  editStateWords,
+  remoteChild,
+  rowLabel,
+} from "./edit-model";
 
 test("an edited copy's state reads as words, with the try count after a failure", () => {
   expect(editStateWords("clean", 0)).toBe("Uploaded");
@@ -16,6 +21,13 @@ test("deleting a copy with changes not sent warns that they are lost", () => {
   expect(discardQuestion("failed")).toBe(
     "Its changes are lost. Delete it here anyway?",
   );
+});
+
+test("a repeated row button names its row for screen readers", () => {
+  expect(rowLabel("Upload again", "/srv/a.conf")).toBe(
+    "Upload again /srv/a.conf",
+  );
+  expect(rowLabel("Remove", "Home box")).toBe("Remove Home box");
 });
 
 test("a remote row's address is its folder's with its name", () => {

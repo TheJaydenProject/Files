@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use files_core::ErrorCode;
-use files_net::{Answer, Question, SecretStore, SshContext, connect, fingerprint};
+use files_net::{Answer, HostKeys, Question, SecretStore, SshContext, connect, fingerprint};
 use support::{
     Script, ServerOptions, TestSecrets, TestServer, home_with_key, key_from_seed, password,
 };
@@ -20,8 +20,10 @@ fn context(secrets: Arc<TestSecrets>) -> (SshContext, Saves) {
     let saves = Arc::new(Mutex::new(Vec::new()));
     let mut ctx = SshContext::new(secrets);
     let seen = saves.clone();
-    ctx.on_pin = Some(Arc::new(move |table: &BTreeMap<String, String>| {
-        seen.lock().unwrap().push(table.clone());
+    ctx.on_pin = Some(Arc::new(move |name: &str, value: &str| {
+        seen.lock()
+            .unwrap()
+            .push(BTreeMap::from([(name.to_owned(), value.to_owned())]));
     }));
     (ctx, saves)
 }
@@ -107,6 +109,107 @@ async fn changed_host_key_blocks() {
     // Nothing was pinned over the old key.
     assert_eq!(ctx.host_keys.lock().unwrap().pinned()[&name], pinned_before);
     assert_eq!(saves.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_key_of_another_type_is_blocked_too() {
+    let server = TestServer::start(ServerOptions::default()).await;
+    let (ctx, saves) = context(TestSecrets::new());
+    let conn = server.connection("tester");
+    let first = Script::new(vec![Answer::Yes, password("secret-pw", false)]);
+    connect(&conn, &ctx, first.as_ref()).await.unwrap();
+    let old = server.host_key();
+    // Someone in the middle offers only an ECDSA key: not a new server, a changed key.
+    server.swap_host_key_to_ecdsa();
+    let ready = Script::new(vec![Answer::Yes, password("secret-pw", false)]);
+    let blocked = connect(&conn, &ctx, ready.as_ref()).await.err().unwrap();
+    assert_eq!(blocked.code, ErrorCode::AccessDenied);
+    let detail = blocked.detail.clone().unwrap_or_default();
+    assert!(
+        detail.starts_with(&format!("Old key: ssh-ed25519 {}", fingerprint(&old).0)),
+        "{detail}"
+    );
+    assert!(
+        detail.contains("\nNew key: ecdsa-sha2-nistp256 SHA256:"),
+        "{detail}"
+    );
+    assert!(ready.asked().is_empty(), "{:?}", ready.asked());
+    assert_eq!(saves.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn the_recorded_key_type_is_asked_for_first() {
+    let server = TestServer::start(ServerOptions::default()).await;
+    // The server offers an Ed25519 and an ECDSA key; Files has the ECDSA one pinned.
+    let ecdsa = support::ecdsa_key();
+    server.offer_also(ecdsa.clone());
+    let ctx = SshContext::new(TestSecrets::new());
+    ctx.host_keys
+        .lock()
+        .unwrap()
+        .pin("127.0.0.1", server.port(), ecdsa.public_key());
+    let silent_but_password = Script::new(vec![password("secret-pw", false)]);
+    connect(
+        &server.connection("tester"),
+        &ctx,
+        silent_but_password.as_ref(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        !silent_but_password
+            .asked()
+            .iter()
+            .any(|q| matches!(q, Question::HostKey { .. })),
+        "{:?}",
+        silent_but_password.asked()
+    );
+}
+
+#[tokio::test]
+async fn forgetting_a_key_known_hosts_holds_lets_the_new_one_be_asked_about() {
+    let server = TestServer::start(ServerOptions::default()).await;
+    let home = tempfile::tempdir().unwrap();
+    let known = home.path().join("known_hosts");
+    std::fs::write(
+        &known,
+        format!(
+            "[127.0.0.1]:{} {}\n",
+            server.port(),
+            server.host_key().to_openssh().unwrap()
+        ),
+    )
+    .unwrap();
+    let mut ctx = SshContext::new(TestSecrets::new());
+    ctx.host_keys = Arc::new(Mutex::new(HostKeys::new(vec![known], BTreeMap::new())));
+    let conn = server.connection("tester");
+    connect(
+        &conn,
+        &ctx,
+        Script::new(vec![password("secret-pw", false)]).as_ref(),
+    )
+    .await
+    .unwrap();
+    server.swap_host_key();
+    let blocked = connect(&conn, &ctx, Script::new(Vec::new()).as_ref())
+        .await
+        .err()
+        .unwrap();
+    assert_eq!(blocked.code, ErrorCode::AccessDenied);
+    // The deliberate step: forget, then the new key is asked about as for a new server.
+    assert!(
+        ctx.host_keys
+            .lock()
+            .unwrap()
+            .forget("127.0.0.1", server.port())
+    );
+    let ask = Script::new(vec![Answer::Yes, password("secret-pw", false)]);
+    connect(&conn, &ctx, ask.as_ref()).await.unwrap();
+    assert!(
+        matches!(ask.asked().first(), Some(Question::HostKey { .. })),
+        "{:?}",
+        ask.asked()
+    );
 }
 
 #[tokio::test]

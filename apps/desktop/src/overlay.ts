@@ -48,6 +48,8 @@ export type Overlay =
   | "cache"
   /** smb.map, smb.signin or smb.ask, as an SMB command asked. */
   | "smb"
+  /** A changed host key Files blocked: both keys and Forget the old key. */
+  | "keyChanged"
   | null;
 
 /** Whether the overlay is the Settings window, whose keys are the "settings" area's. */

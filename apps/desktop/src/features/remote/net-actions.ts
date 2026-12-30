@@ -10,9 +10,11 @@ import { setOverlay } from "../../overlay";
 import { notify } from "../notifications/notes";
 import { activePane, paneControls } from "../panes/active-pane";
 import * as edit from "./edit-actions";
+import { showKeyChange } from "./key-changed-dialog";
 import {
   type ConnectTarget,
   connectAddress,
+  hostKeyChange,
   isRemoteAddress,
 } from "./net-model";
 import { withQuestions } from "./net-questions";
@@ -62,6 +64,15 @@ export async function connectRemote(address: string): Promise<void> {
   const result = await withQuestions((channel) =>
     commands.netConnect({ address }, channel),
   );
+  // A changed host key is blocked; the window shows both keys and the deliberate step.
+  const change = result.status === "error" ? hostKeyChange(result.error) : null;
+  if (change !== null && result.status === "error") {
+    showKeyChange(
+      { address, message: result.error.message, ...change },
+      connectRemote,
+    );
+    return;
+  }
   if (result.status === "error") {
     if (result.error.code !== "cancelled") notify(result.error.message);
     return;

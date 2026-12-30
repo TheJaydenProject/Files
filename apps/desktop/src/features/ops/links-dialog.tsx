@@ -165,7 +165,12 @@ export function MissingTargetDialog({
         >
           Create
         </button>
-        <button type="button" className="button" onClick={shorten}>
+        <button
+          type="button"
+          className="button"
+          disabled={isAnswered}
+          onClick={shorten}
+        >
           Shorten
         </button>
       </div>
