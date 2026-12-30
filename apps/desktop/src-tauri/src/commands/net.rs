@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use files_core::{Address, ErrorCode, IpcError};
@@ -418,13 +418,15 @@ pub fn answer_of(answer: NetAnswerDto) -> Answer {
 /// The Windows OpenSSH agent's pipe (DESIGN 10): asked first when signing in.
 const AGENT_PIPE: &str = r"\\.\pipe\openssh-ssh-agent";
 
-/// The remote places Files holds: the live connections, the host keys it trusts, and the
-/// questions waiting for the window.
+/// The remote places Files holds: the live connections and the cache they list through,
+/// the host keys it trusts, and the questions waiting for the window.
 pub struct Net {
-    remotes: Option<Arc<Remotes>>,
+    source: Arc<RemoteSource>,
     host_keys: Arc<Mutex<files_net::HostKeys>>,
     questions: Arc<QuestionQueue>,
     settings: Arc<files_settings::Settings>,
+    /// The last cleanup: when, and what it removed.
+    last_cleanup: Mutex<Option<(i64, files_net::CleanupReport)>>,
 }
 
 impl Net {
@@ -440,21 +442,33 @@ impl Net {
                 None
             }
         };
+        let cache = match files_net::NetCache::open(&settings.dir().cache()) {
+            Ok(cache) => Some(Arc::new(cache)),
+            Err(e) => {
+                tracing::warn!(problem = %e.detail.as_deref().unwrap_or(&e.message), "the offline cache can't open; remote panes list without it");
+                None
+            }
+        };
         Net {
-            remotes,
+            source: Arc::new(RemoteSource::new(remotes, cache, settings.clone())),
             host_keys: Arc::new(Mutex::new(files_net::HostKeys::new(known_hosts, pinned))),
             questions: QuestionQueue::new(),
             settings,
+            last_cleanup: Mutex::new(None),
         }
     }
 
     /// What the listing threads read remote folders through.
-    pub fn remotes(&self) -> Option<Arc<Remotes>> {
-        self.remotes.clone()
+    pub fn source(&self) -> Arc<RemoteSource> {
+        self.source.clone()
+    }
+
+    fn remotes(&self) -> Option<Arc<Remotes>> {
+        self.source.remotes.clone()
     }
 
     fn running(&self) -> Result<Arc<Remotes>, IpcError> {
-        self.remotes.clone().ok_or_else(|| {
+        self.remotes().ok_or_else(|| {
             IpcError::new(
                 ErrorCode::Internal,
                 "Remote places couldn't start in this run of Files.",
@@ -523,49 +537,123 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// An SSH server's folder as a place a pane lists: from the live connection, or, with
-/// none, the words that Files connects only when asked. Never connects on its own.
-pub struct RemotePlace {
+/// What remote panes list from: the live connections, the offline cache, `[cache]` and
+/// `[net]`, and the folders Check now asked about.
+pub struct RemoteSource {
     remotes: Option<Arc<Remotes>>,
+    cache: Option<Arc<files_net::NetCache>>,
+    settings: Arc<files_settings::Settings>,
+    /// (server, path) pairs whose next listing asks the server whatever its age.
+    checks: Mutex<std::collections::HashSet<(String, String)>>,
+}
+
+impl RemoteSource {
+    pub fn new(
+        remotes: Option<Arc<Remotes>>,
+        cache: Option<Arc<files_net::NetCache>>,
+        settings: Arc<files_settings::Settings>,
+    ) -> RemoteSource {
+        RemoteSource {
+            remotes,
+            cache,
+            settings,
+            checks: Mutex::new(std::collections::HashSet::new()),
+        }
+    }
+
+    /// Check now: the next listing of `path` on `server` asks the server.
+    pub fn check_now(&self, server: &str, path: &str) {
+        lock(&self.checks).insert((server.to_owned(), path.to_owned()));
+    }
+
+    fn take_check(&self, server: &str, path: &str) -> bool {
+        lock(&self.checks).remove(&(server.to_owned(), path.to_owned()))
+    }
+}
+
+/// The `(server key, path)` of a remote address.
+fn server_and_path(at: &Address) -> Option<(String, String)> {
+    match at {
+        Address::Ssh {
+            user,
+            host,
+            port,
+            path,
+        } => Some((server_key(user, host, port.unwrap_or(22)), path.clone())),
+        _ => None,
+    }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+/// An SSH server's folder as a place a pane lists: the cached listing at once, then the
+/// server's when connected; with no connection, the words that Files connects only when
+/// asked, above the cached rows when there are some. Never connects on its own.
+pub struct RemotePlace {
+    source: Option<Arc<RemoteSource>>,
 }
 
 impl RemotePlace {
-    pub fn new(remotes: Option<Arc<Remotes>>) -> RemotePlace {
-        RemotePlace { remotes }
+    pub fn new(source: Option<Arc<RemoteSource>>) -> RemotePlace {
+        RemotePlace { source }
     }
 }
 
 impl files_vfs::Place for RemotePlace {
     fn list(&self, at: &Address, cancel: &AtomicBool, on_event: &mut dyn FnMut(ListingEvent)) {
-        let Address::Ssh {
-            user,
-            host,
-            port,
-            path,
-        } = at
-        else {
+        let Some((key, path)) = server_and_path(at) else {
             on_event(ListingEvent::Failed(IpcError::new(
                 ErrorCode::Unsupported,
                 "That isn't a remote folder.",
             )));
             return;
         };
-        let key = server_key(user, host, port.unwrap_or(22));
-        let live = self.remotes.as_ref().and_then(|r| r.get(&key));
-        let (Some(remotes), Some(live)) = (&self.remotes, live) else {
+        let Some(source) = &self.source else {
             on_event(ListingEvent::Failed(not_connected(at)));
             return;
         };
-        let result = remotes.list(&live, path, cancel, &mut |batch| {
-            on_event(ListingEvent::Batch(batch));
-        });
-        if cancel.load(Ordering::Relaxed) {
+        let Some(remotes) = &source.remotes else {
+            on_event(ListingEvent::Failed(not_connected(at)));
             return;
-        }
-        on_event(match result {
-            Ok(()) => ListingEvent::Done,
-            Err(e) => ListingEvent::Failed(e),
-        });
+        };
+        let config = source.settings.config();
+        let rules = files_net::ListingRules {
+            use_cache: config.net.cache,
+            trust_seconds: config.cache.trust_listing_seconds.min(86_400),
+            force_check: source.take_check(&key, &path),
+        };
+        let mut shown = false;
+        remotes.list_cached(
+            source.cache.as_deref(),
+            &key,
+            &path,
+            rules,
+            now_ms(),
+            cancel,
+            &mut |event| match event {
+                files_net::RemoteEvent::Batch(batch) => {
+                    shown = true;
+                    on_event(ListingEvent::Batch(batch));
+                }
+                files_net::RemoteEvent::Replace(entries) => {
+                    on_event(ListingEvent::Replace(entries));
+                }
+                files_net::RemoteEvent::Done => on_event(ListingEvent::Done),
+                // Rows already shown stay in view; the words go above them.
+                files_net::RemoteEvent::NotConnected if shown => {
+                    on_event(ListingEvent::Note(not_connected(at).message));
+                    on_event(ListingEvent::Done);
+                }
+                files_net::RemoteEvent::NotConnected => {
+                    on_event(ListingEvent::Failed(not_connected(at)));
+                }
+                files_net::RemoteEvent::Failed(e) => on_event(ListingEvent::Failed(e)),
+            },
+        );
     }
 
     fn caps(&self, _at: &Address) -> files_vfs::PlaceCaps {
@@ -692,6 +780,240 @@ pub fn net_disconnect(
 pub struct NetForgetKeyRequest {
     pub host: String,
     pub port: u16,
+}
+
+#[derive(Debug, Clone, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct NetPlaceRequest {
+    pub address: String,
+}
+
+/// What a remote pane's chips show (Part II "Remote folders").
+#[derive(Debug, Clone, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct NetPlaceState {
+    /// `ssh`; None when the address isn't a remote place.
+    pub kind: Option<String>,
+    pub connected: bool,
+    /// When the cached listing was read, in milliseconds since 1970; None with none.
+    #[specta(type = Option<u32>)]
+    pub cached_ms: Option<i64>,
+}
+
+/// The connection chip, the cache-age chip and whether to offer Connect.
+#[tauri::command(async)]
+pub fn net_place_state(
+    state: tauri::State<'_, AppState>,
+    request: NetPlaceRequest,
+) -> Result<NetPlaceState, IpcError> {
+    let address = Address::parse(&request.address)
+        .map_err(|e| IpcError::new(ErrorCode::Invalid, e.to_string()))?;
+    let Some((key, path)) = server_and_path(&address) else {
+        return Ok(NetPlaceState {
+            kind: None,
+            connected: false,
+            cached_ms: None,
+        });
+    };
+    let source = &state.net.source;
+    Ok(NetPlaceState {
+        kind: Some("ssh".to_owned()),
+        connected: source
+            .remotes
+            .as_ref()
+            .is_some_and(|r| r.get(&key).is_some()),
+        cached_ms: source
+            .cache
+            .as_ref()
+            .filter(|_| state.settings.config().net.cache)
+            .and_then(|c| c.listing(&key, &path))
+            .map(|l| l.fetched_ms),
+    })
+}
+
+/// Check now: the pane's next read asks the server, whatever its listing's age.
+#[tauri::command(async)]
+pub fn net_check_now(
+    state: tauri::State<'_, AppState>,
+    request: NetPlaceRequest,
+) -> Result<(), IpcError> {
+    let address = Address::parse(&request.address)
+        .map_err(|e| IpcError::new(ErrorCode::Invalid, e.to_string()))?;
+    if let Some((key, path)) = server_and_path(&address) {
+        state.net.source.check_now(&key, &path);
+    }
+    Ok(())
+}
+
+/// One cached copy, as the Cache dialog lists it.
+#[derive(Debug, Clone, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CacheRowDto {
+    pub server: String,
+    pub path: String,
+    #[specta(type = u32)]
+    pub size: u64,
+    #[specta(type = u32)]
+    pub last_used_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct CleanupReportDto {
+    #[specta(type = u32)]
+    pub at_ms: i64,
+    pub removed: u32,
+    #[specta(type = u32)]
+    pub bytes: u64,
+    /// When the next cleanup runs.
+    #[specta(type = u32)]
+    pub next_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct NetCacheDto {
+    pub files: Vec<CacheRowDto>,
+    /// None until a cleanup has run ("Not run yet.").
+    pub last: Option<CleanupReportDto>,
+    /// "at most X each": a server's share of the cache, in bytes.
+    #[specta(type = u32)]
+    pub max_each: u64,
+}
+
+const GIB: u64 = 1024 * 1024 * 1024;
+
+/// `[cache]` as cleanup reads it, with DESIGN 8.2's ranges kept.
+fn policy_of(config: &files_settings::CacheConfig) -> files_net::CachePolicy {
+    files_net::CachePolicy {
+        max_age_days: config.max_age_days.min(3650),
+        max_size_bytes: u64::from(config.max_size_gib.min(100_000)) * GIB,
+        min_free_bytes: u64::from(config.min_free_gib.min(100_000)) * GIB,
+    }
+}
+
+/// How often cleanup runs: `cache.look_seconds`, 5 to 86,400.
+fn look_ms(config: &files_settings::CacheConfig) -> i64 {
+    i64::from(config.look_seconds.clamp(5, 86_400)) * 1000
+}
+
+impl Net {
+    /// Cleans up the cache by `[cache]` now; the report, kept for the Cache dialog.
+    pub fn clean_up(&self) -> Option<(i64, files_net::CleanupReport)> {
+        let cache = self.source.cache.as_ref()?;
+        let config = self.settings.config();
+        let free = files_win::free_space(&self.settings.dir().cache()).unwrap_or(u64::MAX);
+        let report = cache.cleanup(&policy_of(&config.cache), now_ms(), free);
+        let done = (now_ms(), report);
+        *lock(&self.last_cleanup) = Some(done);
+        Some(done)
+    }
+}
+
+/// Cache…: the cached copies and the last cleanup.
+#[tauri::command(async)]
+pub fn net_cache_list(state: tauri::State<'_, AppState>) -> Result<NetCacheDto, IpcError> {
+    let config = state.settings.config();
+    let files = state
+        .net
+        .source
+        .cache
+        .as_ref()
+        .map(|c| c.files())
+        .unwrap_or_default();
+    Ok(NetCacheDto {
+        files: files
+            .into_iter()
+            .map(|f| CacheRowDto {
+                server: f.server,
+                path: f.path,
+                size: f.size,
+                last_used_ms: f.last_used_ms,
+            })
+            .collect(),
+        last: (*lock(&state.net.last_cleanup)).map(|(at_ms, r)| CleanupReportDto {
+            at_ms,
+            removed: r.removed,
+            bytes: r.bytes,
+            next_ms: at_ms + look_ms(&config.cache),
+        }),
+        max_each: policy_of(&config.cache).max_size_bytes,
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub enum CacheScope {
+    /// Clear file from cache.
+    File,
+    /// Clear folder from cache; Refresh from server.
+    Folder,
+    /// Refresh from server with subfolders.
+    FolderDeep,
+    /// Clear cache: everything.
+    All,
+}
+
+#[derive(Debug, Clone, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct NetCacheClearRequest {
+    /// The remote file or folder; ignored for All.
+    pub address: String,
+    pub scope: CacheScope,
+}
+
+/// Clear file from cache, Clear folder from cache, Clear cache, and the forgetting half of
+/// Refresh from server; how many copies went.
+#[tauri::command(async)]
+pub fn net_cache_clear(
+    state: tauri::State<'_, AppState>,
+    request: NetCacheClearRequest,
+) -> Result<u32, IpcError> {
+    let Some(cache) = state.net.source.cache.as_ref() else {
+        return Ok(0);
+    };
+    if request.scope == CacheScope::All {
+        return Ok(cache.clear("", "", true)?.removed);
+    }
+    let address = Address::parse(&request.address)
+        .map_err(|e| IpcError::new(ErrorCode::Invalid, e.to_string()))?;
+    let Some((key, path)) = server_and_path(&address) else {
+        return Err(IpcError::new(
+            ErrorCode::Unsupported,
+            "Only remote places have a cache.",
+        ));
+    };
+    Ok(cache
+        .clear(&key, &path, request.scope == CacheScope::FolderDeep)?
+        .removed)
+}
+
+/// Clean up cache: now, by `[cache]`.
+#[tauri::command(async)]
+pub fn net_cache_cleanup(state: tauri::State<'_, AppState>) -> Result<NetCacheDto, IpcError> {
+    state.net.clean_up();
+    net_cache_list(state)
+}
+
+/// Cleans the cache up every `cache.look_seconds` while Files runs.
+pub fn start_cleanups(app: tauri::AppHandle) {
+    let spawned = std::thread::Builder::new()
+        .name("net-cache".into())
+        .spawn(move || {
+            loop {
+                let wait = {
+                    let state = tauri::Manager::state::<AppState>(&app);
+                    state.net.clean_up();
+                    look_ms(&state.settings.config().cache)
+                };
+                std::thread::sleep(std::time::Duration::from_millis(
+                    u64::try_from(wait).unwrap_or(300_000),
+                ));
+            }
+        });
+    if let Err(e) = spawned {
+        tracing::warn!(error = %e, "the cache's cleanups couldn't start");
+    }
 }
 
 /// Forgets the key pinned for a server, the deliberate step after a changed key: the next
@@ -831,7 +1153,10 @@ mod tests {
         );
         assert_eq!(ssh_home_from(None, None), None);
         // FILES_SSH_AGENT: off (or empty) asks no agent; a pipe path asks that one.
-        assert_eq!(agent_from(None).as_deref(), Some(r"\\.\pipe\openssh-ssh-agent"));
+        assert_eq!(
+            agent_from(None).as_deref(),
+            Some(r"\\.\pipe\openssh-ssh-agent")
+        );
         assert_eq!(agent_from(Some("off".to_owned())), None);
         assert_eq!(agent_from(Some(String::new())), None);
         assert_eq!(
@@ -840,25 +1165,89 @@ mod tests {
         );
     }
 
+    /// A source over a fresh data folder: its own cache, nothing connected.
+    fn source(dir: &std::path::Path, remotes: Option<Arc<Remotes>>) -> Arc<RemoteSource> {
+        let settings = Arc::new(files_settings::Settings::load(files_settings::DataDir::at(
+            dir,
+        )));
+        let cache = files_net::NetCache::open(&dir.join("cache"))
+            .ok()
+            .map(Arc::new);
+        Arc::new(RemoteSource::new(remotes, cache, settings))
+    }
+
+    /// Each event as words: "batch N", "note …", "done", "failed …".
+    fn listed(place: &RemotePlace, at: &Address) -> Vec<String> {
+        use files_vfs::Place;
+        let mut out = Vec::new();
+        place.list(at, &AtomicBool::new(false), &mut |e| {
+            out.push(match e {
+                ListingEvent::Batch(b) => format!("batch {}", b.len()),
+                ListingEvent::Note(n) => format!("note {n}"),
+                ListingEvent::Done => "done".to_owned(),
+                ListingEvent::Failed(e) => format!("failed {}", e.message),
+                _ => "other".to_owned(),
+            });
+        });
+        out
+    }
+
     #[test]
     fn a_remote_pane_with_no_connection_never_connects_on_its_own() {
         use files_vfs::Place;
         let at = ssh("me", "box.lan", None, "/srv");
+        let d = tempfile::tempdir().unwrap();
         for remotes in [None, Some(Arc::new(Remotes::new().unwrap()))] {
-            let place = RemotePlace::new(remotes);
-            let mut events = Vec::new();
-            place.list(&at, &AtomicBool::new(false), &mut |e| events.push(e));
-            match events.as_slice() {
-                [ListingEvent::Failed(e)] => assert_eq!(
-                    e.message,
-                    "ssh://me@box.lan is not connected. Files connects only when you ask."
-                ),
-                _ => panic!("expected one failure, got {} events", events.len()),
-            }
+            let place = RemotePlace::new(Some(source(d.path(), remotes)));
+            assert_eq!(
+                listed(&place, &at),
+                ["failed ssh://me@box.lan is not connected. Files connects only when you ask."]
+            );
         }
         // No recycle bin there, so deletes always ask.
         let caps = RemotePlace::new(None).caps(&at);
         assert!(caps.writable && !caps.recycle_bin && !caps.watch);
+    }
+
+    #[test]
+    fn a_cold_remote_pane_shows_its_cached_rows_and_says_it_isnt_connected() {
+        let at = ssh("me", "box.lan", None, "/srv");
+        let d = tempfile::tempdir().unwrap();
+        let source = source(d.path(), Some(Arc::new(Remotes::new().unwrap())));
+        let row = files_win::RawEntry {
+            name: "kept.txt".encode_utf16().collect(),
+            attributes: 0,
+            size: 5,
+            created: 0,
+            modified: 0,
+            accessed: 0,
+            file_id: 0,
+            reparse_tag: 0,
+        };
+        source
+            .cache
+            .as_ref()
+            .unwrap()
+            .store_listing("me@box.lan:22", "/srv", &[row], 1)
+            .unwrap();
+        // The rows stay in view, with the words above them rather than in their place.
+        assert_eq!(
+            listed(&RemotePlace::new(Some(source.clone())), &at),
+            [
+                "batch 1",
+                "note ssh://me@box.lan is not connected. Files connects only when you ask.",
+                "done"
+            ]
+        );
+        // net.cache off: nothing cached is shown.
+        source
+            .settings
+            .set_config("net.cache", toml_edit::value(false))
+            .unwrap();
+        assert_eq!(
+            listed(&RemotePlace::new(Some(source)), &at),
+            ["failed ssh://me@box.lan is not connected. Files connects only when you ask."]
+        );
     }
 
     #[test]

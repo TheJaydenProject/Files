@@ -10,8 +10,12 @@ import {
 import type { RemoteControls } from "../../commands/remote-commands";
 import { setOverlay } from "../../overlay";
 import { notify } from "../notifications/notes";
-import { activePane } from "../panes/active-pane";
-import { type ConnectTarget, connectAddress } from "./net-model";
+import { activePane, paneControls } from "../panes/active-pane";
+import {
+  type ConnectTarget,
+  connectAddress,
+  isRemoteAddress,
+} from "./net-model";
 import { dropQuestion, pushQuestion } from "./net-questions";
 
 const NONE: NetConnectionsDto = { connections: [], problems: [] };
@@ -118,7 +122,61 @@ function openRemote(address: string): void {
   pane?.focusList();
 }
 
+/** Check now: the folder's next read asks the server. */
+export async function checkNow(address: string): Promise<void> {
+  await commands.netCheckNow({ address });
+}
+
+/** The remote file under the active pane's cursor, by its address. */
+function cursorAddress(): string | null {
+  const pane = activePane();
+  const name = pane?.cursorName() ?? null;
+  const at = pane?.address() ?? "";
+  if (name === null || !isRemoteAddress(at)) return null;
+  return `${at.replace(/\/$/, "")}/${name}`;
+}
+
+/** The active pane's folder, when it is a remote one; says so otherwise. */
+function remoteFolder(): string | null {
+  const at = activePane()?.address() ?? "";
+  if (isRemoteAddress(at)) return at;
+  notify("That works in a remote folder.");
+  return null;
+}
+
+async function clearFromCache(
+  address: string,
+  scope: "file" | "folder" | "folderDeep" | "all",
+): Promise<void> {
+  const result = await commands.netCacheClear({ address, scope });
+  if (result.status === "error") notify(result.error.message);
+}
+
+async function refreshFromServer(deep: boolean): Promise<void> {
+  const folder = remoteFolder();
+  if (folder === null) return;
+  if (deep) await clearFromCache(folder, "folderDeep");
+  await checkNow(folder);
+  paneControls.refresh();
+}
+
 export const remoteControls: RemoteControls = {
   connect: () => setOverlay("connect"),
   connections: () => setOverlay("connections"),
+  cache: () => setOverlay("cache"),
+  clearFile: () => {
+    const file = cursorAddress();
+    if (file === null) notify("That works on a file in a remote folder.");
+    else void clearFromCache(file, "file");
+  },
+  clearFolder: () => {
+    const folder = remoteFolder();
+    if (folder !== null) void clearFromCache(folder, "folder");
+  },
+  clearAll: () => void clearFromCache("", "all"),
+  refreshFromServer: (deep) => void refreshFromServer(deep),
+  cleanUp: () =>
+    void commands.netCacheCleanup().then((result) => {
+      if (result.status === "error") notify(result.error.message);
+    }),
 };

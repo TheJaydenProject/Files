@@ -400,6 +400,19 @@ export const commands = {
 	 * connection asks about the key as a new one.
 	 */
 	netForgetKey: (request: NetForgetKeyRequest, options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("net_forget_key", { request }, options)),
+	/** The connection chip, the cache-age chip and whether to offer Connect. */
+	netPlaceState: (request: NetPlaceRequest, options?: InvokeOptions) => typedError<NetPlaceState_Serialize, IpcError_Serialize>(__TAURI_INVOKE("net_place_state", { request }, options)),
+	/** Check now: the pane's next read asks the server, whatever its listing's age. */
+	netCheckNow: (request: NetPlaceRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("net_check_now", { request }, options)),
+	/** Cache…: the cached copies and the last cleanup. */
+	netCacheList: (options?: InvokeOptions) => typedError<NetCacheDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("net_cache_list", undefined, options)),
+	/**
+	 * Clear file from cache, Clear folder from cache, Clear cache, and the forgetting half of
+	 * Refresh from server; how many copies went.
+	 */
+	netCacheClear: (request: NetCacheClearRequest, options?: InvokeOptions) => typedError<number, IpcError_Serialize>(__TAURI_INVOKE("net_cache_clear", { request }, options)),
+	/** Clean up cache: now, by `[cache]`. */
+	netCacheCleanup: (options?: InvokeOptions) => typedError<NetCacheDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("net_cache_cleanup", undefined, options)),
 };
 
 /** Events */
@@ -600,6 +613,74 @@ export type BinRestored = {
 	problems: string[],
 };
 
+/**
+ *  `[cache]`: the offline cache of remote listings and files (DESIGN 8.2, Part II
+ *  "Settings catalog"). Ranges are kept where the values are used.
+ */
+export type CacheConfig = CacheConfig_Serialize | CacheConfig_Deserialize;
+
+/**
+ *  `[cache]`: the offline cache of remote listings and files (DESIGN 8.2, Part II
+ *  "Settings catalog"). Ranges are kept where the values are used.
+ */
+export type CacheConfig_Deserialize = {
+	/**  "Cache files that jobs download - for copies, archives and searches". */
+	jobs_keep?: boolean,
+	/**  How often the cache is cleaned up, 5 to 86,400 seconds. */
+	look_seconds?: number,
+	/**  "Keep unused remote files for", in days; 0 for no limit. */
+	max_age_days?: number,
+	/**  The most a server's cached files may take, in GiB. */
+	max_size_gib?: number,
+	/**  The free space cleanup leaves on the disk, in GiB. */
+	min_free_gib?: number,
+	/**
+	 *  "Trust a listing for": a pane opens a listing this young without asking the server
+	 *  first; 0 always asks.
+	 */
+	trust_listing_seconds?: number,
+};
+
+/**
+ *  `[cache]`: the offline cache of remote listings and files (DESIGN 8.2, Part II
+ *  "Settings catalog"). Ranges are kept where the values are used.
+ */
+export type CacheConfig_Serialize = {
+	/**  "Cache files that jobs download - for copies, archives and searches". */
+	jobs_keep: boolean,
+	/**  How often the cache is cleaned up, 5 to 86,400 seconds. */
+	look_seconds: number,
+	/**  "Keep unused remote files for", in days; 0 for no limit. */
+	max_age_days: number,
+	/**  The most a server's cached files may take, in GiB. */
+	max_size_gib: number,
+	/**  The free space cleanup leaves on the disk, in GiB. */
+	min_free_gib: number,
+	/**
+	 *  "Trust a listing for": a pane opens a listing this young without asking the server
+	 *  first; 0 always asks.
+	 */
+	trust_listing_seconds: number,
+};
+
+/**  One cached copy, as the Cache dialog lists it. */
+export type CacheRowDto = {
+	server: string,
+	path: string,
+	size: number,
+	lastUsedMs: number,
+};
+
+export type CacheScope = 
+/**  Clear file from cache. */
+"file" | 
+/**  Clear folder from cache; Refresh from server. */
+"folder" | 
+/**  Refresh from server with subfolders. */
+"folderDeep" | 
+/**  Clear cache: everything. */
+"all";
+
 /**  `[captures]`: the resident helper, and screen captures from Slice 9 (DESIGN 8.2). */
 export type CapturesConfig = CapturesConfig_Serialize | CapturesConfig_Deserialize;
 
@@ -640,6 +721,14 @@ export type ChecksumsReadRequest = {
 	which: ReadWhich,
 	/**  The checksums to read: the checksum columns the tab shows; none reads all six. */
 	algos: Algo[],
+};
+
+export type CleanupReportDto = {
+	atMs: number,
+	removed: number,
+	bytes: number,
+	/**  When the next cleanup runs. */
+	nextMs: number,
 };
 
 export type ClipboardCopyRequest = ClipboardCopyRequest_Serialize | ClipboardCopyRequest_Deserialize;
@@ -784,6 +873,8 @@ export type Config_Deserialize = {
 	sizes?: SizesConfig_Deserialize,
 	git?: GitConfig_Deserialize,
 	search?: SearchConfig_Deserialize,
+	cache?: CacheConfig_Deserialize,
+	net?: NetConfig_Deserialize,
 	/**  `[[favourite]]` entries, in the order shown. */
 	favourite?: Favourite[],
 	/**  `[[connection]]` entries as written; files-net judges them (DESIGN 8.2). */
@@ -817,6 +908,8 @@ export type Config_Serialize = {
 	sizes: SizesConfig_Serialize,
 	git: GitConfig_Serialize,
 	search: SearchConfig_Serialize,
+	cache: CacheConfig_Serialize,
+	net: NetConfig_Serialize,
 	/**  `[[favourite]]` entries, in the order shown. */
 	favourite: Favourite[],
 	/**  `[[connection]]` entries as written; files-net judges them (DESIGN 8.2). */
@@ -1827,7 +1920,46 @@ export type NetAnswerRequest = {
 	answer: NetAnswerDto,
 };
 
+export type NetCacheClearRequest = {
+	/**  The remote file or folder; ignored for All. */
+	address: string,
+	scope: CacheScope,
+};
+
+export type NetCacheDto = NetCacheDto_Serialize | NetCacheDto_Deserialize;
+
+export type NetCacheDto_Deserialize = {
+	files: CacheRowDto[],
+	/**  None until a cleanup has run ("Not run yet."). */
+	last?: CleanupReportDto | null,
+	/**  "at most X each": a server's share of the cache, in bytes. */
+	maxEach: number,
+};
+
+export type NetCacheDto_Serialize = {
+	files: CacheRowDto[],
+	/**  None until a cleanup has run ("Not run yet."). */
+	last: CleanupReportDto | null,
+	/**  "at most X each": a server's share of the cache, in bytes. */
+	maxEach: number,
+};
+
 export type NetClashChoice = "overwriteTheirs" | "keepBoth" | "downloadTheirsAndCompare";
+
+/**  `[net]`: remote places (DESIGN 8.2). */
+export type NetConfig = NetConfig_Serialize | NetConfig_Deserialize;
+
+/**  `[net]`: remote places (DESIGN 8.2). */
+export type NetConfig_Deserialize = {
+	/**  `net.cache`: remote listings are kept, so a pane opens with the last one. */
+	cache?: boolean,
+};
+
+/**  `[net]`: remote places (DESIGN 8.2). */
+export type NetConfig_Serialize = {
+	/**  `net.cache`: remote listings are kept, so a pane opens with the last one. */
+	cache: boolean,
+};
 
 export type NetConnectRequest = {
 	/**  The place to open, such as `ssh://me@box.lan` (no folder: the home folder). */
@@ -1868,6 +2000,31 @@ export type NetEvent = {
 export type NetForgetKeyRequest = {
 	host: string,
 	port: number,
+};
+
+export type NetPlaceRequest = {
+	address: string,
+};
+
+/**  What a remote pane's chips show (Part II "Remote folders"). */
+export type NetPlaceState = NetPlaceState_Serialize | NetPlaceState_Deserialize;
+
+/**  What a remote pane's chips show (Part II "Remote folders"). */
+export type NetPlaceState_Deserialize = {
+	/**  `ssh`; None when the address isn't a remote place. */
+	kind?: string | null,
+	connected: boolean,
+	/**  When the cached listing was read, in milliseconds since 1970; None with none. */
+	cachedMs?: number | null,
+};
+
+/**  What a remote pane's chips show (Part II "Remote folders"). */
+export type NetPlaceState_Serialize = {
+	/**  `ssh`; None when the address isn't a remote place. */
+	kind: string | null,
+	connected: boolean,
+	/**  When the cached listing was read, in milliseconds since 1970; None with none. */
+	cachedMs: number | null,
 };
 
 export type NetPromptDto = {

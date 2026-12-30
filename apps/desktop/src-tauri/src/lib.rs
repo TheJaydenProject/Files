@@ -310,7 +310,7 @@ pub fn run(cli: cli::Cli) {
     panes.set_git(git.show, git.clean);
     // Remote places: nothing connects until asked (DESIGN FR-10).
     let net = commands::net::Net::new(settings.clone(), saved.ssh_keys.clone());
-    panes.use_remotes(net.remotes());
+    panes.use_remotes(net.source());
     let specta = bindings::specta_builder();
     let windows_dir = settings.clone();
     // Started for a folder (a double-click, Win+E): just that window, as Explorer opens
@@ -462,6 +462,8 @@ pub fn run(cli: cli::Cli) {
             // Git state reads in the background and reaches the panes and windows.
             let repos = commands::git::start_repos(app.handle());
             app.state::<AppState>().panes.use_repos(repos);
+            // The offline cache keeps to [cache] while Files runs.
+            commands::net::start_cleanups(app.handle().clone());
             // Sorting by Type follows the names the Type column shows (the shell's).
             files_vfs::use_type_names(files_shell::type_name_of);
             commands::admin::tell_windows(app.handle());

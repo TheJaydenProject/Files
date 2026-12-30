@@ -10,6 +10,12 @@ const ran: string[] = [];
 const controls: RemoteControls = {
   connect: () => ran.push("connect"),
   connections: () => ran.push("connections"),
+  cache: () => ran.push("cache"),
+  clearFile: () => ran.push("clearFile"),
+  clearFolder: () => ran.push("clearFolder"),
+  clearAll: () => ran.push("clearAll"),
+  refreshFromServer: (deep) => ran.push(deep ? "refreshDeep" : "refresh"),
+  cleanUp: () => ran.push("cleanUp"),
 };
 
 beforeEach(() => {
@@ -23,13 +29,40 @@ const mainMenu = () =>
     e.kind === "item" ? [e.title] : [],
   );
 
-test("Connect… is Ctrl+Shift+S and sits with Connections… in the main menu", async () => {
+test("Connect… is Ctrl+Shift+S and sits with Connections… and Cache… in the main menu", async () => {
   const keymap = buildKeymap(listCommands(), {});
   expect(
     keymap.lookup("main", formatSequence(parseSequence("Ctrl+Shift+S"))),
   ).toBe("net.connect");
-  expect(mainMenu()).toEqual(["Connect…", "Connections…"]);
+  expect(mainMenu()).toEqual(["Connect…", "Connections…", "Cache…"]);
   await getCommand("net.connect")?.run(CTX);
   await getCommand("net.connections")?.run(CTX);
-  expect(ran).toEqual(["connect", "connections"]);
+  await getCommand("net.cache")?.run(CTX);
+  expect(ran).toEqual(["connect", "connections", "cache"]);
+});
+
+test("the Cache dialog's commands are in the palette with Part II's titles and no keys", async () => {
+  const titles: Record<string, string> = {
+    "net.cache-clear-file": "Clear file from cache",
+    "net.cache-clear-folder": "Clear folder from cache",
+    "net.cache-clear": "Clear cache",
+    "net.refresh-from-server": "Refresh from server",
+    "net.refresh-from-server-deep": "Refresh from server with subfolders",
+    "net.cache-cleanup": "Clean up cache",
+  };
+  for (const [id, title] of Object.entries(titles)) {
+    const command = getCommand(id);
+    expect(command?.title).toBe(title);
+    expect(command?.keys).toBeUndefined();
+    expect(command?.palette).not.toBe(false);
+    await command?.run(CTX);
+  }
+  expect(ran).toEqual([
+    "clearFile",
+    "clearFolder",
+    "clearAll",
+    "refresh",
+    "refreshDeep",
+    "cleanUp",
+  ]);
 });

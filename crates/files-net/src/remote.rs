@@ -185,6 +185,94 @@ impl Remotes {
     }
 }
 
+/// What a remote listing hands over (the app turns each into a listing event).
+pub enum RemoteEvent {
+    Batch(Vec<RawEntry>),
+    /// The folder read again: the whole of it, replacing the cached rows.
+    Replace(Vec<RawEntry>),
+    Done,
+    /// Its server isn't connected; Files connects only when asked.
+    NotConnected,
+    Failed(IpcError),
+}
+
+/// How a remote listing uses the cache (DESIGN 8.2 `[cache]`, `[net]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ListingRules {
+    /// `net.cache`: show and keep listings.
+    pub use_cache: bool,
+    /// `cache.trust_listing_seconds`: a listing this young is shown without asking the
+    /// server; 0 always asks.
+    pub trust_seconds: u32,
+    /// Check now: ask the server whatever the listing's age.
+    pub force_check: bool,
+}
+
+impl Remotes {
+    /// Lists `path` on the server kept as `key`: the cached listing first, at once; then,
+    /// when connected and the listing isn't young enough to trust, the server's, which
+    /// replaces it and is kept. Never connects.
+    #[allow(clippy::too_many_arguments)]
+    pub fn list_cached(
+        &self,
+        cache: Option<&crate::NetCache>,
+        key: &str,
+        path: &str,
+        rules: ListingRules,
+        now_ms: i64,
+        cancel: &AtomicBool,
+        on_event: &mut dyn FnMut(RemoteEvent),
+    ) {
+        let cancelled = || cancel.load(std::sync::atomic::Ordering::Relaxed);
+        let cache = cache.filter(|_| rules.use_cache);
+        let cached = cache.and_then(|c| c.listing(key, path));
+        let live = self.get(key);
+        let shown = cached.is_some();
+        if let Some(cached) = &cached {
+            on_event(RemoteEvent::Batch(cached.entries.clone()));
+        }
+        let Some(live) = live else {
+            on_event(RemoteEvent::NotConnected);
+            return;
+        };
+        let is_young = cached.as_ref().is_some_and(|c| {
+            rules.trust_seconds > 0
+                && now_ms.saturating_sub(c.fetched_ms) < i64::from(rules.trust_seconds) * 1000
+        });
+        if shown {
+            on_event(RemoteEvent::Done);
+            if is_young && !rules.force_check {
+                return;
+            }
+        }
+        // From the server: streamed when nothing was shown, else gathered and swapped in.
+        let mut all: Vec<RawEntry> = Vec::new();
+        let result = self.list(&live, path, cancel, &mut |batch| {
+            all.extend(batch.iter().cloned());
+            if !shown {
+                on_event(RemoteEvent::Batch(batch));
+            }
+        });
+        if cancelled() {
+            return;
+        }
+        match result {
+            Ok(()) => {
+                if let Some(cache) = cache {
+                    // A listing that can't be kept still shows; the next one tries again.
+                    let _ = cache.store_listing(key, path, &all, now_ms);
+                }
+                on_event(if shown {
+                    RemoteEvent::Replace(all)
+                } else {
+                    RemoteEvent::Done
+                });
+            }
+            Err(e) => on_event(RemoteEvent::Failed(e)),
+        }
+    }
+}
+
 fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

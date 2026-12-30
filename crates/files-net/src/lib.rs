@@ -4,6 +4,7 @@
 //! from something the person asked for.
 #![forbid(unsafe_code)]
 
+mod cache;
 mod connections;
 mod credentials;
 mod host_keys;
@@ -13,6 +14,7 @@ mod sftp;
 mod ssh;
 mod ssh_config;
 
+pub use cache::{CachePolicy, CachedFile, CachedListing, CleanupReport, NetCache};
 pub use connections::{
     ConnKind, ConnProblem, Connection, new_connection_id, unknown_kind_problem,
     validate_connections,
@@ -22,7 +24,7 @@ pub use credentials::{
 };
 pub use host_keys::{Fingerprint, HostKeyCheck, HostKeys, fingerprint};
 pub use questions::{Answer, ClashChoice, Prompt, Question, QuestionQueue, Questions, Tell};
-pub use remote::{LiveServer, Remotes, server_key};
+pub use remote::{ListingRules, LiveServer, RemoteEvent, Remotes, server_key};
 pub use sftp::{RemoteCaps, RemoteStat, SFTP_CAPS, SftpClient};
 pub use ssh::{
     CONNECT_TIMEOUT, CredentialStore, IDLE_TIMEOUT, KeepPins, SecretStore, SshContext, SshSession,

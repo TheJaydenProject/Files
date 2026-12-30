@@ -28,6 +28,8 @@ import {
   PreviewPanel,
   type PreviewTarget,
 } from "../preview/preview-panel";
+import { RemoteBar } from "../remote/cold-pane";
+import { isRemoteAddress } from "../remote/net-model";
 import {
   isContentsSearch,
   searchFolderOf,
@@ -840,6 +842,14 @@ export function Pane({
           />
         )}
       </div>
+      {isRemoteAddress(state.address) && (
+        <RemoteBar
+          address={state.address}
+          version={state.delta?.version ?? 0}
+          isDone={state.delta?.done ?? false}
+          onRefresh={controls.refresh}
+        />
+      )}
       {shownNotice !== null && (
         <p id="pane-notice" className="pane-notice" role="status">
           {shownNotice}

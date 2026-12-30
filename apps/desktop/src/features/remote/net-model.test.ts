@@ -1,12 +1,60 @@
 import { expect, test } from "bun:test";
 import {
+  cacheAge,
+  cacheReport,
   checkConnectForm,
   connectAddress,
   connectButtonText,
   duplicateNameMessage,
   firstFieldLabel,
   firstFieldPlaceholder,
+  isRemoteAddress,
 } from "./net-model";
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+
+test("cache_age_text: how old the listing a pane shows is", () => {
+  const now = 1_000 * DAY;
+  expect(cacheAge(now - 3 * DAY, now)).toBe("Cached 3 days ago");
+  expect(cacheAge(now - DAY - HOUR, now)).toBe("Cached 1 day ago");
+  expect(cacheAge(now - 5 * HOUR, now)).toBe("Cached 5 hours ago");
+  expect(cacheAge(now - HOUR, now)).toBe("Cached 1 hour ago");
+  expect(cacheAge(now - 2 * MINUTE, now)).toBe("Cached 2 minutes ago");
+  expect(cacheAge(now - 20_000, now)).toBe("Cached just now");
+  // A clock that moved back reads as just now, never as the future.
+  expect(cacheAge(now + DAY, now)).toBe("Cached just now");
+});
+
+test("the Cache dialog reports the last cleanup in Part II's shape", () => {
+  const now = 1_000 * DAY;
+  expect(cacheReport(null, now)).toBe("Not run yet.");
+  expect(
+    cacheReport(
+      {
+        atMs: now - 2 * MINUTE,
+        removed: 3,
+        bytes: 1_258_291,
+        nextMs: now + 3 * MINUTE,
+      },
+      now,
+    ),
+  ).toBe("Last 2 minutes ago, removed 3 files (1.20 MB). Next in 3 minutes.");
+  expect(
+    cacheReport(
+      { atMs: now - 10_000, removed: 1, bytes: 10, nextMs: now + 20_000 },
+      now,
+    ),
+  ).toBe("Last just now, removed 1 file (10 bytes). Next in under a minute.");
+});
+
+test("remote addresses are told from local ones", () => {
+  expect(isRemoteAddress("ssh://me@box.lan/srv")).toBe(true);
+  expect(isRemoteAddress("SSH://box")).toBe(true);
+  expect(isRemoteAddress("C:\\Users")).toBe(false);
+  expect(isRemoteAddress("\\\\nas\\share")).toBe(false);
+});
 
 test("the first field's label changes with the kind", () => {
   expect(firstFieldLabel("ssh")).toBe("Host");

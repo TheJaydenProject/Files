@@ -65,6 +65,7 @@ test("menu_items_follow_registry_order: the main menu in Part II's order and gro
     "|",
     "Connect…",
     "Connections…",
+    "Cache…",
     "|",
     "Rename by rules…",
     "Undo rename",

@@ -70,6 +70,7 @@ import { setFavourites } from "./features/places/favourites";
 import { FavouritesBar } from "./features/places/favourites-bar";
 import { GoToDialog } from "./features/places/goto-dialog";
 import { RecentDialog } from "./features/places/recent-dialog";
+import { CacheDialog } from "./features/remote/cache-dialog";
 import { ConnectDialog } from "./features/remote/connect-dialog";
 import { ConnectionsView } from "./features/remote/connections-view";
 import { QuestionDialog } from "./features/remote/question-dialog";
@@ -584,6 +585,7 @@ export function App() {
       {overlay === "connections" && (
         <ConnectionsView onClose={() => setOverlay(null)} />
       )}
+      {overlay === "cache" && <CacheDialog onClose={() => setOverlay(null)} />}
       {menu !== null && (
         <ContextMenu
           key={menu.id}

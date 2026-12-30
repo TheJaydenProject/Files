@@ -44,6 +44,8 @@ export type Overlay =
   | "connect"
   /** Connections…: the live connections and the saved ones. */
   | "connections"
+  /** Cache… (net.cache): the cached copies of remote files and the last cleanup. */
+  | "cache"
   | null;
 
 /** Whether the overlay is the Settings window, whose keys are the "settings" area's. */

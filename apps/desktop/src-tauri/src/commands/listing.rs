@@ -289,9 +289,8 @@ struct PaneEntry {
     searches: Arc<Searches>,
     /// The archives' passwords given this session.
     passwords: Arc<ArchivePasswords>,
-    /// The live remote connections, for `ssh://` addresses; None when remote places
-    /// couldn't start.
-    remote: Option<Arc<files_net::Remotes>>,
+    /// What `ssh://` addresses list from: live connections and the offline cache.
+    remote: Option<Arc<crate::commands::net::RemoteSource>>,
 }
 
 /// Archives' passwords given this session, by the archive's lower-cased path; kept until
@@ -353,8 +352,8 @@ pub struct Panes {
     /// The searches run this session (DESIGN 7.7 `search://<id>`).
     searches: Arc<Searches>,
     passwords: Arc<ArchivePasswords>,
-    /// The live remote connections (DESIGN FR-10), once the app has them.
-    remote: Mutex<Option<Arc<files_net::Remotes>>>,
+    /// Remote places (DESIGN FR-10), once the app has them.
+    remote: Mutex<Option<Arc<crate::commands::net::RemoteSource>>>,
 }
 
 /// What a row's cells are worked out from, besides the row.
@@ -464,10 +463,9 @@ impl Panes {
         &self.searches
     }
 
-    /// The live remote connections, which `ssh://` tabs list from; tabs opened from now on
-    /// use them.
-    pub fn use_remotes(&self, remotes: Option<Arc<files_net::Remotes>>) {
-        *lock(&self.remote) = remotes;
+    /// What `ssh://` tabs list from; tabs opened from now on use it.
+    pub fn use_remotes(&self, source: Arc<crate::commands::net::RemoteSource>) {
+        *lock(&self.remote) = Some(source);
     }
 
     /// The password for the archive at `file`, for what is read from it next.

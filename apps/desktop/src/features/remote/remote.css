@@ -1,5 +1,76 @@
 /* Connect… and Connections…: rows of labelled fields and plain buttons, in the palette's
    frame. */
+/* A remote pane's chips, under its address bar, ending at the right edge. */
+.remote-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 4px 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.remote-chip {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 0 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+.remote-dot {
+  color: var(--muted);
+}
+
+/* Words a screen reader says and the eye doesn't need: the dot's colour says it. */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.remote-connection[data-live="true"] .remote-dot {
+  color: var(--lit);
+}
+
+.remote-button {
+  min-height: 24px;
+  padding: 0 10px;
+  font: inherit;
+  font-size: 12px;
+  color: var(--fg);
+  background: var(--surface-raised);
+  border: 1px solid var(--control-border);
+  border-radius: 12px;
+}
+
+.remote-button:hover {
+  background: var(--surface-hover);
+}
+
+.remote-button-main {
+  color: var(--cursor-row-fg);
+  background: var(--cursor-row);
+  border-color: transparent;
+}
+
+.remote-button-main:hover {
+  background: var(--cursor-row);
+  filter: brightness(1.1);
+}
+
+.remote-button:focus-visible {
+  outline: 2px solid var(--cursor-outline);
+  outline-offset: 2px;
+}
+
 .question-title {
   margin: 0;
   padding: 16px 16px 0;
@@ -149,6 +220,15 @@
 
 .connections-live {
   grid-template-columns: 64px minmax(80px, 1fr) auto;
+}
+
+.cache-row {
+  grid-template-columns: 64px minmax(80px, 1.6fr) minmax(80px, 1fr) auto;
+}
+
+.cache-each {
+  font-weight: 400;
+  color: var(--muted);
 }
 
 .connections-kind {

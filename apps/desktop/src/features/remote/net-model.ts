@@ -1,4 +1,6 @@
-// The Connect dialog's words and checks (DESIGN Part II "Dialogs > Remotes", net.dialog).
+// The Connect dialog's words and checks (DESIGN Part II "Dialogs > Remotes", net.dialog),
+// and the cache's words (net.cache).
+import { formatSize } from "../../lib/format-size";
 
 export type ConnKind = "ssh" | "smb" | "webdav" | "link";
 
@@ -34,6 +36,48 @@ export function firstFieldPlaceholder(kind: ConnKind): string {
 export function connectButtonText(kind: ConnKind, save: boolean): string {
   if (kind === "link") return save ? "Save and open" : "Open";
   return save ? "Save and connect" : "Connect";
+}
+
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
+const DAY_MS = 24 * HOUR_MS;
+
+/** The cache-age chip (Part II): "Cached 3 days ago". */
+export function cacheAge(fetchedMs: number, nowMs: number): string {
+  const age = Math.max(0, nowMs - fetchedMs);
+  const count = (n: number, unit: string) =>
+    `Cached ${n} ${unit}${n === 1 ? "" : "s"} ago`;
+  if (age >= DAY_MS) return count(Math.floor(age / DAY_MS), "day");
+  if (age >= HOUR_MS) return count(Math.floor(age / HOUR_MS), "hour");
+  if (age >= MINUTE_MS) return count(Math.floor(age / MINUTE_MS), "minute");
+  return "Cached just now";
+}
+
+/** How long ago `ms` was, after "Last": "just now", "2 minutes ago", "3 days ago". */
+function ago(ms: number, nowMs: number): string {
+  return cacheAge(ms, nowMs).replace(/^Cached /, "");
+}
+
+/** The Cache dialog's cleanup line (Part II): "Last …, removed … (size). Next …". */
+export function cacheReport(
+  last: { atMs: number; removed: number; bytes: number; nextMs: number } | null,
+  nowMs: number,
+): string {
+  if (last === null) return "Not run yet.";
+  const files = `${last.removed} file${last.removed === 1 ? "" : "s"}`;
+  const wait = Math.max(0, last.nextMs - nowMs);
+  const next =
+    wait < MINUTE_MS
+      ? "in under a minute"
+      : wait < HOUR_MS
+        ? `in ${Math.floor(wait / MINUTE_MS)} minute${wait < 2 * MINUTE_MS ? "" : "s"}`
+        : `in ${Math.floor(wait / HOUR_MS)} hour${wait < 2 * HOUR_MS ? "" : "s"}`;
+  return `Last ${ago(last.atMs, nowMs)}, removed ${files} (${formatSize(last.bytes, 1024)}). Next ${next}.`;
+}
+
+/** A place on a server: SSH now; WebDAV and SMB read as folders of their own kind. */
+export function isRemoteAddress(address: string): boolean {
+  return /^ssh:\/\//i.test(address);
 }
 
 export function duplicateNameMessage(name: string): string {

@@ -26,6 +26,8 @@ pub struct Config {
     pub sizes: SizesConfig,
     pub git: GitConfig,
     pub search: SearchConfig,
+    pub cache: CacheConfig,
+    pub net: NetConfig,
     /// `[[favourite]]` entries, in the order shown.
     #[serde(rename = "favourite")]
     pub favourites: Vec<Favourite>,
@@ -59,6 +61,8 @@ impl Default for Config {
             sizes: SizesConfig::default(),
             git: GitConfig::default(),
             search: SearchConfig::default(),
+            cache: CacheConfig::default(),
+            net: NetConfig::default(),
             favourites: Vec::new(),
             connections: Vec::new(),
             keys: IndexMap::new(),
@@ -260,6 +264,53 @@ impl Default for SearchConfig {
             follow: false,
             by_folder: false,
         }
+    }
+}
+
+/// `[cache]`: the offline cache of remote listings and files (DESIGN 8.2, Part II
+/// "Settings catalog"). Ranges are kept where the values are used.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct CacheConfig {
+    /// "Cache files that jobs download - for copies, archives and searches".
+    pub jobs_keep: bool,
+    /// How often the cache is cleaned up, 5 to 86,400 seconds.
+    pub look_seconds: u32,
+    /// "Keep unused remote files for", in days; 0 for no limit.
+    pub max_age_days: u32,
+    /// The most a server's cached files may take, in GiB.
+    pub max_size_gib: u32,
+    /// The free space cleanup leaves on the disk, in GiB.
+    pub min_free_gib: u32,
+    /// "Trust a listing for": a pane opens a listing this young without asking the server
+    /// first; 0 always asks.
+    pub trust_listing_seconds: u32,
+}
+
+impl Default for CacheConfig {
+    fn default() -> Self {
+        Self {
+            jobs_keep: false,
+            look_seconds: 300,
+            max_age_days: 30,
+            max_size_gib: 10,
+            min_free_gib: 5,
+            trust_listing_seconds: 60,
+        }
+    }
+}
+
+/// `[net]`: remote places (DESIGN 8.2).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct NetConfig {
+    /// `net.cache`: remote listings are kept, so a pane opens with the last one.
+    pub cache: bool,
+}
+
+impl Default for NetConfig {
+    fn default() -> Self {
+        Self { cache: true }
     }
 }
 
@@ -528,6 +579,28 @@ pub enum KeyBinding {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_remote_cache_keeps_design_defaults_unless_told() {
+        let cache = Config::default().cache;
+        assert!(!cache.jobs_keep);
+        assert_eq!(
+            (
+                cache.look_seconds,
+                cache.max_age_days,
+                cache.max_size_gib,
+                cache.min_free_gib,
+                cache.trust_listing_seconds
+            ),
+            (300, 30, 10, 5, 60)
+        );
+        assert!(Config::default().net.cache);
+        let config: Config =
+            toml::from_str("[cache]\ntrust_listing_seconds = 0\n[net]\ncache = false\n").unwrap();
+        assert_eq!(config.cache.trust_listing_seconds, 0);
+        assert_eq!(config.cache.max_age_days, 30);
+        assert!(!config.net.cache);
+    }
 
     #[test]
     fn connections_read_as_written_and_none_by_default() {
