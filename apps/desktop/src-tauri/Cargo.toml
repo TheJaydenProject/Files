@@ -45,6 +45,8 @@ tracing-appender = "0.2.6"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "local-time"] }
 tauri-plugin-updater = "2"
 regex = "1"
+# The trim dialog's filmstrip pictures, as data: URLs (also the updater tests').
+base64 = "0.23"
 
 [dev-dependencies]
 minisign = "0.7"
@@ -52,6 +54,5 @@ minisign = "0.7"
 tauri = { version = "2.13", features = ["test"] }
 tempfile.workspace = true
 tiny_http = "0.12"
-base64 = "0.23"
 # Archives for the archive tests, as files-archive reads them; AES for the password ones.
 zip = { version = "9.10", default-features = false, features = ["aes-crypto", "deflate-flate2-zlib-rs"] }

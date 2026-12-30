@@ -15,6 +15,12 @@ export interface CaptureControls {
   hasRecordedGif(): boolean;
   /** "As MP4 instead": the last GIF recorded becomes an MP4; the GIF goes to the bin. */
   asMp4Instead(): void;
+  /** An MP4 file is under the active pane's cursor. */
+  isMp4Here(): boolean;
+  /** "Trim the recording…": the trim dialog (captures.trim) for the MP4 here. */
+  trim(): void;
+  /** "Make a GIF of the recording…": the GIF dialog (captures.gif) for the MP4 here. */
+  makeGif(): void;
 }
 
 /**
@@ -78,5 +84,32 @@ export function registerCaptureCommands(controls: CaptureControls): void {
     menus: [{ area: "pane", group: "capture", order: 10 }],
     enabled: () => controls.hasRecordedGif(),
     run: () => controls.asMp4Instead(),
+  });
+  registerCommand({
+    id: "capture.trim",
+    on: "tab",
+    areas: ["main"],
+    title: "Trim the recording…",
+    menus: [
+      { area: "pane", group: "capture", order: 11 },
+      { area: "row", group: "capture", order: 0 },
+    ],
+    when: () => controls.isMp4Here(),
+    run: () => controls.trim(),
+  });
+  // One row item for both directions, worded for the row (Part II's "Make a GIF/MP4 of
+  // the recording…"): an MP4 opens the GIF dialog, a GIF makes its MP4 at once.
+  registerCommand({
+    id: "capture.makeGif",
+    on: "tab",
+    areas: ["main"],
+    title: "Make a GIF/MP4 of the recording…",
+    menus: [{ area: "row", group: "capture", order: 1 }],
+    menuText: () =>
+      controls.isGifHere()
+        ? "Make an MP4 of the recording"
+        : "Make a GIF of the recording…",
+    when: () => controls.isMp4Here() || controls.isGifHere(),
+    run: () => (controls.isGifHere() ? controls.makeMp4() : controls.makeGif()),
   });
 }

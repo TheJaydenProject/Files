@@ -21,6 +21,7 @@ mod hotkey;
 mod instance;
 mod link;
 mod media;
+mod media_read;
 mod picture;
 mod pipe;
 mod power;
@@ -78,6 +79,7 @@ pub use link::copy_link;
 pub use media::{
     AudioFormat, Gpu, GpuTexture, MediaInfo, Mp4Sink, VideoFormat, can_encode_h264, media_info,
 };
+pub use media_read::{Decoded, DecodedFrame, MediaReader, copy_range};
 pub use picture::{
     PictureBytes, PictureFormat, bgra_dib_v5, bgra_png, encode_picture, picture_as_png,
     picture_for_clipboard,

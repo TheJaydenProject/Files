@@ -28,7 +28,13 @@ import {
 import { CompressDialog } from "./features/archive/compress-dialog";
 import { ExtractToDialog } from "./features/archive/extract-to-dialog";
 import { PasswordDialog } from "./features/archive/password-dialog";
-import { rememberCapture } from "./features/capture/capture-actions";
+import {
+  gifAskNow,
+  rememberCapture,
+  trimAskNow,
+} from "./features/capture/capture-actions";
+import { GifDialog } from "./features/capture/gif-dialog";
+import { TrimDialog } from "./features/capture/trim-dialog";
 import { CompareOverlay } from "./features/compare/compare-view";
 import { DiagnosticsPage } from "./features/diagnostics/diagnostics-page";
 import { Frame } from "./features/frame/frame";
@@ -195,6 +201,9 @@ export function App() {
   // What Extract to… and Compress to zip or 7z… ask about, kept when they opened.
   const extractToAsk = overlay === "extractTo" ? extractToAskNow() : null;
   const compressAsk = overlay === "compress" ? compressAskNow() : null;
+  // The recording the trim or GIF dialog is about, kept when it opened.
+  const trimAsk = overlay === "captureTrim" ? trimAskNow() : null;
+  const gifAsk = overlay === "captureGif" ? gifAskNow() : null;
 
   // The palette's last commands, from state.toml.
   useEffect(() => {
@@ -533,6 +542,16 @@ export function App() {
       )}
       {overlay === "compress" && compressAsk !== null && (
         <CompressDialog ask={compressAsk} onClose={() => setOverlay(null)} />
+      )}
+      {overlay === "captureTrim" && trimAsk !== null && (
+        <TrimDialog ask={trimAsk} onClose={() => setOverlay(null)} />
+      )}
+      {overlay === "captureGif" && gifAsk !== null && (
+        <GifDialog
+          ask={gifAsk}
+          fps={settings?.config.captures.gif_fps ?? 15}
+          onClose={() => setOverlay(null)}
+        />
       )}
       {overlay === "notes" && <NotesList onClose={() => setOverlay(null)} />}
       {overlay === "diagnostics" && (

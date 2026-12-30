@@ -12,14 +12,14 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Media::MediaFoundation::{
-    IMF2DBuffer, IMFActivate, IMFAttributes, IMFDXGIDeviceManager, IMFMediaType, IMFSample,
-    IMFSinkWriter, MF_E_INVALIDMEDIATYPE, MF_MT_AUDIO_AVG_BYTES_PER_SECOND,
-    MF_MT_AUDIO_BITS_PER_SAMPLE, MF_MT_AUDIO_BLOCK_ALIGNMENT, MF_MT_AUDIO_NUM_CHANNELS,
-    MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_AVG_BITRATE, MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE,
-    MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG2_PROFILE,
-    MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_PD_DURATION,
-    MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, MF_SINK_WRITER_D3D_MANAGER,
-    MF_SOURCE_READER_ALL_STREAMS, MF_SOURCE_READER_FIRST_VIDEO_STREAM,
+    CODECAPI_AVEncMPVDefaultBPictureCount, CODECAPI_AVEncMPVGOPSize, IMF2DBuffer, IMFActivate,
+    IMFAttributes, IMFDXGIDeviceManager, IMFMediaType, IMFSample, IMFSinkWriter,
+    MF_E_INVALIDMEDIATYPE, MF_MT_AUDIO_AVG_BYTES_PER_SECOND, MF_MT_AUDIO_BITS_PER_SAMPLE,
+    MF_MT_AUDIO_BLOCK_ALIGNMENT, MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND,
+    MF_MT_AVG_BITRATE, MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
+    MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO,
+    MF_MT_SUBTYPE, MF_PD_DURATION, MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS,
+    MF_SINK_WRITER_D3D_MANAGER, MF_SOURCE_READER_ALL_STREAMS, MF_SOURCE_READER_FIRST_VIDEO_STREAM,
     MF_SOURCE_READER_MEDIASOURCE, MF_SOURCE_READERF_ENDOFSTREAM, MF_TRANSCODE_CONTAINERTYPE,
     MF_VERSION, MFAudioFormat_AAC, MFAudioFormat_PCM, MFCreateAttributes,
     MFCreateDXGIDeviceManager, MFCreateDXGISurfaceBuffer, MFCreateMediaType, MFCreateMemoryBuffer,
@@ -54,10 +54,10 @@ pub struct AudioFormat {
 }
 
 /// Media Foundation, started for as long as this lives (startups are counted).
-struct Started;
+pub(crate) struct Started;
 
 impl Started {
-    fn new() -> io::Result<Started> {
+    pub(crate) fn new() -> io::Result<Started> {
         // SAFETY: a plain call, paired with MFShutdown in Drop.
         unsafe { MFStartup(MF_VERSION, MFSTARTUP_FULL) }?;
         Ok(Started)
@@ -260,7 +260,15 @@ impl Mp4Sink {
             // A positive stride: rows top first, as the frames come.
             input.SetUINT32(&MF_MT_DEFAULT_STRIDE, video.width * 4)?;
             set_picture(&input, video)?;
-            writer.SetInputMediaType(stream, &input, None)?;
+            // A key frame each second, so a trim can start losslessly there, and no
+            // B-frames, so frames are stored in the order they show and a cut is exact.
+            let mut encoding: Option<IMFAttributes> = None;
+            MFCreateAttributes(&raw mut encoding, 2)?;
+            let encoding =
+                encoding.ok_or_else(|| io::Error::other("Media Foundation made no attributes"))?;
+            encoding.SetUINT32(&CODECAPI_AVEncMPVGOPSize, video.fps.max(1))?;
+            encoding.SetUINT32(&CODECAPI_AVEncMPVDefaultBPictureCount, 0)?;
+            writer.SetInputMediaType(stream, &input, &encoding)?;
             let mut tracks = Vec::with_capacity(audio.len());
             for format in audio {
                 tracks.push((add_audio(&writer, *format)?, *format));
@@ -579,6 +587,33 @@ mod tests {
             "it starts on a key frame"
         );
         assert_eq!(info.audio_tracks, 0);
+    }
+
+    #[test]
+    fn key_frames_come_every_second() {
+        if !encoder_here() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("keys.mp4");
+        let video = VideoFormat {
+            width: 320,
+            height: 240,
+            fps: 10,
+            bitrate: 500_000,
+        };
+        let mut sink = Mp4Sink::create(&path, video, &[], None).unwrap();
+        for n in 0..35u32 {
+            sink.push_bgra(&colour(320, 240, n), i64::from(n) * 1_000_000)
+                .unwrap();
+        }
+        sink.finish().unwrap();
+        let info = media_info(&path).unwrap();
+        assert_eq!(
+            info.keyframes_100ns,
+            [0, 10_000_000, 20_000_000, 30_000_000],
+            "a trim can start losslessly at each second"
+        );
     }
 
     #[test]

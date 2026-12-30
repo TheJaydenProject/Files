@@ -305,44 +305,196 @@ pub fn recording_note_of(event: &CaptureEvent, root: &Path, copies_recordings: b
     }
 }
 
-/// `gif` as an MP4 beside it, named for it ("clip.mp4", or "clip (2).mp4" when that is
-/// taken), frame for frame: written under a passing name first and moved into place
-/// without ever replacing a file, so a failure leaves nothing.
-pub fn mp4_beside(gif: &Path) -> Result<PathBuf, IpcError> {
-    let name = gif
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    if !gif
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("gif"))
-    {
-        return Err(IpcError::new(
-            ErrorCode::Invalid,
-            format!("{name} isn't a GIF."),
-        ));
-    }
-    let folder = gif.parent().unwrap_or(Path::new(""));
-    let stem = gif
+/// A file made from `src` beside it, named `<stem><suffix>.<extension>` ("clip.mp4", or
+/// "clip (2).mp4" when that is taken): `make` writes it under a passing name first, and
+/// it is moved into place without ever replacing a file, so a failure leaves nothing.
+fn make_beside<T>(
+    src: &Path,
+    suffix: &str,
+    extension: &str,
+    make: impl FnOnce(&Path) -> Result<T, files_media::MediaError>,
+) -> Result<(PathBuf, T), IpcError> {
+    let folder = src.parent().unwrap_or(Path::new(""));
+    let stem = src
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let partial = folder.join(format!("{stem}.mp4.files-partial"));
+    let wanted = format!("{stem}{suffix}.{extension}");
+    let partial = folder.join(format!("{wanted}.files-partial"));
     let failed = |e: String| {
         let _ = std::fs::remove_file(&partial);
         IpcError::new(ErrorCode::Internal, e)
     };
-    files_media::gif_to_mp4(gif, &partial).map_err(|e| failed(e.to_string()))?;
+    let made = make(&partial).map_err(|e| failed(e.to_string()))?;
     let taken = |name: &str| folder.join(name).exists();
-    let wanted = format!("{stem}.mp4");
     let free = if taken(&wanted) {
         files_jobs::keep_both_name(&wanted, &taken)
     } else {
         wanted
     };
-    let mp4 = folder.join(free);
-    files_win::move_path(&partial, &mp4).map_err(|e| failed(e.to_string()))?;
-    Ok(mp4)
+    let path = folder.join(free);
+    files_win::move_path(&partial, &path).map_err(|e| failed(e.to_string()))?;
+    Ok((path, made))
+}
+
+fn has_extension(path: &Path, extension: &str) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case(extension))
+}
+
+fn name_of(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// `gif` as an MP4 beside it, named for it, frame for frame.
+pub fn mp4_beside(gif: &Path) -> Result<PathBuf, IpcError> {
+    if !has_extension(gif, "gif") {
+        return Err(IpcError::new(
+            ErrorCode::Invalid,
+            format!("{} isn't a GIF.", name_of(gif)),
+        ));
+    }
+    make_beside(gif, "", "mp4", |mp4| files_media::gif_to_mp4(gif, mp4)).map(|(mp4, _)| mp4)
+}
+
+/// A trim, as the window hears of it.
+#[derive(Debug, Clone, Serialize, specta::Type)]
+pub struct TrimDone {
+    pub path: String,
+    /// Copied as stored, from a key frame.
+    pub lossless: bool,
+}
+
+/// `src` from `start_ms` to `end_ms`, as "<name> (trimmed).mp4" beside it.
+pub fn trim_beside(src: &Path, start_ms: u32, end_ms: u32) -> Result<TrimDone, IpcError> {
+    let (path, outcome) = make_beside(src, " (trimmed)", "mp4", |dst| {
+        files_media::trim(src, dst, u64::from(start_ms), u64::from(end_ms))
+    })?;
+    Ok(TrimDone {
+        path: path.display().to_string(),
+        lossless: outcome == files_media::TrimOutcome::Lossless,
+    })
+}
+
+/// The largest GIF side the dialog makes.
+const LARGEST_GIF_SIDE: u32 = 4096;
+
+/// The recording at `src` as a `width` x `height` GIF at `fps`, beside it.
+pub fn gif_beside(src: &Path, width: u32, height: u32, fps: u32) -> Result<PathBuf, IpcError> {
+    if !(1..=LARGEST_GIF_SIDE).contains(&width) || !(1..=LARGEST_GIF_SIDE).contains(&height) {
+        return Err(IpcError::new(
+            ErrorCode::Invalid,
+            format!("A GIF is at most {LARGEST_GIF_SIDE} pixels a side."),
+        ));
+    }
+    make_beside(src, "", "gif", |gif| {
+        files_media::mp4_to_gif(src, gif, width, height, fps)
+    })
+    .map(|(gif, _)| gif)
+}
+
+/// At most `most` of `times`, spread evenly, the first always among them.
+pub fn strip_times(times: &[u64], most: usize) -> Vec<u64> {
+    if times.len() <= most {
+        return times.to_vec();
+    }
+    (0..most).map(|i| times[i * times.len() / most]).collect()
+}
+
+/// The filmstrip's most key frames: enough to aim at, few enough to read quickly.
+const STRIP_FRAMES: usize = 48;
+/// A filmstrip picture's width.
+const STRIP_WIDTH: u32 = 160;
+
+/// A key frame in the trim dialog's filmstrip.
+#[derive(Debug, Clone, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct FilmFrame {
+    pub ts_ms: u32,
+    /// A small PNG of it, as a data: URL.
+    pub picture: String,
+}
+
+/// What the trim and GIF dialogs show of a recording.
+#[derive(Debug, Clone, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordingInfo {
+    pub name: String,
+    pub width: u32,
+    pub height: u32,
+    pub fps: f64,
+    pub duration_ms: u32,
+    /// Every key frame's time, for the rule that a lossless trim starts on one.
+    pub keyframes_ms: Vec<u32>,
+    /// Pictures of some of them, when asked for.
+    pub filmstrip: Vec<FilmFrame>,
+}
+
+/// The trim dialog's (with `filmstrip`) or the GIF dialog's facts of the recording at
+/// `path`. Off the window's thread: it decodes.
+#[tauri::command(async)]
+pub fn capture_recording_info(path: String, filmstrip: bool) -> Result<RecordingInfo, IpcError> {
+    use base64::Engine as _;
+    let src = crate::commands::ops::full_path(&path)?;
+    let failed = |e: files_media::MediaError| IpcError::new(ErrorCode::Internal, e.to_string());
+    let index = files_media::read_index(&src).map_err(failed)?;
+    let keys: Vec<u64> = files_media::keyframes(&src)
+        .map_err(failed)?
+        .iter()
+        .map(|k| k.ts_ms)
+        .collect();
+    let reader = files_win::MediaReader::open(&src, false)
+        .map_err(|e| IpcError::new(ErrorCode::Internal, e.to_string()))?;
+    let shown = if filmstrip {
+        let times = strip_times(&keys, STRIP_FRAMES);
+        let pictures = files_media::filmstrip(&src, &times, STRIP_WIDTH).map_err(failed)?;
+        times
+            .iter()
+            .zip(pictures)
+            .map(|(ts, png)| FilmFrame {
+                ts_ms: u32::try_from(*ts).unwrap_or(u32::MAX),
+                picture: format!(
+                    "data:image/png;base64,{}",
+                    base64::engine::general_purpose::STANDARD.encode(png)
+                ),
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let ms = |t: u64| u32::try_from(t).unwrap_or(u32::MAX);
+    Ok(RecordingInfo {
+        name: name_of(&src),
+        width: reader.width,
+        height: reader.height,
+        fps: reader.fps,
+        duration_ms: ms(index.duration_ms),
+        keyframes_ms: keys.into_iter().map(ms).collect(),
+        filmstrip: shown,
+    })
+}
+
+/// "Trim the recording…": the recording at `path` from `start_ms` to `end_ms`, beside
+/// it. Off the window's thread: it copies or encodes.
+#[tauri::command(async)]
+pub fn capture_trim(path: String, start_ms: u32, end_ms: u32) -> Result<TrimDone, IpcError> {
+    let src = crate::commands::ops::full_path(&path)?;
+    trim_beside(&src, start_ms, end_ms)
+}
+
+/// "Make a GIF of the recording…": the GIF beside it. Off the window's thread: it
+/// decodes and encodes.
+#[tauri::command(async)]
+pub fn capture_make_gif(
+    path: String,
+    width: u32,
+    height: u32,
+    fps: u32,
+) -> Result<String, IpcError> {
+    let src = crate::commands::ops::full_path(&path)?;
+    gif_beside(&src, width, height, fps).map(|gif| gif.display().to_string())
 }
 
 /// "As MP4 instead": the GIF becomes an MP4 beside it, then goes to the bin through
@@ -594,6 +746,85 @@ mod tests {
         // Not a GIF: refused, nothing made.
         let not_gif = mp4_beside(&dir.path().join("clip.mp4")).unwrap_err();
         assert_eq!(not_gif.message, "clip.mp4 isn't a GIF.");
+    }
+
+    /// A 320 x 240 recording `name` of `seconds` at 10 frames a second in `folder`.
+    fn recording_in(folder: &Path, name: &str, seconds: u32) -> PathBuf {
+        let path = folder.join(name);
+        let video = files_win::VideoFormat {
+            width: 320,
+            height: 240,
+            fps: 10,
+            bitrate: 500_000,
+        };
+        let mut sink = files_win::Mp4Sink::create(&path, video, &[], None).unwrap();
+        for n in 0..seconds * 10 {
+            let shade = (n * 20 % 200) as u8;
+            let pixels: Vec<u8> = (0..320 * 240)
+                .flat_map(|_| [shade, 128, 200 - shade, 255])
+                .collect();
+            sink.push_bgra(&pixels, i64::from(n) * 1_000_000).unwrap();
+        }
+        sink.finish().unwrap();
+        path
+    }
+
+    #[test]
+    fn a_trim_goes_beside_its_recording_at_a_free_name() {
+        if !files_win::can_encode_h264() {
+            eprintln!("skipped: no H.264 encoder here");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let src = recording_in(dir.path(), "clip.mp4", 4);
+        let first = trim_beside(&src, 1_000, 3_000).unwrap();
+        assert_eq!(
+            first.path,
+            dir.path().join("clip (trimmed).mp4").display().to_string()
+        );
+        assert!(first.lossless, "1 s is a key frame");
+        let second = trim_beside(&src, 1_500, 3_000).unwrap();
+        assert_eq!(
+            second.path,
+            dir.path()
+                .join("clip (trimmed) (2).mp4")
+                .display()
+                .to_string()
+        );
+        assert!(!second.lossless);
+        let refused = trim_beside(&src, 3_000, 1_000).unwrap_err();
+        assert_eq!(
+            refused.message,
+            "Start must be before the end, at least 0.1 s apart, within 0:04.0"
+        );
+        let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().flatten().collect();
+        assert_eq!(left.len(), 3, "the recording and its two trims: {left:?}");
+    }
+
+    #[test]
+    fn a_gif_of_a_recording_goes_beside_it() {
+        if !files_win::can_encode_h264() {
+            eprintln!("skipped: no H.264 encoder here");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let src = recording_in(dir.path(), "clip.mp4", 2);
+        let gif = gif_beside(&src, 80, 60, 5).unwrap();
+        assert_eq!(gif, dir.path().join("clip.gif"));
+        assert_eq!(&std::fs::read(&gif).unwrap()[..6], b"GIF89a");
+        let too_big = gif_beside(&src, 9_000, 60, 5).unwrap_err();
+        assert_eq!(too_big.message, "A GIF is at most 4096 pixels a side.");
+    }
+
+    #[test]
+    fn the_filmstrip_shows_at_most_48_key_frames() {
+        let few = [0, 1_000, 2_000];
+        assert_eq!(strip_times(&few, 48), few);
+        let many: Vec<u64> = (0..100).map(|n| n * 1_000).collect();
+        let picked = strip_times(&many, 48);
+        assert_eq!(picked.len(), 48);
+        assert_eq!(picked[0], 0, "the start is always there");
+        assert!(picked.windows(2).all(|w| w[0] < w[1]));
     }
 
     #[test]

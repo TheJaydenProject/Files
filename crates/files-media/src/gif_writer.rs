@@ -420,6 +420,64 @@ pub fn gif_to_mp4(gif: &Path, mp4: &Path) -> Result<u32, MediaError> {
     Ok(frames)
 }
 
+/// The recording at `mp4` as a GIF at `gif`, `width` x `height` at `fps` (clamped to
+/// 1..=50): each GIF frame shows the picture on screen at its time. The GIF's bytes.
+pub fn mp4_to_gif(
+    mp4: &Path,
+    gif: &Path,
+    width: u32,
+    height: u32,
+    fps: u32,
+) -> Result<u64, MediaError> {
+    let failed = |e: std::io::Error| MediaError::Failed(e.to_string());
+    let mut reader = files_win::MediaReader::open(mp4, false).map_err(failed)?;
+    let mut out = GifWriter::new(gif, width, height, fps)?;
+    let step = 10_000_000 / i64::from(gif_fps(fps));
+    let picture_lasts = (10_000_000.0 / reader.fps.max(1.0)) as i64;
+    // The picture on screen now, and whether the GIF has it yet.
+    let mut showing: Option<files_win::DecodedFrame> = None;
+    let mut given = false;
+    let mut due = 0i64;
+    let mut ends = 0i64;
+    let give = |out: &mut GifWriter,
+                showing: &Option<files_win::DecodedFrame>,
+                given: &mut bool|
+     -> Result<(), MediaError> {
+        let Some(frame) = showing else {
+            return Ok(());
+        };
+        if *given {
+            out.repeat();
+            return Ok(());
+        }
+        let small = crate::Frame::new(frame.width, frame.height, frame.pixels.clone())?
+            .scaled(width, height);
+        out.push(&small.pixels)?;
+        *given = true;
+        Ok(())
+    };
+    while let Some(decoded) = reader.decode_next().map_err(failed)? {
+        let files_win::Decoded::Picture(frame) = decoded else {
+            continue;
+        };
+        // Each GIF frame due before this picture shows the one before it.
+        while due < frame.at_100ns {
+            give(&mut out, &showing, &mut given)?;
+            due += step;
+        }
+        ends = frame.at_100ns + picture_lasts;
+        showing = Some(frame);
+        given = false;
+    }
+    // Up to the last picture's end: the file's own length may run on with its sound,
+    // which a GIF doesn't keep.
+    while due < ends {
+        give(&mut out, &showing, &mut given)?;
+        due += step;
+    }
+    out.finish()
+}
+
 /// How long players show a frame of `delay` cs: under 2 plays as 10.
 fn shown_cs(delay: u16) -> u16 {
     if delay < 2 { 10 } else { delay }
@@ -613,6 +671,34 @@ mod tests {
         }
         drop(gif);
         std::fs::remove_file(&path).expect("nothing holds the file once dropped");
+    }
+
+    #[test]
+    fn a_recording_becomes_a_gif_of_its_length() {
+        if !crate::test_media::encoder_here() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let src = crate::test_media::recording(dir.path(), "clip.mp4", 2, true);
+        let dst = dir.path().join("clip.gif");
+        let bytes = mp4_to_gif(&src, &dst, 80, 60, 5).unwrap();
+        assert_eq!(bytes, std::fs::metadata(&dst).unwrap().len());
+        let mut options = gif::DecodeOptions::new();
+        options.set_color_output(gif::ColorOutput::RGBA);
+        let mut decoder = options
+            .read_info(std::fs::File::open(&dst).unwrap())
+            .unwrap();
+        assert_eq!((decoder.width(), decoder.height()), (80, 60));
+        let mut delays = Vec::new();
+        while let Some(frame) = decoder.read_next_frame().unwrap() {
+            delays.push(frame.delay);
+        }
+        assert_eq!(delays.len(), 10, "2 s at 5 frames a second, each different");
+        assert_eq!(
+            delays.iter().map(|d| u32::from(*d)).sum::<u32>(),
+            200,
+            "2 s long"
+        );
     }
 
     #[test]

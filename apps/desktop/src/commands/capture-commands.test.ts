@@ -10,13 +10,16 @@ import { getCommand, listCommands, resetRegistryForTests } from "./registry";
 const CTX = { area: "main" as const };
 const started: CaptureStart[] = [];
 const done: string[] = [];
-const here = { isGif: false, hasRecordedGif: false };
+const here = { isGif: false, isMp4: false, hasRecordedGif: false };
 const controls: CaptureControls = {
   start: (kind) => started.push(kind),
   isGifHere: () => here.isGif,
   makeMp4: () => done.push("makeMp4"),
   hasRecordedGif: () => here.hasRecordedGif,
   asMp4Instead: () => done.push("asMp4Instead"),
+  isMp4Here: () => here.isMp4,
+  trim: () => done.push("trim"),
+  makeGif: () => done.push("makeGif"),
 };
 
 beforeEach(() => {
@@ -24,6 +27,7 @@ beforeEach(() => {
   started.length = 0;
   done.length = 0;
   here.isGif = false;
+  here.isMp4 = false;
   here.hasRecordedGif = false;
   registerCaptureCommands(controls);
 });
@@ -32,6 +36,31 @@ const paneItems = () =>
   menuEntries(listCommands(), "pane", CTX, () => []).flatMap((e) =>
     e.kind === "item" ? [{ title: e.title, isEnabled: e.isEnabled }] : [],
   );
+
+const rowItems = () =>
+  menuEntries(listCommands(), "row", CTX, () => []).flatMap((e) =>
+    e.kind === "item" ? [e.title] : [],
+  );
+
+test("an MP4 under the cursor can be trimmed or made a GIF", async () => {
+  expect(rowItems()).toEqual([]);
+  here.isMp4 = true;
+  expect(rowItems()).toEqual([
+    "Trim the recording…",
+    "Make a GIF of the recording…",
+  ]);
+  expect(paneItems().map((i) => i.title)).toContain("Trim the recording…");
+  await getCommand("capture.trim")?.run(CTX);
+  await getCommand("capture.makeGif")?.run(CTX);
+  expect(done).toEqual(["trim", "makeGif"]);
+});
+
+test("a GIF under the cursor offers its MP4 from the row menu", async () => {
+  here.isGif = true;
+  expect(rowItems()).toEqual(["Make an MP4 of the recording"]);
+  await getCommand("capture.makeGif")?.run(CTX);
+  expect(done).toEqual(["makeMp4"]);
+});
 
 test("the captures are in the pane menu, in Part II's words and order", () => {
   expect(paneItems().map((i) => i.title)).toEqual([

@@ -314,6 +314,21 @@ export const commands = {
 	 * MP4 beside it, and the GIF goes to the Recycle Bin; the MP4.
 	 */
 	captureAsMp4Instead: (path: string, options?: InvokeOptions) => typedError<string, IpcError_Serialize>(__TAURI_INVOKE("capture_as_mp4_instead", { path }, options)),
+	/**
+	 * The trim dialog's (with `filmstrip`) or the GIF dialog's facts of the recording at
+	 * `path`. Off the window's thread: it decodes.
+	 */
+	captureRecordingInfo: (path: string, filmstrip: boolean, options?: InvokeOptions) => typedError<RecordingInfo, IpcError_Serialize>(__TAURI_INVOKE("capture_recording_info", { path, filmstrip }, options)),
+	/**
+	 * "Trim the recording…": the recording at `path` from `start_ms` to `end_ms`, beside
+	 * it. Off the window's thread: it copies or encodes.
+	 */
+	captureTrim: (path: string, startMs: number, endMs: number, options?: InvokeOptions) => typedError<TrimDone, IpcError_Serialize>(__TAURI_INVOKE("capture_trim", { path, startMs, endMs }, options)),
+	/**
+	 * "Make a GIF of the recording…": the GIF beside it. Off the window's thread: it
+	 * decodes and encodes.
+	 */
+	captureMakeGif: (path: string, width: number, height: number, fps: number, options?: InvokeOptions) => typedError<string, IpcError_Serialize>(__TAURI_INVOKE("capture_make_gif", { path, width, height, fps }, options)),
 	/** What the last count in `folder` says of its caps, once: shown under the pane. */
 	sizesNote: (request: SizesNoteRequest, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("sizes_note", { request }, options),
 	/**
@@ -1176,6 +1191,13 @@ export type FavouriteAddRequest = {
 
 export type FavouriteRemoveRequest = {
 	place: string,
+};
+
+/**  A key frame in the trim dialog's filmstrip. */
+export type FilmFrame = {
+	tsMs: number,
+	/**  A small PNG of it, as a data: URL. */
+	picture: string,
 };
 
 /**  One finished job, as Finished jobs lists it (DESIGN Part II `ops.finished`). */
@@ -2289,6 +2311,19 @@ export type RecentVisitRequest = {
 	folder: string,
 };
 
+/**  What the trim and GIF dialogs show of a recording. */
+export type RecordingInfo = {
+	name: string,
+	width: number,
+	height: number,
+	fps: number | null,
+	durationMs: number,
+	/**  Every key frame's time, for the rule that a lossless trim starts on one. */
+	keyframesMs: number[],
+	/**  Pictures of some of them, when asked for. */
+	filmstrip: FilmFrame[],
+};
+
 /**  A rectangle in the view's pixels. */
 export type Rect = {
 	x: number | null,
@@ -3018,6 +3053,13 @@ export type TreeConfig_Deserialize = {
 export type TreeConfig_Serialize = {
 	/**  The folder tree opens to the active pane's folder as it changes. */
 	follow: boolean,
+};
+
+/**  A trim, as the window hears of it. */
+export type TrimDone = {
+	path: string,
+	/**  Copied as stored, from a key frame. */
+	lossless: boolean,
 };
 
 /**  `[undo]`: how much the undo journal keeps (DESIGN 8.2, B-8). */

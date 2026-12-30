@@ -6,16 +6,22 @@
 mod frame;
 mod gif_writer;
 mod image;
+mod keyframes;
 mod plan;
 mod png;
+#[cfg(test)]
+mod test_media;
+mod trim;
 mod wic;
 
 pub use frame::Frame;
-pub use gif_writer::{GifWriter, gif_to_mp4, offers_mp4};
+pub use gif_writer::{GifWriter, gif_to_mp4, mp4_to_gif, offers_mp4};
 pub use image::{
     is_cmyk_jpeg, is_picture, needs_transcode, needs_transcode_file, picture_extensions,
     shows_natively,
 };
+pub use keyframes::{IndexedPicture, Keyframe, Mp4Index, keyframes, read_index};
 pub use plan::{GIF_MAX_FPS, LARGEST_SIDE, RecordingPlan, SourceSize, gif_fps, plan};
 pub use png::{clipboard_bitmap, encode_png};
+pub use trim::{TrimOutcome, clock_text, filmstrip, trim, trim_problem};
 pub use wic::{MediaError, transcode_to_png};

@@ -60,6 +60,53 @@ impl Frame {
         }
     }
 
+    /// The frame at `width` x `height` (each at least 1): each pixel the average of the
+    /// pixels it covers when smaller, the nearest one when bigger.
+    pub fn scaled(&self, width: u32, height: u32) -> Frame {
+        let (width, height) = (width.max(1), height.max(1));
+        if (width, height) == (self.width, self.height) {
+            return self.clone();
+        }
+        let (from_w, from_h) = (self.width as usize, self.height as usize);
+        let (to_w, to_h) = (width as usize, height as usize);
+        let mut pixels = Vec::with_capacity(to_w * to_h * 4);
+        if from_w == 0 || from_h == 0 {
+            pixels.resize(to_w * to_h * 4, 0);
+            return Frame {
+                width,
+                height,
+                pixels,
+            };
+        }
+        for y in 0..to_h {
+            let top = y * from_h / to_h;
+            let bottom = ((y + 1) * from_h / to_h).max(top + 1);
+            for x in 0..to_w {
+                let left = x * from_w / to_w;
+                let right = ((x + 1) * from_w / to_w).max(left + 1);
+                let mut sum = [0u32; 4];
+                for row in top..bottom {
+                    let start = (row * from_w + left) * 4;
+                    for pixel in self.pixels[start..start + (right - left) * 4]
+                        .as_chunks::<4>()
+                        .0
+                    {
+                        for (total, value) in sum.iter_mut().zip(pixel) {
+                            *total += u32::from(*value);
+                        }
+                    }
+                }
+                let count = ((bottom - top) * (right - left)) as u32;
+                pixels.extend(sum.map(|total| ((total + count / 2) / count) as u8));
+            }
+        }
+        Frame {
+            width,
+            height,
+            pixels,
+        }
+    }
+
     /// Whether any pixel is less than fully opaque.
     pub fn has_transparency(&self) -> bool {
         self.pixels
@@ -104,6 +151,21 @@ mod tests {
         assert_eq!(blues, [3, 4]);
         let none = frame.crop(10, 10, 4, 4);
         assert_eq!((none.width, none.height, none.pixels.len()), (0, 0, 0));
+    }
+
+    #[test]
+    fn scaling_averages_down_and_repeats_up() {
+        // 4 x 2: blues 0, 10, 20, 30 / 40, 50, 60, 70.
+        let pixels = (0u8..8).flat_map(|n| [n * 10, 0, 0, 255]).collect();
+        let frame = Frame::new(4, 2, pixels).unwrap();
+        let half = frame.scaled(2, 1);
+        let blues: Vec<u8> = half.pixels.chunks(4).map(|p| p[0]).collect();
+        assert_eq!(blues, [25, 45], "each the average of the four it covers");
+        let up = Frame::new(1, 1, vec![9, 8, 7, 255]).unwrap().scaled(2, 2);
+        assert_eq!(up.pixels, [9, 8, 7, 255].repeat(4));
+        assert_eq!(frame.scaled(4, 2), frame, "the same size is the same frame");
+        let zero = frame.scaled(0, 0);
+        assert_eq!((zero.width, zero.height), (1, 1), "at least one pixel");
     }
 
     #[test]
