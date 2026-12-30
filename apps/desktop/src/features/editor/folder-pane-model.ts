@@ -54,6 +54,13 @@ export function parentRow(rows: readonly TreeRow[], at: number): number {
   return -1;
 }
 
+/** Ctrl+Shift+F's count, under the box: how many files hold the text. */
+export function searchCount(count: number, limit: number): string {
+  if (count === 0) return "No file holds it.";
+  if (count >= limit) return `The first ${limit} files that hold it.`;
+  return count === 1 ? "1 file holds it." : `${count} files hold it.`;
+}
+
 /** Up and Down: the next row within the list; -1 when there is none. */
 export function stepRow(at: number, count: number, step: number): number {
   if (count === 0) return -1;

@@ -21,6 +21,8 @@ import {
   newText,
   openAt,
   openPaths,
+  reconfigureTab,
+  refreshPreview,
   reload,
   save,
   saveTab,
@@ -42,6 +44,7 @@ import {
 import { keptTabs } from "./editor-tabs";
 import { FileFinder, FolderSearch } from "./finder";
 import { FolderPane, folderOf } from "./folder-pane";
+import { MarkdownPreview } from "./markdown-preview";
 import { indentLabel, wrapsFor } from "./setup";
 import { languageOf, statusParts } from "./status";
 import { defineExCommands, loadVimrc } from "./vim-mode";
@@ -142,13 +145,21 @@ const controls: EditorWindowControls = {
     const tab = activeTab();
     if (tab !== undefined && hasFormatMode(tab)) {
       updateTab(tab.id, { formatOn: !tab.formatOn });
+      reconfigureTab(tab.id);
     }
   },
   markdownPreview: (toSide) => {
+    const tab = activeTab();
+    if (tab === undefined || languageOf(tab.name) !== "markdown") {
+      setStore({ problem: "The preview shows Markdown files (.md)." });
+      return;
+    }
     const shown = getStore().preview;
-    setStore({
-      preview: shown !== null && shown.toSide === toSide ? null : { toSide },
-    });
+    const preview =
+      shown !== null && shown.toSide === toSide ? null : { toSide };
+    setStore({ preview });
+    if (preview !== null) refreshPreview();
+    else focusText();
   },
   copyJsonPath: () => {},
   inspectorShown: () => getStore().inspectorShown,
@@ -566,6 +577,8 @@ export function EditorWindow() {
   const status =
     tab === undefined ? { left: "", right: "" } : statusOf(tab, store);
   const language = tab === undefined ? "text" : languageOf(tab.name);
+  const isPreviewing =
+    store.preview !== null && tab?.isText === true && language === "markdown";
   const applied =
     store.config === null ? null : { ...store.config, ...store.vimOverrides };
   const isFormatOn = tab?.formatOn ?? false;
@@ -763,8 +776,18 @@ export function EditorWindow() {
         <div
           ref={hostRef}
           className="editor-host"
-          hidden={tab === undefined || !tab.isText}
+          hidden={
+            tab === undefined ||
+            !tab.isText ||
+            (isPreviewing && store.preview?.toSide === false)
+          }
         />
+        {isPreviewing && tab !== undefined && (
+          <MarkdownPreview
+            text={store.previewText}
+            baseDir={tab.path === null ? "" : folderOf(tab.path)}
+          />
+        )}
         {tab !== undefined &&
           !tab.isText &&
           !tab.isBinary &&

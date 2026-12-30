@@ -4,6 +4,7 @@ import {
   flattenTree,
   paneTitle,
   parentRow,
+  searchCount,
   stepRow,
 } from "./folder-pane-model";
 
@@ -47,6 +48,13 @@ test("the tree shows open folders' entries under them, a level deeper", () => {
 test("a child's path joins its folder's, a drive root included", () => {
   expect(childPath("C:\\", "Windows")).toBe(String.raw`C:\Windows`);
   expect(childPath(root, "a.txt")).toBe(String.raw`C:\src\my-project\a.txt`);
+});
+
+test("the search's count reads as a sentence, one file or many", () => {
+  expect(searchCount(1, 500)).toBe("1 file holds it.");
+  expect(searchCount(3, 500)).toBe("3 files hold it.");
+  expect(searchCount(0, 500)).toBe("No file holds it.");
+  expect(searchCount(500, 500)).toBe("The first 500 files that hold it.");
 });
 
 test("Left goes from a row to the folder holding it", () => {

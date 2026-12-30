@@ -1,6 +1,6 @@
 import { type KeyboardEvent, useEffect, useState } from "react";
 import { commands, type FolderHit } from "../../bindings";
-import { stepRow } from "./folder-pane-model";
+import { searchCount, stepRow } from "./folder-pane-model";
 
 /** A path under `root`, as the lists show it: what follows the folder. */
 function underRoot(root: string, path: string): string {
@@ -220,7 +220,7 @@ export function FolderSearch(props: {
           ? "Searching…"
           : hits === null
             ? "Enter searches."
-            : `${hits.length === 500 ? "The first 500" : hits.length} files hold it.`}
+            : searchCount(hits.length, 500)}
       </p>
       <div
         className="editor-finder-list"

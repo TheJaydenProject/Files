@@ -122,6 +122,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             editor::editor_line_at_byte,
             editor::editor_mark_unsaved,
             editor::editor_vimrc,
+            editor::editor_preview_urls,
             crate::commands::editor_folder::editor_folder_list,
             crate::commands::editor_folder::editor_find_files,
             crate::commands::editor_folder::editor_search_folder,

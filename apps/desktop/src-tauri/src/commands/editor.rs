@@ -402,6 +402,40 @@ pub fn editor_vimrc(state: tauri::State<'_, AppState>) -> Result<Option<VimrcTex
     }))
 }
 
+/// Whether the Markdown preview may show `path`: a picture that is a file.
+fn previewable(path: &Path) -> bool {
+    let is_picture = path
+        .extension()
+        .is_some_and(|ext| files_media::is_picture(&ext.to_string_lossy()));
+    is_picture && files_win::verbatim(path).is_file()
+}
+
+#[derive(Debug, Deserialize, specta::Type)]
+pub struct PreviewUrlsRequest {
+    pub paths: Vec<String>,
+}
+
+/// Links for the Markdown preview's pictures, each through a files-file token of this
+/// window (DESIGN 7.2); None for a path that isn't a picture file.
+#[tauri::command(async)]
+pub fn editor_preview_urls(
+    window: tauri::Window,
+    state: tauri::State<'_, AppState>,
+    request: PreviewUrlsRequest,
+) -> Vec<Option<String>> {
+    request
+        .paths
+        .iter()
+        .map(|text| {
+            let path = full_path(text).ok()?;
+            previewable(&path).then(|| {
+                let token = state.file_tokens.mint(window.label(), path);
+                format!("http://files-file.localhost/{token}")
+            })
+        })
+        .collect()
+}
+
 /// A closed editor window's indexes go.
 pub fn forget(app: &tauri::AppHandle) {
     lock(&app.state::<AppState>().editors.indexes).clear();
@@ -410,6 +444,18 @@ pub fn forget(app: &tauri::AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_preview_shows_only_pictures_that_are_files() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("a.png"), b"png").unwrap();
+        std::fs::write(d.path().join("notes.txt"), b"text").unwrap();
+        std::fs::create_dir(d.path().join("folder.png")).unwrap();
+        assert!(previewable(&d.path().join("a.png")));
+        assert!(!previewable(&d.path().join("notes.txt")), "not a picture");
+        assert!(!previewable(&d.path().join("folder.png")), "a folder");
+        assert!(!previewable(&d.path().join("gone.png")), "not there");
+    }
 
     #[test]
     fn the_vimrc_path_may_start_at_the_home_folder() {

@@ -368,6 +368,14 @@
   font-family: "Cascadia Mono", Consolas, monospace;
 }
 
+.editor-preview {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  border-left: 1px solid var(--border);
+  background: var(--surface);
+}
+
 .editor-big {
   flex: 1;
   min-width: 0;

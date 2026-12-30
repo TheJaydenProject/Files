@@ -11,6 +11,7 @@ import {
   indentUnit,
   StreamLanguage,
   syntaxHighlighting,
+  syntaxTree,
 } from "@codemirror/language";
 import { highlightSelectionMatches, search } from "@codemirror/search";
 import { Compartment, EditorState, type Extension } from "@codemirror/state";
@@ -46,6 +47,8 @@ export interface EditorFile {
   keepsCr: boolean;
   /** The file's own indent, found when it opened ("  ", "\t"); null for the settings'. */
   indent?: string | null;
+  /** The file kind's format mode is on (for Markdown: headings, code and tables styled). */
+  formatOn?: boolean;
 }
 
 /**
@@ -235,6 +238,77 @@ const highlightStyle = HighlightStyle.define([
   { tag: tags.invalid, color: "var(--error)" },
 ]);
 
+/** Markdown's format mode (Part II): headings by their level, inline code and quotes. */
+const markdownStyle = HighlightStyle.define([
+  { tag: tags.heading1, fontSize: "1.6em", fontWeight: "bold" },
+  { tag: tags.heading2, fontSize: "1.4em", fontWeight: "bold" },
+  { tag: tags.heading3, fontSize: "1.2em", fontWeight: "bold" },
+  {
+    tag: [tags.heading4, tags.heading5, tags.heading6],
+    fontWeight: "bold",
+  },
+  {
+    tag: tags.monospace,
+    backgroundColor: "rgb(127 127 127 / 18%)",
+    borderRadius: "3px",
+  },
+  { tag: tags.quote, fontStyle: "italic", color: "var(--muted)" },
+]);
+
+const tableLine = Decoration.line({ class: "cm-md-table" });
+
+/** A Markdown table's lines in a fixed-width font, so its columns line up. */
+const markdownTables = ViewPlugin.fromClass(
+  class {
+    decorations: DecorationSet;
+    constructor(view: EditorView) {
+      this.decorations = tableLines(view);
+    }
+    update(update: ViewUpdate) {
+      if (update.docChanged || update.viewportChanged) {
+        this.decorations = tableLines(update.view);
+      }
+    }
+  },
+  { decorations: (plugin) => plugin.decorations },
+);
+
+function tableLines(view: EditorView): DecorationSet {
+  const starts = new Set<number>();
+  for (const { from, to } of view.visibleRanges) {
+    syntaxTree(view.state).iterate({
+      from,
+      to,
+      enter: (node) => {
+        if (node.name !== "Table") return;
+        let at = node.from;
+        while (at <= node.to) {
+          const line = view.state.doc.lineAt(at);
+          starts.add(line.from);
+          at = line.to + 1;
+        }
+        return false;
+      },
+    });
+  }
+  return Decoration.set(
+    [...starts].sort((a, b) => a - b).map((from) => tableLine.range(from)),
+  );
+}
+
+function markdownLook(): Extension {
+  return [
+    syntaxHighlighting(markdownStyle),
+    markdownTables,
+    EditorView.theme({
+      ".cm-content": {
+        fontFamily: '"Segoe UI Variable Text", "Segoe UI", sans-serif',
+      },
+      ".cm-md-table": { fontFamily: '"Cascadia Mono", Consolas, monospace' },
+    }),
+  ];
+}
+
 /** The slot a tab's language goes in once its pack has loaded. */
 export const languageSlot = new Compartment();
 const loading = new Map<string, Promise<Extension>>();
@@ -370,6 +444,9 @@ export function buildExtensions(
     settings.list ? listChars(settings.listchars) : [],
     settings.minimap ? minimap : [],
     languageSlot.of(loaded.get(file.language) ?? []),
+    file.formatOn === true && file.language === "markdown"
+      ? markdownLook()
+      : [],
     EditorView.theme({
       "&": { fontSize: `${clamp(settings.text_size, 8, 32)}px` },
       ".cm-scroller": { fontFamily: fontOf(settings.font) },

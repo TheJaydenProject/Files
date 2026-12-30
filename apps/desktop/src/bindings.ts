@@ -321,6 +321,11 @@ export const commands = {
 	editorMarkUnsaved: (request: EditorUnsavedRequest, options?: InvokeOptions) => __TAURI_INVOKE<void>("editor_mark_unsaved", { request }, options),
 	/** Reads the vimrc `[editor] vimrc` names; None when it names none. */
 	editorVimrc: (options?: InvokeOptions) => typedError<VimrcText | null, IpcError_Serialize>(__TAURI_INVOKE("editor_vimrc", undefined, options)),
+	/**
+	 * Links for the Markdown preview's pictures, each through a files-file token of this
+	 * window (DESIGN 7.2); None for a path that isn't a picture file.
+	 */
+	editorPreviewUrls: (request: PreviewUrlsRequest, options?: InvokeOptions) => __TAURI_INVOKE<(string | null)[]>("editor_preview_urls", { request }, options),
 	/** A folder's entries for the editor's folder pane. */
 	editorFolderList: (request: FolderListRequest, options?: InvokeOptions) => typedError<FolderEntry[], IpcError_Serialize>(__TAURI_INVOKE("editor_folder_list", { request }, options)),
 	/**
@@ -2362,6 +2367,10 @@ export type PreviewFile = {
 
 export type PreviewOpenRequest = {
 	path: string,
+};
+
+export type PreviewUrlsRequest = {
+	paths: string[],
 };
 
 /**  What Properties shows. The 64-bit counts are typed as numbers, as Row's are. */

@@ -103,6 +103,35 @@ function onUpdate(state: EditorState, docChanged: boolean): void {
     ),
     caret: caretOf(state),
   });
+  if (docChanged && getStore().preview !== null) schedulePreview();
+}
+
+let previewTimer = 0;
+
+/** The preview follows the text a moment after typing pauses. */
+function schedulePreview(): void {
+  window.clearTimeout(previewTimer);
+  previewTimer = window.setTimeout(refreshPreview, 250);
+}
+
+/** The preview shows the text of the tab shown, now. */
+export function refreshPreview(): void {
+  const tab = activeTab();
+  const state = tab === undefined ? undefined : stateOf(tab);
+  setStore({ previewText: state?.doc.toString() ?? "" });
+}
+
+/** A tab takes its extensions again (its format mode changed). */
+export function reconfigureTab(id: number): void {
+  const tab = getStore().tabs.find((t) => t.id === id);
+  if (tab === undefined || !tab.isText) return;
+  const effects = StateEffect.reconfigure.of(extensionsFor(tab));
+  if (id === getStore().activeId && view !== null) {
+    view.dispatch({ effects });
+    return;
+  }
+  const state = states.get(id);
+  if (state !== undefined) states.set(id, state.update({ effects }).state);
 }
 
 /** The extensions of a tab's CodeMirror state, from the settings and its file. */
@@ -113,6 +142,7 @@ function extensionsFor(tab: Tab) {
     language: languageOf(tab.name),
     readOnly: tab.readOnly,
     keepsCr: tab.eol === "Mixed",
+    formatOn: tab.formatOn,
   });
 }
 
@@ -221,6 +251,7 @@ export function activate(id: number | null): void {
   }
   view.setState(state);
   setStore({ caret: caretOf(state) });
+  if (getStore().preview !== null) refreshPreview();
   const shown = view;
   requestAnimationFrame(() => {
     shown.requestMeasure();

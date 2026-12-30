@@ -83,6 +83,8 @@ export interface EditorStore {
   inspectorShown: boolean;
   /** Ctrl+Shift+V (in place of the text) or Ctrl+K V (beside it). */
   preview: { toSide: boolean } | null;
+  /** The text the preview shows: the Markdown tab's, a moment after each change. */
+  previewText: string;
 }
 
 /** `[editor]` as it applies: config.toml's, with the vimrc's and `:set`'s on top. */
@@ -112,6 +114,7 @@ let store: EditorStore = {
   searchOpen: false,
   inspectorShown: false,
   preview: null,
+  previewText: "",
 };
 const listeners = new Set<() => void>();
 
