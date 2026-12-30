@@ -775,7 +775,7 @@ mod tests {
         assert!(is_read_only(&copy));
         std::fs::remove_dir_all(&copies).unwrap();
         // Nothing there: nothing to save into.
-        assert!(is_read_only(&PathBuf::from(dir.path().join("gone.pdf"))));
+        assert!(is_read_only(&dir.path().join("gone.pdf")));
     }
 
     fn modified_ms_of(path: &std::path::Path) -> i64 {
