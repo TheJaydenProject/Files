@@ -10,6 +10,48 @@ export function numberChoices(
     : [...values, current].sort((a, b) => a - b);
 }
 
+/** Explorer reads DisabledHotkeys only as it starts: the snip key changes hands then. */
+const TAKE_SNIP = "Restart File Explorer to let Files take Win+Shift+S.";
+const GIVE_BACK_SNIP =
+  "Restart File Explorer to give back Win+S and Win+Shift+S.";
+
+/**
+ * When Settings reads the capture keys again after "Restart File Explorer": the new
+ * Explorer takes a moment to start, and capture mode takes the keys again once its
+ * taskbar is up (TaskbarCreated).
+ */
+export const AFTER_EXPLORER_RESTART_MS = [1_500, 4_000] as const;
+
+/** Reads the capture keys' status now, and again as the new File Explorer comes up. */
+export function readAgainAfterRestart(
+  read: () => void,
+  later: (read: () => void, ms: number) => void,
+): void {
+  read();
+  for (const ms of AFTER_EXPLORER_RESTART_MS) later(read, ms);
+}
+
+/** The snip key: `captures.snip` now, and what File Explorer took as it last started. */
+export interface SnipKnown {
+  on: boolean;
+  explorerHas: boolean;
+}
+
+/**
+ * The Captures section's lines: describeCaptureKeys, then the restart line when the
+ * snip key changed since File Explorer started (never for a data folder of its own,
+ * which leaves Explorer's keys alone).
+ */
+export function captureStatusLines(
+  status: CapturesStatus_Serialize,
+  snip: SnipKnown,
+): string[] {
+  const lines = describeCaptureKeys(status);
+  if (status.ownFolder || snip.on === snip.explorerHas) return lines;
+  const restart = snip.on ? TAKE_SNIP : GIVE_BACK_SNIP;
+  return lines.includes(restart) ? lines : [...lines, restart];
+}
+
 /**
  * The Captures section's status lines (DESIGN Part II, Capture hotkeys; Gotcha 2): which
  * keys the helper holds, who holds the rest, and how to fix it.
@@ -36,9 +78,8 @@ export function describeCaptureKeys(
   if (status.held.length > 0) lines.push(`Held: ${status.held.join(", ")}.`);
   for (const key of status.failed) {
     lines.push(`${key.chord} is held by ${key.holder ?? "another program"}.`);
-    // Explorer reads DisabledHotkeys only as it starts.
     if (key.chord === "Win+Shift+S" && key.holder === "File Explorer") {
-      lines.push("Restart File Explorer to let Files take Win+Shift+S.");
+      lines.push(TAKE_SNIP);
     }
   }
   lines.push(...status.fixes);

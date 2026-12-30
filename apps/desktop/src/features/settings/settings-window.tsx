@@ -67,6 +67,17 @@ export function SettingsWindow({
     else setSaveError({ key, message: result.error.message });
   };
 
+  // The Captures folder dialog shows its own refusal, so it gets the words back.
+  const saveCapturesFolder = async (folder: string) => {
+    const result = await commands.settingsSet({
+      key: "captures.folder",
+      value: { kind: "str", value: folder },
+    });
+    if (result.status === "error") return result.error.message;
+    onSaved(result.data);
+    return null;
+  };
+
   const q = filter.trim().toLowerCase();
   const isShown = (words: readonly string[]) =>
     q === "" || words.some((w) => w.toLowerCase().includes(q));
@@ -173,7 +184,7 @@ export function SettingsWindow({
         <SettingsFileSection file={settings.file} onOpenFolder={onOpenFolder} />
       )}
       {sectionProps !== null && shows.captures && (
-        <CapturesSection {...sectionProps} />
+        <CapturesSection {...sectionProps} saveFolder={saveCapturesFolder} />
       )}
       {shows.windows && <WindowsSection isShown={isShown} />}
       {sectionProps !== null && shows.git && <GitSection {...sectionProps} />}

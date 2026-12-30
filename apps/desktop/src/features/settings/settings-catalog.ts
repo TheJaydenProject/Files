@@ -171,6 +171,19 @@ export const ROW_WORDS = {
     "GIF",
     "MP4",
   ],
+  captureFolder: [
+    "Captures folder…",
+    "captures.folder",
+    "Captures",
+    "Pictures",
+    "where captures go",
+  ],
+  capturePng: [
+    "Transparent pictures are always PNG.",
+    "Captures",
+    "PNG",
+    "transparent",
+  ],
   gitShow: ["Show git state", "git.show", "Git", "badges", "branch"],
   gitClean: [
     "Also mark clean files and folders",
@@ -211,6 +224,8 @@ export const SECTION_ROWS = {
     ROW_WORDS.captureFps,
     ROW_WORDS.captureGifFps,
     ROW_WORDS.captureGifOffer,
+    ROW_WORDS.captureFolder,
+    ROW_WORDS.capturePng,
   ],
   windows: [
     ROW_WORDS.explorerFolders,

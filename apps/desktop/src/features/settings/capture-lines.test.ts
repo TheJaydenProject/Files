@@ -1,5 +1,11 @@
 import { expect, test } from "bun:test";
-import { describeCaptureKeys, numberChoices } from "./capture-lines";
+import {
+  AFTER_EXPLORER_RESTART_MS,
+  captureStatusLines,
+  describeCaptureKeys,
+  numberChoices,
+  readAgainAfterRestart,
+} from "./capture-lines";
 
 test("a drop-down's numbers keep a value set by hand, in order", () => {
   expect(numberChoices([2, 4, 8, 16], 8)).toEqual([2, 4, 8, 16]);
@@ -52,6 +58,55 @@ test("Win+Shift+S still with File Explorer says to restart it", () => {
     "Win+Shift+S is held by File Explorer.",
     "Restart File Explorer to let Files take Win+Shift+S.",
   ]);
+});
+
+test("a snip key changed since File Explorer started says to restart it", () => {
+  const giveBack = "Restart File Explorer to give back Win+S and Win+Shift+S.";
+  const take = "Restart File Explorer to let Files take Win+Shift+S.";
+  // Turned off: Explorer still has Win+S and Win+Shift+S off until it restarts.
+  expect(captureStatusLines(RUNNING, { on: false, explorerHas: true })).toEqual(
+    [...describeCaptureKeys(RUNNING), giveBack],
+  );
+  // Said with the keys off too: the S is Explorer's, whatever the keys do.
+  const off = { ...RUNNING, keysOn: false, held: [] };
+  expect(captureStatusLines(off, { on: false, explorerHas: true })).toEqual([
+    "The capture keys are off. The capture commands still work from the palette.",
+    giveBack,
+  ]);
+  // Turned on: the take line once, even when the helper also names Explorer.
+  const heldByExplorer = {
+    ...RUNNING,
+    failed: [{ chord: "Win+Shift+S", holder: "File Explorer" }],
+  };
+  const lines = captureStatusLines(heldByExplorer, {
+    on: true,
+    explorerHas: false,
+  });
+  expect(lines.filter((line) => line === take)).toHaveLength(1);
+  // Nothing changed since Explorer started, or a data folder of its own (which never
+  // moves the S): nothing to restart for.
+  expect(
+    captureStatusLines(RUNNING, { on: false, explorerHas: false }),
+  ).toEqual(describeCaptureKeys(RUNNING));
+  const own = { ...RUNNING, ownFolder: true };
+  expect(captureStatusLines(own, { on: false, explorerHas: true })).toEqual(
+    describeCaptureKeys(own),
+  );
+});
+
+test("Settings reads the keys again as the new File Explorer starts", () => {
+  const calls: string[] = [];
+  readAgainAfterRestart(
+    () => calls.push("read"),
+    (_read, ms) => calls.push(`later ${ms}`),
+  );
+  // Now, then once the new Explorer is up and capture mode has taken the keys again.
+  expect(calls).toEqual([
+    "read",
+    ...AFTER_EXPLORER_RESTART_MS.map((ms) => `later ${ms}`),
+  ]);
+  expect(AFTER_EXPLORER_RESTART_MS.length).toBeGreaterThan(0);
+  expect(Math.max(...AFTER_EXPLORER_RESTART_MS)).toBeGreaterThanOrEqual(3_000);
 });
 
 test("capture mode not running says how to start it (Part II's words)", () => {

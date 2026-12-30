@@ -1,6 +1,11 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { type CapturesStatus_Serialize, commands } from "../../../bindings";
-import { describeCaptureKeys, numberChoices } from "../capture-lines";
+import { CapturesFolderDialog } from "../../capture/captures-folder-dialog";
+import {
+  captureStatusLines,
+  numberChoices,
+  readAgainAfterRestart,
+} from "../capture-lines";
 import { ROW_WORDS, type SectionProps } from "../settings-catalog";
 import { SwitchRow } from "./switch-row";
 
@@ -77,29 +82,58 @@ function NumberChoiceRow({
   );
 }
 
+interface CapturesSectionProps extends SectionProps {
+  /** Keeps `folder` as `captures.folder` ("" for Files' own); the refusal's words. */
+  saveFolder(folder: string): Promise<string | null>;
+}
+
 /**
  * Captures (DESIGN Part II, "Capture hotkeys" and the Captures labels): the capture keys,
- * capture mode at sign-in, and which keys the helper holds, with who holds the rest.
+ * capture mode at sign-in, which keys the helper holds with who holds the rest, and where
+ * captures go.
  */
 export function CapturesSection({
   config,
   isShown,
   save,
   saveError,
-}: SectionProps) {
+  saveFolder,
+}: CapturesSectionProps) {
   const [status, setStatus] = useState<CapturesStatus_Serialize | null>(null);
   const [isRestarting, setIsRestarting] = useState(false);
   const [restartError, setRestartError] = useState<string | null>(null);
+  const [own, setOwn] = useState<string | null>(null);
+  const [isChoosingFolder, setIsChoosingFolder] = useState(false);
   const keysOn = config.captures.keys;
   const snipOn = config.captures.snip;
+  const folder = config.captures.folder;
+  // What File Explorer took as it last started, as far as this Settings knows: the
+  // snip key as Settings opened, and as it was at each restart from here.
+  const [explorerSnip, setExplorerSnip] = useState(snipOn);
+  const timers = useRef<number[]>([]);
 
-  // Explorer reads DisabledHotkeys only as it starts: the snip key changes hands here.
+  useEffect(() => {
+    void commands.captureOwnFolder().then(setOwn);
+    const pending = timers.current;
+    return () => {
+      for (const timer of pending) window.clearTimeout(timer);
+    };
+  }, []);
+
+  // Explorer reads DisabledHotkeys only as it starts: the snip key changes hands here,
+  // and capture mode takes Win+Shift+S once the new taskbar is up.
   const restart = async () => {
     setIsRestarting(true);
     setRestartError(null);
     const result = await commands.explorerRestart();
     if (result.status === "error") setRestartError(result.error.message);
-    setStatus(await commands.capturesStatus());
+    else setExplorerSnip(snipOn);
+    readAgainAfterRestart(
+      () => void commands.capturesStatus().then(setStatus),
+      (read, ms) => {
+        timers.current.push(window.setTimeout(read, ms));
+      },
+    );
     setIsRestarting(false);
   };
 
@@ -114,7 +148,10 @@ export function CapturesSection({
     return () => window.clearTimeout(timer);
   }, [keysOn, snipOn]);
 
-  const lines = status === null ? [] : describeCaptureKeys(status);
+  const lines =
+    status === null
+      ? []
+      : captureStatusLines(status, { on: snipOn, explorerHas: explorerSnip });
   return (
     <section className="settings-section" aria-labelledby="settings-captures">
       <h3 id="settings-captures">Captures</h3>
@@ -236,6 +273,37 @@ export function CapturesSection({
           choices={GIF_OFFER_MB}
           save={save}
         />
+      )}
+      {isShown(ROW_WORDS.captureFolder) && (
+        <div className="settings-row">
+          <button
+            type="button"
+            className="button"
+            aria-describedby="settings-captures-folder-help"
+            disabled={own === null}
+            onClick={() => setIsChoosingFolder(true)}
+          >
+            Captures folder…
+          </button>
+          <p
+            id="settings-captures-folder-help"
+            className="settings-help settings-help-tight"
+          >
+            {folder !== ""
+              ? folder
+              : `Captures in your Pictures folder${own === null ? "" : `: ${own}`}`}
+          </p>
+        </div>
+      )}
+      {isChoosingFolder && own !== null && (
+        <CapturesFolderDialog
+          ask={{ current: folder, own }}
+          save={saveFolder}
+          onClose={() => setIsChoosingFolder(false)}
+        />
+      )}
+      {isShown(ROW_WORDS.capturePng) && (
+        <p className="settings-text">Transparent pictures are always PNG.</p>
       )}
       {lines.length > 0 && (
         <div role="status">
