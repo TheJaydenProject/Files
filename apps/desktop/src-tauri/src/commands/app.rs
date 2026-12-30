@@ -20,25 +20,45 @@ pub fn app_home() -> Result<String, IpcError> {
     })
 }
 
-/// Sent to a window when quitting would stop jobs still running: it asks first.
+/// Sent to a window when quitting would stop jobs still running, lose an editor's
+/// unsaved changes or end a program running in a terminal: it asks first.
 #[derive(Debug, Clone, serde::Serialize, specta::Type, tauri_specta::Event)]
 #[serde(rename_all = "camelCase")]
 pub struct QuitAsked {
     pub jobs: u32,
+    /// The text editor holds unsaved changes.
+    pub unsaved: bool,
+    /// Terminals running a program now.
+    pub programs: u32,
 }
 
-/// Whether a close or an exit asks first (final review I8): it `quits` Files while jobs
-/// still run, and nobody has said to quit anyway.
-pub fn asks_before_quitting(quits: bool, jobs_running: usize, confirmed: bool) -> bool {
-    quits && jobs_running > 0 && !confirmed
+/// What quitting now would stop or lose.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Busy {
+    pub jobs: usize,
+    pub unsaved: bool,
+    pub programs: usize,
 }
 
-/// Tells `window` to ask whether to quit with `jobs` running.
-pub fn ask_before_quitting(window: &tauri::Window, jobs: usize) {
-    let asked = QuitAsked {
-        jobs: u32::try_from(jobs).unwrap_or(u32::MAX),
-    };
-    if let Err(e) = asked.emit_to(window, window.label()) {
+/// What quitting Files now would stop or lose: running jobs, the editor's unsaved
+/// changes, programs running in terminals.
+pub fn busy(state: &AppState) -> Busy {
+    Busy {
+        jobs: state.running_jobs.list().len(),
+        unsaved: state.editors.holds_window(),
+        programs: state.terminals.programs_running(),
+    }
+}
+
+/// Whether a close or an exit asks first (final review I8, A-I14): it `quits` Files
+/// while something is `busy`, and nobody has said to quit anyway.
+pub fn asks_before_quitting(quits: bool, busy: Busy, confirmed: bool) -> bool {
+    quits && (busy.jobs > 0 || busy.unsaved || busy.programs > 0) && !confirmed
+}
+
+/// Tells `window` to ask whether to quit while `busy`.
+pub fn ask_before_quitting(window: &tauri::Window, busy: Busy) {
+    if let Err(e) = quit_question(busy).emit_to(window, window.label()) {
         tracing::warn!(error = %e, "the window wasn't asked before quitting");
     }
 }
@@ -203,8 +223,19 @@ pub fn app_cancel_exit(state: tauri::State<'_, AppState>) {
     state.exit_cancelled.store(true, Ordering::SeqCst);
 }
 
-/// Quits Files (`app.exit`); with jobs still running, or a recording, the window asks
-/// first.
+/// The question's event for `busy`.
+pub fn quit_question(busy: Busy) -> QuitAsked {
+    QuitAsked {
+        jobs: u32::try_from(busy.jobs).unwrap_or(u32::MAX),
+        unsaved: busy.unsaved,
+        programs: u32::try_from(busy.programs).unwrap_or(u32::MAX),
+    }
+}
+
+/// Quits Files (`app.exit`). A running recording asks first, since "Stop it and exit"
+/// only stops it and keeps it, then comes back here; then running jobs, an editor's
+/// unsaved changes and a terminal's running program ask, whose Quit anyway ends Files.
+/// Cancel at either step leaves nothing lost and no answer standing.
 #[tauri::command]
 pub fn app_exit(window: tauri::Window, state: tauri::State<'_, AppState>) -> Result<(), IpcError> {
     // Not Exit Files from the tray: a tray exit asked for earlier, then cancelled, is gone.
@@ -212,9 +243,9 @@ pub fn app_exit(window: tauri::Window, state: tauri::State<'_, AppState>) -> Res
     if ask_if_recording(window.app_handle(), &state, Some(window.label())) {
         return Ok(());
     }
-    let running = state.running_jobs.list().len();
-    if asks_before_quitting(true, running, state.quit_anyway.load(Ordering::SeqCst)) {
-        ask_before_quitting(&window, running);
+    let busy = busy(&state);
+    if asks_before_quitting(true, busy, state.quit_anyway.load(Ordering::SeqCst)) {
+        ask_before_quitting(&window, busy);
         return Ok(());
     }
     tracing::info!("exit requested");
@@ -287,6 +318,13 @@ mod quit_tests {
             [files_jobs::JobId(2), files_jobs::JobId(3)]
         );
         assert_eq!(put_back_before_quitting(&jobs[..1]), []);
+    }
+
+    fn jobs(jobs: usize) -> Busy {
+        Busy {
+            jobs,
+            ..Busy::default()
+        }
     }
 
     #[test]
@@ -380,12 +418,48 @@ mod quit_tests {
 
     #[test]
     fn quitting_with_jobs_running_asks_first() {
-        assert!(asks_before_quitting(true, 2, false));
-        assert!(!asks_before_quitting(true, 2, true), "told to quit anyway");
-        assert!(!asks_before_quitting(true, 0, false), "nothing running");
+        assert!(asks_before_quitting(true, jobs(2), false));
         assert!(
-            !asks_before_quitting(false, 2, false),
+            !asks_before_quitting(true, jobs(2), true),
+            "told to quit anyway"
+        );
+        assert!(
+            !asks_before_quitting(true, jobs(0), false),
+            "nothing running"
+        );
+        assert!(
+            !asks_before_quitting(false, jobs(2), false),
             "another window stays open"
         );
+    }
+
+    #[test]
+    fn quitting_asks_with_unsaved_text_or_a_program_in_a_terminal() {
+        let unsaved = Busy {
+            unsaved: true,
+            ..Busy::default()
+        };
+        let program = Busy {
+            programs: 1,
+            ..Busy::default()
+        };
+        assert!(
+            asks_before_quitting(true, unsaved, false),
+            "the editor's unsaved text"
+        );
+        assert!(
+            asks_before_quitting(true, program, false),
+            "a program in a terminal"
+        );
+        assert!(
+            !asks_before_quitting(true, unsaved, true),
+            "told to quit anyway"
+        );
+        let asked = quit_question(Busy {
+            jobs: 1,
+            unsaved: true,
+            programs: 2,
+        });
+        assert_eq!((asked.jobs, asked.unsaved, asked.programs), (1, true, 2));
     }
 }

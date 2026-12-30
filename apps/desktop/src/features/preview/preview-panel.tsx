@@ -7,7 +7,13 @@ import {
   useState,
 } from "react";
 import { commands } from "../../bindings";
-import { decodeText, previewKind, TEXT_LIMIT, textNote } from "./preview-model";
+import {
+  decodeText,
+  previewKind,
+  TEXT_LIMIT,
+  textNote,
+  whyPictureFailed,
+} from "./preview-model";
 import "./preview.css";
 
 /** The panel's width until it is dragged, and again after a double-click. */
@@ -31,16 +37,25 @@ export interface PreviewTarget {
 type Shown =
   | { kind: "message"; text: string }
   | { kind: "text"; text: string; note: string | null }
-  | { kind: "picture"; url: string };
+  | { kind: "picture"; url: string; isPdf: boolean };
 
-/** Opens a file for the panel and reads what it shows: a picture's URL, or text. */
-async function load(path: string, kind: "text" | "picture"): Promise<Shown> {
-  const opened = await commands.previewOpen({ path });
+/**
+ * Opens a file for the panel and reads what it shows: a picture's URL (a PDF's is its
+ * first page, drawn by Windows), or text.
+ */
+async function load(
+  path: string,
+  kind: "text" | "picture" | "pdf",
+): Promise<Shown> {
+  const opened =
+    kind === "pdf"
+      ? await commands.previewPdf({ path })
+      : await commands.previewOpen({ path });
   if (opened.status === "error") {
     return { kind: "message", text: opened.error.message };
   }
   const { url, size } = opened.data;
-  if (kind === "picture") return { kind: "picture", url };
+  if (kind !== "text") return { kind: "picture", url, isPdf: kind === "pdf" };
   try {
     const answer = await fetch(url, {
       headers: { Range: `bytes=0-${TEXT_LIMIT - 1}` },
@@ -212,12 +227,18 @@ export function PreviewPanel({
               src={shown.url}
               alt={target?.name ?? ""}
               onLoad={onPictureLoad}
-              onError={() =>
-                setShown({
-                  kind: "message",
-                  text: "This picture couldn't be shown.",
-                })
-              }
+              onError={() => {
+                // A picture element can't read why: ask once more, for Rust's reason.
+                const { url, isPdf } = shown;
+                void whyPictureFailed(url, isPdf ? "pdf" : "picture").then(
+                  (text) =>
+                    setShown((now) =>
+                      now.kind === "picture" && now.url === url
+                        ? { kind: "message", text }
+                        : now,
+                    ),
+                );
+              }}
               style={
                 zoom === null || natural === 0
                   ? undefined

@@ -10,6 +10,9 @@ export const BIN_ADDRESS = "bin://Recycle Bin";
 /** The Captures place's address, as Rust writes it (files-core `Address::Captures`). */
 export const CAPTURES_ADDRESS = "captures://Captures";
 
+/** The Books shelf's address, as Rust writes it (files-core `Address::Books`). */
+export const BOOKS_ADDRESS = "books://Books";
+
 /** One segment of a pane's breadcrumb trail. */
 export interface Crumb {
   label: string;
@@ -28,6 +31,7 @@ export function crumbs(address: string): Crumb[] {
   if (isSearchAddress(address)) return [{ label: "Search results", address }];
   if (address === BIN_ADDRESS) return [{ label: "Recycle Bin", address }];
   if (address === CAPTURES_ADDRESS) return [{ label: "Captures", address }];
+  if (address === BOOKS_ADDRESS) return [{ label: "Books", address }];
   // Inside an archive: the archive's own folders, the archive, then its folders inside.
   const archive = archiveParts(address);
   if (archive !== null) {

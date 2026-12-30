@@ -17,6 +17,9 @@ path = "src/main.rs"
 tauri-build = { version = "2.6", features = [] }
 
 [dependencies]
+# The byte view's reads and edits cross IPC as base64 (a JSON number array is 4x larger),
+# and the trim dialog's filmstrip pictures go as data: URLs.
+base64 = "0.23"
 clap = { version = "4.5", features = ["derive"] }
 files-capture.workspace = true
 files-core.workspace = true
@@ -27,6 +30,8 @@ files-jobs.workspace = true
 files-media.workspace = true
 files-settings.workspace = true
 files-shell.workspace = true
+files-terminal.workspace = true
+files-text.workspace = true
 files-vfs.workspace = true
 files-win.workspace = true
 # Tokens for the files-file protocol (DESIGN 7.2); the version tauri itself builds.
@@ -45,8 +50,6 @@ tracing-appender = "0.2.6"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "local-time"] }
 tauri-plugin-updater = "2"
 regex = "1"
-# The trim dialog's filmstrip pictures, as data: URLs (also the updater tests').
-base64 = "0.23"
 
 [dev-dependencies]
 minisign = "0.7"

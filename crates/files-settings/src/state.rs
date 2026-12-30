@@ -26,6 +26,8 @@ pub struct State {
     pub flags: Flags,
     #[specta(skip)]
     pub captures: CapturesState,
+    /// `[editor]`: the editor's tabs and its folder pane (DESIGN 8.3).
+    pub editor: EditorState,
 }
 
 /// `[captures]` in state.toml (DESIGN Part II): `last = [x, y, w, h]`, the region last
@@ -36,6 +38,35 @@ pub struct CapturesState {
     /// x, y, width and height in physical pixels of the virtual desktop; empty until a
     /// region is grabbed.
     pub last: Vec<i32>,
+}
+
+/// `[editor]` in state.toml: whether the folder pane shows, its width, and the tabs that
+/// reopen next launch (`[[editor.tab]]`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct EditorState {
+    pub tree: bool,
+    pub tree_width: u32,
+    #[serde(rename = "tab")]
+    pub tabs: Vec<EditorTab>,
+}
+
+impl Default for EditorState {
+    fn default() -> Self {
+        Self {
+            tree: true,
+            tree_width: 260,
+            tabs: Vec::new(),
+        }
+    }
+}
+
+/// One editor tab: its file, and where the cursor was (a position in the text).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct EditorTab {
+    pub path: String,
+    pub cursor: u32,
 }
 
 /// One window: where it was, which window tab it showed and its window tabs.
@@ -92,6 +123,7 @@ impl Default for State {
             palette: PaletteState::default(),
             flags: Flags::default(),
             captures: CapturesState::default(),
+            editor: EditorState::default(),
         }
     }
 }
@@ -127,6 +159,7 @@ impl State {
             palette: section(&table, "palette", &mut bad),
             flags: section(&table, "flags", &mut bad),
             captures: section(&table, "captures", &mut bad),
+            editor: section(&table, "editor", &mut bad),
         };
         let problem = (!bad.is_empty()).then(|| {
             SettingsProblem::whole_file(
@@ -354,6 +387,15 @@ pub fn save_captures(dir: &DataDir, captures: &CapturesState) -> Result<(), Edit
         captures: &'a CapturesState,
     }
     save_keys(dir, &CapturesDoc { captures }, &["captures"])
+}
+
+/// Saves `[editor]` (its tabs and folder pane) and keeps the rest of `state.toml`.
+pub fn save_editor(dir: &DataDir, editor: &EditorState) -> Result<(), EditError> {
+    #[derive(Serialize)]
+    struct EditorDoc<'a> {
+        editor: &'a EditorState,
+    }
+    save_keys(dir, &EditorDoc { editor }, &["editor"])
 }
 
 /// Writes `keys`, taken from `value` serialized as a TOML document, into `state.toml`

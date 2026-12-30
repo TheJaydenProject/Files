@@ -12,6 +12,8 @@ thiserror.workspace = true
 # GIF recordings (DESIGN D-25): MIT or Apache-2.0, and NeuQuant's colour reduction (MIT).
 gif = "0.13"
 color_quant = "1.1"
+# EPUB and comic books are zips (book metadata); the version files-archive reads with.
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]
 tempfile.workspace = true

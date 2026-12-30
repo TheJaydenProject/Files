@@ -5,9 +5,36 @@ import {
   previewKind,
   TEXT_LIMIT,
   textNote,
+  whyPictureFailed,
 } from "./preview-model";
 
 const MB = 1024 * 1024;
+
+test("a picture that doesn't show gives Rust's reason when it has one", async () => {
+  const answering = (status: number, body: string) =>
+    (async () => new Response(body, { status })) as unknown as typeof fetch;
+  // A locked PDF: Rust's 415 says why.
+  expect(
+    await whyPictureFailed(
+      "http://files-file.localhost/t",
+      "pdf",
+      answering(415, "This PDF opens only with its password."),
+    ),
+  ).toBe("This PDF opens only with its password.");
+  // No reason given: Files' words, for a PDF or a picture.
+  expect(await whyPictureFailed("u", "pdf", answering(404, ""))).toBe(
+    "This PDF's first page couldn't be shown.",
+  );
+  expect(await whyPictureFailed("u", "picture", answering(500, ""))).toBe(
+    "This picture couldn't be shown.",
+  );
+  const offline = (async () => {
+    throw new TypeError("Failed to fetch");
+  }) as unknown as typeof fetch;
+  expect(await whyPictureFailed("u", "picture", offline)).toBe(
+    "This picture couldn't be shown.",
+  );
+});
 
 test("text and pictures preview; other kinds say why not", () => {
   expect(previewKind("notes.txt", 2_000)).toBe("text");
@@ -17,6 +44,10 @@ test("text and pictures preview; other kinds say why not", () => {
   });
   // Text files often have no extension: Makefile, LICENSE. They're read to see.
   expect(previewKind("LICENSE", 1_000)).toBe("text");
+});
+
+test("a PDF previews as its first page", () => {
+  expect(previewKind("manual.PDF", 40 * MB)).toBe("pdf");
 });
 
 test("a big text file shows its first 1 MB, and says so", () => {

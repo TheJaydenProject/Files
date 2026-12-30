@@ -51,8 +51,10 @@ export function Palette({ items, recent, onRun, onGo, onClose }: PaletteProps) {
     } else if (e.key === "Enter") {
       e.preventDefault();
       const item = ranked[active];
-      if (item !== undefined) onRun(item.id);
-      else if (typed !== "") onGo(typed);
+      // A greyed command stays where it is: its reason is on its row.
+      if (item !== undefined) {
+        if (item.isEnabled !== false) onRun(item.id);
+      } else if (typed !== "") onGo(typed);
     }
   };
 
@@ -120,13 +122,19 @@ export function Palette({ items, recent, onRun, onGo, onClose }: PaletteProps) {
             id={optionId(index)}
             role="option"
             aria-selected={index === active}
+            aria-disabled={item.isEnabled === false ? true : undefined}
             className="palette-row"
             onMouseMove={() => setCursor(index)}
-            onClick={() => onRun(item.id)}
+            onClick={() => {
+              if (item.isEnabled !== false) onRun(item.id);
+            }}
           >
             <span className="palette-title">
               <MatchedText text={item.title} query={query} />
             </span>
+            {item.why != null && (
+              <span className="palette-why">{item.why}</span>
+            )}
             {item.lit !== undefined && item.lit !== false && (
               <span className="palette-lit">
                 {item.lit === true ? "On" : item.lit}

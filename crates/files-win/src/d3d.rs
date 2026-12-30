@@ -26,6 +26,8 @@ impl D3d {
     /// The graphics card's device, or WARP (software) where there is none, as on a
     /// server without a GPU.
     pub fn new() -> io::Result<D3d> {
+        // The graphics driver may load just below: the PDF renderer goes first (dll.rs).
+        crate::load_pdf_renderer_first();
         let flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
         let mut failure = None;
         for driver in [D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP] {

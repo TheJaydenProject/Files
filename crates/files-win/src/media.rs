@@ -58,6 +58,9 @@ pub(crate) struct Started;
 
 impl Started {
     pub(crate) fn new() -> io::Result<Started> {
+        // Media Foundation's encoders and decoders may load the graphics driver: the PDF
+        // renderer goes first (dll.rs).
+        crate::load_pdf_renderer_first();
         // SAFETY: a plain call, paired with MFShutdown in Drop.
         unsafe { MFStartup(MF_VERSION, MFSTARTUP_FULL) }?;
         Ok(Started)

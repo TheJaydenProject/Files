@@ -6,6 +6,10 @@
 use files_desktop_lib::cli;
 
 fn main() {
+    // Before anything loads a library: none comes from the folder Files started in.
+    if let Err(e) = files_win::restrict_dll_search() {
+        eprintln!("Files couldn't restrict where libraries load from: {e}");
+    }
     let mut io = cli::ConsoleIo::default();
     let cli = match cli::parse_or_print(std::env::args_os(), &mut io) {
         Ok(cli) => cli,
@@ -22,5 +26,8 @@ fn main() {
     if cli.is_print_only() {
         std::process::exit(cli::run_cli(cli, &mut io) as i32);
     }
+    // Before anything can load the graphics driver (a shell thumbnail, a recording, a
+    // trim): the PDF thumbnails' renderer comes first, so Files' exit stays clean.
+    files_win::load_pdf_renderer_first();
     files_desktop_lib::run(cli);
 }

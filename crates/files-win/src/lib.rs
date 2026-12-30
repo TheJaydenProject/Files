@@ -11,6 +11,7 @@ mod crash;
 mod d3d;
 mod delete;
 mod dir;
+mod dll;
 mod dragdrop;
 mod everything;
 mod feed;
@@ -23,6 +24,7 @@ mod instance;
 mod link;
 mod media;
 mod media_read;
+mod pdf;
 mod picture;
 mod pipe;
 mod power;
@@ -31,6 +33,7 @@ mod record_bar;
 mod region_overlay;
 mod registry;
 mod seek;
+mod shared_memory;
 mod shell;
 mod shell_icon;
 mod shell_menu;
@@ -65,6 +68,7 @@ pub use dir::{
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM, RawEntry,
     read_dir_batches, stat_entry,
 };
+pub use dll::{load_pdf_renderer_first, restrict_dll_search};
 pub use dragdrop::{
     DragKeys, DropEffect, DropHandler, DropRegistration, Effects, drag_out, make_shortcut,
     register_drop_target, shortcut_target,
@@ -82,6 +86,7 @@ pub use media::{
     AudioFormat, Gpu, GpuTexture, MediaInfo, Mp4Sink, VideoFormat, can_encode_h264, media_info,
 };
 pub use media_read::{Decoded, DecodedFrame, MediaReader, copy_range};
+pub use pdf::{PdfError, PdfPagePng, pdf_page_png};
 pub use picture::{
     PictureBytes, PictureFormat, bgra_dib_v5, bgra_png, encode_picture, picture_as_png,
     picture_for_clipboard,
@@ -105,6 +110,7 @@ pub use registry::{
     hkcu_key_exists, hkcu_key_written, hkcu_set,
 };
 pub use seek::{disk_of, seek_penalty};
+pub use shared_memory::SharedMemory;
 pub use shell::{open_with, pictures_folder, shell_open, show_properties};
 pub use shell_icon::{ComApartment, ShellIcon, pump_messages, shell_icon_png, shell_type_name};
 pub use shell_menu::{ShellChosen, shell_invoke, shell_menu, shell_verbs};

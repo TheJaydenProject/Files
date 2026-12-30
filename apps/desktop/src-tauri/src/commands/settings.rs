@@ -98,6 +98,12 @@ pub fn settings_set(
         .panes
         .set_visibility(config.folders.hidden, config.folders.system);
     state.panes.set_git(config.git.show, config.git.clean);
+    state
+        .panes
+        .set_books_folder(crate::commands::readers::books_folder(
+            state.settings.dir(),
+            &config.books,
+        ));
     apply(&state, after_setting(&request.key));
     if request.key == "captures.folder" {
         crate::commands::capture::captures_changed(&app);

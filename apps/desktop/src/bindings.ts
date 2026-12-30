@@ -11,8 +11,10 @@ export const commands = {
 	settingsGet: (options?: InvokeOptions) => typedError<SettingsDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("settings_get", undefined, options)),
 	settingsSet: (request: SettingsSetRequest, options?: InvokeOptions) => typedError<SettingsDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("settings_set", { request }, options)),
 	/**
-	 * Quits Files (`app.exit`); with jobs still running, or a recording, the window asks
-	 * first.
+	 * Quits Files (`app.exit`). A running recording asks first, since "Stop it and exit"
+	 * only stops it and keeps it, then comes back here; then running jobs, an editor's
+	 * unsaved changes and a terminal's running program ask, whose Quit anyway ends Files.
+	 * Cancel at either step leaves nothing lost and no answer standing.
 	 */
 	appExit: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("app_exit", undefined, options)),
 	/** The folder a new pane starts in: your profile folder, as in Explorer. */
@@ -232,6 +234,11 @@ export const commands = {
 	duplicatesFound: (request: JobRequest, options?: InvokeOptions) => __TAURI_INVOKE<DuplicateSet[] | null>("duplicates_found", { request }, options),
 	/** Opens `path` for this window's preview: a URL good only in this window. */
 	previewOpen: (request: PreviewOpenRequest, options?: InvokeOptions) => typedError<PreviewFile, IpcError_Serialize>(__TAURI_INVOKE("preview_open", { request }, options)),
+	/**
+	 * Opens a PDF for this window's preview as a picture of its first page, drawn by
+	 * Windows.Data.Pdf (DESIGN D-19).
+	 */
+	previewPdf: (request: PreviewOpenRequest, options?: InvokeOptions) => typedError<PreviewFile, IpcError_Serialize>(__TAURI_INVOKE("preview_pdf", { request }, options)),
 	/** Opens Files' viewer at a picture, beside this window. */
 	viewerOpen: (request: PathRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("viewer_open", { request }, options)),
 	/** What this viewer window shows first: its picture's folder. */
@@ -245,14 +252,56 @@ export const commands = {
 	marksToggle: (request: MarkRequest, options?: InvokeOptions) => __TAURI_INVOKE<boolean>("marks_toggle", { request }, options),
 	/** The pictures marked in a folder this session. */
 	marksList: (request: FolderMarksRequest, options?: InvokeOptions) => __TAURI_INVOKE<string[]>("marks_list", { request }, options),
-	/** Whether Windows is offered Files for pictures ("Open pictures in Files' viewer"). */
+	/** Whether Windows is offered Files for pictures ("Offer Files for pictures"). */
 	viewerDefaultApp: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("viewer_default_app", undefined, options),
 	/**
-	 * "Open pictures in Files' viewer": offers Files to Windows for every kind the viewer
-	 * opens, then opens Default apps at Files, since only you may choose the default; off
-	 * takes the offer back.
+	 * "Offer Files for pictures": offers Files to Windows for every kind the viewer opens,
+	 * then opens Default apps at Files, since only you may choose the default; off takes the
+	 * offer back.
 	 */
 	viewerSetDefaultApp: (on: boolean, options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("viewer_set_default_app", { on }, options)),
+	/** Whether Files is offered for PDFs ("Offer Files for PDFs"). */
+	pdfAppOffered: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("pdf_app_offered", undefined, options),
+	/**
+	 * "Offer Files for PDFs": Files in Open with for PDFs, and among the kinds Default apps
+	 * can give it; off takes the offer back. Only you can make Files the default.
+	 */
+	pdfAppOffer: (on: boolean, options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("pdf_app_offer", { on }, options)),
+	/** What this reader window opened at. */
+	readerFirst: (options?: InvokeOptions) => typedError<ReaderFile, IpcError_Serialize>(__TAURI_INVOKE("reader_first", undefined, options)),
+	/** Opens a PDF for this window's page, with where it was left. */
+	pdfOpen: (request: PathRequest, options?: InvokeOptions) => typedError<DocToken_Serialize, IpcError_Serialize>(__TAURI_INVOKE("pdf_open", { request }, options)),
+	/** Saves the ink drawn in this window's PDF into the file. */
+	pdfSave: (request: PdfSaveRequest, options?: InvokeOptions) => typedError<PdfSaved, IpcError_Serialize>(__TAURI_INVOKE("pdf_save", { request }, options)),
+	/** Whether ink can be saved into this window's PDF, asked as ink is first turned on. */
+	pdfInkCheck: (request: InkCheckRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("pdf_ink_check", { request }, options)),
+	/** Keeps where this window's PDF is now, for the next time it opens. */
+	pdfPosition: (request: PdfPositionRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("pdf_position", { request }, options)),
+	/** The reader heard it was asked to close, and saves its ink before closing itself. */
+	readerCloseAnswer: (options?: InvokeOptions) => __TAURI_INVOKE<void>("reader_close_answer", undefined, options),
+	/**
+	 * The reader kept its window open after all (the ink didn't save): a later close asks
+	 * again.
+	 */
+	readerCloseKept: (options?: InvokeOptions) => __TAURI_INVOKE<void>("reader_close_kept", undefined, options),
+	/**
+	 * Closes this window without asking its page again: the reader saved its ink, or was
+	 * told to close without saving.
+	 */
+	windowCloseNow: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("window_close_now", undefined, options)),
+	/**
+	 * What reading.toml left out as it loaded (entries that didn't read, the file kept as
+	 * `.broken`), said once: the first window to ask shows it (final review M7).
+	 */
+	readingProblem: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("reading_problem", undefined, options),
+	/** Opens a book for this window's page, with where it was left. */
+	bookOpen: (request: PathRequest, options?: InvokeOptions) => typedError<BookToken_Serialize, IpcError_Serialize>(__TAURI_INVOKE("book_open", { request }, options)),
+	/** Keeps where this window's book is now, for the next time it opens. */
+	bookPosition: (request: BookPositionRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("book_position", { request }, options)),
+	/** Where the Books shelf reads now. */
+	booksFolderGet: (options?: InvokeOptions) => __TAURI_INVOKE<BooksFolder>("books_folder_get", undefined, options),
+	/** Books folder… (`books.folder`): the shelf reads the folder chosen, or Files' own. */
+	booksFolderSet: (request: BooksFolderRequest_Deserialize, options?: InvokeOptions) => typedError<BooksFolder, IpcError_Serialize>(__TAURI_INVOKE("books_folder_set", { request }, options)),
 	/** The viewer's Full screen, on or off; whether it's full screen now. */
 	windowToggleFullScreen: (options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("window_toggle_full_screen", undefined, options)),
 	/** Where `name` is in the tab's rows: a linked viewer's picture, for the cursor. */
@@ -359,6 +408,123 @@ export const commands = {
 	 * for the person.
 	 */
 	captureChooseFolder: (title: string, start: string, options?: InvokeOptions) => typedError<string | null, IpcError_Serialize>(__TAURI_INVOKE("capture_choose_folder", { title, start }, options)),
+	/**
+	 * Opens what is chosen in a pane in Files' editor (F3, "Open in text editor"); folders
+	 * are left out, and a choice of folders only is refused.
+	 */
+	editorShow: (request: ItemsRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("editor_show", { request }, options)),
+	/**
+	 * The window asks once it listens for files: what it starts with, and from now on
+	 * files come to it as they're opened.
+	 */
+	editorSession: (options?: InvokeOptions) => __TAURI_INVOKE<EditorSession_Serialize>("editor_session", undefined, options),
+	/** Keeps the editor's tabs and folder pane for next launch. */
+	editorKeep: (request: EditorState_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("editor_keep", { request }, options)),
+	/**
+	 * A file for the editor (and F5's reload, and Reopen with encoding…). A copy of a file
+	 * inside an archive opens read-only: edits can't go back into the archive.
+	 */
+	editorOpen: (request: EditorOpenRequest_Deserialize, options?: InvokeOptions) => typedError<OpenedText_Serialize, IpcError_Serialize>(__TAURI_INVOKE("editor_open", { request }, options)),
+	/**
+	 * Saves a tab: its text in the encoding and line ends it came with, written beside the
+	 * file first and swapped in whole, so a failed save leaves the old file as it was. A
+	 * file changed by another program since the tab read it, or a name Save as finds
+	 * taken, waits for the person's answer instead (final review C1, C2).
+	 */
+	editorSave: (request: EditorSaveRequest_Deserialize, options?: InvokeOptions) => typedError<SaveOutcome, IpcError_Serialize>(__TAURI_INVOKE("editor_save", { request }, options)),
+	/** A file's size and last change (Alt+F follows a growing file by these). */
+	editorStamp: (request: EditorPathRequest, options?: InvokeOptions) => typedError<FileStamp, IpcError_Serialize>(__TAURI_INVOKE("editor_stamp", { request }, options)),
+	editorLines: (request: EditorLinesRequest, options?: InvokeOptions) => typedError<EditorLines, IpcError_Serialize>(__TAURI_INVOKE("editor_lines", { request }, options)),
+	/** The line (from 0) that byte `offset` of a big file is on (Ctrl+G `@byte`). */
+	editorLineAtByte: (request: EditorByteRequest, options?: InvokeOptions) => typedError<number, IpcError_Serialize>(__TAURI_INVOKE("editor_line_at_byte", { request }, options)),
+	/** The editor window says whether a tab holds unsaved changes. */
+	editorMarkUnsaved: (request: EditorUnsavedRequest, options?: InvokeOptions) => __TAURI_INVOKE<void>("editor_mark_unsaved", { request }, options),
+	/** Reads the vimrc `[editor] vimrc` names; None when it names none. */
+	editorVimrc: (options?: InvokeOptions) => typedError<VimrcText | null, IpcError_Serialize>(__TAURI_INVOKE("editor_vimrc", undefined, options)),
+	/**
+	 * Links for the Markdown preview's pictures, each through a files-file token of this
+	 * window (DESIGN 7.2); None for a path that isn't a picture file.
+	 */
+	editorPreviewUrls: (request: PreviewUrlsRequest, options?: InvokeOptions) => __TAURI_INVOKE<(string | null)[]>("editor_preview_urls", { request }, options),
+	/** The clipboard's text, for the JSON tree's paste (p, P). */
+	editorClipboardGet: (options?: InvokeOptions) => typedError<string | null, IpcError_Serialize>(__TAURI_INVOKE("editor_clipboard_get", undefined, options)),
+	/** Puts text on the clipboard (the JSON tree's yy, ym, yk, Y; Copy JSON path). */
+	editorClipboardSet: (request: ClipboardTextRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("editor_clipboard_set", { request }, options)),
+	/** A JSON file too big to edit, as a tree: one container's children at a time. */
+	editorJsonChildren: (request: JsonChildrenRequest_Deserialize, options?: InvokeOptions) => typedError<NodeView_Serialize[], IpcError_Serialize>(__TAURI_INVOKE("editor_json_children", { request }, options)),
+	/**
+	 * How many children a big JSON file's top level has (its records, for JSONL), so the
+	 * row after a page can say "5000 of N shown" (final review I12). Counting reads the
+	 * whole file, so it uses a tree of its own: the shown tree keeps answering meanwhile.
+	 */
+	editorJsonTotal: (request: EditorPathRequest, options?: InvokeOptions) => typedError<number | null, IpcError_Serialize>(__TAURI_INVOKE("editor_json_total", { request }, options)),
+	/** A node's path in a big JSON file's tree (Copy JSON path). */
+	editorJsonPath: (request: JsonNodeRequest, options?: InvokeOptions) => typedError<string, IpcError_Serialize>(__TAURI_INVOKE("editor_json_path", { request }, options)),
+	/** A node's value as written, in a big JSON file (Enter, a picture, yy). */
+	editorJsonValue: (request: JsonNodeRequest, options?: InvokeOptions) => typedError<string, IpcError_Serialize>(__TAURI_INVOKE("editor_json_value", { request }, options)),
+	/** The picture a JSON string holds (base64 or a data: URL), if it holds one. */
+	editorFindPicture: (request: FindPictureRequest, options?: InvokeOptions) => __TAURI_INVOKE<JsonPicture | null>("editor_find_picture", { request }, options),
+	/** The inspector's look at a file (Alt+I). */
+	editorInspect: (request: EditorPathRequest, options?: InvokeOptions) => typedError<Inspection_Serialize, IpcError_Serialize>(__TAURI_INVOKE("editor_inspect", { request }, options)),
+	/** Convert indentation to spaces / to tabs / Indent with…: the text re-indented. */
+	editorConvertIndent: (request: ConvertIndentRequest, options?: InvokeOptions) => __TAURI_INVOKE<string>("editor_convert_indent", { request }, options),
+	/** Opens a file in the byte view (or tells how it stands there). */
+	bytesOpen: (request: BytesPathRequest, options?: InvokeOptions) => typedError<BytesInfo, IpcError_Serialize>(__TAURI_INVOKE("bytes_open", { request }, options)),
+	/** Some bytes, as base64 (a window of rows; at most 1 MB). */
+	bytesRead: (request: BytesReadRequest, options?: InvokeOptions) => typedError<string, IpcError_Serialize>(__TAURI_INVOKE("bytes_read", { request }, options)),
+	/** Overwrites or inserts bytes. */
+	bytesEdit: (request: BytesEditRequest, options?: InvokeOptions) => typedError<BytesInfo, IpcError_Serialize>(__TAURI_INVOKE("bytes_edit", { request }, options)),
+	/** Fill with zeros: the range's bytes become 0. */
+	bytesFillZero: (request: BytesRangeRequest, options?: InvokeOptions) => typedError<BytesInfo, IpcError_Serialize>(__TAURI_INVOKE("bytes_fill_zero", { request }, options)),
+	/** Saves the byte view's edits to the file (Ctrl+S in the byte view). */
+	bytesSave: (request: BytesPathRequest, options?: InvokeOptions) => typedError<BytesInfo, IpcError_Serialize>(__TAURI_INVOKE("bytes_save", { request }, options)),
+	/**
+	 * Save range as… (and the byte view's Save as): the range's bytes, as edited, in a
+	 * file of their own; a name that's taken waits for Replace it? (final review C2).
+	 */
+	bytesSaveRange: (request: BytesSaveRangeRequest, options?: InvokeOptions) => typedError<SaveOutcome, IpcError_Serialize>(__TAURI_INVOKE("bytes_save_range", { request }, options)),
+	/** F7 and Shift+F7 after Compare with…: the next or previous byte where the two differ. */
+	bytesNextDifference: (request: BytesDifferenceRequest, options?: InvokeOptions) => typedError<number | null, IpcError_Serialize>(__TAURI_INVOKE("bytes_next_difference", { request }, options)),
+	/** Copy as…: the selection, as a paste-ready literal, on the clipboard. */
+	bytesCopyAs: (request: BytesCopyAsRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("bytes_copy_as", { request }, options)),
+	/** Leaves a file's byte view, dropping its unsaved edits. */
+	bytesClose: (request: BytesPathRequest, options?: InvokeOptions) => __TAURI_INVOKE<void>("bytes_close", { request }, options),
+	/**
+	 * Starts a shell (`[terminal] shell`, `program`) for the panel of `window`; its output
+	 * arrives on `channel`. Returns the terminal's id, which only that window reaches.
+	 */
+	terminalOpen: (request: TerminalOpenRequest, channel: Channel<TerminalEvent_Serialize>, options?: InvokeOptions) => typedError<number, IpcError_Serialize>(__TAURI_INVOKE("terminal_open", { request, channel }, options)),
+	/** What was typed in the panel, for the shell. */
+	terminalWrite: (request: TerminalWriteRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("terminal_write", { request }, options)),
+	/**
+	 * The shell goes to `folder` and keeps what is typed (the integration's hidden
+	 * Ctrl+Alt+Shift+F24): "Terminal follows pane" and Open terminal here. Its answer
+	 * arrives as a `went` or `goErr` event.
+	 */
+	terminalGoTo: (request: TerminalGoToRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("terminal_go_to", { request }, options)),
+	/** The panel's new size, in characters. */
+	terminalResize: (request: TerminalResizeRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("terminal_resize", { request }, options)),
+	/** Ends the shell and closes its console (the panel closed, or a new shell replaces it). */
+	terminalClose: (request: TerminalCloseRequest, options?: InvokeOptions) => __TAURI_INVOKE<void>("terminal_close", { request }, options),
+	/**
+	 * Opens a web link the terminal showed, in the browser, once the person said yes in
+	 * Files' own question.
+	 */
+	terminalOpenLink: (request: TerminalLinkRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("terminal_open_link", { request }, options)),
+	/** A folder's entries for the editor's folder pane. */
+	editorFolderList: (request: FolderListRequest, options?: InvokeOptions) => typedError<FolderEntry[], IpcError_Serialize>(__TAURI_INVOKE("editor_folder_list", { request }, options)),
+	/**
+	 * Ctrl+Shift+N in the editor: files under the folder pane's folder by name; a newer
+	 * find stops this one.
+	 */
+	editorFindFiles: (request: FindFilesRequest, options?: InvokeOptions) => typedError<string[], IpcError_Serialize>(__TAURI_INVOKE("editor_find_files", { request }, options)),
+	/**
+	 * Ctrl+Shift+F in the editor: the text in the files under the folder pane's folder; a
+	 * newer search, or editor_search_stop, stops this one.
+	 */
+	editorSearchFolder: (request: SearchFolderRequest, options?: InvokeOptions) => typedError<FolderHit[], IpcError_Serialize>(__TAURI_INVOKE("editor_search_folder", { request }, options)),
+	/** Stops the editor's search in the folder. */
+	editorSearchStop: (options?: InvokeOptions) => __TAURI_INVOKE<void>("editor_search_stop", undefined, options),
 	/** What the last count in `folder` says of its caps, once: shown under the pane. */
 	sizesNote: (request: SizesNoteRequest, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("sizes_note", { request }, options),
 	/**
@@ -415,11 +581,14 @@ export const commands = {
 	explorerRestart: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("explorer_restart", undefined, options)),
 	/** The link waiting for this window, if any; taking it leaves none. */
 	linkPending: (options?: InvokeOptions) => __TAURI_INVOKE<LinkAnswer | null>("link_pending", undefined, options),
-	/** Whether `files-app://` links open this Files now. */
+	/**
+	 * Whether Files' links open Files now: all of them, so the switch shows off when one
+	 * is missing (final review A-M10).
+	 */
 	linksRegistered: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("links_registered", undefined, options),
 	/**
-	 * "Register Files links": registers `files-app://` and `files.viewer:` for this Files,
-	 * or removes them while they're Files' own. Another app's scheme changes nothing.
+	 * "Register Files links": registers Files' links for this Files, or removes them while
+	 * they're Files' own. Another app's scheme changes nothing.
 	 */
 	linksRegister: (on: boolean, options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("links_register", { on }, options)),
 	/**
@@ -448,12 +617,15 @@ export const events = {
 	captureEnded: makeEvent<CaptureEnded_Serialize, CaptureEnded_Deserialize>("capture-ended"),
 	capturesChanged: makeEvent<CapturesChanged, CapturesChanged>("captures-changed"),
 	dragOverWindow: makeEvent<DragOverWindow, DragOverWindow>("drag-over-window"),
+	editorCloseAsked: makeEvent<EditorCloseAsked, EditorCloseAsked>("editor-close-asked"),
+	editorOpenFiles: makeEvent<EditorOpenFiles, EditorOpenFiles>("editor-open-files"),
 	exitDuringRecording: makeEvent<ExitDuringRecording, ExitDuringRecording>("exit-during-recording"),
 	gitChanged: makeEvent<GitChanged, GitChanged>("git-changed"),
 	helperRestarted: makeEvent<HelperRestarted, HelperRestarted>("helper-restarted"),
 	jobChanged: makeEvent<JobChanged_Serialize, JobChanged_Deserialize>("job-changed"),
 	linkWaiting: makeEvent<LinkWaiting, LinkWaiting>("link-waiting"),
 	quitAsked: makeEvent<QuitAsked, QuitAsked>("quit-asked"),
+	readerCloseAsked: makeEvent<ReaderCloseAsked, ReaderCloseAsked>("reader-close-asked"),
 	settingsChanged: makeEvent<SettingsChanged_Serialize, SettingsChanged_Deserialize>("settings-changed"),
 	staleCopy: makeEvent<StaleCopy, StaleCopy>("stale-copy"),
 	updateNotice: makeEvent<UpdateNotice, UpdateNotice>("update-notice"),
@@ -649,6 +821,257 @@ export type BinRestored = {
 	problems: string[],
 };
 
+/**  How a book flows: page by page, or one long scroll (`S`). */
+export type BookFlow = "paginated" | "scrolled";
+
+/**  What the books reader reads a book as. */
+export type BookFormat = "epub" | 
+/**  A comic book: pictures in a zip. */
+"cbz" | 
+/**  MOBI, and Kindle's AZW3 (KF8), which is read the same way. */
+"mobi" | "fb2";
+
+/**  A file inside an EPUB or comic book. */
+export type BookPart = {
+	/**  Folders joined by `/`, as the book names it. */
+	name: string,
+	size: number,
+};
+
+/**  Where a book was left: its standard EPUB location and how far through it. */
+export type BookPos = {
+	cfi: string,
+	progress: number | null,
+};
+
+export type BookPositionRequest = {
+	token: string,
+	pos: BookPos,
+};
+
+/**  A book opened for a window's page: where it reads the book's parts. */
+export type BookToken = BookToken_Serialize | BookToken_Deserialize;
+
+/**  A book opened for a window's page: where it reads the book's parts. */
+export type BookToken_Deserialize = {
+	token: string,
+	format: BookFormat,
+	/**
+	 *  An EPUB's or comic's files are read at `http://files-content.localhost/<token>/`
+	 *  and their names; a MOBI or FB2 is the file itself, read in ranges.
+	 */
+	url: string,
+	size: number,
+	/**  The files inside an EPUB or comic book; none for the others. */
+	parts: BookPart[],
+	/**  Where this book was left last time (reading.toml). */
+	resume?: BookPos | null,
+	/**  When it was last read before this opening, in ms since 1970. */
+	lastReadMs?: number | null,
+};
+
+/**  A book opened for a window's page: where it reads the book's parts. */
+export type BookToken_Serialize = {
+	token: string,
+	format: BookFormat,
+	/**
+	 *  An EPUB's or comic's files are read at `http://files-content.localhost/<token>/`
+	 *  and their names; a MOBI or FB2 is the file itself, read in ranges.
+	 */
+	url: string,
+	size: number,
+	/**  The files inside an EPUB or comic book; none for the others. */
+	parts: BookPart[],
+	/**  Where this book was left last time (reading.toml). */
+	resume: BookPos | null,
+	/**  When it was last read before this opening, in ms since 1970. */
+	lastReadMs: number | null,
+};
+
+/**
+ *  `[books]`: the books folder and server, and Part II's reading settings (DESIGN 8.2,
+ *  FR-13). The reader keeps each number in its range and step and each choice among its
+ *  own (the catalog in apps/desktop's books settings-model.ts); unknown keys are kept.
+ */
+export type BooksConfig = BooksConfig_Serialize | BooksConfig_Deserialize;
+
+/**
+ *  `[books]`: the books folder and server, and Part II's reading settings (DESIGN 8.2,
+ *  FR-13). The reader keeps each number in its range and step and each choice among its
+ *  own (the catalog in apps/desktop's books settings-model.ts); unknown keys are kept.
+ */
+export type BooksConfig_Deserialize = {
+	/**  Where the Books shelf reads; empty is Files' own, `<data folder>\books`. */
+	folder?: string,
+	/**  The books' server (Q-4): not set up yet. */
+	server?: string,
+	/**  `book`, `serif` or `sans`. */
+	font?: string,
+	/**  `book` or `cascadia`. */
+	mono?: string,
+	/**  Text size, 50 to 300 %. */
+	size?: number,
+	weight?: number,
+	/**  The smallest text, in pixels; 0 is none. */
+	min_size?: number,
+	line_height?: number | null,
+	/**  Space between paragraphs, in em. */
+	paragraph?: number | null,
+	/**  First-line indent, in em. */
+	indent?: number | null,
+	word_spacing?: number | null,
+	letter_spacing?: number | null,
+	/**  Top and bottom margins, in pixels. */
+	margin?: number,
+	/**  Side margins, in % of the page's width. */
+	gap?: number,
+	/**  Line length, in characters. */
+	measure?: number,
+	/**  `book`, `justify` or `left`. */
+	align?: string,
+	hyphenate?: boolean,
+	chapter_title?: boolean,
+	page_progress?: boolean,
+	progress_line?: boolean,
+	/**  `files`, `light`, `sepia`, `dark` or `custom` ("Your own"). */
+	theme?: string,
+	text_color?: string,
+	page_color?: string,
+	/**  `keep`, `fit` or `replace`. */
+	book_colors?: string,
+	invert_pictures?: boolean,
+	/**  `keep` or `override`. */
+	styles?: string,
+};
+
+/**
+ *  `[books]`: the books folder and server, and Part II's reading settings (DESIGN 8.2,
+ *  FR-13). The reader keeps each number in its range and step and each choice among its
+ *  own (the catalog in apps/desktop's books settings-model.ts); unknown keys are kept.
+ */
+export type BooksConfig_Serialize = {
+	/**  Where the Books shelf reads; empty is Files' own, `<data folder>\books`. */
+	folder: string,
+	/**  The books' server (Q-4): not set up yet. */
+	server: string,
+	/**  `book`, `serif` or `sans`. */
+	font: string,
+	/**  `book` or `cascadia`. */
+	mono: string,
+	/**  Text size, 50 to 300 %. */
+	size: number,
+	weight: number,
+	/**  The smallest text, in pixels; 0 is none. */
+	min_size: number,
+	line_height: number | null,
+	/**  Space between paragraphs, in em. */
+	paragraph: number | null,
+	/**  First-line indent, in em. */
+	indent: number | null,
+	word_spacing: number | null,
+	letter_spacing: number | null,
+	/**  Top and bottom margins, in pixels. */
+	margin: number,
+	/**  Side margins, in % of the page's width. */
+	gap: number,
+	/**  Line length, in characters. */
+	measure: number,
+	/**  `book`, `justify` or `left`. */
+	align: string,
+	hyphenate: boolean,
+	chapter_title: boolean,
+	page_progress: boolean,
+	progress_line: boolean,
+	/**  `files`, `light`, `sepia`, `dark` or `custom` ("Your own"). */
+	theme: string,
+	text_color: string,
+	page_color: string,
+	/**  `keep`, `fit` or `replace`. */
+	book_colors: string,
+	invert_pictures: boolean,
+	/**  `keep` or `override`. */
+	styles: string,
+};
+
+/**
+ *  The folder the Books shelf reads, and whether it's Files' own (Books folder… says
+ *  "Files' own: <path>").
+ */
+export type BooksFolder = {
+	path: string,
+	isOwn: boolean,
+};
+
+export type BooksFolderRequest = BooksFolderRequest_Serialize | BooksFolderRequest_Deserialize;
+
+export type BooksFolderRequest_Deserialize = {
+	/**  None for Files' own. */
+	path?: string | null,
+};
+
+export type BooksFolderRequest_Serialize = {
+	/**  None for Files' own. */
+	path: string | null,
+};
+
+export type BytesCopyAsRequest = {
+	path: string,
+	offset: number | null,
+	len: number,
+	form: CopyAs,
+	upper: boolean,
+};
+
+export type BytesDifferenceRequest = {
+	path: string,
+	other: string,
+	from: number | null,
+	forward: boolean,
+};
+
+export type BytesEditRequest = {
+	path: string,
+	offset: number | null,
+	/**  The bytes, as base64. */
+	bytes: string,
+	/**  Insert (the Insert key's mode) rather than overwrite. */
+	insert: boolean,
+};
+
+/**  A file in the byte view: its length and whether it holds unsaved edits. */
+export type BytesInfo = {
+	len: number,
+	isChanged: boolean,
+};
+
+export type BytesPathRequest = {
+	path: string,
+};
+
+export type BytesRangeRequest = {
+	path: string,
+	offset: number | null,
+	len: number | null,
+};
+
+export type BytesReadRequest = {
+	path: string,
+	offset: number | null,
+	len: number,
+};
+
+export type BytesSaveRangeRequest = {
+	path: string,
+	offset: number | null,
+	len: number | null,
+	target: string,
+	/**  Replace chosen: a file already under `target` may go. */
+	replace: boolean,
+};
+
+/**  `byteswidth`: a number of bytes a row, or a word (`"fit"`: as many as the window shows). */
+export type BytesWidth = number | string;
+
 /**
  *  Told to the windows when a capture ends: the note to show, and the file when there is
  *  one (a pane showing its folder reads it again).
@@ -841,6 +1264,10 @@ export type ClipboardCopyRequest_Serialize = {
  */
 export type ClipboardHolds = "files" | "picture" | "nothing";
 
+export type ClipboardTextRequest = {
+	text: string,
+};
+
 /**  One cell's value, for the column in the same place of the request's list. */
 export type ColumnValue = 
 /**  Nothing to show: a folder's dimensions, a checksum not read yet. */
@@ -960,9 +1387,12 @@ export type Config_Deserialize = {
 	thumbs?: ThumbsConfig_Deserialize,
 	pictures?: PicturesConfig_Deserialize,
 	viewer?: ViewerConfig_Deserialize,
+	books?: BooksConfig_Deserialize,
 	sizes?: SizesConfig_Deserialize,
 	git?: GitConfig_Deserialize,
 	search?: SearchConfig_Deserialize,
+	editor?: EditorConfig_Deserialize,
+	terminal?: TerminalConfig_Deserialize,
 	/**  `[[favourite]]` entries, in the order shown. */
 	favourite?: Favourite[],
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
@@ -991,9 +1421,12 @@ export type Config_Serialize = {
 	thumbs: ThumbsConfig_Serialize,
 	pictures: PicturesConfig_Serialize,
 	viewer: ViewerConfig_Serialize,
+	books: BooksConfig_Serialize,
 	sizes: SizesConfig_Serialize,
 	git: GitConfig_Serialize,
 	search: SearchConfig_Serialize,
+	editor: EditorConfig_Serialize,
+	terminal: TerminalConfig_Serialize,
 	/**  `[[favourite]]` entries, in the order shown. */
 	favourite: Favourite[],
 	/**  In file order: when two lines claim one key, the first wins (DESIGN 7.6). */
@@ -1016,6 +1449,16 @@ export type ContextMenuConfig_Serialize = {
 	timeout_ms: number,
 	pinned: PinnedEntry[],
 };
+
+export type ConvertIndentRequest = {
+	text: string,
+	to: Indent,
+	/**  The columns a level takes in the text as it is (a tab reaches the next stop). */
+	tabWidth: number,
+};
+
+/**  The forms Copy as… writes. */
+export type CopyAs = "hex" | "cArray" | "rustArray" | "pythonBytes" | "base64" | "textColumn";
 
 export type CopyMode = "copy" | "move";
 
@@ -1067,6 +1510,52 @@ export type DiagnosticsInfo_Serialize = {
 	windowOpens: OpenSummary | null,
 	/**  None until a view first shows a thumbnail. */
 	thumbnails: ThumbSummary_Serialize | null,
+};
+
+/**
+ *  A document opened for a window's page: where it reads the bytes, how many there are,
+ *  and whether anything may be saved into it.
+ */
+export type DocToken = DocToken_Serialize | DocToken_Deserialize;
+
+/**
+ *  A document opened for a window's page: where it reads the bytes, how many there are,
+ *  and whether anything may be saved into it.
+ */
+export type DocToken_Deserialize = {
+	token: string,
+	/**  `http://files-file.localhost/<token>`, read with HTTP ranges. */
+	url: string,
+	size: number,
+	/**  Ink can't be saved here (Part II Gotcha 4). */
+	readOnly: boolean,
+	/**
+	 *  When the file last changed, in ms since 1970: a save checks no one else changed it.
+	 *  (Typed as the number it is in JavaScript; f64 would let it be null.)
+	 */
+	modifiedMs: number,
+	/**  Where this PDF was left last time (reading.toml). */
+	resume?: PdfPos | null,
+};
+
+/**
+ *  A document opened for a window's page: where it reads the bytes, how many there are,
+ *  and whether anything may be saved into it.
+ */
+export type DocToken_Serialize = {
+	token: string,
+	/**  `http://files-file.localhost/<token>`, read with HTTP ranges. */
+	url: string,
+	size: number,
+	/**  Ink can't be saved here (Part II Gotcha 4). */
+	readOnly: boolean,
+	/**
+	 *  When the file last changed, in ms since 1970: a save checks no one else changed it.
+	 *  (Typed as the number it is in JavaScript; f64 would let it be null.)
+	 */
+	modifiedMs: number,
+	/**  Where this PDF was left last time (reading.toml). */
+	resume: PdfPos | null,
 };
 
 /**  A drag of files over the window, told to its page. */
@@ -1145,6 +1634,287 @@ export type DuplicatesRequest = {
 	folder: string,
 };
 
+export type EditorByteRequest = {
+	path: string,
+	offset: number,
+};
+
+/**
+ *  Sent to the editor window when it's closed with unsaved changes: it asks what to do,
+ *  then closes itself again once they're saved or let go.
+ */
+export type EditorCloseAsked = {
+	asked: boolean,
+};
+
+/**
+ *  `[editor]`: the text editor (DESIGN 8.2; every key and range: Part II "Editor
+ *  settings"). Values out of range are clamped where they are used.
+ */
+export type EditorConfig = EditorConfig_Serialize | EditorConfig_Deserialize;
+
+/**
+ *  `[editor]`: the text editor (DESIGN 8.2; every key and range: Part II "Editor
+ *  settings"). Values out of range are clamped where they are used.
+ */
+export type EditorConfig_Deserialize = {
+	/**  Indent with spaces (`expandtab`/`et`). */
+	expandtab?: boolean,
+	/**  Spaces per indent (`shiftwidth`/`sw`), 1 to 16. */
+	shiftwidth?: number,
+	/**  A tab's width (`tabstop`/`ts`), 1 to 16. */
+	tabstop?: number,
+	softtabstop?: number,
+	/**  Find a file's indent when it opens. */
+	detect_indent?: boolean,
+	number?: boolean,
+	relativenumber?: boolean,
+	cursorline?: boolean,
+	/**  Wrap lines (`Alt+Z`). */
+	wrap?: boolean,
+	/**  Wrap Markdown. */
+	wrap_prose?: boolean,
+	/**  Show tabs and trailing spaces, drawn as `listchars` says. */
+	list?: boolean,
+	listchars?: string,
+	ignorecase?: boolean,
+	smartcase?: boolean,
+	/**  The minimap (`Alt+M`). */
+	minimap?: boolean,
+	/**  Pictures found in JSON's base64 are drawn. */
+	pictures?: boolean,
+	/**  Text size in px, 8 to 32 (`Ctrl+=`, `Ctrl+-`, `Ctrl+0`). */
+	text_size?: number,
+	font?: string,
+	/**  Vim keys. */
+	vim?: boolean,
+	/**  One character. */
+	leader?: string,
+	/**  Your vimrc's path; lines Files can't do are listed, not ignored silently. */
+	vimrc?: string,
+	/**  Enter on a text file in a pane opens it in Files' editor. */
+	enter?: boolean,
+	/**  Files up to this many MB (8 to 1024) are edited; bigger ones open read-only. */
+	bound?: number,
+	trim_on_save?: boolean,
+	final_newline?: boolean,
+	/**  A new file's line ends: `LF` or `CRLF`. */
+	new_eol?: string,
+	/**  The byte view inserts into files up to this many GiB (1 to 4096). */
+	bytes_copy?: number,
+	/**  Bytes a row: 8, 16, 24, 32 or "fit". */
+	byteswidth?: BytesWidth,
+	/**  Bytes grouped by 1, 2, 4 or 8. */
+	bytesgroup?: number,
+	/**  `hex` or `decimal`. */
+	bytesoffset?: string,
+	/**  The side column: `ascii`, `latin1`, `utf8`, `utf16le` or `utf16be`. */
+	bytestext?: string,
+	bytesupper?: boolean,
+	bytescolours?: boolean,
+	/**  `;`-separated `.desc` files the inspector decodes protobuf with. */
+	protobuf_descriptors?: string,
+};
+
+/**
+ *  `[editor]`: the text editor (DESIGN 8.2; every key and range: Part II "Editor
+ *  settings"). Values out of range are clamped where they are used.
+ */
+export type EditorConfig_Serialize = {
+	/**  Indent with spaces (`expandtab`/`et`). */
+	expandtab: boolean,
+	/**  Spaces per indent (`shiftwidth`/`sw`), 1 to 16. */
+	shiftwidth: number,
+	/**  A tab's width (`tabstop`/`ts`), 1 to 16. */
+	tabstop: number,
+	softtabstop: number,
+	/**  Find a file's indent when it opens. */
+	detect_indent: boolean,
+	number: boolean,
+	relativenumber: boolean,
+	cursorline: boolean,
+	/**  Wrap lines (`Alt+Z`). */
+	wrap: boolean,
+	/**  Wrap Markdown. */
+	wrap_prose: boolean,
+	/**  Show tabs and trailing spaces, drawn as `listchars` says. */
+	list: boolean,
+	listchars: string,
+	ignorecase: boolean,
+	smartcase: boolean,
+	/**  The minimap (`Alt+M`). */
+	minimap: boolean,
+	/**  Pictures found in JSON's base64 are drawn. */
+	pictures: boolean,
+	/**  Text size in px, 8 to 32 (`Ctrl+=`, `Ctrl+-`, `Ctrl+0`). */
+	text_size: number,
+	font: string,
+	/**  Vim keys. */
+	vim: boolean,
+	/**  One character. */
+	leader: string,
+	/**  Your vimrc's path; lines Files can't do are listed, not ignored silently. */
+	vimrc: string,
+	/**  Enter on a text file in a pane opens it in Files' editor. */
+	enter: boolean,
+	/**  Files up to this many MB (8 to 1024) are edited; bigger ones open read-only. */
+	bound: number,
+	trim_on_save: boolean,
+	final_newline: boolean,
+	/**  A new file's line ends: `LF` or `CRLF`. */
+	new_eol: string,
+	/**  The byte view inserts into files up to this many GiB (1 to 4096). */
+	bytes_copy: number,
+	/**  Bytes a row: 8, 16, 24, 32 or "fit". */
+	byteswidth: BytesWidth,
+	/**  Bytes grouped by 1, 2, 4 or 8. */
+	bytesgroup: number,
+	/**  `hex` or `decimal`. */
+	bytesoffset: string,
+	/**  The side column: `ascii`, `latin1`, `utf8`, `utf16le` or `utf16be`. */
+	bytestext: string,
+	bytesupper: boolean,
+	bytescolours: boolean,
+	/**  `;`-separated `.desc` files the inspector decodes protobuf with. */
+	protobuf_descriptors: string,
+};
+
+/**  Some lines of a file too big to edit. */
+export type EditorLines = {
+	lines: string[],
+	/**  The file's lines when it was last indexed. */
+	total: number,
+};
+
+export type EditorLinesRequest = {
+	path: string,
+	first: number,
+	count: number,
+};
+
+/**  Sent to the editor window when files are opened while it's open. */
+export type EditorOpenFiles = {
+	paths: string[],
+};
+
+export type EditorOpenRequest = EditorOpenRequest_Serialize | EditorOpenRequest_Deserialize;
+
+export type EditorOpenRequest_Deserialize = {
+	path: string,
+	/**  Reopen with encoding…: the encoding to read the file in; None for the one found. */
+	encoding?: string | null,
+};
+
+export type EditorOpenRequest_Serialize = {
+	path: string,
+	/**  Reopen with encoding…: the encoding to read the file in; None for the one found. */
+	encoding: string | null,
+};
+
+export type EditorPathRequest = {
+	path: string,
+};
+
+export type EditorSaveRequest = EditorSaveRequest_Serialize | EditorSaveRequest_Deserialize;
+
+export type EditorSaveRequest_Deserialize = {
+	path: string,
+	text: string,
+	encoding: string,
+	bom: boolean,
+	eol: Eol,
+	/**
+	 *  The file as the tab last read or saved it: a file that differs now was changed by
+	 *  another program, and the save asks first. None: write whatever is there (a new
+	 *  text, Save as, or Overwrite chosen).
+	 */
+	expected?: FileStamp | null,
+	/**
+	 *  Whether a file already under the name may be replaced: the tab's own file, or
+	 *  Replace chosen; false for Save as onto a name, which asks first when it's taken.
+	 */
+	replace: boolean,
+};
+
+export type EditorSaveRequest_Serialize = {
+	path: string,
+	text: string,
+	encoding: string,
+	bom: boolean,
+	eol: Eol,
+	/**
+	 *  The file as the tab last read or saved it: a file that differs now was changed by
+	 *  another program, and the save asks first. None: write whatever is there (a new
+	 *  text, Save as, or Overwrite chosen).
+	 */
+	expected: FileStamp | null,
+	/**
+	 *  Whether a file already under the name may be replaced: the tab's own file, or
+	 *  Replace chosen; false for Save as onto a name, which asks first when it's taken.
+	 */
+	replace: boolean,
+};
+
+/**  What the editor window starts with: the tabs saved last time and files waiting for it. */
+export type EditorSession = EditorSession_Serialize | EditorSession_Deserialize;
+
+/**  What the editor window starts with: the tabs saved last time and files waiting for it. */
+export type EditorSession_Deserialize = {
+	saved: EditorState_Deserialize,
+	open: string[],
+};
+
+/**  What the editor window starts with: the tabs saved last time and files waiting for it. */
+export type EditorSession_Serialize = {
+	saved: EditorState_Serialize,
+	open: string[],
+};
+
+/**
+ *  `[editor]` in state.toml: whether the folder pane shows, its width, and the tabs that
+ *  reopen next launch (`[[editor.tab]]`).
+ */
+export type EditorState = EditorState_Serialize | EditorState_Deserialize;
+
+/**
+ *  `[editor]` in state.toml: whether the folder pane shows, its width, and the tabs that
+ *  reopen next launch (`[[editor.tab]]`).
+ */
+export type EditorState_Deserialize = {
+	tree?: boolean,
+	tree_width?: number,
+	tab?: EditorTab_Deserialize[],
+};
+
+/**
+ *  `[editor]` in state.toml: whether the folder pane shows, its width, and the tabs that
+ *  reopen next launch (`[[editor.tab]]`).
+ */
+export type EditorState_Serialize = {
+	tree: boolean,
+	tree_width: number,
+	tab: EditorTab_Serialize[],
+};
+
+/**  One editor tab: its file, and where the cursor was (a position in the text). */
+export type EditorTab = EditorTab_Serialize | EditorTab_Deserialize;
+
+/**  One editor tab: its file, and where the cursor was (a position in the text). */
+export type EditorTab_Deserialize = {
+	path?: string,
+	cursor?: number,
+};
+
+/**  One editor tab: its file, and where the cursor was (a position in the text). */
+export type EditorTab_Serialize = {
+	path: string,
+	cursor: number,
+};
+
+export type EditorUnsavedRequest = {
+	unsaved: boolean,
+};
+
 /**  An entry's place in its listing; stable while the listing lives. */
 export type EntryId = number;
 
@@ -1154,6 +1924,11 @@ export type EntryOpenRequest = {
 	/**  The listing the row came from; ids mean nothing in another one. */
 	generation: number,
 };
+
+/**  A text's line endings. */
+export type Eol = "Lf" | "CrLf" | 
+/**  More than one kind: kept exactly as they are. */
+"Mixed";
 
 /**  What kind of failure crossed the IPC boundary (DESIGN 7.2). */
 export type ErrorCode = "not_found" | "access_denied" | "in_use" | "busy" | "cancelled" | "invalid" | "too_big" | "remote_down" | "needs_answer" | 
@@ -1245,11 +2020,29 @@ export type FavouriteRemoveRequest = {
 	place: string,
 };
 
+/**  A file's size and last change, after a save or when followed. */
+export type FileStamp = {
+	size: number,
+	modifiedMs: number,
+};
+
 /**  A key frame in the trim dialog's filmstrip. */
 export type FilmFrame = {
 	tsMs: number,
 	/**  A small PNG of it, as a data: URL. */
 	picture: string,
+};
+
+export type FindFilesRequest = {
+	root: string,
+	text: string,
+	hidden: boolean,
+};
+
+export type FindPictureRequest = {
+	value: string,
+	/**  The node's path, for the label over the picture. */
+	path: string,
 };
 
 /**  One finished job, as Finished jobs lists it (DESIGN Part II `ops.finished`). */
@@ -1285,6 +2078,25 @@ export type FinishedJob_Serialize = {
 	failed: string | null,
 	/**  The first item, quoted, and how many more. */
 	summary: string,
+};
+
+/**  One entry of a folder in the pane. */
+export type FolderEntry = {
+	name: string,
+	isDir: boolean,
+};
+
+/**  One file holding the text searched for, at its first match. */
+export type FolderHit = {
+	path: string,
+	line: number,
+	column: number,
+	preview: string,
+};
+
+export type FolderListRequest = {
+	path: string,
+	hidden: boolean,
 };
 
 export type FolderMarksRequest = {
@@ -1332,6 +2144,16 @@ export type FoldersConfig_Serialize = {
 	dates: DateStyle,
 	/**  A double click on empty space goes up a folder. */
 	up_on_double_click: boolean,
+};
+
+/**  A picture a string holds. */
+export type FoundPicture = {
+	/**  `image/png`, `image/jpeg`, `image/gif` or `image/webp`. */
+	mime: string,
+	width: number,
+	height: number,
+	/**  The decoded picture's size in bytes. */
+	bytes: number,
 };
 
 export type FrameState = FrameState_Serialize | FrameState_Deserialize;
@@ -1477,6 +2299,40 @@ export type HeldBy = {
 
 /**  Sent to the windows after main restarted a helper that stopped answering (§10). */
 export type HelperRestarted = null;
+
+/**  How a text indents. */
+export type Indent = 
+/**  This many spaces a level. */
+{ kind: "spaces"; width: number } | { kind: "tabs" } | 
+/**  Nothing to tell by. */
+{ kind: "unknown" };
+
+export type InkCheckRequest = {
+	token: string,
+};
+
+/**  What the inspector found in some bytes. */
+export type Inspection = Inspection_Serialize | Inspection_Deserialize;
+
+/**  What the inspector found in some bytes. */
+export type Inspection_Deserialize = {
+	format?: string | null,
+	encodings: ([string, number | null])[],
+	topWords: ([string, number])[],
+	pgpArmor: boolean,
+	protobuf?: string | null,
+	problems: string[],
+};
+
+/**  What the inspector found in some bytes. */
+export type Inspection_Serialize = {
+	format: string | null,
+	encodings: ([string, number | null])[],
+	topWords: ([string, number])[],
+	pgpArmor: boolean,
+	protobuf: string | null,
+	problems: string[],
+};
 
 /**  The one shape every failure takes when it reaches the UI (DESIGN 7.2). */
 export type IpcError = IpcError_Serialize | IpcError_Deserialize;
@@ -1663,6 +2519,38 @@ export type JobSummary = {
 	itemsDone: number,
 	itemsSkipped: number,
 	bytesDone: number,
+};
+
+export type JsonChildrenRequest = JsonChildrenRequest_Serialize | JsonChildrenRequest_Deserialize;
+
+export type JsonChildrenRequest_Deserialize = {
+	path: string,
+	/**  None for the top level. */
+	node?: number | null,
+	first: number,
+	count: number,
+};
+
+export type JsonChildrenRequest_Serialize = {
+	path: string,
+	/**  None for the top level. */
+	node: number | null,
+	first: number,
+	count: number,
+};
+
+/**  What a value is. */
+export type JsonKind = "object" | "array" | "string" | "number" | "bool" | "null";
+
+export type JsonNodeRequest = {
+	path: string,
+	node: number | null,
+};
+
+/**  A picture inside a JSON string, and the label Part II puts over it. */
+export type JsonPicture = {
+	picture: FoundPicture,
+	label: string,
 };
 
 /**
@@ -2043,6 +2931,33 @@ export type NoBinSides_Serialize = {
 	right: string | null,
 };
 
+/**  One child as the tree shows it. */
+export type NodeView = NodeView_Serialize | NodeView_Deserialize;
+
+/**  One child as the tree shows it. */
+export type NodeView_Deserialize = {
+	node: number,
+	/**  A member's key, or `[26]` for an element or a record. */
+	key: string,
+	kind: JsonKind,
+	/**  A value as written (cut short), or `{...}` and `[...]` for containers. */
+	preview: string,
+	/**  A container's keys or items, when counted. */
+	childCount?: number | null,
+};
+
+/**  One child as the tree shows it. */
+export type NodeView_Serialize = {
+	node: number,
+	/**  A member's key, or `[26]` for an element or a record. */
+	key: string,
+	kind: JsonKind,
+	/**  A value as written (cut short), or `{...}` and `[...]` for containers. */
+	preview: string,
+	/**  A container's keys or items, when counted. */
+	childCount: number | null,
+};
+
 /**  What a job is to do. */
 export type OpSpec = OpSpec_Serialize | OpSpec_Deserialize;
 
@@ -2064,11 +2979,23 @@ export type OpenOutcome = OpenOutcome_Serialize | OpenOutcome_Deserialize;
 
 export type OpenOutcome_Deserialize = { kind: "navigated"; view: PaneView_Deserialize } | { kind: "launched" } | 
 /**  A picture, for Files' viewer (`[pictures] open_in_viewer`). */
-{ kind: "picture"; path: string };
+{ kind: "picture"; path: string } | 
+/**  A text file, for Files' editor (`[editor] enter`). */
+{ kind: "text"; path: string } | 
+/**  A PDF, for Files' reader (`[pictures] open_in_viewer`: "pictures and PDFs"). */
+{ kind: "pdf"; path: string } | 
+/**  A book, for Files' books reader. */
+{ kind: "book"; path: string };
 
 export type OpenOutcome_Serialize = { kind: "navigated"; view: PaneView_Serialize } | { kind: "launched" } | 
 /**  A picture, for Files' viewer (`[pictures] open_in_viewer`). */
-{ kind: "picture"; path: string };
+{ kind: "picture"; path: string } | 
+/**  A text file, for Files' editor (`[editor] enter`). */
+{ kind: "text"; path: string } | 
+/**  A PDF, for Files' reader (`[pictures] open_in_viewer`: "pictures and PDFs"). */
+{ kind: "pdf"; path: string } | 
+/**  A book, for Files' books reader. */
+{ kind: "book"; path: string };
 
 /**  `OpenTimes` in milliseconds. */
 export type OpenSummary = {
@@ -2076,6 +3003,59 @@ export type OpenSummary = {
 	medianMs: number,
 	p95Ms: number,
 	lastMs: number,
+};
+
+/**  A file as the editor opens it. */
+export type OpenedText = OpenedText_Serialize | OpenedText_Deserialize;
+
+/**  A file as the editor opens it. */
+export type OpenedText_Deserialize = {
+	/**
+	 *  The text, with LF line ends unless they are mixed; None when the file is too big
+	 *  to edit or isn't text: its lines come from the line index, or the byte view.
+	 */
+	text?: string | null,
+	/**  The encoding's name: `UTF-8`, `UTF-16LE`, `windows-1252`, `Shift_JIS`... */
+	encoding: string,
+	bom: boolean,
+	eol: Eol,
+	readOnly: boolean,
+	/**  Why it opened read-only, in a sentence. */
+	note?: string | null,
+	size: number,
+	/**
+	 *  The file's last change when it was read (ms since 1970): with `size`, what a save
+	 *  checks to find the file changed by another program meanwhile.
+	 */
+	modifiedMs: number,
+	isBinary: boolean,
+	/**  How the text indents (`detect_indent` decides whether the editor uses it). */
+	indent: Indent,
+};
+
+/**  A file as the editor opens it. */
+export type OpenedText_Serialize = {
+	/**
+	 *  The text, with LF line ends unless they are mixed; None when the file is too big
+	 *  to edit or isn't text: its lines come from the line index, or the byte view.
+	 */
+	text: string | null,
+	/**  The encoding's name: `UTF-8`, `UTF-16LE`, `windows-1252`, `Shift_JIS`... */
+	encoding: string,
+	bom: boolean,
+	eol: Eol,
+	readOnly: boolean,
+	/**  Why it opened read-only, in a sentence. */
+	note: string | null,
+	size: number,
+	/**
+	 *  The file's last change when it was read (ms since 1970): with `size`, what a save
+	 *  checks to find the file changed by another program meanwhile.
+	 */
+	modifiedMs: number,
+	isBinary: boolean,
+	/**  How the text indents (`detect_indent` decides whether the editor uses it). */
+	indent: Indent,
 };
 
 export type OpsAnswerRequest = {
@@ -2193,6 +3173,39 @@ export type PathRequest = {
 	path: string,
 };
 
+/**  Where a PDF was left: its page, how far down it (a fraction), its columns and zoom. */
+export type PdfPos = {
+	page: number,
+	scroll: number | null,
+	columns: number,
+	zoom: PdfZoom,
+};
+
+export type PdfPositionRequest = {
+	token: string,
+	pos: PdfPos,
+};
+
+export type PdfSaveRequest = {
+	token: string,
+	/**  How many bytes pdf.js read: the saved file starts with them. */
+	baseSize: number,
+	/**  The modified time from the open or the last save. */
+	modifiedMs: number,
+	/**  pdf.js's update after those bytes. */
+	tail: number[],
+};
+
+export type PdfSaved = {
+	modifiedMs: number,
+};
+
+/**
+ *  A PDF's zoom: `"fit"` to the window, or a scale (1 is 100 %), in the file and over
+ *  IPC alike.
+ */
+export type PdfZoom = ZoomWord | number | null;
+
 export type PictureRequest = PictureRequest_Serialize | PictureRequest_Deserialize;
 
 export type PictureRequest_Deserialize = {
@@ -2253,6 +3266,10 @@ export type PreviewFile = {
 
 export type PreviewOpenRequest = {
 	path: string,
+};
+
+export type PreviewUrlsRequest = {
+	paths: string[],
 };
 
 /**  What Properties shows. The 64-bit counts are typed as numbers, as Row's are. */
@@ -2347,9 +3364,16 @@ ratio: number } |
  */
 { kind: "names"; renames: NameMap[]; more: number; moving: boolean };
 
-/**  Sent to a window when quitting would stop jobs still running: it asks first. */
+/**
+ *  Sent to a window when quitting would stop jobs still running, lose an editor's
+ *  unsaved changes or end a program running in a terminal: it asks first.
+ */
 export type QuitAsked = {
 	jobs: number,
+	/**  The text editor holds unsaved changes. */
+	unsaved: boolean,
+	/**  Terminals running a program now. */
+	programs: number,
 };
 
 /**  Which files a checksum job reads. */
@@ -2364,6 +3388,15 @@ export type ReadWhich =
  *  re-verify).
  */
 "kept";
+
+/**  Sent to a PDF reader asked to close: it saves its ink, then closes itself. */
+export type ReaderCloseAsked = null;
+
+/**  The document a reader window shows. */
+export type ReaderFile = {
+	path: string,
+	name: string,
+};
 
 /**  One recent folder; the window ranks them. */
 export type RecentFolderDto = {
@@ -2603,6 +3636,15 @@ export type RunningJob_Serialize = {
 	progress: JobProgress_Serialize,
 };
 
+/**  What a save did, or why it waits for an answer. */
+export type SaveOutcome = 
+/**  Saved: the file as it is now. */
+{ kind: "saved"; stamp: FileStamp } | 
+/**  Not saved: another program changed the file since the tab read it (as it is now). */
+{ kind: "changed"; stamp: FileStamp } | 
+/**  Not saved: Save as names a file that is there already. */
+{ kind: "exists" };
+
 /**  `[search]`: name and content search (DESIGN Part II "Search"). */
 export type SearchConfig = SearchConfig_Serialize | SearchConfig_Deserialize;
 
@@ -2624,6 +3666,14 @@ export type SearchConfig_Serialize = {
 	follow: boolean,
 	/**  `search.by_folder`: results are grouped by the folder they're in. */
 	by_folder: boolean,
+};
+
+export type SearchFolderRequest = {
+	root: string,
+	text: string,
+	matchCase: boolean,
+	regex: boolean,
+	hidden: boolean,
 };
 
 export type SearchRequest = {
@@ -2896,7 +3946,12 @@ export type SortField = "name" | "size" | "modified" | "created" | "accessed" |
 /**  The type's name, as the Type column shows it. */
 "type" | 
 /**  A search result's folder, ignoring case (the Folder column). */
-"folder";
+"folder" | 
+/**
+ *  The Books shelf's columns (Part II: they sort by header): the title and authors
+ *  the book names, ignoring case, how far it's read, and its server.
+ */
+"title" | "author" | "progress" | "server";
 
 export type SortSpec = {
 	field: SortField,
@@ -3061,6 +4116,111 @@ export type TakeoverState_Serialize = {
 	trayHoldsWinE: boolean,
 	/**  The tray has Win+E now: Explorer let go of it (after "Restart File Explorer"). */
 	winEHeld: boolean,
+};
+
+export type TerminalCloseRequest = {
+	id: number,
+};
+
+/**  `[terminal]`: the embedded terminal (DESIGN 8.2, 7.8). */
+export type TerminalConfig = TerminalConfig_Serialize | TerminalConfig_Deserialize;
+
+/**  `[terminal]`: the embedded terminal (DESIGN 8.2, 7.8). */
+export type TerminalConfig_Deserialize = {
+	shell?: TerminalShell,
+	/**  The shell's full path when it isn't on PATH; empty means "From PATH". */
+	program?: string,
+	/**  Text size in px (Ctrl+wheel changes it, Ctrl+0 sets it back). */
+	size?: number,
+	/**  Close the terminal when its shell exits. */
+	close?: boolean,
+	/**  The shell's history: `person`, `off`, or a full path. */
+	history?: string,
+};
+
+/**  `[terminal]`: the embedded terminal (DESIGN 8.2, 7.8). */
+export type TerminalConfig_Serialize = {
+	shell: TerminalShell,
+	/**  The shell's full path when it isn't on PATH; empty means "From PATH". */
+	program: string,
+	/**  Text size in px (Ctrl+wheel changes it, Ctrl+0 sets it back). */
+	size: number,
+	/**  Close the terminal when its shell exits. */
+	close: boolean,
+	/**  The shell's history: `person`, `off`, or a full path. */
+	history: string,
+};
+
+/**  What a terminal sends its window. */
+export type TerminalEvent = TerminalEvent_Serialize | TerminalEvent_Deserialize;
+
+/**  What a terminal sends its window. */
+export type TerminalEvent_Deserialize = 
+/**  What the shell printed, as base64. */
+{ kind: "output"; data: string } | 
+/**  The shell ended (its exit code, when Windows could tell). */
+{ kind: "exit"; code?: number | null } | 
+/**  The integration runs; `readline`: the hidden chords work. */
+{ kind: "ready"; readline: boolean } | 
+/**  At a prompt the shell is in `path`: a folder (`fs`) or another place. */
+{ kind: "where"; path: string; fs: boolean } | 
+/**  A prompt: the shell takes keys again. */
+{ kind: "prompt" } | 
+/**  A line was accepted: a command runs. */
+{ kind: "run" } | { kind: "went"; path: string } | { kind: "goErr"; path: string; message: string } | { kind: "ran"; line: string } | { kind: "refused"; line: string } | 
+/**  The typed line and the cursor in it, kept across a go-to. */
+{ kind: "line"; text: string; cursor: number } | 
+/**  A chord found nothing to act on. */
+{ kind: "nothing" };
+
+/**  What a terminal sends its window. */
+export type TerminalEvent_Serialize = 
+/**  What the shell printed, as base64. */
+{ kind: "output"; data: string } | 
+/**  The shell ended (its exit code, when Windows could tell). */
+{ kind: "exit"; code: number | null } | 
+/**  The integration runs; `readline`: the hidden chords work. */
+{ kind: "ready"; readline: boolean } | 
+/**  At a prompt the shell is in `path`: a folder (`fs`) or another place. */
+{ kind: "where"; path: string; fs: boolean } | 
+/**  A prompt: the shell takes keys again. */
+{ kind: "prompt" } | 
+/**  A line was accepted: a command runs. */
+{ kind: "run" } | { kind: "went"; path: string } | { kind: "goErr"; path: string; message: string } | { kind: "ran"; line: string } | { kind: "refused"; line: string } | 
+/**  The typed line and the cursor in it, kept across a go-to. */
+{ kind: "line"; text: string; cursor: number } | 
+/**  A chord found nothing to act on. */
+{ kind: "nothing" };
+
+export type TerminalGoToRequest = {
+	id: number,
+	folder: string,
+};
+
+export type TerminalLinkRequest = {
+	url: string,
+};
+
+export type TerminalOpenRequest = {
+	/**  The active pane's folder; a place that isn't a folder on this PC starts at home. */
+	cwd: string,
+	cols: number,
+	rows: number,
+};
+
+export type TerminalResizeRequest = {
+	id: number,
+	cols: number,
+	rows: number,
+};
+
+/**  Which shell a new terminal runs: `auto` is the first found of pwsh, powershell, cmd. */
+export type TerminalShell = "auto" | "pwsh" | "powershell" | "cmd";
+
+export type TerminalWriteRequest = {
+	id: number,
+	/**  What was typed, as the terminal sends it (keys as escape sequences). */
+	data: string,
 };
 
 export type Theme = "dark" | "light" | "system";
@@ -3312,34 +4472,59 @@ export type VersionDto = {
 	version: number,
 };
 
-/**
- *  `[viewer]`: the image viewer (DESIGN 8.2, FR-11). The PDF and book keys come with
- *  their slices.
- */
+/**  `[viewer]`: the image viewer and the readers (DESIGN 8.2, FR-11, FR-12, FR-13). */
 export type ViewerConfig = ViewerConfig_Serialize | ViewerConfig_Deserialize;
 
-/**
- *  `[viewer]`: the image viewer (DESIGN 8.2, FR-11). The PDF and book keys come with
- *  their slices.
- */
+/**  `[viewer]`: the image viewer and the readers (DESIGN 8.2, FR-11, FR-12, FR-13). */
 export type ViewerConfig_Deserialize = {
 	/**  The thumbnail strip's pictures, in pixels. */
 	strip_size?: number,
 	strip_rows?: number,
 	/**  A new picture keeps the zoom and position (`K`), until toggled. */
 	keep_zoom?: boolean,
+	/**  The PDF reader's contents sidebar is open (`F4`). */
+	pdf_toc?: boolean,
+	/**  The contents show the whole bookmark tree open, not just its top. */
+	pdf_toc_full?: boolean,
+	/**  The contents sidebar's width, in pixels. */
+	pdf_toc_width?: number,
+	/**  Pages to a row in the PDF reader: 1 to 5 (the reader clamps a hand edit). */
+	pdf_columns?: number,
+	/**  Page 1 alone on the first row, so spreads pair as in a printed book (`B`). */
+	pdf_cover?: boolean,
+	/**  Ink's colour, as `#rrggbb`. */
+	ink_color?: string,
+	/**  Ink's line width, in points. */
+	ink_width?: number | null,
+	book_flow?: BookFlow,
+	/**  Columns of a paginated book: 1 or 2. */
+	book_columns?: number,
 };
 
-/**
- *  `[viewer]`: the image viewer (DESIGN 8.2, FR-11). The PDF and book keys come with
- *  their slices.
- */
+/**  `[viewer]`: the image viewer and the readers (DESIGN 8.2, FR-11, FR-12, FR-13). */
 export type ViewerConfig_Serialize = {
 	/**  The thumbnail strip's pictures, in pixels. */
 	strip_size: number,
 	strip_rows: number,
 	/**  A new picture keeps the zoom and position (`K`), until toggled. */
 	keep_zoom: boolean,
+	/**  The PDF reader's contents sidebar is open (`F4`). */
+	pdf_toc: boolean,
+	/**  The contents show the whole bookmark tree open, not just its top. */
+	pdf_toc_full: boolean,
+	/**  The contents sidebar's width, in pixels. */
+	pdf_toc_width: number,
+	/**  Pages to a row in the PDF reader: 1 to 5 (the reader clamps a hand edit). */
+	pdf_columns: number,
+	/**  Page 1 alone on the first row, so spreads pair as in a printed book (`B`). */
+	pdf_cover: boolean,
+	/**  Ink's colour, as `#rrggbb`. */
+	ink_color: string,
+	/**  Ink's line width, in points. */
+	ink_width: number | null,
+	book_flow: BookFlow,
+	/**  Columns of a paginated book: 1 or 2. */
+	book_columns: number,
 };
 
 /**  One picture of a viewer's folder. */
@@ -3385,6 +4570,12 @@ export type ViewerShowing_Deserialize = {
  */
 export type ViewerShowing_Serialize = {
 	path: string | null,
+};
+
+/**  The vimrc `[editor] vimrc` names, for vim mode. */
+export type VimrcText = {
+	path: string,
+	text: string,
 };
 
 /**  What Win+E opens. */
@@ -3487,6 +4678,9 @@ export type WindowNewRequest_Serialize = {
 export type WindowStateChanged = {
 	maximized: boolean,
 };
+
+/**  The one word a zoom may be instead of a number. */
+export type ZoomWord = "fit";
 
 /* Tauri Specta runtime */
 async function typedError<T, E>(result: Promise<T>): Promise<{ status: "ok"; data: T } | { status: "error"; error: E }> {

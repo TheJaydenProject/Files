@@ -14,6 +14,15 @@ pub enum MediaError {
     /// Making a picture or a recording failed; the text says why.
     #[error("{0}")]
     Failed(String),
+    /// A PDF that opens only with its password: its first page can't be drawn.
+    #[error("This PDF opens only with its password.")]
+    Locked,
+    /// A PDF Windows couldn't draw (damaged, or a kind it doesn't read): a PDF, not a
+    /// picture, in what the preview says (final review A-M5).
+    #[error("This PDF's first page couldn't be drawn. {0}")]
+    PdfUnreadable(String),
+    #[error("This book couldn't be read: {0}")]
+    BookUnreadable(String),
 }
 
 /// What to install, by kind: the Store's extension Windows offers for it.

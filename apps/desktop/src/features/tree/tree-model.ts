@@ -1,8 +1,20 @@
 import type { DriveDto, DriveKindDto, GitBadge } from "../../bindings";
-import { BIN_ADDRESS, CAPTURES_ADDRESS, PC_ADDRESS } from "../panes/crumbs";
+import {
+  BIN_ADDRESS,
+  BOOKS_ADDRESS,
+  CAPTURES_ADDRESS,
+  PC_ADDRESS,
+} from "../panes/crumbs";
 
 export type TreeNodeKind =
-  "home" | "favourite" | "pc" | "drive" | "folder" | "bin" | "captures";
+  | "home"
+  | "favourite"
+  | "pc"
+  | "drive"
+  | "folder"
+  | "bin"
+  | "captures"
+  | "books";
 
 /** One visible row of the folder tree. */
 export interface TreeNode {
@@ -139,6 +151,7 @@ export function treeModel(input: TreeInput): TreeNode[] {
     forced.add("pc");
     selected = "captures";
   }
+  if (input.follow && input.activePath === BOOKS_ADDRESS) selected = "books";
   const isOpen = (id: string) =>
     (expanded.has(id) || forced.has(id)) && !input.collapsed?.has(id);
   const canExpand = (place: string) => children.get(place)?.length !== 0;
@@ -250,6 +263,17 @@ export function treeModel(input: TreeInput): TreeNode[] {
       canExpand: false,
     });
   }
+  // The Books shelf, after This PC (Part II's sidebar): a place of its own.
+  rows.push({
+    id: "books",
+    kind: "books",
+    label: "Books",
+    place: BOOKS_ADDRESS,
+    depth: 0,
+    isExpanded: false,
+    isSelected: selected === "books",
+    canExpand: false,
+  });
   return rows;
 }
 

@@ -1,6 +1,11 @@
 import type { TabState_Serialize } from "../../bindings";
 import { archiveParts } from "../archive/archive-model";
-import { BIN_ADDRESS, CAPTURES_ADDRESS, PC_ADDRESS } from "../panes/crumbs";
+import {
+  BIN_ADDRESS,
+  BOOKS_ADDRESS,
+  CAPTURES_ADDRESS,
+  PC_ADDRESS,
+} from "../panes/crumbs";
 
 /** One tab as state.toml keeps it (DESIGN 8.3); hence the snake_case keys. */
 export type TabLayout = TabState_Serialize;
@@ -82,6 +87,7 @@ export function tabTitle(place: string): string {
   if (place === PC_ADDRESS) return "This PC";
   if (place === BIN_ADDRESS) return "Recycle Bin";
   if (place === CAPTURES_ADDRESS) return "Captures";
+  if (place === BOOKS_ADDRESS) return "Books";
   // Inside an archive: its folder, or at its top the archive itself.
   const archive = archiveParts(place);
   if (archive !== null) {

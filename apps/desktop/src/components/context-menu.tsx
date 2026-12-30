@@ -1,5 +1,5 @@
 import { type KeyboardEvent, useEffect, useLayoutEffect, useRef } from "react";
-import type { MenuEntry } from "../commands/menus";
+import { isReachable, type MenuEntry, runsWhenChosen } from "../commands/menus";
 import { KeysHint } from "./keys-hint";
 import "./context-menu.css";
 
@@ -62,9 +62,10 @@ export function ContextMenu({
   }, [onClose]);
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    // The arrows stop on greyed items that say why, so their reason is heard too.
     const items = [
       ...(menuRef.current?.querySelectorAll<HTMLButtonElement>(
-        "button:not([aria-disabled=true])",
+        'button[data-reachable="true"]',
       ) ?? []),
     ];
     const focused = document.activeElement;
@@ -91,7 +92,17 @@ export function ContextMenu({
         // later keypress; cancelling this key stops that click from running it twice.
         const id =
           focused instanceof HTMLElement ? focused.dataset.id : undefined;
-        if (id !== undefined && at >= 0) onRun(id);
+        const chosen = entries.find(
+          (entry) => entry.kind === "item" && entry.id === id,
+        );
+        if (
+          id !== undefined &&
+          at >= 0 &&
+          chosen?.kind === "item" &&
+          runsWhenChosen(chosen)
+        ) {
+          onRun(id);
+        }
         break;
       }
       case "Escape":
@@ -129,10 +140,12 @@ export function ContextMenu({
             aria-checked={entry.isOn ?? undefined}
             className="context-menu-item"
             data-id={entry.id}
+            data-reachable={isReachable(entry)}
             tabIndex={-1}
             aria-disabled={!entry.isEnabled}
+            title={entry.why ?? undefined}
             onClick={() => {
-              if (entry.isEnabled) onRun(entry.id);
+              if (runsWhenChosen(entry)) onRun(entry.id);
             }}
             onPointerMove={(e) => {
               if (entry.isEnabled) e.currentTarget.focus();
@@ -143,7 +156,13 @@ export function ContextMenu({
                 {entry.isOn ? "✓" : ""}
               </span>
             )}
-            <span className="context-menu-title">{entry.title}</span>
+            <span className="context-menu-title">
+              {entry.title}
+              {/* A greyed item says why under its title, to everyone. */}
+              {entry.why !== null && (
+                <span className="context-menu-why">{entry.why}</span>
+              )}
+            </span>
             {entry.keys.length > 0 && <KeysHint keys={entry.keys} />}
             {entry.submenu !== null && (
               <span className="context-menu-more" aria-hidden="true">

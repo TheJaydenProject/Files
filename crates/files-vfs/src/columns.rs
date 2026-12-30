@@ -364,6 +364,37 @@ pub fn use_type_names(names: fn(&str, bool) -> String) {
     let _ = TYPE_NAMES.set(names);
 }
 
+/// What the Books shelf's columns sort a book by: its title and authors as the book names
+/// them, and how far it's read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BookKeys {
+    pub title: String,
+    pub author: String,
+    /// Whole percent; None for a book never opened.
+    pub progress: Option<u32>,
+}
+
+type BookKeysOf = dyn Fn(&std::path::Path, u64, i64) -> BookKeys + Send + Sync;
+
+/// The app's book keys (the shelf's, read from the book and reading.toml), set once.
+static BOOK_KEYS: OnceLock<Box<BookKeysOf>> = OnceLock::new();
+
+/// Gives listings each book's keys (by its path, size and modified time) so the shelf
+/// sorts by Title, Author and Progress.
+pub fn use_book_keys(
+    keys: impl Fn(&std::path::Path, u64, i64) -> BookKeys + Send + Sync + 'static,
+) {
+    // Set once, as the type names are.
+    let _ = BOOK_KEYS.set(Box::new(keys));
+}
+
+/// A book's keys: the app's, else none.
+pub(crate) fn book_keys(path: &std::path::Path, size: u64, modified_ms: i64) -> BookKeys {
+    BOOK_KEYS
+        .get()
+        .map_or_else(BookKeys::default, |keys| keys(path, size, modified_ms))
+}
+
 /// A row's type name: the app's, else "PNG File", "File" or "File folder".
 pub fn type_name(name: &str, is_dir: bool) -> String {
     if let Some(names) = TYPE_NAMES.get() {

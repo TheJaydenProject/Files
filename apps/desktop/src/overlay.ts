@@ -50,6 +50,8 @@ export type Overlay =
   | "captureFolder"
   /** A recording is running. Stop it and exit? (exit.ask) */
   | "exitAsk"
+  /** Books folder… (books.folder): where the Books shelf reads its books. */
+  | "booksFolder"
   | null;
 
 /** Whether the overlay is the Settings window, whose keys are the "settings" area's. */

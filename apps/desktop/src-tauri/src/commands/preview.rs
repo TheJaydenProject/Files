@@ -46,3 +46,30 @@ pub fn preview_open(
         size: meta.len(),
     })
 }
+
+/// How big the preview panel draws a PDF's first page: sharp at the panel's widest.
+const PDF_PAGE_PX: u32 = 1600;
+
+/// Opens a PDF for this window's preview as a picture of its first page, drawn by
+/// Windows.Data.Pdf (DESIGN D-19).
+#[tauri::command(async)]
+pub fn preview_pdf(
+    window: tauri::Window,
+    state: tauri::State<'_, AppState>,
+    request: PreviewOpenRequest,
+) -> Result<PreviewFile, IpcError> {
+    let path = full_path(&request.path)?;
+    let meta = std::fs::metadata(&path).map_err(|e| {
+        IpcError::new(
+            ErrorCode::NotFound,
+            format!("“{}” can't be read: {e}", path.display()),
+        )
+    })?;
+    let token = state
+        .file_tokens
+        .mint_pdf_page(window.label(), path, PDF_PAGE_PX);
+    Ok(PreviewFile {
+        url: format!("http://files-file.localhost/{token}"),
+        size: meta.len(),
+    })
+}

@@ -33,7 +33,8 @@ pub use explorer::{
 pub use icons::{IconSpec, icon_png};
 pub use login::{helper_at_login, set_helper_at_login};
 pub use picture_app::{
-    APP_NAME, PICTURE_PROGID, picture_app_registered, register_picture_app, unregister_picture_app,
+    APP_NAME, PDF_PROGID, PICTURE_PROGID, pdf_app_registered, picture_app_registered,
+    register_pdf_app, register_picture_app, unregister_pdf_app, unregister_picture_app,
 };
 pub use properties::{CAPS, Caps, Contents, count};
 pub use recycle_bin::{BinEntry, bin_items, restore as restore_from_bin};
@@ -47,6 +48,6 @@ pub use thumbs::{
 pub use types::{type_name, type_name_of};
 pub use uri::{
     AppLink, LinkError, parse_files_app, register_scheme, requires_confirmation, scheme_is_ours,
-    unregister_scheme,
+    scheme_opens, unregister_scheme,
 };
 pub use url::parse_icon_url;

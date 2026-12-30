@@ -103,6 +103,18 @@ test("no sequence starts while typing in a field", () => {
   expect(ran).toEqual([]);
 });
 
+test("a sequence begun where the field gave up its chord finishes there", () => {
+  // The text editor keeps plain letters but not Ctrl chords: Ctrl+K starts the
+  // sequence, so the V after it is the sequence's, not a letter for the text.
+  const { dispatcher, ran } = setup();
+  expect(dispatcher.handle(ctrlK, "editor", false)).toBe(true);
+  expect(dispatcher.handle(v, "editor", true)).toBe(true);
+  expect(ran).toEqual(["editor.join"]);
+  // Without the Ctrl+K, a V in the field stays a letter.
+  expect(dispatcher.handle(v, "editor", true)).toBe(false);
+  expect(ran).toEqual(["editor.join"]);
+});
+
 test("a second chord that completes nothing is swallowed", () => {
   // Ctrl+K then F7 ends the sequence; F7 doesn't also act alone.
   const { dispatcher, ran } = setup();

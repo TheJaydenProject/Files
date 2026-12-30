@@ -88,17 +88,36 @@ export const ROW_WORDS = {
     "Register Files links",
     "files-app",
     "files.viewer",
+    "files.text",
+    "files.book",
     "Windows",
     "URL",
     "deep link",
   ],
+  viewerSwitch: [
+    "Open pictures, PDFs and books in Files' viewer",
+    "pictures.open_in_viewer",
+    "pictures",
+    "PDF",
+    "books",
+    "reader",
+    "viewer",
+  ],
   pictureApp: [
-    "Open pictures in Files' viewer",
+    "Offer Files for pictures",
     "Windows",
     "Default apps",
     "pictures",
     "photos",
     "viewer",
+  ],
+  pdfApp: [
+    "Offer Files for PDFs",
+    "Windows",
+    "Open with",
+    "Default apps",
+    "PDF",
+    "reader",
   ],
   restartExplorer: ["Restart File Explorer", "Windows"],
   captureKeys: [
@@ -206,7 +225,44 @@ export const ROW_WORDS = {
     "Show in other pane",
   ],
   searchByFolder: ["Group the results by folder", "search.by_folder", "Search"],
+  terminalShell: [
+    "Shell",
+    "terminal.shell",
+    "Terminal",
+    "Automatic (first found)",
+    "pwsh",
+    "powershell",
+    "cmd",
+  ],
+  terminalProgram: [
+    "Shell program",
+    "terminal.program",
+    "Terminal",
+    "From PATH",
+  ],
+  terminalSize: ["Text size", "terminal.size", "Terminal", "font"],
+  terminalClose: [
+    "Close the terminal when the shell exits",
+    "terminal.close",
+    "Terminal",
+  ],
+  terminalHistory: ["Shell history", "terminal.history", "Terminal"],
 } satisfies Record<string, readonly string[]>;
+
+/** `terminal.shell`'s choices (DESIGN Settings catalog). */
+export const SHELLS: readonly {
+  value: "auto" | "pwsh" | "powershell" | "cmd";
+  label: string;
+}[] = [
+  { value: "auto", label: "Automatic (first found)" },
+  { value: "pwsh", label: "pwsh" },
+  { value: "powershell", label: "powershell" },
+  { value: "cmd", label: "cmd" },
+];
+
+/** What "Register Files links" says its links open. */
+export const LINKS_HELP =
+  "Lets web pages and other apps open Files with files-app:// links, such as files-app://settings, pictures with files.viewer: links, text files with files.text: links and books with files.book: links. Links that would change something ask you first.";
 
 /** The rows of each section, in the order Part II stacks the sections. */
 export const SECTION_ROWS = {
@@ -232,7 +288,9 @@ export const SECTION_ROWS = {
     ROW_WORDS.winE,
     ROW_WORDS.trayWinE,
     ROW_WORDS.links,
+    ROW_WORDS.viewerSwitch,
     ROW_WORDS.pictureApp,
+    ROW_WORDS.pdfApp,
     ROW_WORDS.restartExplorer,
   ],
   git: [ROW_WORDS.gitShow, ROW_WORDS.gitClean],
@@ -240,5 +298,12 @@ export const SECTION_ROWS = {
     ROW_WORDS.searchEverything,
     ROW_WORDS.searchFollow,
     ROW_WORDS.searchByFolder,
+  ],
+  terminal: [
+    ROW_WORDS.terminalShell,
+    ROW_WORDS.terminalProgram,
+    ROW_WORDS.terminalSize,
+    ROW_WORDS.terminalClose,
+    ROW_WORDS.terminalHistory,
   ],
 } satisfies Record<string, readonly (readonly string[])[]>;

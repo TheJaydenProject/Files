@@ -22,7 +22,31 @@ const PICTURES = new Set(
   "png jpg jpeg jfif gif webp bmp ico svg avif".split(" "),
 );
 
-export type PreviewKind = "text" | "picture" | { unsupported: string };
+export type PreviewKind = "text" | "picture" | "pdf" | { unsupported: string };
+
+/**
+ * Why a picture's URL didn't show: Rust's own reason when its answer gives one (a PDF
+ * that needs its password, or is damaged), else Files' words for the kind (final review
+ * A-M5: a locked PDF said "This picture couldn't be shown").
+ */
+export async function whyPictureFailed(
+  url: string,
+  kind: "picture" | "pdf",
+  fetcher: typeof fetch = fetch,
+): Promise<string> {
+  const fallback =
+    kind === "pdf"
+      ? "This PDF's first page couldn't be shown."
+      : "This picture couldn't be shown.";
+  try {
+    const answer = await fetcher(url);
+    if (answer.ok) return fallback;
+    const reason = (await answer.text()).trim();
+    return reason === "" ? fallback : reason;
+  } catch {
+    return fallback;
+  }
+}
 
 /** The extension, lower case, without the dot; "" for none (a leading dot isn't one). */
 function extensionOf(name: string): string {
@@ -42,6 +66,8 @@ export function previewKind(name: string, sizeBytes: number): PreviewKind {
       ? { unsupported: "Pictures over 256 MB aren't previewed." }
       : "picture";
   }
+  // Its first page, drawn by Windows: only that page is read, whatever the size.
+  if (extension === "pdf") return "pdf";
   return { unsupported: `No preview for .${extension} files yet.` };
 }
 
