@@ -9,6 +9,7 @@ mod noise;
 mod peers;
 mod relay_client;
 mod transport;
+mod video;
 
 pub use codec::{InputEvent, MAX_MESSAGE, Message, MouseButton, Screen, Stats};
 pub use error::LinkError;
@@ -19,3 +20,6 @@ pub use noise::{NoiseSession, handshake_initiator, handshake_responder};
 pub use peers::{Allowed, Peer, Peers};
 pub use relay_client::{RelayHost, RelayStatus, dial_relay};
 pub use transport::{Frames, LAN_PORT, LanListener, TlsConfig, dial_lan, lan_url};
+pub use video::{
+    BitrateControl, ParameterSets, START_BPS, bgra_to_nv12, nal_kinds, stream_size,
+};
