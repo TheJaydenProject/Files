@@ -1,0 +1,98 @@
+import { expect, test } from "bun:test";
+import { ChangeSet, Text } from "@codemirror/state";
+import { afterSave, saveChanges, saveRefusal, serialQueue } from "./save-model";
+import { textToSave } from "./status";
+
+const doc = (text: string) => Text.of(text.split("\n"));
+const rules = { trimOnSave: true, finalNewline: true };
+
+test("the save's trims are changes that give what textToSave writes", () => {
+  for (const text of ["a  \nb\t", "a\n  ", "", "x", "a \r\nb  ", "done\n"]) {
+    const before = doc(text);
+    expect(saveChanges(before, rules).apply(before).toString()).toBe(
+      textToSave(text, rules),
+    );
+  }
+  const before = doc("a  ");
+  expect(
+    saveChanges(before, { trimOnSave: false, finalNewline: false }).empty,
+  ).toBe(true);
+});
+
+test("typing during a save survives its trims, and the tab stays unsaved", () => {
+  const before = doc("a  \nb");
+  const trim = saveChanges(before, { trimOnSave: true, finalNewline: false });
+  // Nothing typed meanwhile: the tab shows the file and is saved.
+  const calm = afterSave(before, trim, ChangeSet.empty(before.length));
+  expect(calm.apply.apply(before).toString()).toBe("a\nb");
+  expect(calm.file.toString()).toBe("a\nb");
+  // "X" typed at the end and "Z" between the two spaces while the save ran.
+  const typed = ChangeSet.of(
+    [
+      { from: 2, insert: "Z" },
+      { from: 5, insert: "X" },
+    ],
+    before.length,
+  );
+  const now = typed.apply(before);
+  const busy = afterSave(before, trim, typed);
+  expect(busy.apply.apply(now).toString()).toBe("aZ\nbX");
+  expect(busy.file.toString()).toBe("a\nb");
+});
+
+test("a read-only file isn't saved over itself, nor onto a file another tab holds", () => {
+  const tab = {
+    id: 1,
+    path: String.raw`C:\a.txt`,
+    readOnly: true,
+    bytesOn: false,
+    note: "Opened read-only: bad bytes.",
+  };
+  const tabs = [tab, { id: 2, path: String.raw`C:\b.txt` }];
+  expect(saveRefusal(tab, String.raw`C:\a.txt`, tabs)).toBe(
+    "Opened read-only: bad bytes.",
+  );
+  expect(saveRefusal(tab, String.raw`C:\c.txt`, tabs)).toBeNull();
+  expect(
+    saveRefusal({ ...tab, readOnly: false }, String.raw`c:\B.TXT`, tabs),
+  ).toBe(
+    "“b.txt” is open in another tab: save it there, or close that tab first.",
+  );
+  // The byte view edits files the text couldn't: its own file is fine.
+  expect(
+    saveRefusal({ ...tab, bytesOn: true }, String.raw`C:\a.txt`, tabs),
+  ).toBeNull();
+});
+
+test("saves of one tab run one after another", async () => {
+  const run = serialQueue();
+  const order: string[] = [];
+  let release = () => {};
+  const first = run(1, async () => {
+    order.push("first starts");
+    await new Promise<void>((done) => {
+      release = done;
+    });
+    order.push("first ends");
+    return true;
+  });
+  const second = run(1, async () => {
+    order.push("second starts");
+    return true;
+  });
+  const other = run(2, async () => {
+    order.push("other tab");
+    return true;
+  });
+  await other;
+  expect(order).toEqual(["first starts", "other tab"]);
+  release();
+  expect(await first).toBe(true);
+  expect(await second).toBe(true);
+  expect(order).toEqual([
+    "first starts",
+    "other tab",
+    "first ends",
+    "second starts",
+  ]);
+});

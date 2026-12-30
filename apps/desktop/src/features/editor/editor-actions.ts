@@ -8,7 +8,12 @@ import {
   findPrevious as findPreviousMatch,
   openSearchPanel,
 } from "@codemirror/search";
-import { EditorState, StateEffect, type Text } from "@codemirror/state";
+import {
+  ChangeSet,
+  EditorState,
+  StateEffect,
+  type Text,
+} from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import {
   commands,
@@ -35,14 +40,20 @@ import {
   unsavedAmong,
 } from "./editor-tabs";
 import { indentEdits, levelWidth, unitOf } from "./indent-model";
+import { afterSave, saveChanges, saveRefusal, serialQueue } from "./save-model";
 import { buildExtensions, languageSlot, loadLanguage, wrapsFor } from "./setup";
-import { languageOf, nextTextSize, textToSave } from "./status";
+import { languageOf, nextTextSize } from "./status";
+import { withoutOverride } from "./vimrc";
 
 let view: EditorView | null = null;
 /** Each text tab's CodeMirror state while it isn't the one shown. */
 const states = new Map<number, EditorState>();
 /** Each text tab's text as last read or saved, which "unsaved" compares with. */
 const saved = new Map<number, Text>();
+/** What was typed in a tab while its save ran, so the save's trims fit around it. */
+const typedDuringSave = new Map<number, ChangeSet>();
+/** A tab's saves, one after another. */
+const queueSave = serialQueue();
 let nextId = 1;
 
 /** The file's name, the last part of its path. */
@@ -66,6 +77,15 @@ export function attachView(host: HTMLElement): () => void {
     state,
     dispatchTransactions: (transactions, target) => {
       target.update(transactions);
+      const shown = activeTab();
+      const typed =
+        shown === undefined ? undefined : typedDuringSave.get(shown.id);
+      if (shown !== undefined && typed !== undefined) {
+        typedDuringSave.set(
+          shown.id,
+          transactions.reduce((all, t) => all.compose(t.changes), typed),
+        );
+      }
       onUpdate(
         target.state,
         transactions.some((t) => t.docChanged),
@@ -200,7 +220,18 @@ function applyLanguage(id: number, language: string): void {
   });
 }
 
+/** A setting changed by hand (Alt+Z, the settings panel) takes over from the vimrc's
+ * and `:set`'s value for it, which would otherwise keep winning. */
+export function yieldVimOverride(key: string): void {
+  const overrides = getStore().vimOverrides;
+  const rest = withoutOverride(overrides, key);
+  if (rest === overrides) return;
+  setStore({ vimOverrides: rest });
+  reconfigureAll();
+}
+
 function saveSetting(key: string, value: SettingValue): void {
+  yieldVimOverride(key);
   void commands.settingsSet({ key: `editor.${key}`, value }).then((result) => {
     if (result.status === "error") setStore({ problem: result.error.message });
   });
@@ -439,51 +470,62 @@ function stateOf(tab: Tab): EditorState | undefined {
     : states.get(tab.id);
 }
 
-/** Saves `tab` to `path`, in its encoding and line ends; false when it wasn't saved. */
-export async function saveTab(tab: Tab, path: string): Promise<boolean> {
+/** Saves `tab` to `path`, in its encoding and line ends; false when it wasn't saved. A
+ * tab's saves run one after another. */
+export function saveTab(tab: Tab, path: string): Promise<boolean> {
+  return queueSave(tab.id, () => saveTabNow(tab.id, path));
+}
+
+async function saveTabNow(id: number, path: string): Promise<boolean> {
+  const tab = getStore().tabs.find((t) => t.id === id);
+  if (tab === undefined) return false;
+  const refusal = saveRefusal(tab, path, getStore().tabs);
+  if (refusal !== null) {
+    setStore({ problem: refusal });
+    return false;
+  }
   // A tab in the byte view saves its bytes, never its (older) text over them.
   if (tab.bytesOn) return saveBytes(tab, path);
   const state = stateOf(tab);
   if (state === undefined) return false;
   const config = getStore().config;
-  const original = state.doc.toString();
-  const text =
-    config === null
-      ? original
-      : textToSave(original, {
-          trimOnSave: config.trim_on_save,
-          finalNewline: config.final_newline,
-        });
+  const doc = state.doc;
+  const trim = saveChanges(doc, {
+    trimOnSave: config?.trim_on_save ?? false,
+    finalNewline: config?.final_newline ?? false,
+  });
+  typedDuringSave.set(id, ChangeSet.empty(doc.length));
   const result = await commands.editorSave({
     path,
-    text,
+    text: trim.apply(doc).toString(),
     encoding: tab.encoding,
     bom: tab.bom,
     eol: tab.eol,
   });
+  const typed = typedDuringSave.get(id) ?? ChangeSet.empty(doc.length);
+  typedDuringSave.delete(id);
   if (result.status === "error") {
     setStore({ problem: result.error.message });
     return false;
   }
-  saved.set(tab.id, state.doc);
-  if (text !== original) {
-    // Trimmed or ended with a line break: the tab shows what was saved.
-    const change = {
-      changes: { from: 0, to: state.doc.length, insert: text },
-    };
-    if (tab.id === getStore().activeId && view !== null) {
-      view.dispatch(change);
-      saved.set(tab.id, view.state.doc);
+  // The tab shows the save's trims, fitted around what was typed while it ran, and
+  // stays unsaved when something was.
+  const { apply, file } = afterSave(doc, trim, typed);
+  saved.set(id, file);
+  if (!apply.empty) {
+    if (id === getStore().activeId && view !== null) {
+      view.dispatch({ changes: apply });
     } else {
-      const next = state.update(change).state;
-      states.set(tab.id, next);
-      saved.set(tab.id, next.doc);
+      const now = states.get(id);
+      if (now !== undefined)
+        states.set(id, now.update({ changes: apply }).state);
     }
   }
-  updateTab(tab.id, {
+  const current = stateOf(tab)?.doc ?? file;
+  updateTab(id, {
     path,
     name: nameOf(path),
-    isChanged: false,
+    isChanged: !current.eq(file),
     readOnly: false,
     note: null,
     size: result.data.size,
@@ -526,20 +568,16 @@ async function saveBytes(tab: Tab, path: string): Promise<boolean> {
   return true;
 }
 
-/** Ctrl+S and Ctrl+Shift+S: a new text, or Save as, asks where. */
-export async function save(asNew: boolean): Promise<void> {
+/** Ctrl+S and Ctrl+Shift+S: a new text, or Save as, asks where. True once saved. */
+export async function save(asNew: boolean): Promise<boolean> {
   const tab = activeTab();
-  if (tab === undefined || (!tab.isText && !tab.bytesOn)) return;
+  if (tab === undefined || (!tab.isText && !tab.bytesOn)) return false;
   if (asNew || tab.path === null) {
     setStore({ prompt: { kind: "save-as", text: tab.path ?? "" } });
-    return;
+    return false;
   }
-  // The read-only bound is the text's; the byte view edits a big file over pieces.
-  if (tab.readOnly && !tab.bytesOn) {
-    setStore({ problem: tab.note ?? "This file opened read-only." });
-    return;
-  }
-  await saveTab(tab, tab.path);
+  // saveTab refuses a read-only text over its own file (the byte view's are fine).
+  return saveTab(tab, tab.path);
 }
 
 /** Puts what the file holds now into its tab. */

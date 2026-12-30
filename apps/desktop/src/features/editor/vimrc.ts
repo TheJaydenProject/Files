@@ -62,13 +62,44 @@ const MAP_COMMANDS: Readonly<
 
 /** `<silent>` and `<unique>` change nothing Files does; these others it can't do. */
 const HARMLESS_FLAGS = new Set(["<silent>", "<unique>"]);
-const BLOCK_STARTS = /^(function!?|if|while|for|try|augroup)\b/;
-const BLOCK_ENDS = /^(endfunction|endf|endif|endwhile|endfor|endtry)\b/;
+/** What opens a block in vim, in its shortest forms too (`fu`, `wh`), and an augroup
+ * other than `augroup END`. */
+const BLOCK_STARTS = [
+  /^fu(n(c(t(i(o(n)?)?)?)?)?)?!?(\s|$)/,
+  /^if\b/,
+  /^wh(i(l(e)?)?)?\b/,
+  /^for\b/,
+  /^try\b/,
+  /^aug(r(o(u(p)?)?)?)?\s+(?!END\b)\S/i,
+];
+/** What closes one: `endf` to `endfunction`, `en` to `endif`, `augroup END`... */
+const BLOCK_ENDS = [
+  /^endf(u(n(c(t(i(o(n)?)?)?)?)?)?)?\b/,
+  /^en(d(i(f)?)?)?\b/,
+  /^endw(h(i(l(e)?)?)?)?\b/,
+  /^endfo(r)?\b/,
+  /^endt(r(y)?)?\b/,
+  /^aug(r(o(u(p)?)?)?)?\s+END\b/i,
+];
+
+/** How a line moves the block depth: its `|`-separated commands, each opening or
+ * closing a block (a one-line `if ... | endif` opens none), and whether it has one. */
+function blockSteps(line: string): { opens: number; closes: number } {
+  let opens = 0;
+  let closes = 0;
+  for (const part of line.split("|").map((p) => p.trim())) {
+    if (BLOCK_ENDS.some((end) => end.test(part))) closes++;
+    else if (BLOCK_STARTS.some((start) => start.test(part))) opens++;
+  }
+  return { opens, closes };
+}
 
 /** One `set` line's options; null when one of them is something Files can't do. */
 function parseSet(args: string): [string, string][] | null {
   const found: [string, string][] = [];
-  for (const word of args.split(/\s+/).filter((w) => w !== "")) {
+  // A `"` after a space starts a comment, as in vim.
+  const options = args.replace(/(^|\s)".*$/, "");
+  for (const word of options.split(/\s+/).filter((w) => w !== "")) {
     const assign = /^([a-z]+)[=:](.*)$/.exec(word);
     if (assign !== null) {
       const option = OPTIONS[assign[1] ?? ""];
@@ -111,15 +142,15 @@ export function parseVimrc(text: string): ParsedVimrc {
     const line = raw.trim();
     const number = index + 1;
     const problem = () => parsed.problems.push({ line: number, text: line });
+    const steps = blockSteps(line);
     if (depth > 0) {
       problem();
-      if (BLOCK_STARTS.test(line)) depth++;
-      if (BLOCK_ENDS.test(line)) depth--;
+      depth = Math.max(0, depth + steps.opens - steps.closes);
       return;
     }
     if (line === "" || line.startsWith('"')) return;
-    if (BLOCK_STARTS.test(line)) {
-      depth = 1;
+    if (steps.opens > 0 || steps.closes > 0) {
+      depth = Math.max(0, steps.opens - steps.closes);
       problem();
       return;
     }
@@ -177,6 +208,36 @@ export function overridesFrom(
     out[name] = /^\d+$/.test(value) ? Number(value) : value === "true";
   }
   return out;
+}
+
+/**
+ * A `/` or `?` search as `ignorecase` and `smartcase` say. vim mode's own search always
+ * ignores case unless the query holds a capital (both options on): with ignorecase off,
+ * a capital that matches nothing (`(?:A){0}`) keeps case; with smartcase off, vim's
+ * `/i` flag ignores case whatever the query holds.
+ */
+export function searchWithCase(
+  query: string,
+  ignorecase: boolean,
+  smartcase: boolean,
+): string {
+  if (query === "" || (ignorecase && smartcase)) return query;
+  if (ignorecase) {
+    // A query with a flags part of its own (`a/b`) keeps it.
+    return /(^|[^\\])\//.test(query) ? query : `${query}/i`;
+  }
+  return /[A-Z]/.test(query) ? query : `${query}(?:A){0}`;
+}
+
+/** The vimrc's and `:set`'s values less `key`: a setting changed by hand (Alt+Z, the
+ * settings panel) takes over from theirs for the rest of the session. */
+export function withoutOverride(
+  overrides: Readonly<Record<string, number | boolean>>,
+  key: string,
+): Readonly<Record<string, number | boolean>> {
+  if (!(key in overrides)) return overrides;
+  const { [key]: _gone, ...rest } = overrides;
+  return rest;
 }
 
 /** A map's keys with `<leader>` written as the leader key, as vim mode takes them. */

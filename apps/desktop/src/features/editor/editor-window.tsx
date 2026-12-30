@@ -63,6 +63,7 @@ import { MarkdownPreview } from "./markdown-preview";
 import { indentLabel, wrapsFor } from "./setup";
 import { languageOf, statusParts } from "./status";
 import { defineExCommands, loadVimrc } from "./vim-mode";
+import { searchWithCase } from "./vimrc";
 import "./editor.css";
 
 const CTX = { area: "editor" as const };
@@ -73,6 +74,22 @@ function runCommand(id: string): void {
   (async () => command.run(CTX))().catch((e: unknown) => {
     console.error(`Command ${id} failed:`, e);
   });
+}
+
+/** Enter in vim mode's `/` or `?` prompt: the query as `ignorecase` and `smartcase`
+ * say (vim mode's own search keeps both on), rewritten before vim mode reads it. */
+function caseVimSearch(e: KeyboardEvent): void {
+  const input = e.target;
+  if (e.key !== "Enter" || !(input instanceof HTMLInputElement)) return;
+  if (input.closest(".cm-vim-panel") === null) return;
+  const prefix = input.previousSibling?.textContent ?? "";
+  const config = effectiveConfig();
+  if ((prefix !== "/" && prefix !== "?") || config === null) return;
+  input.value = searchWithCase(
+    input.value,
+    config.ignorecase,
+    config.smartcase,
+  );
 }
 
 /** Which key area a key press belongs to, by where the keyboard is. */
@@ -657,6 +674,7 @@ export function EditorWindow() {
   useEffect(() => {
     const dispatcher = createDispatcher(keymap, runCommand);
     const onKeyDown = (e: KeyboardEvent) => {
+      caseVimSearch(e);
       if (dispatcher.handle(e, areaOf(e.target), keepsKey(e))) {
         e.preventDefault();
         e.stopPropagation();

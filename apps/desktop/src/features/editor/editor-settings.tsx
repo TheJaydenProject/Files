@@ -1,6 +1,7 @@
 import { type ReactNode, useRef, useState } from "react";
 import { commands, type EditorConfig_Serialize } from "../../bindings";
 import { useModalDialog } from "../../components/use-modal-dialog";
+import { yieldVimOverride } from "./editor-actions";
 import {
   EDITOR_SETTINGS,
   type EditorSettingRow,
@@ -99,6 +100,8 @@ export function EditorSettings(props: {
       setProblem(`“${text}” can't be saved as “${row.label}”.`);
       return;
     }
+    // Set here, it takes over from the vimrc's (or :set's) value for the session.
+    yieldVimOverride(row.key);
     void commands
       .settingsSet({ key: `editor.${row.key}`, value })
       .then((result) => {

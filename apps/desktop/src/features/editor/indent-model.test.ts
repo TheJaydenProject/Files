@@ -19,6 +19,8 @@ test("a level's width: the file's spaces, a tab's stop, else the settings'", () 
   expect(levelWidth("\t", settings)).toBe(8);
   expect(levelWidth(null, settings)).toBe(4);
   expect(levelWidth(null, { ...settings, expandtab: false })).toBe(8);
+  // shiftwidth=0 follows tabstop, as in vim.
+  expect(levelWidth(null, { ...settings, shiftwidth: 0 })).toBe(8);
 });
 
 test("Indent with… takes a number of spaces or tabs", () => {

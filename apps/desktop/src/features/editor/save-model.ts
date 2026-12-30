@@ -1,0 +1,89 @@
+// How a tab's save fits around what is typed while it runs (review A-I3, A-I5).
+
+import { ChangeSet, type ChangeSpec, type Text } from "@codemirror/state";
+import { textToSave } from "./status";
+
+/** textToSave's changes to `doc` as a ChangeSet: trailing spaces and tabs off each line
+ * (`trim_on_save`), and a line break at the end (`final_newline`). */
+export function saveChanges(
+  doc: Text,
+  rules: { trimOnSave: boolean; finalNewline: boolean },
+): ChangeSet {
+  const specs: ChangeSpec[] = [];
+  if (rules.trimOnSave) {
+    for (let n = 1; n <= doc.lines; n++) {
+      const line = doc.line(n);
+      // As textToSave's /gm: before a line's end, and before a CR a mixed file keeps.
+      for (const trailing of line.text.matchAll(/[ \t]+$/gm)) {
+        const from = line.from + trailing.index;
+        specs.push({ from, to: from + trailing[0].length });
+      }
+    }
+  }
+  const trimmed = ChangeSet.of(specs, doc.length).apply(doc).toString();
+  // The text as textToSave writes it says whether a final line break is due.
+  if (textToSave(doc.toString(), rules).length > trimmed.length) {
+    specs.push({ from: doc.length, insert: "\n" });
+  }
+  return ChangeSet.of(specs, doc.length);
+}
+
+/**
+ * After `saved` went to disk with `trim` applied, and `since` was typed meanwhile: the
+ * changes that give the tab the save's trims without losing what was typed (the trims
+ * mapped over it), and the file's text, which "unsaved" compares with.
+ */
+export function afterSave(
+  saved: Text,
+  trim: ChangeSet,
+  since: ChangeSet,
+): { apply: ChangeSet; file: Text } {
+  return { apply: trim.map(since), file: trim.apply(saved) };
+}
+
+/** Why a tab must not be saved to `path`: a read-only text over its own file (its odd
+ * bytes would be lost), or a file another tab holds; null when it may. */
+export function saveRefusal(
+  tab: {
+    id: number;
+    path: string | null;
+    readOnly: boolean;
+    bytesOn: boolean;
+    note: string | null;
+  },
+  path: string,
+  tabs: readonly { id: number; path: string | null }[],
+): string | null {
+  const same = (a: string | null) =>
+    a !== null && a.toLowerCase() === path.toLowerCase();
+  if (tab.readOnly && !tab.bytesOn && same(tab.path)) {
+    return tab.note ?? "This file opened read-only.";
+  }
+  const other = tabs.find((t) => t.id !== tab.id && same(t.path));
+  if (other?.path != null) {
+    const name =
+      other.path
+        .split("\\")
+        .filter((p) => p !== "")
+        .at(-1) ?? other.path;
+    return `“${name}” is open in another tab: save it there, or close that tab first.`;
+  }
+  return null;
+}
+
+/** Runs each key's jobs one after another (a tab's saves never share a moment). */
+export function serialQueue(): (
+  key: number,
+  run: () => Promise<boolean>,
+) => Promise<boolean> {
+  const last = new Map<number, Promise<boolean>>();
+  return (key, run) => {
+    const before = last.get(key) ?? Promise.resolve(true);
+    const next = before.then(run, run);
+    last.set(key, next);
+    void next.finally(() => {
+      if (last.get(key) === next) last.delete(key);
+    });
+    return next;
+  };
+}

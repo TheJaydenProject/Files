@@ -105,15 +105,10 @@ export function defineExCommands(): void {
     else void save(false);
   });
   Vim.defineEx("quit", "q", () => close("this"));
+  // :wq saves as Ctrl+S does (a read-only text isn't saved over its file), then closes.
   Vim.defineEx("wq", "wq", () => {
     void (async () => {
-      const tab = activeTab();
-      if (tab === undefined) return;
-      if (tab.path === null) {
-        void save(false);
-        return;
-      }
-      if (await saveTab(tab, tab.path)) close("this");
+      if (await save(false)) close("this");
     })();
   });
   Vim.defineEx("edit", "e", (_cm, params) => {

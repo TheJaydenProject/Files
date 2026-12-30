@@ -17,8 +17,11 @@ export function levelWidth(
 ): number {
   if (unit === "\t") return clampWidth(settings.tabstop);
   if (unit !== null) return clampWidth(unit.length);
+  // shiftwidth=0 follows tabstop, as in vim.
   return clampWidth(
-    settings.expandtab ? settings.shiftwidth : settings.tabstop,
+    settings.expandtab && settings.shiftwidth > 0
+      ? settings.shiftwidth
+      : settings.tabstop,
   );
 }
 

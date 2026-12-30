@@ -14,7 +14,13 @@ import {
   syntaxTree,
 } from "@codemirror/language";
 import { highlightSelectionMatches, search } from "@codemirror/search";
-import { Compartment, EditorState, type Extension } from "@codemirror/state";
+import {
+  Compartment,
+  countColumn,
+  EditorSelection,
+  EditorState,
+  type Extension,
+} from "@codemirror/state";
 import {
   crosshairCursor,
   Decoration,
@@ -76,16 +82,107 @@ export function parseListchars(text: string): {
   return found;
 }
 
+/** Spaces an indent takes: `shiftwidth`, or a tabstop when it's 0 (vim's rule), 1 to 16. */
+export function indentWidth(settings: {
+  shiftwidth: number;
+  tabstop: number;
+}): number {
+  const width =
+    settings.shiftwidth === 0 ? settings.tabstop : settings.shiftwidth;
+  return clamp(width, 1, 16);
+}
+
+/** `softtabstop`: the spaces Tab inserts at `column` to reach the next stop. */
+export function softTabSpaces(column: number, softtabstop: number): number {
+  return softtabstop - (column % softtabstop);
+}
+
+/** `softtabstop`: what Backspace deletes after `before` (the line up to the cursor):
+ * spaces back to the stop before, or one character when no space is there. */
+export function softBackspace(
+  before: string,
+  softtabstop: number,
+  tabSize: number,
+): number {
+  const spaces = before.length - before.trimEnd().length;
+  if (spaces === 0 || !before.endsWith(" ")) return 1;
+  let column = 0;
+  for (const c of before) {
+    column =
+      c === "\t" ? (Math.floor(column / tabSize) + 1) * tabSize : column + 1;
+  }
+  const back = column % softtabstop || softtabstop;
+  const trailing = before.length - before.replace(/ +$/, "").length;
+  return Math.max(1, Math.min(back, trailing));
+}
+
+/**
+ * `softtabstop` where indents are spaces: Tab (with nothing selected) inserts spaces to
+ * the next stop, Backspace after spaces takes them back to the stop before. Anything
+ * else (a selection, Backspace after text or at a line's start) goes to the usual keys.
+ */
+function softTabs(softtabstop: number, tabSize: number): Extension {
+  const isEmpty = (view: EditorView) =>
+    view.state.selection.ranges.every((r) => r.empty);
+  const before = (view: EditorView, head: number) => {
+    const line = view.state.doc.lineAt(head);
+    return line.text.slice(0, head - line.from);
+  };
+  return keymap.of([
+    {
+      key: "Tab",
+      run: (view) => {
+        if (!isEmpty(view)) return false;
+        const changes = view.state.changeByRange((range) => {
+          const column = countColumn(before(view, range.head), tabSize);
+          const spaces = " ".repeat(softTabSpaces(column, softtabstop));
+          return {
+            changes: { from: range.head, insert: spaces },
+            range: EditorSelection.cursor(range.head + spaces.length),
+          };
+        });
+        view.dispatch(changes, { scrollIntoView: true, userEvent: "input" });
+        return true;
+      },
+    },
+    {
+      key: "Backspace",
+      run: (view) => {
+        const heads = view.state.selection.ranges.map((r) => r.head);
+        if (
+          !isEmpty(view) ||
+          heads.some((h) => !before(view, h).endsWith(" "))
+        ) {
+          return false;
+        }
+        const changes = view.state.changeByRange((range) => {
+          const n = softBackspace(
+            before(view, range.head),
+            softtabstop,
+            tabSize,
+          );
+          return {
+            changes: { from: range.head - n, to: range.head },
+            range: EditorSelection.cursor(range.head - n),
+          };
+        });
+        view.dispatch(changes, { userEvent: "delete.backward" });
+        return true;
+      },
+    },
+  ]);
+}
+
 /** The status line's indent: the file's own when found, else the settings'. */
 export function indentLabel(
-  settings: { expandtab: boolean; shiftwidth: number },
+  settings: { expandtab: boolean; shiftwidth: number; tabstop: number },
   detected: string | null,
 ): string {
   const spaces = (n: number) => (n === 1 ? "1 space" : `${n} spaces`);
   if (detected !== null) {
     return detected.includes("\t") ? "Tabs" : spaces(detected.length);
   }
-  return settings.expandtab ? spaces(settings.shiftwidth) : "Tabs";
+  return settings.expandtab ? spaces(indentWidth(settings)) : "Tabs";
 }
 
 /** Whether lines wrap: Markdown by `wrap_prose`, every other file by `wrap`. */
@@ -415,7 +512,9 @@ export function buildExtensions(
 ): Extension[] {
   const unit =
     file.indent ??
-    (settings.expandtab ? " ".repeat(clamp(settings.shiftwidth, 1, 16)) : "\t");
+    (settings.expandtab ? " ".repeat(indentWidth(settings)) : "\t");
+  // vim's softtabstop with spaces; a file indented with tabs keeps its Tab key.
+  const isSoftTabbing = settings.softtabstop > 0 && unit !== "\t";
   return [
     // First, so vim sees a key before the other keymaps (the window's own keys come
     // earlier still, from its capture listener).
@@ -435,6 +534,12 @@ export function buildExtensions(
     syntaxHighlighting(highlightStyle),
     highlightSelectionMatches(),
     search({ top: true, caseSensitive: !settings.ignorecase }),
+    isSoftTabbing
+      ? softTabs(
+          clamp(settings.softtabstop, 1, 16),
+          clamp(settings.tabstop, 1, 16),
+        )
+      : [],
     keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
     indentUnit.of(unit),
     EditorState.tabSize.of(clamp(settings.tabstop, 1, 16)),

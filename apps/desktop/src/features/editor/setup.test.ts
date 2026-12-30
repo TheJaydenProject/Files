@@ -1,5 +1,12 @@
 import { expect, test } from "bun:test";
-import { indentLabel, parseListchars, wrapsFor } from "./setup";
+import {
+  indentLabel,
+  indentWidth,
+  parseListchars,
+  softBackspace,
+  softTabSpaces,
+  wrapsFor,
+} from "./setup";
 
 test("listchars gives the characters for tabs and trailing spaces", () => {
   expect(parseListchars("tab:→ ,trail:·")).toEqual({ tab: "→", trail: "·" });
@@ -10,16 +17,32 @@ test("listchars gives the characters for tabs and trailing spaces", () => {
 });
 
 test("the indent reads as the status line shows it", () => {
-  expect(indentLabel({ expandtab: true, shiftwidth: 4 }, null)).toBe(
-    "4 spaces",
-  );
-  expect(indentLabel({ expandtab: false, shiftwidth: 4 }, null)).toBe("Tabs");
+  const four = { expandtab: true, shiftwidth: 4, tabstop: 4 };
+  expect(indentLabel(four, null)).toBe("4 spaces");
+  expect(indentLabel({ ...four, expandtab: false }, null)).toBe("Tabs");
   // A file's own indent, found when it opened, wins.
-  expect(indentLabel({ expandtab: true, shiftwidth: 4 }, "  ")).toBe(
-    "2 spaces",
+  expect(indentLabel(four, "  ")).toBe("2 spaces");
+  expect(indentLabel(four, "\t")).toBe("Tabs");
+  expect(indentLabel({ ...four, shiftwidth: 1 }, null)).toBe("1 space");
+  // vim's shiftwidth=0: an indent is a tabstop wide.
+  expect(indentLabel({ ...four, shiftwidth: 0, tabstop: 8 }, null)).toBe(
+    "8 spaces",
   );
-  expect(indentLabel({ expandtab: true, shiftwidth: 4 }, "\t")).toBe("Tabs");
-  expect(indentLabel({ expandtab: true, shiftwidth: 1 }, null)).toBe("1 space");
+  expect(indentWidth({ shiftwidth: 0, tabstop: 3 })).toBe(3);
+  expect(indentWidth({ shiftwidth: 40, tabstop: 3 })).toBe(16);
+});
+
+test("softtabstop: Tab goes to the next stop, Backspace back to the one before", () => {
+  expect(softTabSpaces(0, 4)).toBe(4);
+  expect(softTabSpaces(2, 4)).toBe(2);
+  expect(softTabSpaces(5, 4)).toBe(3);
+  expect(softBackspace("    ", 4, 4)).toBe(4);
+  expect(softBackspace("      ", 4, 4)).toBe(2);
+  // Only spaces go: text before them stays.
+  expect(softBackspace("ab  ", 4, 4)).toBe(2);
+  expect(softBackspace("abc", 4, 4)).toBe(1);
+  // A tab counts as far as its stop: column 5 goes back to 4.
+  expect(softBackspace("\t ", 4, 4)).toBe(1);
 });
 
 test("Markdown wraps by wrap_prose, every other file by wrap", () => {
