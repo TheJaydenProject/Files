@@ -29,10 +29,22 @@ pub enum Address {
         port: Option<u16>,
         path: String,
     },
+    /// A folder on a WebDAV server (DESIGN 7.7: plain `https://host/path` or `http://…`,
+    /// no `webdav://`). `tls` is https; `host` is in lower case; `path` is absolute, its
+    /// names decoded (`/My Docs`), `/` at the root.
+    Dav {
+        tls: bool,
+        user: String,
+        host: String,
+        port: Option<u16>,
+        path: String,
+    },
 }
 
 const PC_ADDRESS: &str = "pc://This PC";
 const SSH_SCHEME: &str = "ssh://";
+const HTTPS_SCHEME: &str = "https://";
+const HTTP_SCHEME: &str = "http://";
 /// What an SSH address with no folder opens: the home folder.
 const HOME: &str = "~";
 const SEARCH_SCHEME: &str = "search://";
@@ -84,6 +96,12 @@ impl Address {
         }
         if let Some(rest) = strip_prefix_ignore_case(s, SSH_SCHEME) {
             return parse_ssh(rest);
+        }
+        if let Some(rest) = strip_prefix_ignore_case(s, HTTPS_SCHEME) {
+            return parse_dav(true, rest);
+        }
+        if let Some(rest) = strip_prefix_ignore_case(s, HTTP_SCHEME) {
+            return parse_dav(false, rest);
         }
         if let Some(name) = strip_prefix_ignore_case(s, BIN_SCHEME) {
             let name = name.trim();
@@ -138,25 +156,19 @@ impl Address {
                 host,
                 port,
                 path,
+            } => format!(
+                "{SSH_SCHEME}{}",
+                authority_and_path(user, host, *port, path)
+            ),
+            Address::Dav {
+                tls,
+                user,
+                host,
+                port,
+                path,
             } => {
-                let user = if user.is_empty() {
-                    String::new()
-                } else {
-                    format!("{user}@")
-                };
-                // An IPv6 address keeps its colons inside brackets.
-                let host = if host.contains(':') {
-                    format!("[{host}]")
-                } else {
-                    host.clone()
-                };
-                let port = port.map_or(String::new(), |p| format!(":{p}"));
-                let path = if path.starts_with('/') {
-                    path.clone()
-                } else {
-                    format!("/{path}")
-                };
-                format!("{SSH_SCHEME}{user}{host}{port}{path}")
+                let scheme = if *tls { HTTPS_SCHEME } else { HTTP_SCHEME };
+                format!("{scheme}{}", authority_and_path(user, host, *port, path))
             }
         }
     }
@@ -177,7 +189,7 @@ impl Address {
     /// Above an archive's top is the folder it is in; the Recycle Bin sits under This PC,
     /// as in the folder tree.
     pub fn parent(&self) -> Option<Address> {
-        if let Address::Ssh { path, .. } = self {
+        if let Address::Ssh { path, .. } | Address::Dav { path, .. } = self {
             // Nothing above the root or the home folder.
             if path == "/" {
                 return None;
@@ -217,7 +229,7 @@ impl Address {
 
     /// The place `name` inside this one. In This PC, `name` is a drive (`C:`).
     pub fn join(&self, name: &str) -> Address {
-        if let Address::Ssh { path, .. } = self {
+        if let Address::Ssh { path, .. } | Address::Dav { path, .. } = self {
             let joined = if path.ends_with('/') {
                 format!("{path}{name}")
             } else {
@@ -248,7 +260,7 @@ impl Address {
     /// `None` at a root and at This PC; at an archive's top, the archive's name; "Recycle
     /// Bin" for the bin.
     pub fn file_name(&self) -> Option<String> {
-        if let Address::Ssh { path, .. } = self {
+        if let Address::Ssh { path, .. } | Address::Dav { path, .. } = self {
             return path
                 .rsplit_once('/')
                 .map(|(_, name)| name)
@@ -278,22 +290,69 @@ impl Address {
 impl Address {
     /// The same server at another folder.
     fn with_ssh_path(&self, path: &str) -> Address {
-        match self {
-            Address::Ssh {
-                user, host, port, ..
-            } => Address::Ssh {
-                user: user.clone(),
-                host: host.clone(),
-                port: *port,
-                path: path.to_owned(),
-            },
-            other => other.clone(),
+        let mut at = self.clone();
+        if let Address::Ssh { path: p, .. } | Address::Dav { path: p, .. } = &mut at {
+            *p = path.to_owned();
         }
+        at
     }
 }
 
-/// `[user@]host[:port][/path]`, after the scheme.
-fn parse_ssh(rest: &str) -> Result<Address, AddressError> {
+/// `[user@]host[:port]/path`, as SSH and WebDAV addresses show their server and folder.
+fn authority_and_path(user: &str, host: &str, port: Option<u16>, path: &str) -> String {
+    let user = if user.is_empty() {
+        String::new()
+    } else {
+        format!("{user}@")
+    };
+    // An IPv6 address keeps its colons inside brackets.
+    let host = if host.contains(':') {
+        format!("[{host}]")
+    } else {
+        host.to_owned()
+    };
+    let port = port.map_or(String::new(), |p| format!(":{p}"));
+    let path = if path.starts_with('/') {
+        path.to_owned()
+    } else {
+        format!("/{path}")
+    };
+    format!("{user}{host}{port}{path}")
+}
+
+/// `[user@]host[:port][/path]` after `https://` or `http://`: always an absolute folder,
+/// `/` when none is given.
+fn parse_dav(tls: bool, rest: &str) -> Result<Address, AddressError> {
+    let (user, host, port, path) = parse_authority(rest)?;
+    // `~` means nothing to a web server: every folder is absolute.
+    let path = percent_decode(path).replace('\\', "/");
+    Ok(Address::Dav {
+        tls,
+        user,
+        host,
+        port,
+        path: format!("/{}", resolve_dots(&path).join("/")),
+    })
+}
+
+/// A path's names with empty and `.` parts dropped and `..` resolved without going above
+/// the root.
+fn resolve_dots(path: &str) -> Vec<&str> {
+    let mut parts: Vec<&str> = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            name => parts.push(name),
+        }
+    }
+    parts
+}
+
+/// `[user@]host[:port]` and the path after it, as typed (`/…` or nothing).
+fn parse_authority(rest: &str) -> Result<(String, String, Option<u16>, &str), AddressError> {
     let (authority, path) = match rest.find('/') {
         Some(at) => (&rest[..at], &rest[at..]),
         None => (rest, ""),
@@ -318,6 +377,12 @@ fn parse_ssh(rest: &str) -> Result<Address, AddressError> {
         Some(text) => Some(text.parse::<u16>().map_err(|_| AddressError::Unsupported)?),
         None => None,
     };
+    Ok((user, host.to_ascii_lowercase(), port, path))
+}
+
+/// `[user@]host[:port][/path]`, after the scheme.
+fn parse_ssh(rest: &str) -> Result<Address, AddressError> {
+    let (user, host, port, path) = parse_authority(rest)?;
     // No folder at all is the home folder; `~` and what lies under it stay relative to
     // it; anything else is absolute, with `.` and `..` resolved.
     let path = percent_decode(path).replace('\\', "/");
@@ -329,16 +394,7 @@ fn parse_ssh(rest: &str) -> Result<Address, AddressError> {
             None => (false, after),
         },
     };
-    let mut parts: Vec<&str> = Vec::new();
-    for part in body.split('/') {
-        match part {
-            "" | "." => {}
-            ".." => {
-                parts.pop();
-            }
-            name => parts.push(name),
-        }
-    }
+    let parts = resolve_dots(body);
     let path = match (is_home, parts.is_empty()) {
         (true, true) => HOME.to_owned(),
         (true, false) => format!("{HOME}/{}", parts.join("/")),
@@ -346,7 +402,7 @@ fn parse_ssh(rest: &str) -> Result<Address, AddressError> {
     };
     Ok(Address::Ssh {
         user,
-        host: host.to_ascii_lowercase(),
+        host,
         port,
         path,
     })
@@ -587,6 +643,54 @@ mod tests {
             Address::parse("ssh://h:port/x"),
             Err(AddressError::Unsupported)
         );
+    }
+
+    #[test]
+    fn a_webdav_address_is_a_plain_http_or_https_url() {
+        let dav = |tls: bool, user: &str, host: &str, port: Option<u16>, path: &str| Address::Dav {
+            tls,
+            user: user.to_owned(),
+            host: host.to_owned(),
+            port,
+            path: path.to_owned(),
+        };
+        let files = Address::parse("https://Dav.Example.com/remote.php/files/").unwrap();
+        assert_eq!(
+            files,
+            dav(true, "", "dav.example.com", None, "/remote.php/files")
+        );
+        assert_eq!(files.display(), "https://dav.example.com/remote.php/files");
+        // A user, a port, %20 in a name.
+        let doc = Address::parse("http://me@127.0.0.1:8080/My%20Docs/a.txt").unwrap();
+        assert_eq!(
+            doc,
+            dav(false, "me", "127.0.0.1", Some(8080), "/My Docs/a.txt")
+        );
+        assert_eq!(doc.display(), "http://me@127.0.0.1:8080/My Docs/a.txt");
+        // No folder is the root, which has no parent.
+        let root = Address::parse("HTTPS://h").unwrap();
+        assert_eq!(root, dav(true, "", "h", None, "/"));
+        assert_eq!(root.display(), "https://h/");
+        assert_eq!(root.parent(), None);
+        assert_eq!(root.file_name(), None);
+        // Up, in, names, as on any server.
+        assert_eq!(
+            doc.parent(),
+            Some(dav(false, "me", "127.0.0.1", Some(8080), "/My Docs"))
+        );
+        assert_eq!(root.join("a b").display(), "https://h/a b");
+        assert_eq!(doc.file_name().as_deref(), Some("a.txt"));
+        assert_eq!(doc.verbatim(), None);
+        // No webdav:// scheme, and a host has no spaces.
+        assert_eq!(
+            Address::parse("webdav://h/x"),
+            Err(AddressError::Unsupported)
+        );
+        assert_eq!(
+            Address::parse("https://a b/x"),
+            Err(AddressError::Unsupported)
+        );
+        assert_eq!(Address::parse("https:///x"), Err(AddressError::Unsupported));
     }
 
     #[test]

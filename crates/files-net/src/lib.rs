@@ -7,6 +7,8 @@
 mod cache;
 mod connections;
 mod credentials;
+mod dav;
+mod dav_xml;
 mod host_keys;
 mod questions;
 mod remote;
@@ -23,9 +25,11 @@ pub use connections::{
 pub use credentials::{
     Secret, credential_target, delete_secret, load_secret, save_secret, secret_target,
 };
+pub use dav::{DAV_CAPS, DavClient};
+pub use dav_xml::{DavError, DavProps, parse_propfind};
 pub use host_keys::{Fingerprint, HostKeyCheck, HostKeys, fingerprint};
 pub use questions::{Answer, ClashChoice, Prompt, Question, QuestionQueue, Questions, Tell};
-pub use remote::{ListingRules, LiveServer, RemoteEvent, Remotes, server_key};
+pub use remote::{ListingRules, LiveDav, LiveServer, RemoteEvent, Remotes, dav_key, server_key};
 pub use sftp::{RemoteCaps, RemoteStat, SFTP_CAPS, SftpClient};
 pub use smb::{
     DriveMaps, WindowsWnet, Wnet, WnetError, disconnect_drive, free_letters, list_shares,

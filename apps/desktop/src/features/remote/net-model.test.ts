@@ -54,6 +54,9 @@ test("remote addresses are told from local ones", () => {
   expect(isRemoteAddress("SSH://box")).toBe(true);
   expect(isRemoteAddress("C:\\Users")).toBe(false);
   expect(isRemoteAddress("\\\\nas\\share")).toBe(false);
+  // WebDAV places are plain https:// and http:// addresses.
+  expect(isRemoteAddress("https://dav.example.com/files")).toBe(true);
+  expect(isRemoteAddress("HTTP://127.0.0.1:8080/")).toBe(true);
 });
 
 test("the first field's label changes with the kind", () => {
@@ -85,13 +88,30 @@ test("each kind's form becomes the address a pane opens", () => {
   expect(
     connectAddress({ kind: "ssh", host: " 10.0.0.2 ", user: "", port: 2222 }),
   ).toBe("ssh://10.0.0.2:2222");
+  // The user goes into a WebDAV address, so the pane knows who signs in; a port too.
   expect(
     connectAddress({
       kind: "webdav",
       host: "https://dav.example.com/files",
       user: "me",
     }),
-  ).toBe("https://dav.example.com/files");
+  ).toBe("https://me@dav.example.com/files");
+  expect(
+    connectAddress({
+      kind: "webdav",
+      host: " http://dav.example.com ",
+      user: "",
+      port: 8080,
+    }),
+  ).toBe("http://dav.example.com:8080");
+  // A user already in the address stays as typed.
+  expect(
+    connectAddress({
+      kind: "webdav",
+      host: "https://you@dav.example.com/x",
+      user: "me",
+    }),
+  ).toBe("https://you@dav.example.com/x");
   expect(
     connectAddress({ kind: "smb", host: "smb://nas/media", user: "" }),
   ).toBe("\\\\nas\\media");

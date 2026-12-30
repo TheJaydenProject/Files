@@ -1115,7 +1115,7 @@ impl Panes {
             }
             // A file on a server is never handed to the shell as an address: it opens
             // through a local copy (Edit, Shift+F4), which refuses programs.
-            if matches!(target, Address::Ssh { .. }) {
+            if matches!(target, Address::Ssh { .. } | Address::Dav { .. }) {
                 return Err(IpcError::new(
                     ErrorCode::Unsupported,
                     "A file on a server opens with Edit (Shift+F4), through a copy on this PC.",
@@ -1296,7 +1296,7 @@ fn begin_read(entry: &mut PaneEntry) -> Result<NextRead, IpcError> {
             Some((place, Address::Bin))
         }
         // From the live connection, or the words that Files connects only when asked.
-        Address::Ssh { .. } => {
+        Address::Ssh { .. } | Address::Dav { .. } => {
             let place: Arc<dyn files_vfs::Place> =
                 Arc::new(crate::commands::net::RemotePlace::new(entry.remote.clone()));
             Some((place, entry.session.address.clone()))

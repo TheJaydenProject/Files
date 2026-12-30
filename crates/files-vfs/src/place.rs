@@ -37,7 +37,11 @@ pub fn place_for(address: &Address) -> Option<Arc<dyn Place>> {
     match address {
         Address::Local(_) => Some(Arc::new(LocalPlace)),
         Address::Archive { .. } => Some(Arc::new(crate::ArchivePlace::new(None))),
-        Address::Pc | Address::Search(_) | Address::Bin | Address::Ssh { .. } => None,
+        Address::Pc
+        | Address::Search(_)
+        | Address::Bin
+        | Address::Ssh { .. }
+        | Address::Dav { .. } => None,
     }
 }
 

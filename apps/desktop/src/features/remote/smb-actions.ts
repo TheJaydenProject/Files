@@ -4,7 +4,7 @@ import { commands } from "../../bindings";
 import { setOverlay } from "../../overlay";
 import { notify } from "../notifications/notes";
 import { activePane, paneControls } from "../panes/active-pane";
-import { askDisconnect, driveLetterOf, isUncAddress } from "./smb-model";
+import { askDisconnect, driveLetterOf, isMappable } from "./smb-model";
 
 export type SmbAsk =
   | { kind: "map"; place: string }
@@ -35,7 +35,7 @@ function target(place: string | undefined): string {
 }
 
 export function canMap(place: string | undefined): boolean {
-  return isUncAddress(target(place));
+  return isMappable(target(place));
 }
 
 export function canDisconnect(place: string | undefined): boolean {
@@ -45,7 +45,7 @@ export function canDisconnect(place: string | undefined): boolean {
 
 export function mapDrive(place: string | undefined): void {
   const at = target(place);
-  if (!isUncAddress(at)) {
+  if (!isMappable(at)) {
     notify(
       "Map to a drive letter works on a share, such as \\\\server\\share.",
     );

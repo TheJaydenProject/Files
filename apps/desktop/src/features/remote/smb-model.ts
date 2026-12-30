@@ -10,11 +10,26 @@ function uncParts(address: string): string[] | null {
     .filter((p) => p !== "");
 }
 
-/** smb.map's first line: "<share> is on <server>." */
-export function shareLine(unc: string): string {
-  const parts = uncParts(unc);
+const DAV = /^https?:\/\/(?:[^@/]*@)?(\[[^\]]+\]|[^:/]+)(?::\d+)?(\/.*)?$/i;
+
+/** smb.map's first line: "<share> is on <server>." A WebDAV place names its folder. */
+export function shareLine(place: string): string {
+  const dav = DAV.exec(place);
+  if (dav !== null) {
+    const folder = (dav[2] ?? "/")
+      .split("/")
+      .filter((p) => p !== "")
+      .at(-1);
+    return `${folder ?? "/"} is on ${dav[1]}.`;
+  }
+  const parts = uncParts(place);
   if (parts === null || parts.length < 2) return "";
   return `${parts[1]} is on ${parts[0]}.`;
+}
+
+/** Map to a drive letter works on shares and, through Windows' WebClient, WebDAV places. */
+export function isMappable(address: string): boolean {
+  return isUncAddress(address) || DAV.test(address);
 }
 
 /** smb.ask: "Disconnect M: anyway?", warning of unsaved changes when files are open. */

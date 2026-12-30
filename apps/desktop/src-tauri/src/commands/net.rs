@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use files_core::{Address, ErrorCode, IpcError};
 use files_net::{
     Answer, ConnKind, ConnProblem, Connection, Question, QuestionQueue, Remotes, SFTP_CAPS,
-    SshContext, new_connection_id, server_key, unknown_kind_problem, validate_connections,
+    SshContext, dav_key, new_connection_id, server_key, unknown_kind_problem, validate_connections,
 };
 use files_settings::ConnectionConfig;
 use files_vfs::ListingEvent;
@@ -259,9 +259,56 @@ pub fn address_after_connect(address: &Address, user: &str, home: &str) -> Addre
     }
 }
 
+/// Where a WebDAV pane goes once connected: the same folder, naming the user who signed
+/// in, so the pane's address finds the connection again.
+pub fn dav_after_connect(address: &Address, user: &str) -> Address {
+    let mut opened = address.clone();
+    if let Address::Dav { user: named, .. } = &mut opened {
+        user.clone_into(named);
+    }
+    opened
+}
+
+/// A WebDAV address as Windows' WebClient redirector names it for a drive letter:
+/// `https://host:8443/a` is `\\host@SSL@8443\a`, a server's root `\\host@SSL\DavWWWRoot`.
+pub fn dav_unc(address: &str) -> Option<String> {
+    let Ok(Address::Dav {
+        tls,
+        host,
+        port,
+        path,
+        ..
+    }) = Address::parse(address)
+    else {
+        return None;
+    };
+    let mut unc = format!(r"\\{host}");
+    if tls {
+        unc.push_str("@SSL");
+    }
+    if let Some(port) = port {
+        unc.push_str(&format!("@{port}"));
+    }
+    let folder = path.trim_matches('/');
+    if folder.is_empty() {
+        unc.push_str(r"\DavWWWRoot");
+    } else {
+        unc.push('\\');
+        unc.push_str(&folder.replace('/', "\\"));
+    }
+    Some(unc)
+}
+
 /// `ssh://user@host[:port]`, the server part of a remote address.
 fn server_of(at: &Address) -> String {
     match at {
+        Address::Dav {
+            tls,
+            user,
+            host,
+            port,
+            ..
+        } => dav_key(*tls, user, host, *port),
         Address::Ssh {
             user, host, port, ..
         } => Address::Ssh {
@@ -586,6 +633,13 @@ fn server_and_path(at: &Address) -> Option<(String, String)> {
             port,
             path,
         } => Some((server_key(user, host, port.unwrap_or(22)), path.clone())),
+        Address::Dav {
+            tls,
+            user,
+            host,
+            port,
+            path,
+        } => Some((dav_key(*tls, user, host, *port), path.clone())),
         _ => None,
     }
 }
@@ -662,11 +716,15 @@ impl files_vfs::Place for RemotePlace {
         );
     }
 
-    fn caps(&self, _at: &Address) -> files_vfs::PlaceCaps {
+    fn caps(&self, at: &Address) -> files_vfs::PlaceCaps {
+        let caps = match at {
+            Address::Dav { .. } => files_net::DAV_CAPS,
+            _ => SFTP_CAPS,
+        };
         files_vfs::PlaceCaps {
-            writable: SFTP_CAPS.writable,
-            recycle_bin: SFTP_CAPS.recycle_bin,
-            watch: SFTP_CAPS.watch,
+            writable: caps.writable,
+            recycle_bin: caps.recycle_bin,
+            watch: caps.watch,
         }
     }
 }
@@ -697,13 +755,6 @@ pub fn net_connect(
 ) -> Result<NetConnected, IpcError> {
     let address = Address::parse(&request.address)
         .map_err(|e| IpcError::new(ErrorCode::Invalid, e.to_string()))?;
-    let (saved, _) = connections_of(&state.settings.config().connections);
-    let connection = connection_for(&address, &saved).ok_or_else(|| {
-        IpcError::new(
-            ErrorCode::Unsupported,
-            "Connect opens ssh:// places; WebDAV and SMB places open as folders.",
-        )
-    })?;
     let remotes = state.net.running()?;
     let tell: files_net::Tell = Arc::new(move |id, question: &Question| {
         let event = NetEvent {
@@ -713,6 +764,22 @@ pub fn net_connect(
         channel.send(event).is_ok()
     });
     let asker = state.net.questions.asker(tell);
+    if matches!(address, Address::Dav { .. }) {
+        let secrets: Arc<dyn files_net::SecretStore> =
+            Arc::new(files_net::CredentialStore::default());
+        let live = remotes.connect_dav(&address, secrets, asker)?;
+        return Ok(NetConnected {
+            address: dav_after_connect(&address, live.client.user()).display(),
+            notes: Vec::new(),
+        });
+    }
+    let (saved, _) = connections_of(&state.settings.config().connections);
+    let connection = connection_for(&address, &saved).ok_or_else(|| {
+        IpcError::new(
+            ErrorCode::Unsupported,
+            "Connect opens ssh://, https:// and http:// places; SMB shares open as folders.",
+        )
+    })?;
     let live = remotes.connect_ssh(connection, state.net.ssh_context(), asker)?;
     let opened = address_after_connect(&address, live.session.user(), &live.home);
     Ok(NetConnected {
@@ -798,12 +865,21 @@ pub struct NetPlaceRequest {
 #[derive(Debug, Clone, Serialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct NetPlaceState {
-    /// `ssh`; None when the address isn't a remote place.
+    /// `ssh` or `webdav`; None when the address isn't a remote place.
     pub kind: Option<String>,
     pub connected: bool,
     /// When the cached listing was read, in milliseconds since 1970; None with none.
     #[specta(type = Option<u32>)]
     pub cached_ms: Option<i64>,
+}
+
+/// The connection chip's word for a remote place's kind.
+fn place_kind(at: &Address) -> Option<&'static str> {
+    match at {
+        Address::Ssh { .. } => Some("ssh"),
+        Address::Dav { .. } => Some("webdav"),
+        _ => None,
+    }
 }
 
 /// The connection chip, the cache-age chip and whether to offer Connect.
@@ -823,11 +899,11 @@ pub fn net_place_state(
     };
     let source = &state.net.source;
     Ok(NetPlaceState {
-        kind: Some("ssh".to_owned()),
+        kind: place_kind(&address).map(str::to_owned),
         connected: source
             .remotes
             .as_ref()
-            .is_some_and(|r| r.get(&key).is_some()),
+            .is_some_and(|r| r.get(&key).is_some() || r.get_dav(&key).is_some()),
         cached_ms: source
             .cache
             .as_ref()
@@ -1089,7 +1165,8 @@ pub fn smb_free_letters(state: tauri::State<'_, AppState>) -> Result<Vec<String>
 #[derive(Debug, Clone, Deserialize, specta::Type)]
 #[serde(rename_all = "camelCase")]
 pub struct SmbMapRequest {
-    /// `\\server\share`.
+    /// `\\server\share`, or a WebDAV place's `https://` address (mapped through Windows'
+    /// WebClient redirector).
     pub unc: String,
     /// `M` or `M:`.
     pub letter: String,
@@ -1109,10 +1186,11 @@ pub fn smb_map(state: tauri::State<'_, AppState>, request: SmbMapRequest) -> Res
         .ok_or_else(|| IpcError::new(ErrorCode::Invalid, "Pick a drive letter."))?;
     let user = (!request.user.trim().is_empty()).then(|| request.user.trim().to_owned());
     let password = (!request.password.is_empty()).then(|| files_net::Secret::new(request.password));
+    let unc = dav_unc(request.unc.trim()).unwrap_or_else(|| request.unc.trim().to_owned());
     files_net::map_drive(
         &state.net.wnet,
         &state.net.drives,
-        request.unc.trim(),
+        &unc,
         letter,
         user.as_deref(),
         password.as_ref(),
@@ -1384,6 +1462,59 @@ mod tests {
             listed(&RemotePlace::new(Some(source)), &at),
             ["failed ssh://me@box.lan is not connected. Files connects only when you ask."]
         );
+    }
+
+    #[test]
+    fn a_webdav_pane_is_cold_until_asked_and_has_no_recycle_bin() {
+        use files_vfs::Place;
+        let at = Address::parse("https://me@dav.example.com:8443/files/docs").unwrap();
+        let d = tempfile::tempdir().unwrap();
+        let place = RemotePlace::new(Some(source(
+            d.path(),
+            Some(Arc::new(Remotes::new().unwrap())),
+        )));
+        assert_eq!(
+            listed(&place, &at),
+            [
+                "failed https://me@dav.example.com:8443 is not connected. Files connects \
+                 only when you ask."
+            ]
+        );
+        assert_eq!(
+            server_and_path(&at),
+            Some((
+                "https://me@dav.example.com:8443".to_owned(),
+                "/files/docs".to_owned()
+            ))
+        );
+        let caps = place.caps(&at);
+        assert!(caps.writable && !caps.recycle_bin && !caps.watch);
+        // The connection chip names the kind.
+        assert_eq!(place_kind(&at), Some("webdav"));
+        assert_eq!(place_kind(&ssh("me", "h", None, "/")), Some("ssh"));
+        assert_eq!(place_kind(&Address::Pc), None);
+        // After connecting, the pane names the user who signed in.
+        assert_eq!(
+            dav_after_connect(&Address::parse("https://dav.example.com/x").unwrap(), "me"),
+            Address::parse("https://me@dav.example.com/x").unwrap()
+        );
+    }
+
+    #[test]
+    fn a_webdav_place_maps_through_the_webclient_redirector() {
+        assert_eq!(
+            dav_unc("https://dav.example.com:8443/files/My Docs").as_deref(),
+            Some(r"\\dav.example.com@SSL@8443\files\My Docs")
+        );
+        assert_eq!(
+            dav_unc("https://me@dav.example.com/").as_deref(),
+            Some(r"\\dav.example.com@SSL\DavWWWRoot")
+        );
+        assert_eq!(
+            dav_unc("http://nas:8080/share").as_deref(),
+            Some(r"\\nas@8080\share")
+        );
+        assert_eq!(dav_unc(r"\\nas\share"), None);
     }
 
     #[test]

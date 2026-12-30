@@ -75,9 +75,10 @@ export function cacheReport(
   return `Last ${ago(last.atMs, nowMs)}, removed ${files} (${formatSize(last.bytes, 1024)}). Next ${next}.`;
 }
 
-/** A place on a server: SSH now; WebDAV and SMB read as folders of their own kind. */
+/** A place on a server Files connects to: SSH, or WebDAV's plain https:// and http://
+ * addresses. SMB shares read as Windows folders of their own. */
 export function isRemoteAddress(address: string): boolean {
-  return /^ssh:\/\//i.test(address);
+  return /^(ssh|https?):\/\//i.test(address);
 }
 
 export function duplicateNameMessage(name: string): string {
@@ -87,14 +88,22 @@ export function duplicateNameMessage(name: string): string {
 const HTTP = /^https?:\/\//i;
 
 /** The address a pane opens for the form: ssh://user@host:port (no folder: the home
- * folder, which the server names once connected), the WebDAV address as typed, or a
- * share's UNC path. */
+ * folder, which the server names once connected), the WebDAV address with the user and
+ * port put in, or a share's UNC path. */
 export function connectAddress(target: ConnectTarget): string {
   const host = target.host.trim();
+  const user = target.user.trim();
+  const port = target.port == null ? "" : `:${target.port}`;
   if (target.kind === "ssh") {
-    const user = target.user.trim();
-    const port = target.port == null ? "" : `:${target.port}`;
     return `ssh://${user === "" ? "" : `${user}@`}${host}${port}`;
+  }
+  if (target.kind === "webdav") {
+    const parts = /^(https?:\/\/)([^/]*)(.*)$/i.exec(host);
+    if (parts === null) return host;
+    const [, scheme = "", authority = "", path = ""] = parts;
+    const named = authority.includes("@") || user === "" ? "" : `${user}@`;
+    const withPort = port !== "" && !/:\d+$/.test(authority) ? port : "";
+    return `${scheme}${named}${authority}${withPort}${path}`;
   }
   if (target.kind === "smb") {
     const bare = host

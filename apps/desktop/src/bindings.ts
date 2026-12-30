@@ -2029,7 +2029,7 @@ export type NetPlaceState = NetPlaceState_Serialize | NetPlaceState_Deserialize;
 
 /**  What a remote pane's chips show (Part II "Remote folders"). */
 export type NetPlaceState_Deserialize = {
-	/**  `ssh`; None when the address isn't a remote place. */
+	/**  `ssh` or `webdav`; None when the address isn't a remote place. */
 	kind?: string | null,
 	connected: boolean,
 	/**  When the cached listing was read, in milliseconds since 1970; None with none. */
@@ -2038,7 +2038,7 @@ export type NetPlaceState_Deserialize = {
 
 /**  What a remote pane's chips show (Part II "Remote folders"). */
 export type NetPlaceState_Serialize = {
-	/**  `ssh`; None when the address isn't a remote place. */
+	/**  `ssh` or `webdav`; None when the address isn't a remote place. */
 	kind: string | null,
 	connected: boolean,
 	/**  When the cached listing was read, in milliseconds since 1970; None with none. */
@@ -2991,7 +2991,10 @@ export type SmbDisconnectRequest = {
 };
 
 export type SmbMapRequest = {
-	/**  `\\server\share`. */
+	/**
+	 *  `\\server\share`, or a WebDAV place's `https://` address (mapped through Windows'
+	 *  WebClient redirector).
+	 */
 	unc: string,
 	/**  `M` or `M:`. */
 	letter: string,

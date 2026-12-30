@@ -7,10 +7,10 @@ use std::future::Future;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
-use files_core::{ErrorCode, IpcError};
+use files_core::{Address, ErrorCode, IpcError};
 use files_win::RawEntry;
 
-use crate::{Connection, Questions, SftpClient, SshContext, SshSession};
+use crate::{Connection, DavClient, Questions, SecretStore, SftpClient, SshContext, SshSession};
 
 /// A connected server: its SSH session, its SFTP session and its home folder.
 pub struct LiveServer {
@@ -27,10 +27,42 @@ pub fn server_key(user: &str, host: &str, port: u16) -> String {
     format!("{user}@{}:{port}", host.to_ascii_lowercase())
 }
 
+/// A WebDAV server Files signed in to. HTTP keeps no session: "connected" means Files
+/// may send it requests, with the sign-in that worked.
+pub struct LiveDav {
+    pub key: String,
+    pub client: DavClient,
+    /// When it connected, in milliseconds since 1970.
+    pub since_ms: i64,
+}
+
+/// The name a WebDAV server is kept under: `https://user@host[:port]`, as its addresses
+/// begin, the host in lower case.
+pub fn dav_key(tls: bool, user: &str, host: &str, port: Option<u16>) -> String {
+    Address::Dav {
+        tls,
+        user: user.to_owned(),
+        host: host.to_ascii_lowercase(),
+        port,
+        path: "/".to_owned(),
+    }
+    .display()
+    .trim_end_matches('/')
+    .to_owned()
+}
+
+/// A live server a listing reads from.
+#[derive(Clone)]
+enum Lister {
+    Sftp(Arc<LiveServer>),
+    Dav(Arc<LiveDav>),
+}
+
 /// The live connections and the runtime their work runs on.
 pub struct Remotes {
     runtime: tokio::runtime::Runtime,
     servers: Mutex<HashMap<String, Arc<LiveServer>>>,
+    davs: Mutex<HashMap<String, Arc<LiveDav>>>,
 }
 
 fn stopped() -> IpcError {
@@ -56,7 +88,68 @@ impl Remotes {
         Ok(Remotes {
             runtime,
             servers: Mutex::new(HashMap::new()),
+            davs: Mutex::new(HashMap::new()),
         })
+    }
+
+    /// Signs in to the WebDAV server of `at` (an `https://` or `http://` address), or hands
+    /// back the live one already there.
+    pub fn connect_dav(
+        &self,
+        at: &Address,
+        secrets: Arc<dyn SecretStore>,
+        ask: Arc<dyn Questions>,
+    ) -> Result<Arc<LiveDav>, IpcError> {
+        let Address::Dav {
+            tls,
+            user,
+            host,
+            port,
+            path,
+        } = at.clone()
+        else {
+            return Err(IpcError::new(
+                ErrorCode::Unsupported,
+                "That isn't a WebDAV address.",
+            ));
+        };
+        if !user.is_empty()
+            && let Some(live) = self.get_dav(&dav_key(tls, &user, &host, port))
+        {
+            return Ok(live);
+        }
+        let live = self.block_on(async move {
+            let client = crate::dav::sign_in_dav(
+                tls,
+                &host,
+                port,
+                &user,
+                &path,
+                secrets.as_ref(),
+                ask.as_ref(),
+            )
+            .await?;
+            // Kept under the user that signed in, as the pane's address names it.
+            Ok::<_, IpcError>(LiveDav {
+                key: dav_key(tls, client.user(), &host, port),
+                client,
+                since_ms: now_ms(),
+            })
+        })??;
+        let live = Arc::new(live);
+        lock(&self.davs).insert(live.key.clone(), live.clone());
+        Ok(live)
+    }
+
+    /// The WebDAV server kept as `key`, when Files is signed in to it.
+    pub fn get_dav(&self, key: &str) -> Option<Arc<LiveDav>> {
+        lock(&self.davs).get(key).cloned()
+    }
+
+    fn lister(&self, key: &str) -> Option<Lister> {
+        self.get(key)
+            .map(Lister::Sftp)
+            .or_else(|| self.get_dav(key).map(Lister::Dav))
     }
 
     /// Runs `work` on files-net's runtime and waits for it on this thread. It never
@@ -126,12 +219,21 @@ impl Remotes {
             .values()
             .map(|live| (live.key.clone(), live.since_ms))
             .collect();
+        out.extend(
+            lock(&self.davs)
+                .values()
+                .map(|live| (live.key.clone(), live.since_ms)),
+        );
         out.sort();
         out
     }
 
     /// Ends the connection kept as `key`; false when there was none.
     pub fn disconnect(&self, key: &str) -> bool {
+        // A WebDAV server holds no session: forgetting its sign-in is the disconnect.
+        if lock(&self.davs).remove(key).is_some() {
+            return true;
+        }
         let Some(live) = lock(&self.servers).remove(key) else {
             return false;
         };
@@ -155,18 +257,28 @@ impl Remotes {
         cancel: &AtomicBool,
         on_batch: &mut dyn FnMut(Vec<RawEntry>),
     ) -> Result<(), IpcError> {
+        self.list_with(Lister::Sftp(server.clone()), path, cancel, on_batch)
+    }
+
+    fn list_with(
+        &self,
+        server: Lister,
+        path: &str,
+        cancel: &AtomicBool,
+        on_batch: &mut dyn FnMut(Vec<RawEntry>),
+    ) -> Result<(), IpcError> {
         type Message = Result<Option<Vec<RawEntry>>, IpcError>;
         let (tx, rx) = std::sync::mpsc::channel::<Message>();
-        let server = server.clone();
         let path = path.to_owned();
         let task = self.runtime.spawn(async move {
             let batches = tx.clone();
-            let result = server
-                .sftp
-                .list(&path, &mut |batch| {
-                    let _ = batches.send(Ok(Some(batch)));
-                })
-                .await;
+            let mut hand_over = |batch| {
+                let _ = batches.send(Ok(Some(batch)));
+            };
+            let result = match &server {
+                Lister::Sftp(live) => live.sftp.list(&path, &mut hand_over).await,
+                Lister::Dav(live) => live.client.list(&path, &mut hand_over).await,
+            };
             let _ = tx.send(result.map(|()| None));
         });
         loop {
@@ -226,7 +338,7 @@ impl Remotes {
         let cancelled = || cancel.load(std::sync::atomic::Ordering::Relaxed);
         let cache = cache.filter(|_| rules.use_cache);
         let cached = cache.and_then(|c| c.listing(key, path));
-        let live = self.get(key);
+        let live = self.lister(key);
         let shown = cached.is_some();
         if let Some(cached) = &cached {
             on_event(RemoteEvent::Batch(cached.entries.clone()));
@@ -247,7 +359,7 @@ impl Remotes {
         }
         // From the server: streamed when nothing was shown, else gathered and swapped in.
         let mut all: Vec<RawEntry> = Vec::new();
-        let result = self.list(&live, path, cancel, &mut |batch| {
+        let result = self.list_with(live, path, cancel, &mut |batch| {
             all.extend(batch.iter().cloned());
             if !shown {
                 on_event(RemoteEvent::Batch(batch));
