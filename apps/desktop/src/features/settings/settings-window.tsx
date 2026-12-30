@@ -1,6 +1,8 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   commands,
+  type LinkIdentityDto,
+  type LinkPeerDto,
   type SettingsDto_Serialize,
   type SettingValue,
 } from "../../bindings";
@@ -11,6 +13,7 @@ import { describeProblem } from "./problems";
 import { CapturesSection } from "./sections/captures-section";
 import { FoldersSection } from "./sections/folders-section";
 import { GitSection } from "./sections/git-section";
+import { LinkSection } from "./sections/link-section";
 import { LookSection } from "./sections/look-section";
 import { CopyingSection, RemoteSection } from "./sections/remote-section";
 import { SearchSection } from "./sections/search-section";
@@ -59,8 +62,30 @@ export function SettingsWindow({
   const keysFindRef = useRef<HTMLInputElement>(null);
   const [filter, setFilter] = useState("");
   const [saveError, setSaveError] = useState<SaveError | null>(null);
+  const [linkIdentity, setLinkIdentity] = useState<LinkIdentityDto | null>(
+    null,
+  );
+  const [linkProblem, setLinkProblem] = useState<string | null>(null);
+  const [linkPeers, setLinkPeers] = useState<LinkPeerDto[]>([]);
 
   useModalDialog(dialogRef, startAt === "keys" ? keysFindRef : findRef);
+
+  // Settings, Link shows this PC's fingerprint (link.key is made the first time) and the
+  // PCs allowed without asking.
+  useEffect(() => {
+    void commands.linkIdentity().then((result) => {
+      if (result.status === "ok") setLinkIdentity(result.data);
+      else setLinkProblem(result.error.message);
+    });
+    void commands.linkPeers().then(setLinkPeers);
+  }, []);
+
+  const forgetPeer = async (id: string) => {
+    setSaveError(null);
+    const result = await commands.linkPeerForget({ id });
+    if (result.status === "ok") setLinkPeers(result.data);
+    else setSaveError({ key: "link.peer", message: result.error.message });
+  };
 
   const save = async (key: string, value: SettingValue) => {
     setSaveError(null);
@@ -99,6 +124,7 @@ export function SettingsWindow({
     terminal: SECTION_ROWS.terminal.some(isShown),
     windows: SECTION_ROWS.windows.some(isShown),
     git: SECTION_ROWS.git.some(isShown),
+    link: SECTION_ROWS.link.some(isShown),
     search: SECTION_ROWS.search.some(isShown),
     copying: SECTION_ROWS.copying.some(isShown),
     remote: SECTION_ROWS.remote.some(isShown),
@@ -198,6 +224,15 @@ export function SettingsWindow({
         <WindowsSection isShown={isShown} section={sectionProps} />
       )}
       {sectionProps !== null && shows.git && <GitSection {...sectionProps} />}
+      {sectionProps !== null && shows.link && (
+        <LinkSection
+          {...sectionProps}
+          identity={linkIdentity}
+          identityProblem={linkProblem}
+          peers={linkPeers}
+          onForget={(id) => void forgetPeer(id)}
+        />
+      )}
       {sectionProps !== null && shows.search && (
         <SearchSection {...sectionProps} />
       )}

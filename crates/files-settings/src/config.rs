@@ -32,6 +32,9 @@ pub struct Config {
     pub net: NetConfig,
     pub editor: EditorConfig,
     pub terminal: TerminalConfig,
+    pub link: LinkConfig,
+    pub blank: BlankConfig,
+    pub awake: AwakeConfig,
     /// `[[favourite]]` entries, in the order shown.
     #[serde(rename = "favourite")]
     pub favourites: Vec<Favourite>,
@@ -71,6 +74,9 @@ impl Default for Config {
             net: NetConfig::default(),
             editor: EditorConfig::default(),
             terminal: TerminalConfig::default(),
+            link: LinkConfig::default(),
+            blank: BlankConfig::default(),
+            awake: AwakeConfig::default(),
             favourites: Vec::new(),
             connections: Vec::new(),
             keys: IndexMap::new(),
@@ -80,6 +86,79 @@ impl Default for Config {
 
 /// The frame rates a recording may be capped at (DESIGN D-34).
 pub const MAX_FPS: [u32; 5] = [30, 60, 120, 144, 240];
+
+/// The longest keep-awake window, in hours: a week.
+pub const AWAKE_MOST_HOURS: u32 = 168;
+
+/// `[link]`: one PC seeing and driving another (DESIGN 8.2, FR-17).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct LinkConfig {
+    /// Server mode: other PCs may ask to see and drive this one.
+    pub serve: bool,
+    /// The relay that reaches PCs outside the LAN: a `wss://` (or `ws://`) address, empty
+    /// for none (Q-3).
+    #[serde(deserialize_with = "a_relay_address")]
+    #[specta(type = String)]
+    pub relay: String,
+    /// The viewer's keyboard and mouse drive this PC; off, the viewer only sees.
+    pub take_over: bool,
+    /// The viewer's pointer shows as a second cursor instead of moving this one's.
+    pub second: bool,
+    /// The viewer may draw marks on this screen for a moment.
+    pub mark: bool,
+}
+
+/// Empty, or `wss://` / `ws://` and a host.
+fn a_relay_address<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let relay = String::deserialize(d)?;
+    let lower = relay.to_ascii_lowercase();
+    let host = lower
+        .strip_prefix("wss://")
+        .or_else(|| lower.strip_prefix("ws://"));
+    let is_address = host.is_some_and(|h| !h.is_empty() && !h.contains(char::is_whitespace));
+    if relay.is_empty() || is_address {
+        Ok(relay)
+    } else {
+        Err(serde::de::Error::custom(
+            "the relay is a wss:// address (ws:// on your own network), or empty",
+        ))
+    }
+}
+
+/// `[blank]`: this PC's screen while someone views it (DESIGN 8.2).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct BlankConfig {
+    /// "Blank while someone is viewing": this PC's screens go black; the viewer still
+    /// sees the desktop.
+    pub while_viewing: bool,
+    /// "Also ignore this PC's keyboard and mouse" while blanked.
+    pub ignore_input: bool,
+}
+
+/// `[awake]`: keeping this PC awake (DESIGN 8.2).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct AwakeConfig {
+    /// How long the tray's Keep awake lasts, 1 to 168 hours; 0: until turned off.
+    #[serde(deserialize_with = "at_most_a_week")]
+    #[specta(type = u32)]
+    pub hours: u32,
+    /// Kept awake while server mode is on.
+    pub with_server: bool,
+}
+
+fn at_most_a_week<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    let hours = u32::deserialize(d)?;
+    if hours <= AWAKE_MOST_HOURS {
+        Ok(hours)
+    } else {
+        Err(serde::de::Error::custom(
+            "keep awake lasts 0 (until turned off) to 168 hours",
+        ))
+    }
+}
 
 /// A `[[connection]]` entry as written (DESIGN 8.2): a remote place kept by name. Nothing
 /// is judged here; files-net's rules leave out an entry or option that breaks them.
@@ -1239,5 +1318,37 @@ host = "https://dav.example.com/files"
         let config: Config = toml::from_str(text).unwrap();
         assert_eq!(config.context_menu.pinned[0].title, "Scan with Defender");
         assert_eq!(config.context_menu.timeout_ms, 500);
+    }
+
+    #[test]
+    fn link_blank_and_awake_keep_design_defaults_unless_told() {
+        // DESIGN 8.2: Link serves nothing, has no relay and lets no one drive until told.
+        let config = Config::default();
+        assert!(!config.link.serve);
+        assert_eq!(config.link.relay, "");
+        assert!(!config.link.take_over && !config.link.second && !config.link.mark);
+        assert!(!config.blank.while_viewing && !config.blank.ignore_input);
+        assert_eq!((config.awake.hours, config.awake.with_server), (0, false));
+        let text = "[link]\nserve = true\nrelay = \"wss://relay.example.net\"\ntake_over = true\n\
+            [blank]\nwhile_viewing = true\n[awake]\nhours = 8\nwith_server = true\n";
+        let config: Config = toml::from_str(text).unwrap();
+        assert!(config.link.serve && config.link.take_over && !config.link.mark);
+        assert_eq!(config.link.relay, "wss://relay.example.net");
+        assert!(config.blank.while_viewing && !config.blank.ignore_input);
+        assert_eq!((config.awake.hours, config.awake.with_server), (8, true));
+    }
+
+    #[test]
+    fn a_relay_is_a_websocket_address_and_keep_awake_lasts_at_most_a_week() {
+        for bad in ["https://relay.example.net", "relay.example.net", "wss://"] {
+            let text = format!("[link]\nrelay = \"{bad}\"\n");
+            assert!(toml::from_str::<Config>(&text).is_err(), "{bad}");
+        }
+        for good in ["", "wss://relay.example.net", "ws://10.0.0.2:8443"] {
+            let text = format!("[link]\nrelay = \"{good}\"\n");
+            assert!(toml::from_str::<Config>(&text).is_ok(), "{good}");
+        }
+        assert!(toml::from_str::<Config>("[awake]\nhours = 168\n").is_ok());
+        assert!(toml::from_str::<Config>("[awake]\nhours = 169\n").is_err());
     }
 }

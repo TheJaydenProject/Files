@@ -1,6 +1,7 @@
 //! Safe wrappers over Win32. This is the only Files crate allowed to contain
 //! `unsafe`; every `unsafe` block carries a `// SAFETY:` comment.
 
+mod acl;
 mod assoc;
 mod caption;
 mod capture;
@@ -56,6 +57,7 @@ mod window;
 mod window_menu;
 mod wnet;
 
+pub use acl::{AceEntry, create_private_file, dacl_entries};
 pub use assoc::{assoc_is_dangerous, assoc_open_command};
 pub use caption::{ButtonState, MaxButtonSink, SinkKind};
 pub use capture::{

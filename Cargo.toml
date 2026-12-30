@@ -15,6 +15,7 @@ files-core = { path = "crates/files-core" }
 files-index = { path = "crates/files-index" }
 files-ipc = { path = "crates/files-ipc" }
 files-jobs = { path = "crates/files-jobs" }
+files-link = { path = "crates/files-link" }
 files-media = { path = "crates/files-media" }
 files-net = { path = "crates/files-net" }
 files-settings = { path = "crates/files-settings" }

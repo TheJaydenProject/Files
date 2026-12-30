@@ -1766,6 +1766,7 @@ dependencies = [
  "files-index",
  "files-ipc",
  "files-jobs",
+ "files-link",
  "files-media",
  "files-net",
  "files-settings",
@@ -1851,6 +1852,19 @@ dependencies = [
  "specta",
  "tempfile",
  "tracing",
+]
+
+[[package]]
+name = "files-link"
+version = "0.1.0"
+dependencies = [
+ "data-encoding",
+ "ed25519-dalek",
+ "files-win",
+ "getrandom 0.4.4",
+ "sha2 0.11.3",
+ "tempfile",
+ "zeroize",
 ]
 
 [[package]]

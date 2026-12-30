@@ -72,6 +72,11 @@ impl DataDir {
         self.root.join("reading.toml")
     }
 
+    /// This PC's Link identity (DESIGN 8.1, 7.9).
+    pub fn link_key(&self) -> PathBuf {
+        self.root.join("link.key")
+    }
+
     pub fn logs(&self) -> PathBuf {
         self.root.join("logs")
     }

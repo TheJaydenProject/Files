@@ -325,6 +325,34 @@ export const ROW_WORDS = {
     "Terminal",
   ],
   terminalHistory: ["Shell history", "terminal.history", "Terminal"],
+  linkKey: [
+    "This PC's Link key",
+    "link.key",
+    "Link",
+    "fingerprint",
+    "id",
+    "remote",
+  ],
+  linkPeers: [
+    "Allowed without asking",
+    "link.peer",
+    "Link",
+    "Forget",
+    "paired",
+  ],
+  blankWhileViewing: [
+    "Blank while someone is viewing",
+    "blank.while_viewing",
+    "Link",
+    "screen",
+    "black",
+  ],
+  blankIgnoreInput: [
+    "Also ignore this PC's keyboard and mouse",
+    "blank.ignore_input",
+    "Link",
+    "input",
+  ],
 } satisfies Record<string, readonly string[]>;
 
 /** `terminal.shell`'s choices (DESIGN Settings catalog). */
@@ -372,6 +400,12 @@ export const SECTION_ROWS = {
     ROW_WORDS.restartExplorer,
   ],
   git: [ROW_WORDS.gitShow, ROW_WORDS.gitClean],
+  link: [
+    ROW_WORDS.linkKey,
+    ROW_WORDS.linkPeers,
+    ROW_WORDS.blankWhileViewing,
+    ROW_WORDS.blankIgnoreInput,
+  ],
   search: [
     ROW_WORDS.searchEverything,
     ROW_WORDS.searchFollow,

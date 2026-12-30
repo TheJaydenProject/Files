@@ -32,6 +32,32 @@ pub struct State {
     pub ssh_keys: std::collections::BTreeMap<String, String>,
     /// `[editor]`: the editor's tabs and its folder pane (DESIGN 8.3).
     pub editor: EditorState,
+    /// `[link]`: the PCs allowed to see and drive this one (DESIGN 8.3).
+    #[specta(skip)]
+    pub link: LinkState,
+}
+
+/// `[link]` in state.toml: `[[link.peer]]` (DESIGN 8.3).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LinkState {
+    pub peer: Vec<LinkPeerState>,
+}
+
+/// One `[[link.peer]]` as written; files-link judges it.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LinkPeerState {
+    /// Its Link id: the first 16 characters of its fingerprint, in lower case.
+    pub id: String,
+    pub name: String,
+    /// Its Ed25519 public key, in base64.
+    pub pubkey: String,
+    pub fingerprint: String,
+    /// `once` or `always`.
+    pub allowed: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_seen: Option<Datetime>,
 }
 
 /// `[captures]` in state.toml (DESIGN Part II): `last = [x, y, w, h]`, the region last
@@ -129,6 +155,7 @@ impl Default for State {
             captures: CapturesState::default(),
             ssh_keys: std::collections::BTreeMap::new(),
             editor: EditorState::default(),
+            link: LinkState::default(),
         }
     }
 }
@@ -166,6 +193,7 @@ impl State {
             captures: section(&table, "captures", &mut bad),
             ssh_keys: section(&table, "ssh_keys", &mut bad),
             editor: section(&table, "editor", &mut bad),
+            link: section(&table, "link", &mut bad),
         };
         let problem = (!bad.is_empty()).then(|| {
             SettingsProblem::whole_file(
@@ -430,6 +458,24 @@ pub fn save_editor(dir: &DataDir, editor: &EditorState) -> Result<(), EditError>
         editor: &'a EditorState,
     }
     save_keys(dir, &EditorDoc { editor }, &["editor"])
+}
+
+/// Saves `[[link.peer]]`, the PCs allowed to see and drive this one, and keeps the rest of
+/// `state.toml`; none leaves no `[link]` behind.
+pub fn save_link_peers(dir: &DataDir, peers: &[LinkPeerState]) -> Result<(), EditError> {
+    #[derive(Serialize)]
+    struct Peers<'a> {
+        peer: &'a [LinkPeerState],
+    }
+    #[derive(Serialize)]
+    struct LinkDoc<'a> {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        link: Option<Peers<'a>>,
+    }
+    let doc = LinkDoc {
+        link: (!peers.is_empty()).then_some(Peers { peer: peers }),
+    };
+    save_keys(dir, &doc, &["link"])
 }
 
 /// Writes `keys`, taken from `value` serialized as a TOML document, into `state.toml`

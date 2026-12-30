@@ -27,6 +27,7 @@ files-archive.workspace = true
 files-index.workspace = true
 files-ipc.workspace = true
 files-jobs.workspace = true
+files-link.workspace = true
 files-media.workspace = true
 files-net.workspace = true
 files-settings.workspace = true

@@ -591,6 +591,12 @@ export const commands = {
 	 * they're Files' own. Another app's scheme changes nothing.
 	 */
 	linksRegister: (on: boolean, options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("links_register", { on }, options)),
+	/** This PC's identity; link.key is made the first time it is asked for. */
+	linkIdentity: (options?: InvokeOptions) => typedError<LinkIdentityDto, IpcError_Serialize>(__TAURI_INVOKE("link_identity", undefined, options)),
+	/** The PCs allowed to see and drive this one. */
+	linkPeers: (options?: InvokeOptions) => __TAURI_INVOKE<LinkPeerDto_Serialize[]>("link_peers", undefined, options),
+	/** Forgets a PC: it is asked again next time. The list as it is now comes back. */
+	linkPeerForget: (request: LinkPeerRequest, options?: InvokeOptions) => typedError<LinkPeerDto_Serialize[], IpcError_Serialize>(__TAURI_INVOKE("link_peer_forget", { request }, options)),
 	/**
 	 * "Restart to update": installs the waiting update once no job or recording runs; Files
 	 * exits and comes back as the new version. True while it waits for them to finish.
@@ -893,6 +899,25 @@ export type AsMp4Done = {
 	message: string,
 };
 
+/**  `[awake]`: keeping this PC awake (DESIGN 8.2). */
+export type AwakeConfig = AwakeConfig_Serialize | AwakeConfig_Deserialize;
+
+/**  `[awake]`: keeping this PC awake (DESIGN 8.2). */
+export type AwakeConfig_Deserialize = {
+	/**  How long the tray's Keep awake lasts, 1 to 168 hours; 0: until turned off. */
+	hours?: number,
+	/**  Kept awake while server mode is on. */
+	with_server?: boolean,
+};
+
+/**  `[awake]`: keeping this PC awake (DESIGN 8.2). */
+export type AwakeConfig_Serialize = {
+	/**  How long the tray's Keep awake lasts, 1 to 168 hours; 0: until turned off. */
+	hours: number,
+	/**  Kept awake while server mode is on. */
+	with_server: boolean,
+};
+
 export type BatchRenameRequest = BatchRenameRequest_Serialize | BatchRenameRequest_Deserialize;
 
 export type BatchRenameRequest_Deserialize = {
@@ -919,6 +944,31 @@ export type BinRestoreRequest_Serialize = {
 export type BinRestored = {
 	restored: number,
 	problems: string[],
+};
+
+/**  `[blank]`: this PC's screen while someone views it (DESIGN 8.2). */
+export type BlankConfig = BlankConfig_Serialize | BlankConfig_Deserialize;
+
+/**  `[blank]`: this PC's screen while someone views it (DESIGN 8.2). */
+export type BlankConfig_Deserialize = {
+	/**
+	 *  "Blank while someone is viewing": this PC's screens go black; the viewer still
+	 *  sees the desktop.
+	 */
+	while_viewing?: boolean,
+	/**  "Also ignore this PC's keyboard and mouse" while blanked. */
+	ignore_input?: boolean,
+};
+
+/**  `[blank]`: this PC's screen while someone views it (DESIGN 8.2). */
+export type BlankConfig_Serialize = {
+	/**
+	 *  "Blank while someone is viewing": this PC's screens go black; the viewer still
+	 *  sees the desktop.
+	 */
+	while_viewing: boolean,
+	/**  "Also ignore this PC's keyboard and mouse" while blanked. */
+	ignore_input: boolean,
 };
 
 /**  How a book flows: page by page, or one long scroll (`S`). */
@@ -1572,6 +1622,9 @@ export type Config_Deserialize = {
 	net?: NetConfig_Deserialize,
 	editor?: EditorConfig_Deserialize,
 	terminal?: TerminalConfig_Deserialize,
+	link?: LinkConfig_Deserialize,
+	blank?: BlankConfig_Deserialize,
+	awake?: AwakeConfig_Deserialize,
 	/**  `[[favourite]]` entries, in the order shown. */
 	favourite?: Favourite[],
 	/**  `[[connection]]` entries as written; files-net judges them (DESIGN 8.2). */
@@ -1611,6 +1664,9 @@ export type Config_Serialize = {
 	net: NetConfig_Serialize,
 	editor: EditorConfig_Serialize,
 	terminal: TerminalConfig_Serialize,
+	link: LinkConfig_Serialize,
+	blank: BlankConfig_Serialize,
+	awake: AwakeConfig_Serialize,
 	/**  `[[favourite]]` entries, in the order shown. */
 	favourite: Favourite[],
 	/**  `[[connection]]` entries as written; files-net judges them (DESIGN 8.2). */
@@ -2872,6 +2928,83 @@ export type LinkAnswer =
 { kind: "command"; id: string } | 
 /**  Say this. */
 { kind: "notice"; message: string };
+
+/**  `[link]`: one PC seeing and driving another (DESIGN 8.2, FR-17). */
+export type LinkConfig = LinkConfig_Serialize | LinkConfig_Deserialize;
+
+/**  `[link]`: one PC seeing and driving another (DESIGN 8.2, FR-17). */
+export type LinkConfig_Deserialize = {
+	/**  Server mode: other PCs may ask to see and drive this one. */
+	serve?: boolean,
+	/**
+	 *  The relay that reaches PCs outside the LAN: a `wss://` (or `ws://`) address, empty
+	 *  for none (Q-3).
+	 */
+	relay?: string,
+	/**  The viewer's keyboard and mouse drive this PC; off, the viewer only sees. */
+	take_over?: boolean,
+	/**  The viewer's pointer shows as a second cursor instead of moving this one's. */
+	second?: boolean,
+	/**  The viewer may draw marks on this screen for a moment. */
+	mark?: boolean,
+};
+
+/**  `[link]`: one PC seeing and driving another (DESIGN 8.2, FR-17). */
+export type LinkConfig_Serialize = {
+	/**  Server mode: other PCs may ask to see and drive this one. */
+	serve: boolean,
+	/**
+	 *  The relay that reaches PCs outside the LAN: a `wss://` (or `ws://`) address, empty
+	 *  for none (Q-3).
+	 */
+	relay: string,
+	/**  The viewer's keyboard and mouse drive this PC; off, the viewer only sees. */
+	take_over: boolean,
+	/**  The viewer's pointer shows as a second cursor instead of moving this one's. */
+	second: boolean,
+	/**  The viewer may draw marks on this screen for a moment. */
+	mark: boolean,
+};
+
+/**  This PC's Link identity, as Settings, Link shows it. */
+export type LinkIdentityDto = {
+	/**  32 base32 characters (DESIGN 7.9). */
+	fingerprint: string,
+	/**  What another PC types in the Id box. */
+	id: string,
+	/**  Where link.key is. */
+	keyPath: string,
+};
+
+/**  A PC allowed to see and drive this one, as Settings, Link lists it. */
+export type LinkPeerDto = LinkPeerDto_Serialize | LinkPeerDto_Deserialize;
+
+/**  A PC allowed to see and drive this one, as Settings, Link lists it. */
+export type LinkPeerDto_Deserialize = {
+	id: string,
+	name: string,
+	fingerprint: string,
+	/**  Never asked again; else asked each time. */
+	always: boolean,
+	/**  When it last connected, in ms since 1970. */
+	lastSeenMs?: number | null,
+};
+
+/**  A PC allowed to see and drive this one, as Settings, Link lists it. */
+export type LinkPeerDto_Serialize = {
+	id: string,
+	name: string,
+	fingerprint: string,
+	/**  Never asked again; else asked each time. */
+	always: boolean,
+	/**  When it last connected, in ms since 1970. */
+	lastSeenMs: number | null,
+};
+
+/**  One PC, by its id. */
+export type LinkPeerRequest = {
+	id: string,
+};
 
 /**
  *  A link is waiting for the window in front, which takes it with `link_pending`. A window
