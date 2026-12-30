@@ -215,10 +215,17 @@ pub fn open_window_at(app: &tauri::AppHandle, folder: Option<&str>) {
 }
 
 /// Quits as Exit does: a running recording asks first, then running jobs, an editor's
-/// unsaved changes or a terminal's running program; the front window asks.
+/// unsaved changes or a terminal's running program; one window asks, chosen once.
 pub fn quit(app: &tauri::AppHandle) {
+    quit_from(app, None);
+}
+
+/// `quit`, asked in `asking` when a window asked already (Stop it and exit's follow-up
+/// goes to the window that showed exit.ask), else in the window chosen once and brought
+/// forward (review H3).
+pub fn quit_from(app: &tauri::AppHandle, asking: Option<&str>) {
     let state = app.state::<AppState>();
-    if crate::commands::app::ask_if_recording(app, &state, None) {
+    if crate::commands::app::ask_if_recording(app, &state, asking) {
         return;
     }
     let busy = crate::commands::app::busy(&state);
@@ -227,11 +234,20 @@ pub fn quit(app: &tauri::AppHandle) {
         app.exit(0);
         return;
     }
-    crate::window::bring_forward(app);
+    let window = match asking {
+        Some(label) => app.get_webview_window(label),
+        None => {
+            let chosen = crate::window::asking_window(app);
+            if let Some(window) = &chosen {
+                crate::window::bring_window_forward(window);
+            }
+            chosen
+        }
+    };
     let asked = crate::commands::app::quit_question(busy);
-    // One window asks, the one in front, as exit.ask does: every window can show it.
-    let sent = match crate::window::front_window(app) {
-        Some(front) => asked.emit_to(app, front.label()),
+    // One window asks, as exit.ask does: every window can show it.
+    let sent = match window {
+        Some(window) => asked.emit_to(app, window.label()),
         None => asked.emit(app),
     };
     if let Err(e) = sent {

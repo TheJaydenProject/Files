@@ -87,10 +87,10 @@ pub fn closing_asks(is_last: bool, helper_exits: bool, recording_asks: bool) -> 
     is_last && helper_exits && recording_asks
 }
 
-/// The one window that shows exit.ask (B-6): the one whose Exit `asking`, else the
-/// `front` one.
-pub fn exit_ask_window(asking: Option<&str>, front: Option<String>) -> Option<String> {
-    asking.map(str::to_owned).or(front)
+/// The one window that shows exit.ask (B-6): the one whose Exit `asking`, else the one
+/// `chosen` once (`crate::window::asking_window`, review H3).
+pub fn exit_ask_window(asking: Option<&str>, chosen: Option<String>) -> Option<String> {
+    asking.map(str::to_owned).or(chosen)
 }
 
 /// Whether a helper is connected now.
@@ -124,11 +124,15 @@ pub fn ask_if_recording(app: &tauri::AppHandle, state: &AppState, asking: Option
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .paused;
-    if asking.is_none() {
-        crate::window::bring_forward(app);
+    // Chosen once: the window brought forward is the one asked (review H3).
+    let chosen = asking
+        .is_none()
+        .then(|| crate::window::asking_window(app))
+        .flatten();
+    if let Some(window) = &chosen {
+        crate::window::bring_window_forward(window);
     }
-    let front = crate::window::front_window(app).map(|w| w.label().to_owned());
-    let Some(label) = exit_ask_window(asking, front) else {
+    let Some(label) = exit_ask_window(asking, chosen.map(|w| w.label().to_owned())) else {
         return false;
     };
     if let Err(e) = (ExitDuringRecording { paused }).emit_to(app, label.as_str()) {
@@ -180,6 +184,7 @@ const RECORDING_STOP_WAIT: Duration = Duration::from_secs(15);
 #[tauri::command(async)]
 pub fn app_stop_recording_and_exit(
     app: tauri::AppHandle,
+    window: tauri::Window,
     state: tauri::State<'_, AppState>,
 ) -> Result<(), IpcError> {
     state.exit_cancelled.store(false, Ordering::SeqCst);
@@ -212,7 +217,8 @@ pub fn app_stop_recording_and_exit(
             return Ok(());
         }
     }
-    crate::commands::instance::quit(&app);
+    // Jobs or unsaved work still ask, in the window that showed exit.ask (review H3).
+    crate::commands::instance::quit_from(&app, Some(window.label()));
     Ok(())
 }
 

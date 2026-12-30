@@ -170,12 +170,57 @@ pub fn show_files(app: &tauri::AppHandle) {
 /// Brings Files to the front for a launch it was handed (DESIGN §7.3): the front window,
 /// shown, and restored if it was minimized.
 pub fn bring_forward(app: &tauri::AppHandle) {
-    let Some(window) = front_window(app) else {
-        return;
-    };
+    if let Some(window) = front_window(app) {
+        bring_window_forward(&window);
+    }
+}
+
+/// Brings `window` forward: shown, restored if it was minimized, and focused.
+pub fn bring_window_forward(window: &tauri::WebviewWindow) {
     let _ = window.unminimize();
     let _ = window.show();
     let _ = window.set_focus();
+}
+
+/// The window that asks Files' exit and switch questions, chosen once, so the window
+/// brought forward is the one asked (review H3): the one with the focus, else main, else
+/// the pane window with the lowest number, else the first by label; None with no window.
+pub fn asking_label<'a>(windows: impl IntoIterator<Item = (&'a str, bool)>) -> Option<String> {
+    let windows: Vec<(&str, bool)> = windows.into_iter().collect();
+    if let Some((label, _)) = windows.iter().find(|(_, is_focused)| *is_focused) {
+        return Some((*label).to_owned());
+    }
+    if windows.iter().any(|(label, _)| *label == "main") {
+        return Some("main".to_owned());
+    }
+    let pane_number = |label: &str| {
+        label
+            .strip_prefix("files-")
+            .and_then(|n| n.parse::<u64>().ok())
+    };
+    let lowest_pane = windows
+        .iter()
+        .filter_map(|(label, _)| pane_number(label).map(|n| (n, *label)))
+        .min();
+    if let Some((_, label)) = lowest_pane {
+        return Some(label.to_owned());
+    }
+    windows
+        .iter()
+        .map(|(label, _)| *label)
+        .min()
+        .map(str::to_owned)
+}
+
+/// The window `asking_label` chooses among the ones open now.
+pub fn asking_window(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
+    let windows = app.webview_windows();
+    let label = asking_label(
+        windows
+            .iter()
+            .map(|(label, window)| (label.as_str(), window.is_focused().unwrap_or(false))),
+    )?;
+    windows.get(&label).cloned()
 }
 
 /// Where a new window opens: down and right of the front window, on its monitor, as
@@ -320,6 +365,32 @@ mod tests {
         ] {
             assert!(!stays_in_app(refused), "{refused}");
         }
+    }
+
+    #[test]
+    fn the_asking_window_is_chosen_once_and_the_same_every_time() {
+        // Review H3: one choice for bringing forward and asking, never a HashMap's
+        // order: the focused window, else main, else the lowest pane window, else any.
+        assert_eq!(
+            asking_label([("files-2", false), ("editor", true)]),
+            Some("editor".into())
+        );
+        assert_eq!(
+            asking_label([("files-3", false), ("viewer-1", false), ("main", false)]),
+            Some("main".into())
+        );
+        assert_eq!(
+            asking_label([("viewer-1", false), ("files-10", false), ("files-3", false)]),
+            Some("files-3".into()),
+            "by number, not as text"
+        );
+        for order in [
+            [("pdf-1", false), ("editor", false), ("viewer-2", false)],
+            [("viewer-2", false), ("pdf-1", false), ("editor", false)],
+        ] {
+            assert_eq!(asking_label(order), Some("editor".into()), "{order:?}");
+        }
+        assert_eq!(asking_label(std::iter::empty()), None);
     }
 
     #[test]
