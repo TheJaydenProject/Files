@@ -38,6 +38,7 @@ import {
   nextTarget,
   PAGE_GAP,
   sizesAtFullScale,
+  stageLayout,
 } from "./pdf-grid";
 import { loadViewerLib, pdfAssets, pdfjs } from "./pdf-lib";
 import {
@@ -1002,6 +1003,8 @@ export function PdfWindow() {
   const beforeTools = toolbar.filter((c) => (c.bar ?? 0) <= 50);
   const middle = toolbar.filter((c) => (c.bar ?? 0) > 50 && (c.bar ?? 0) < 67);
   const afterPicker = toolbar.filter((c) => (c.bar ?? 0) >= 67);
+  /** The grid pdf.css lays the pages out in. */
+  const stage = stageLayout(columns, cover);
   return (
     <div className="viewer pdf" data-full-screen={isFullScreen}>
       {!isFullScreen && (
@@ -1189,10 +1192,10 @@ export function PdfWindow() {
           <div
             ref={stageRef}
             className="pdf-stage"
-            data-columns={columns}
-            data-cover={cover && columns > 1}
+            data-columns={stage.columns}
+            data-cover={stage.cover}
             data-tool={tool}
-            style={{ "--pdf-columns": columns } as CSSProperties}
+            style={stage.style as CSSProperties}
             // biome-ignore lint/a11y/noNoninteractiveTabindex: the pages scroll with the keys.
             tabIndex={0}
           >

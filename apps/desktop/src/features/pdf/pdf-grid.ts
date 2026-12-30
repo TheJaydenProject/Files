@@ -1,25 +1,34 @@
 // Page columns for the PDF reader (DESIGN Part II "PDF and books"): the `1` to `5`
 // buttons lay out that many pages per row, and "Cover alone" (`B`) puts page 1 on a row
-// of its own so the spreads after it pair up as a printed book's do.
+// of its own so the spreads after it pair up as a printed book's do. pdf.js lays the
+// pages out, wrapped; pdf.css makes them a grid of the stage's columns, in the rows
+// `rowsOf` gives.
 
 export interface Size {
   width: number;
   height: number;
 }
 
-/** A page's place in the grid, in CSS pixels from the grid's top left. */
-export interface PageRect {
-  /** Counted from 1, as people number pages. */
-  page: number;
-  row: number;
-  column: number;
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
-
 export type Columns = 1 | 2 | 3 | 4 | 5;
+
+/**
+ * The stage's attributes the grid in pdf.css reads: its columns, and whether the cover
+ * spans the first row (one column has no spreads, so no cover row).
+ */
+export function stageLayout(
+  columns: Columns,
+  cover: boolean,
+): {
+  columns: string;
+  cover: string;
+  style: { "--pdf-columns": number };
+} {
+  return {
+    columns: String(columns),
+    cover: String(cover && columns > 1),
+    style: { "--pdf-columns": columns },
+  };
+}
 
 /** The space between pages, across and down. */
 export const PAGE_GAP = 8;
@@ -54,53 +63,6 @@ export function rowsOf(
     rows.push(row);
   }
   return rows;
-}
-
-/**
- * Where each page goes: rows of `columns` pages at `zoom` (1 is the sizes given), or
- * "fit", the zoom that shows a whole row (its widest one, and the tallest page) inside
- * `viewport`. Rows are centred across the viewport when narrower than it.
- */
-export function gridLayout(
-  pageSizes: readonly Size[],
-  columns: Columns,
-  cover: boolean,
-  viewport: Size,
-  zoom: number | "fit",
-): PageRect[] {
-  const rows = rowsOf(pageSizes.length, columns, cover);
-  const sizeOf = (page: number) => pageSizes[page - 1] ?? NO_SIZE;
-  const rowWidth = (row: readonly number[], scale: number) =>
-    row.reduce((sum, page) => sum + sizeOf(page).width * scale, 0) +
-    PAGE_GAP * (row.length - 1);
-  const scale =
-    zoom === "fit"
-      ? fitZoom(pageSizes, columns, cover, viewport)
-      : Math.max(zoom, 0);
-  const widest = Math.max(0, ...rows.map((row) => rowWidth(row, scale)));
-  const across = Math.max(viewport.width, widest);
-  const rects: PageRect[] = [];
-  let y = 0;
-  rows.forEach((row, rowIndex) => {
-    let x = (across - rowWidth(row, scale)) / 2;
-    let tallest = 0;
-    row.forEach((page, column) => {
-      const { width, height } = sizeOf(page);
-      rects.push({
-        page,
-        row: rowIndex,
-        column,
-        x,
-        y,
-        width: width * scale,
-        height: height * scale,
-      });
-      x += width * scale + PAGE_GAP;
-      tallest = Math.max(tallest, height * scale);
-    });
-    y += tallest + PAGE_GAP;
-  });
-  return rects;
 }
 
 /**

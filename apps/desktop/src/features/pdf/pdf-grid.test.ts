@@ -1,82 +1,81 @@
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import {
   columnsOf,
-  gridLayout,
+  fitZoom,
   nextTarget,
   PAGE_GAP,
-  type PageRect,
   rowsOf,
   sizesAtFullScale,
+  stageLayout,
   stripPages,
 } from "./pdf-grid";
 
 const letter = { width: 816, height: 1056 };
 const pages = (n: number) => Array.from({ length: n }, () => letter);
 
-/** The rect of page `n`, which the layout must have. */
-function rectOf(rects: readonly PageRect[], n: number): PageRect {
-  const rect = rects.find((r) => r.page === n);
-  if (rect === undefined) throw new Error(`no rect for page ${n}`);
-  return rect;
+/**
+ * The window's stylesheet: pdf.js's wrapped pages made a grid of `--pdf-columns`
+ * columns, which lays them out in the rows `rowsOf` gives (the layout the window uses,
+ * final review M6).
+ */
+const css = readFileSync(new URL("./pdf.css", import.meta.url), "utf8");
+
+/** The declarations of the stylesheet's rule for `selector`. */
+function ruleOf(selector: string): string {
+  const at = css.indexOf(`${selector} {`);
+  if (at < 0) throw new Error(`pdf.css has no rule for ${selector}`);
+  return css.slice(at, css.indexOf("}", at));
 }
 
+const GRID = ".pdf-stage .pdfViewer.scrollWrapped";
+
 test("two_columns_put_two_pages_per_row", () => {
-  const rects = gridLayout(
-    pages(5),
-    2,
-    false,
-    { width: 2000, height: 1200 },
-    1,
+  // The window asks pdf.js for wrapped pages and sets the grid's columns on the stage.
+  expect(stageLayout(2, false)).toEqual({
+    columns: "2",
+    cover: "false",
+    style: { "--pdf-columns": 2 },
+  });
+  // The stylesheet puts that many pages, in order, on each row, a page gap apart...
+  expect(ruleOf(GRID)).toContain(
+    "grid-template-columns: repeat(var(--pdf-columns), max-content);",
   );
-  expect(rects.map((r) => [r.page, r.row, r.column])).toEqual([
-    [1, 0, 0],
-    [2, 0, 1],
-    [3, 1, 0],
-    [4, 1, 1],
-    [5, 2, 0],
-  ]);
-  const [one, two, three] = [1, 2, 3].map((n) => rectOf(rects, n));
-  // Side by side on one row, the next row below it.
-  expect(two?.y).toBe(one?.y);
-  expect(two?.x).toBe((one?.x ?? 0) + letter.width + PAGE_GAP);
-  expect(three?.y).toBe((one?.y ?? 0) + letter.height + PAGE_GAP);
-  // A row is centred in a viewport wider than it.
-  const rowWidth = 2 * letter.width + PAGE_GAP;
-  expect(one?.x).toBe((2000 - rowWidth) / 2);
+  expect(ruleOf(GRID)).toContain(`gap: ${PAGE_GAP}px;`);
+  expect(ruleOf(GRID)).toContain("justify-content: center;");
+  // ...which are the rows the keys move between.
+  expect(rowsOf(5, 2, false)).toEqual([[1, 2], [3, 4], [5]]);
+  expect(nextTarget(2, 2, "Right", 5)).toBe(3);
 });
 
 test("cover_alone_starts_page_one_by_itself", () => {
+  expect(stageLayout(2, true).cover).toBe("true");
+  // The cover's page spans the whole first row, centred; the spreads follow.
+  const cover = ruleOf(
+    '.pdf-stage[data-cover="true"] .pdfViewer.scrollWrapped .page:first-child',
+  );
+  expect(cover).toContain("grid-column: 1 / -1;");
+  expect(cover).toContain("justify-self: center;");
   expect(rowsOf(5, 2, true)).toEqual([[1], [2, 3], [4, 5]]);
-  const rects = gridLayout(pages(5), 2, true, { width: 2000, height: 1200 }, 1);
-  expect(rects.map((r) => [r.page, r.row, r.column])).toEqual([
-    [1, 0, 0],
-    [2, 1, 0],
-    [3, 1, 1],
-    [4, 2, 0],
-    [5, 2, 1],
-  ]);
-  // The cover is centred on its own row; the spreads start on the row below.
-  const cover = rectOf(rects, 1);
-  expect(cover.x).toBe((2000 - letter.width) / 2);
-  expect(rectOf(rects, 2).y).toBe(cover.y + letter.height + PAGE_GAP);
   // One column has no spreads to start: the cover is just the first page.
+  expect(stageLayout(1, true).cover).toBe("false");
   expect(rowsOf(3, 1, true)).toEqual([[1], [2], [3]]);
 });
 
 test("fit shows a whole row: the widest row and the tallest page fit the viewport", () => {
   const viewport = { width: 1000, height: 900 };
-  const rects = gridLayout(pages(6), 3, false, viewport, "fit");
-  const right = Math.max(...rects.map((r) => r.x + r.width));
-  const left = Math.min(...rects.map((r) => r.x));
-  expect(left).toBeGreaterThanOrEqual(0);
-  expect(right).toBeLessThanOrEqual(viewport.width);
-  expect(rectOf(rects, 1).height).toBeLessThanOrEqual(viewport.height);
-  // A number is a plain zoom: 50 % halves every page.
-  const half = gridLayout(pages(2), 1, false, viewport, 0.5);
-  expect(rectOf(half, 1).width).toBe(letter.width / 2);
-  expect(rectOf(half, 2).y).toBe(
-    rectOf(half, 1).y + letter.height / 2 + PAGE_GAP,
+  const zoom = fitZoom(pages(6), 3, false, viewport);
+  // Three pages and two gaps across, one page down.
+  expect(3 * letter.width * zoom + 2 * PAGE_GAP).toBeLessThanOrEqual(
+    viewport.width,
   );
+  expect(letter.height * zoom).toBeLessThanOrEqual(viewport.height);
+  expect(zoom).toBeCloseTo((1000 - 2 * PAGE_GAP) / (3 * letter.width));
+  // A tall window: the row's width is what limits it; a short one, the page's height.
+  expect(fitZoom(pages(1), 1, false, { width: 400, height: 2000 })).toBeCloseTo(
+    400 / letter.width,
+  );
+  expect(fitZoom(pages(1), 1, false, { width: 4000, height: 528 })).toBe(0.5);
 });
 
 test("page sizes at 100 % come from the views only once pdf.js has a scale", () => {
