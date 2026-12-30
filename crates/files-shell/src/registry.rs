@@ -1,8 +1,6 @@
 //! Where Files' registry changes go (DESIGN §7.11: everything under HKCU): the real place,
 //! or a sandbox key a test owns, so tests never touch the values Windows reads.
 
-use std::io;
-
 /// What registry paths hang from: HKCU itself, or a sandbox key under it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RegRoot {
@@ -19,6 +17,8 @@ impl RegRoot {
 
     /// A key of its own under `HKCU\Software\TheJaydenProject\Files\Test`, for a test
     /// (`files_win::test_sandbox`: no other sandbox, made at once or before, shares it).
+    /// Tests and the `test-support` feature only.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn sandbox(name: &str) -> RegRoot {
         RegRoot {
             prefix: format!(r"{}\", files_win::test_sandbox(name)),
@@ -33,7 +33,8 @@ impl RegRoot {
     /// Removes a sandbox and everything in it, and nothing else: the key the sandboxes
     /// share stays, as another test may be making its sandbox there at that moment. HKCU
     /// itself is never removed.
-    pub fn remove_sandbox(&self) -> io::Result<()> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn remove_sandbox(&self) -> std::io::Result<()> {
         if self.prefix.is_empty() {
             return Ok(());
         }

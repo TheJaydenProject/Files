@@ -22,5 +22,5 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [dev-dependencies]
-files-shell.workspace = true
+files-shell = { workspace = true, features = ["test-support"] }
 files-win.workspace = true
