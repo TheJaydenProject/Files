@@ -33,8 +33,8 @@ pub use messages::{
 pub use overlay::{PickerInput, PickerKey, PickerOutcome, Point, Rect, RegionPicker};
 pub use pacing::{Pacer, drop_files};
 pub use record::{
-    Control, Ended, RecordTarget, RecordingStats, preset_size, record_mp4, recording_note,
-    region_at_pointer,
+    Control, Ended, RecordForm, RecordTarget, RecordingStats, gif_note, preset_size, record,
+    recording_note, region_at_pointer,
 };
 pub use snip::take_still;
 pub use still::{capture_path, compose, save_png, save_still};

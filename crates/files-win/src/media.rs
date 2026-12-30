@@ -13,12 +13,13 @@ use windows::Win32::Graphics::Direct3D11::{
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Media::MediaFoundation::{
     IMF2DBuffer, IMFActivate, IMFAttributes, IMFDXGIDeviceManager, IMFMediaType, IMFSample,
-    IMFSinkWriter, MF_MT_AUDIO_AVG_BYTES_PER_SECOND, MF_MT_AUDIO_BITS_PER_SAMPLE,
-    MF_MT_AUDIO_BLOCK_ALIGNMENT, MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND,
-    MF_MT_AVG_BITRATE, MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
-    MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO,
-    MF_MT_SUBTYPE, MF_PD_DURATION, MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS,
-    MF_SINK_WRITER_D3D_MANAGER, MF_SOURCE_READER_ALL_STREAMS, MF_SOURCE_READER_FIRST_VIDEO_STREAM,
+    IMFSinkWriter, MF_E_INVALIDMEDIATYPE, MF_MT_AUDIO_AVG_BYTES_PER_SECOND,
+    MF_MT_AUDIO_BITS_PER_SAMPLE, MF_MT_AUDIO_BLOCK_ALIGNMENT, MF_MT_AUDIO_NUM_CHANNELS,
+    MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_AVG_BITRATE, MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE,
+    MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG2_PROFILE,
+    MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_PD_DURATION,
+    MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, MF_SINK_WRITER_D3D_MANAGER,
+    MF_SOURCE_READER_ALL_STREAMS, MF_SOURCE_READER_FIRST_VIDEO_STREAM,
     MF_SOURCE_READER_MEDIASOURCE, MF_SOURCE_READERF_ENDOFSTREAM, MF_TRANSCODE_CONTAINERTYPE,
     MF_VERSION, MFAudioFormat_AAC, MFAudioFormat_PCM, MFCreateAttributes,
     MFCreateDXGIDeviceManager, MFCreateDXGISurfaceBuffer, MFCreateMediaType, MFCreateMemoryBuffer,
@@ -208,6 +209,24 @@ impl Mp4Sink {
         audio: &[AudioFormat],
         gpu: Option<&Gpu>,
     ) -> io::Result<Mp4Sink> {
+        match Mp4Sink::create_with(path, video, audio, gpu, true) {
+            // A graphics card's encoder refuses pictures below its smallest size (a tiny
+            // GIF): Windows' own software encoder takes them, for frames in memory.
+            Err(e) if gpu.is_none() && e.raw_os_error() == Some(MF_E_INVALIDMEDIATYPE.0) => {
+                let _ = std::fs::remove_file(path);
+                Mp4Sink::create_with(path, video, audio, None, false)
+            }
+            made => made,
+        }
+    }
+
+    fn create_with(
+        path: &Path,
+        video: VideoFormat,
+        audio: &[AudioFormat],
+        gpu: Option<&Gpu>,
+        hardware: bool,
+    ) -> io::Result<Mp4Sink> {
         let started = Started::new()?;
         let url = HSTRING::from(path.as_os_str());
         // SAFETY (whole block): standard Media Foundation calls on objects made here;
@@ -217,7 +236,10 @@ impl Mp4Sink {
             MFCreateAttributes(&raw mut attributes, 4)?;
             let attributes = attributes
                 .ok_or_else(|| io::Error::other("Media Foundation made no attributes"))?;
-            attributes.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)?;
+            attributes.SetUINT32(
+                &MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS,
+                u32::from(hardware),
+            )?;
             attributes.SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_MPEG4)?;
             if let Some(gpu) = gpu {
                 attributes.SetUnknown(&MF_SINK_WRITER_D3D_MANAGER, &gpu.manager)?;
@@ -257,6 +279,17 @@ impl Mp4Sink {
     /// One frame from memory (BGRA, top row first, the video's size), shown at
     /// `at_100ns` (100-nanosecond units from the start) for one frame's time.
     pub fn push_bgra(&mut self, pixels: &[u8], at_100ns: i64) -> io::Result<()> {
+        self.push_bgra_lasting(pixels, at_100ns, frame_100ns(self.format.fps))
+    }
+
+    /// `push_bgra` for a frame shown `lasts_100ns` (a GIF's frames each have their own
+    /// time).
+    pub fn push_bgra_lasting(
+        &mut self,
+        pixels: &[u8],
+        at_100ns: i64,
+        lasts_100ns: i64,
+    ) -> io::Result<()> {
         let size = u64::from(self.format.width) * u64::from(self.format.height) * 4;
         if u64::try_from(pixels.len()).ok() != Some(size) {
             return Err(io::Error::new(
@@ -265,7 +298,7 @@ impl Mp4Sink {
             ));
         }
         let sample = memory_sample(pixels)?;
-        self.write(self.video, &sample, at_100ns, frame_100ns(self.format.fps))
+        self.write(self.video, &sample, at_100ns, lasts_100ns)
     }
 
     /// One frame on the GPU (a texture of the sink's `gpu`, the video's size).

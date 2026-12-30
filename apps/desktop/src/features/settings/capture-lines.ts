@@ -1,5 +1,15 @@
 import type { CapturesStatus_Serialize } from "../../bindings";
 
+/** A drop-down's numbers: `values`, with `current` added when it was set by hand. */
+export function numberChoices(
+  values: readonly number[],
+  current: number,
+): number[] {
+  return values.includes(current)
+    ? [...values]
+    : [...values, current].sort((a, b) => a - b);
+}
+
 /**
  * The Captures section's status lines (DESIGN Part II, Capture hotkeys; Gotcha 2): which
  * keys the helper holds, who holds the rest, and how to fix it.

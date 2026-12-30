@@ -1,12 +1,13 @@
 //! Recording the screen (DESIGN FR-16, D-34): a picked region or a followed window,
-//! encoded on the GPU into an MP4 at the screen's own size and refresh rate, with the
-//! PC's sound, while the recording bar offers Pause or Resume, Stop and Abort.
+//! encoded on the GPU into an MP4 at the screen's own size and refresh rate with the
+//! PC's sound, or into a GIF at its own rate, while the recording bar offers Pause or
+//! Resume, Stop and Abort (Cancel the GIF).
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use files_media::{RecordingPlan, SourceSize};
+use files_media::{GifWriter, MediaError, RecordingPlan, SourceSize};
 use files_win::{
     AudioFormat, BarAction, ClipFormat, FeedSource, FrameComposer, Gpu, GpuTexture, KeepAwake,
     Mp4Sink, RecordBar, ScreenFeed, SoundCapture, SoundSource, VideoFormat,
@@ -26,6 +27,15 @@ pub enum RecordTarget {
         hwnd: isize,
         start: Rect,
     },
+}
+
+/// What a recording is written as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordForm {
+    /// H.264 on the GPU with the PC's sound, at the screen's own size and rate (D-34).
+    Mp4,
+    /// 256 colours a frame at `captures.gif_fps`, the source's own size, no sound.
+    Gif,
 }
 
 /// What the bar or main asks of a recording.
@@ -70,6 +80,32 @@ impl Track {
     }
 }
 
+/// Where a recording's frames go.
+enum Output {
+    Mp4 {
+        sink: Mp4Sink,
+        tracks: Vec<Track>,
+    },
+    /// `fresh`: a new picture came since the last GIF frame, so the next one reads it
+    /// back from the GPU; otherwise the last frame only shows longer.
+    Gif {
+        gif: GifWriter,
+        fresh: bool,
+    },
+}
+
+/// The unfinished file, deleted when the recording is aborted or fails; declared before
+/// the writer, so the writer has closed it by the time this goes.
+struct Partial(Option<PathBuf>);
+
+impl Drop for Partial {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 /// How a recording went (NFR-9): frames written, and those written more than a frame's
 /// time late (dropped, as far as a viewer can tell).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -78,11 +114,12 @@ pub struct RecordingStats {
     pub late: u64,
 }
 
-/// Records `target` into the captures folder until stopped (Done, the file kept) or
-/// aborted (None, nothing kept), telling `on_paused` as the pause button is pressed;
-/// `stats` says how it went.
-pub fn record_mp4(
+/// Records `target` as `form` into the captures folder until stopped (Done, the file
+/// kept) or aborted (None, nothing kept), telling `on_paused` as the pause button is
+/// pressed; `stats` says how it went.
+pub fn record(
     target: RecordTarget,
+    form: RecordForm,
     settings: &CaptureSettings,
     controls: mpsc::Receiver<Control>,
     bar_controls: mpsc::Sender<Control>,
@@ -90,6 +127,7 @@ pub fn record_mp4(
     stats: &mut RecordingStats,
 ) -> Result<Option<CaptureDone>, String> {
     let text = |e: std::io::Error| e.to_string();
+    let media = |e: MediaError| e.to_string();
     let monitors = files_win::monitors().map_err(text)?;
     let (rect, source) = match target {
         RecordTarget::Region(region) => {
@@ -117,45 +155,56 @@ pub fn record_mp4(
         .find(|m| rect_of(m.rect).contains(centre))
         .or_else(|| monitors.iter().find(|m| m.primary))
         .map_or(60.0, |m| m.refresh_hz);
-    let plan = files_media::plan(
-        SourceSize {
-            width: rect.width.max(1) as u32,
-            height: rect.height.max(1) as u32,
-        },
-        refresh,
-        settings.max_fps,
-    );
+    let size = SourceSize {
+        width: rect.width.max(1) as u32,
+        height: rect.height.max(1) as u32,
+    };
+    let plan = files_media::plan(size, refresh, settings.max_fps);
+    // A GIF keeps the source's size and its own rate (D-34).
+    let (out, fps, extension) = match form {
+        RecordForm::Mp4 => ((plan.width, plan.height), plan.fps, "mp4"),
+        RecordForm::Gif => (
+            (size.width, size.height),
+            files_media::gif_fps(settings.gif_fps),
+            "gif",
+        ),
+    };
     let gpu = Gpu::new().map_err(text)?;
     let mut feed = ScreenFeed::start(&gpu, source, true).map_err(text)?;
-    let mut composer = FrameComposer::new(
-        &gpu,
-        (rect.width.max(1) as u32, rect.height.max(1) as u32),
-        (plan.width, plan.height),
-    )
-    .map_err(text)?;
-    let mut tracks: Vec<Track> = Track::start(SoundSource::System).into_iter().collect();
-    if settings.audio_two_tracks
-        && let Some(microphone) = Track::start(SoundSource::Microphone)
-    {
-        tracks.push(microphone);
-    }
-    let formats: Vec<AudioFormat> = tracks.iter().map(|t| t.format).collect();
-    let path = capture_path(&settings.folder, files_win::local_now(), "mp4", &|p| {
+    let mut composer = FrameComposer::new(&gpu, (size.width, size.height), out).map_err(text)?;
+    let path = capture_path(&settings.folder, files_win::local_now(), extension, &|p| {
         p.exists()
     });
     if let Some(month) = path.parent() {
         std::fs::create_dir_all(month).map_err(text)?;
     }
-    let partial = path.with_extension("mp4.files-partial");
-    let video = VideoFormat {
-        width: plan.width,
-        height: plan.height,
-        fps: plan.fps,
-        bitrate: plan.bitrate_bps,
+    let partial_path = path.with_extension(format!("{extension}.files-partial"));
+    let mut partial = Partial(Some(partial_path.clone()));
+    let mut output = match form {
+        RecordForm::Mp4 => {
+            let mut tracks: Vec<Track> = Track::start(SoundSource::System).into_iter().collect();
+            if settings.audio_two_tracks
+                && let Some(microphone) = Track::start(SoundSource::Microphone)
+            {
+                tracks.push(microphone);
+            }
+            let formats: Vec<AudioFormat> = tracks.iter().map(|t| t.format).collect();
+            let video = VideoFormat {
+                width: plan.width,
+                height: plan.height,
+                fps: plan.fps,
+                bitrate: plan.bitrate_bps,
+            };
+            let sink = Mp4Sink::create(&partial_path, video, &formats, Some(&gpu)).map_err(text)?;
+            Output::Mp4 { sink, tracks }
+        }
+        RecordForm::Gif => Output::Gif {
+            gif: GifWriter::new(&partial_path, out.0, out.1, fps).map_err(media)?,
+            fresh: false,
+        },
     };
-    let mut sink = Mp4Sink::create(&partial, video, &formats, Some(&gpu)).map_err(text)?;
     let awake = KeepAwake::new("Files is recording").ok();
-    let bar = RecordBar::show(win_rect(rect), false, move |action| {
+    let bar = RecordBar::show(win_rect(rect), form == RecordForm::Gif, move |action| {
         let _ = bar_controls.send(match action {
             BarAction::PauseResume => Control::PauseResume,
             BarAction::Stop => Control::Stop,
@@ -202,35 +251,53 @@ pub fn record_mp4(
         }
         if feed.take_new(&gpu).map_err(text)? {
             last = feed.frame(&gpu, &mut composer).map_err(text)?;
+            if let Output::Gif { fresh, .. } = &mut output {
+                *fresh = true;
+            }
         }
         let Some(frame) = last.as_ref() else {
             std::thread::sleep(LONGEST_NAP);
             continue;
         };
         // The clock starts with the first frame, so the file starts with a picture.
-        let pacer = pacer.get_or_insert_with(|| Pacer::new(plan.fps, Instant::now()));
-        let now = Instant::now();
-        for n in pacer.due(now) {
-            sink.push_texture(frame, pacer.timestamp(n)).map_err(text)?;
-        }
-        let picture_time = pacer.timestamp(pacer.written());
-        for (index, track) in tracks.iter_mut().enumerate() {
-            while let Ok(chunk) = track.chunks.try_recv() {
-                if pacer.is_paused() {
-                    continue;
+        let pacer = pacer.get_or_insert_with(|| Pacer::new(fps, Instant::now()));
+        let due = pacer.due(Instant::now());
+        match &mut output {
+            Output::Mp4 { sink, tracks } => {
+                for n in due {
+                    sink.push_texture(frame, pacer.timestamp(n)).map_err(text)?;
                 }
-                sink.push_audio(index, &chunk, track.time_100ns())
-                    .map_err(text)?;
-                track.written_frames +=
-                    chunk.len() as i64 / i64::from(track.format.channels.max(1));
+                let picture_time = pacer.timestamp(pacer.written());
+                for (index, track) in tracks.iter_mut().enumerate() {
+                    while let Ok(chunk) = track.chunks.try_recv() {
+                        if pacer.is_paused() {
+                            continue;
+                        }
+                        sink.push_audio(index, &chunk, track.time_100ns())
+                            .map_err(text)?;
+                        track.written_frames +=
+                            chunk.len() as i64 / i64::from(track.format.channels.max(1));
+                    }
+                    let behind = picture_time - track.time_100ns();
+                    if !pacer.is_paused() && behind > SOUND_SLACK_100NS {
+                        let frames = behind * i64::from(track.format.sample_rate) / 10_000_000;
+                        let silence =
+                            vec![0i16; frames.max(0) as usize * track.format.channels as usize];
+                        sink.push_audio(index, &silence, track.time_100ns())
+                            .map_err(text)?;
+                        track.written_frames += frames.max(0);
+                    }
+                }
             }
-            let behind = picture_time - track.time_100ns();
-            if !pacer.is_paused() && behind > SOUND_SLACK_100NS {
-                let frames = behind * i64::from(track.format.sample_rate) / 10_000_000;
-                let silence = vec![0i16; frames.max(0) as usize * track.format.channels as usize];
-                sink.push_audio(index, &silence, track.time_100ns())
-                    .map_err(text)?;
-                track.written_frames += frames.max(0);
+            Output::Gif { gif, fresh } => {
+                for _ in due {
+                    if std::mem::take(fresh) {
+                        let picture = gpu.download(frame).map_err(text)?;
+                        gif.push(&picture.pixels).map_err(media)?;
+                    } else {
+                        gif.repeat();
+                    }
+                }
             }
         }
         std::thread::sleep(pacer.wait(Instant::now()).min(LONGEST_NAP));
@@ -243,16 +310,26 @@ pub fn record_mp4(
         };
     }
     if !kept || pacer.is_none() {
-        // Abort, or nothing came to record: nothing is kept.
-        drop(sink);
-        let _ = std::fs::remove_file(&partial);
-        drop(awake);
+        // Abort, or nothing came to record: nothing is kept (Partial deletes the file).
         return Ok(None);
     }
-    sink.finish().map_err(text)?;
-    let path = keep_as(&partial, &path).map_err(text)?;
+    let (kind, mut note) = match output {
+        Output::Mp4 { sink, tracks } => {
+            drop(tracks);
+            sink.finish().map_err(text)?;
+            (CaptureKind::Mp4, recording_note(&plan, ended))
+        }
+        Output::Gif { gif, .. } => {
+            let bytes = gif.finish().map_err(media)?;
+            (
+                CaptureKind::Gif,
+                gif_note(bytes, settings.gif_offer_mb, ended),
+            )
+        }
+    };
+    let path = keep_as(&partial_path, &path).map_err(text)?;
+    partial.0 = None;
     let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-    let mut note = recording_note(&plan, ended);
     if settings.copy_recordings
         && let Err(e) = files_win::clipboard_set(&[(
             ClipFormat::Files,
@@ -265,7 +342,7 @@ pub fn record_mp4(
     keep_awake_after(awake, settings.keep_awake);
     Ok(Some(CaptureDone {
         path,
-        kind: CaptureKind::Mp4,
+        kind,
         bytes,
         region: match target {
             RecordTarget::Region(r) => Some([r.x, r.y, r.width, r.height]),
@@ -275,21 +352,31 @@ pub fn record_mp4(
     }))
 }
 
-/// Moves the finished `partial` to `wanted`, or the next free name beside it.
+/// Moves the finished `partial` to `wanted`, or the next free name beside it; never over
+/// a file already there.
 fn keep_as(partial: &Path, wanted: &Path) -> std::io::Result<PathBuf> {
+    let stem = wanted
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let extension = wanted
+        .extension()
+        .map(|e| e.to_string_lossy().into_owned())
+        .unwrap_or_default();
     let mut path = wanted.to_path_buf();
-    let mut n = 2;
-    while path.exists() {
-        let stem = wanted
-            .file_stem()
-            .map(|s| s.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        path = wanted.with_file_name(format!("{stem} ({n}).mp4"));
-        n += 1;
+    for n in 2..=NAME_TRIES {
+        match files_win::move_path(partial, &path) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                path = wanted.with_file_name(format!("{stem} ({n}).{extension}"));
+            }
+            moved => return moved.map(|()| path),
+        }
     }
-    std::fs::rename(partial, &path)?;
-    Ok(path)
+    files_win::move_path(partial, &path).map(|()| path)
 }
+
+/// Names tried beside a taken one before a recording gives up on keeping its file.
+const NAME_TRIES: u32 = 1000;
 
 /// `captures.keep_awake`: the PC stays awake that many minutes after a recording.
 fn keep_awake_after(awake: Option<KeepAwake>, minutes: u32) {
@@ -346,6 +433,14 @@ pub fn region_at_pointer(size: (i32, i32), pointer: Point, monitor: Rect) -> Rec
     }
 }
 
+/// Why a recording ended early, in words for its note.
+fn ended_words(ended: Option<Ended>) -> Option<&'static str> {
+    match ended? {
+        Ended::WindowClosed => Some("The window closed, so the recording ended there."),
+        Ended::DisplayChanged => Some("The display changed, so the recording ended there."),
+    }
+}
+
 /// What the finished-recording note adds to where the file went.
 pub fn recording_note(plan: &RecordingPlan, ended: Option<Ended>) -> Option<String> {
     let mut parts = Vec::new();
@@ -355,14 +450,19 @@ pub fn recording_note(plan: &RecordingPlan, ended: Option<Ended>) -> Option<Stri
             plan.width, plan.height
         ));
     }
-    match ended {
-        Some(Ended::WindowClosed) => {
-            parts.push("The window closed, so the recording ended there.".to_owned());
-        }
-        Some(Ended::DisplayChanged) => {
-            parts.push("The display changed, so the recording ended there.".to_owned());
-        }
-        None => {}
+    parts.extend(ended_words(ended).map(str::to_owned));
+    (!parts.is_empty()).then(|| parts.join(" "))
+}
+
+/// What a finished GIF's note adds: why it ended early, and the MP4 offer for one over
+/// `captures.gif_offer_mb`.
+pub fn gif_note(bytes: u64, offer_mb: u32, ended: Option<Ended>) -> Option<String> {
+    let mut parts: Vec<String> = ended_words(ended).map(str::to_owned).into_iter().collect();
+    if files_media::offers_mp4(bytes, offer_mb) {
+        parts.push(format!(
+            "It is {:.1} MB; \"As MP4 instead\" swaps it for a smaller MP4.",
+            bytes as f64 / 1_048_576.0
+        ));
     }
     (!parts.is_empty()).then(|| parts.join(" "))
 }
@@ -407,9 +507,17 @@ mod tests {
             let _ = stopper.send(Control::Stop);
         });
         let mut stats = RecordingStats::default();
-        let done = record_mp4(target, &settings, heard, controls, &|_| {}, &mut stats)
-            .unwrap()
-            .unwrap();
+        let done = record(
+            target,
+            RecordForm::Mp4,
+            &settings,
+            heard,
+            controls,
+            &|_| {},
+            &mut stats,
+        )
+        .unwrap()
+        .unwrap();
         // Kept past the folder's removal for the asserts on what it held.
         let info = files_win::media_info(&done.path).unwrap();
         assert!(info.frames > 0);
@@ -446,6 +554,68 @@ mod tests {
             done.note.as_deref(),
             Some("The display changed, so the recording ended there.")
         );
+    }
+
+    // Ignored: it shows a window of its own on the second monitor (never the primary) and
+    // records that window alone as a GIF (no sound), never a screen; the recording bar
+    // shows beside it. `cargo test -p files-capture a_gif_of -- --ignored`.
+    #[test]
+    #[ignore]
+    fn a_gif_of_a_window_this_test_made() {
+        files_win::use_physical_pixels();
+        let Some(window) = files_win::TestWindow::on_second_monitor([0x20, 0x80, 0xC0]) else {
+            eprintln!("skipped: the test needs a second monitor");
+            return;
+        };
+        let start = rect_of(files_win::window_bounds(window.hwnd()).unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let settings = CaptureSettings {
+            folder: dir.path().to_path_buf(),
+            gif_fps: 10,
+            copy_recordings: false,
+            ..CaptureSettings::default()
+        };
+        let (controls, heard) = mpsc::channel();
+        let stopper = controls.clone();
+        let target = RecordTarget::Window {
+            hwnd: window.hwnd(),
+            start,
+        };
+        let recording = std::thread::spawn(move || {
+            let mut stats = RecordingStats::default();
+            let done = record(
+                target,
+                RecordForm::Gif,
+                &settings,
+                heard,
+                controls,
+                &|_| {},
+                &mut stats,
+            );
+            (done, stats)
+        });
+        // The window's own thread answers while it's recorded.
+        window.pump(Duration::from_secs(2));
+        stopper.send(Control::Stop).unwrap();
+        let (done, stats) = recording.join().unwrap();
+        let done = done.unwrap().unwrap();
+        assert_eq!(done.kind, CaptureKind::Gif);
+        assert_eq!(done.path.extension().and_then(|e| e.to_str()), Some("gif"));
+        assert_eq!(done.region, None, "a followed window has no region to keep");
+        let bytes = std::fs::read(&done.path).unwrap();
+        assert_eq!(&bytes[..6], b"GIF89a");
+        let size = (
+            i32::from(u16::from_le_bytes([bytes[6], bytes[7]])),
+            i32::from(u16::from_le_bytes([bytes[8], bytes[9]])),
+        );
+        assert_eq!(size, (start.width, start.height));
+        assert!(stats.frames >= 15, "about 2 s at 10 fps: {stats:?}");
+        // Nothing unfinished is left beside it.
+        let month = done.path.parent().unwrap();
+        let left: Vec<_> = std::fs::read_dir(month).unwrap().flatten().collect();
+        assert_eq!(left.len(), 1, "{left:?}");
+        let mp4 = dir.path().join("check.mp4");
+        assert!(files_media::gif_to_mp4(&done.path, &mp4).unwrap() >= 1);
     }
 
     const SCREEN: Rect = Rect {
@@ -489,6 +659,34 @@ mod tests {
         assert_eq!(preset_size(" 1920 X 1080 "), Some((1920, 1080)));
         assert_eq!(preset_size("big"), None);
         assert_eq!(preset_size("0x720"), None);
+    }
+
+    #[test]
+    fn a_finished_recording_never_replaces_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let wanted = dir.path().join("2026-12-30 10-00-00.gif");
+        std::fs::write(&wanted, b"first").unwrap();
+        std::fs::write(dir.path().join("2026-12-30 10-00-00 (2).gif"), b"second").unwrap();
+        let partial = dir.path().join("2026-12-30 10-00-00.gif.files-partial");
+        std::fs::write(&partial, b"new").unwrap();
+        let kept = keep_as(&partial, &wanted).unwrap();
+        assert_eq!(kept, dir.path().join("2026-12-30 10-00-00 (3).gif"));
+        assert_eq!(std::fs::read(&wanted).unwrap(), b"first");
+        assert_eq!(std::fs::read(&kept).unwrap(), b"new");
+        assert!(!partial.exists());
+    }
+
+    #[test]
+    fn a_big_gif_offers_an_mp4() {
+        assert_eq!(
+            gif_note(9 * 1024 * 1024, 8, None).as_deref(),
+            Some("It is 9.0 MB; \"As MP4 instead\" swaps it for a smaller MP4.")
+        );
+        assert_eq!(gif_note(8 * 1024 * 1024, 8, None), None, "over, not at");
+        assert_eq!(
+            gif_note(1024, 8, Some(Ended::WindowClosed)).as_deref(),
+            Some("The window closed, so the recording ended there.")
+        );
     }
 
     #[test]

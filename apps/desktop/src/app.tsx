@@ -28,6 +28,7 @@ import {
 import { CompressDialog } from "./features/archive/compress-dialog";
 import { ExtractToDialog } from "./features/archive/extract-to-dialog";
 import { PasswordDialog } from "./features/archive/password-dialog";
+import { rememberCapture } from "./features/capture/capture-actions";
 import { CompareOverlay } from "./features/compare/compare-view";
 import { DiagnosticsPage } from "./features/diagnostics/diagnostics-page";
 import { Frame } from "./features/frame/frame";
@@ -377,6 +378,7 @@ export function App() {
     });
     // A capture ended (FR-16): where it went, or why it failed.
     const captured = events.captureEnded.listen((e) => {
+      rememberCapture(e.payload.path);
       notify(e.payload.message);
     });
     // A files-app:// link (B-11), taken as this window starts (Files may have been

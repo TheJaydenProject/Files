@@ -4,12 +4,14 @@
 #![forbid(unsafe_code)]
 
 mod frame;
+mod gif_writer;
 mod image;
 mod plan;
 mod png;
 mod wic;
 
 pub use frame::Frame;
+pub use gif_writer::{GifWriter, gif_to_mp4, offers_mp4};
 pub use image::{
     is_cmyk_jpeg, is_picture, needs_transcode, needs_transcode_file, picture_extensions,
     shows_natively,

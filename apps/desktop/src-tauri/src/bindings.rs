@@ -114,6 +114,8 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             bin::bin_restore,
             capture::captures_status,
             capture::capture_start,
+            capture::capture_gif_to_mp4,
+            capture::capture_as_mp4_instead,
             sizes::sizes_note,
             sizes::usage_open,
             sizes::usage_view,

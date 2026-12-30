@@ -167,6 +167,10 @@ pub enum CaptureStartKind {
     RecordMp4,
     /// "Record the last region again (MP4)".
     RecordLastRegionMp4,
+    /// "Record a GIF": a region or window picked over the frozen screens.
+    RecordGif,
+    /// "Record the last region again (GIF)".
+    RecordLastRegionGif,
     /// "Record 1280x720 here": `captures.size` around the pointer.
     RecordHere,
 }
@@ -198,6 +202,8 @@ pub fn capture_start(
         CaptureStartKind::LastRegion => (CaptureKind::Region, Some(saved_region()?), None),
         CaptureStartKind::RecordMp4 => (CaptureKind::Mp4, None, None),
         CaptureStartKind::RecordLastRegionMp4 => (CaptureKind::Mp4, Some(saved_region()?), None),
+        CaptureStartKind::RecordGif => (CaptureKind::Gif, None, None),
+        CaptureStartKind::RecordLastRegionGif => (CaptureKind::Gif, Some(saved_region()?), None),
         CaptureStartKind::RecordHere => {
             let preset = &state.settings.config().captures.size;
             let (width, height) = files_capture::preset_size(preset).ok_or_else(|| {
@@ -280,7 +286,7 @@ pub fn recording_note_of(event: &CaptureEvent, root: &Path, copies_recordings: b
     let CaptureEvent::Done(done) = event else {
         return note_of(event, root);
     };
-    if done.kind != CaptureKind::Mp4 {
+    if !done.kind.is_recording() {
         return note_of(event, root);
     }
     let (name, place) = name_and_place(done, root);
@@ -297,6 +303,95 @@ pub fn recording_note_of(event: &CaptureEvent, root: &Path, copies_recordings: b
         Some(note) => format!("Recorded {name}, in {place}{copied} {note}"),
         None => format!("Recorded {name}, in {place}{copied}"),
     }
+}
+
+/// `gif` as an MP4 beside it, named for it ("clip.mp4", or "clip (2).mp4" when that is
+/// taken), frame for frame: written under a passing name first and moved into place
+/// without ever replacing a file, so a failure leaves nothing.
+pub fn mp4_beside(gif: &Path) -> Result<PathBuf, IpcError> {
+    let name = gif
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if !gif
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("gif"))
+    {
+        return Err(IpcError::new(
+            ErrorCode::Invalid,
+            format!("{name} isn't a GIF."),
+        ));
+    }
+    let folder = gif.parent().unwrap_or(Path::new(""));
+    let stem = gif
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let partial = folder.join(format!("{stem}.mp4.files-partial"));
+    let failed = |e: String| {
+        let _ = std::fs::remove_file(&partial);
+        IpcError::new(ErrorCode::Internal, e)
+    };
+    files_media::gif_to_mp4(gif, &partial).map_err(|e| failed(e.to_string()))?;
+    let taken = |name: &str| folder.join(name).exists();
+    let wanted = format!("{stem}.mp4");
+    let free = if taken(&wanted) {
+        files_jobs::keep_both_name(&wanted, &taken)
+    } else {
+        wanted
+    };
+    let mp4 = folder.join(free);
+    files_win::move_path(&partial, &mp4).map_err(|e| failed(e.to_string()))?;
+    Ok(mp4)
+}
+
+/// "As MP4 instead": the GIF becomes an MP4 beside it, then goes to the bin through
+/// `recycle`; the MP4.
+pub fn swap_for_mp4(
+    gif: &Path,
+    recycle: &dyn Fn(&Path) -> std::io::Result<()>,
+) -> Result<PathBuf, IpcError> {
+    let mp4 = mp4_beside(gif)?;
+    if let Err(e) = recycle(gif) {
+        let made = mp4
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        return Err(IpcError::new(
+            ErrorCode::Internal,
+            format!("{made} was made, but the GIF stayed: {e}"),
+        ));
+    }
+    Ok(mp4)
+}
+
+/// "Make an MP4 of the GIF": each chosen GIF as an MP4 beside it, the GIFs kept; the
+/// MP4s made. Off the window's thread: it encodes.
+#[tauri::command(async)]
+pub fn capture_gif_to_mp4(
+    window: tauri::Window,
+    state: tauri::State<'_, AppState>,
+    items: crate::commands::ops::Items,
+) -> Result<Vec<String>, IpcError> {
+    let gifs: Vec<PathBuf> = crate::commands::ops::resolve(items, &window, &state)?
+        .into_iter()
+        .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("gif")))
+        .collect();
+    if gifs.is_empty() {
+        return Err(IpcError::new(ErrorCode::Invalid, "No GIF is picked."));
+    }
+    gifs.iter()
+        .map(|gif| mp4_beside(gif).map(|mp4| mp4.display().to_string()))
+        .collect()
+}
+
+/// "As MP4 instead": the GIF just recorded (its full path, from CaptureEnded) becomes an
+/// MP4 beside it, and the GIF goes to the Recycle Bin; the MP4.
+#[tauri::command(async)]
+pub fn capture_as_mp4_instead(path: String) -> Result<String, IpcError> {
+    let gif = crate::commands::ops::full_path(&path)?;
+    swap_for_mp4(&gif, &|gif| files_win::recycle(gif).map(|_| ()))
+        .map(|mp4| mp4.display().to_string())
 }
 
 /// A capture's file name, and its folder relative to the captures folder `root` when
@@ -442,6 +537,90 @@ mod tests {
             ),
             r"Recorded clip.mp4, in Captures\2026-12. The window closed, so the recording ended there."
         );
+        let gif = CaptureEvent::Done(CaptureDone {
+            path: PathBuf::from(r"C:\Users\me\Pictures\Captures\2026-12\clip.gif"),
+            kind: CaptureKind::Gif,
+            bytes: 9 * 1024 * 1024,
+            region: None,
+            note: Some("It is 9.0 MB; \"As MP4 instead\" swaps it for a smaller MP4.".into()),
+        });
+        assert_eq!(
+            recording_note_of(&gif, root, true),
+            r#"Recorded clip.gif, in Captures\2026-12, and copied it. It is 9.0 MB; "As MP4 instead" swaps it for a smaller MP4."#
+        );
+    }
+
+    /// A GIF of `frames` different frames in `folder`.
+    fn gif_in(folder: &Path, name: &str, frames: u8) -> PathBuf {
+        let path = folder.join(name);
+        let mut gif = files_media::GifWriter::new(&path, 64, 48, 10).unwrap();
+        for n in 0..frames {
+            let pixels: Vec<u8> = (0..64 * 48)
+                .flat_map(|i| [n.wrapping_mul(30), (i % 200) as u8, 90, 255])
+                .collect();
+            gif.push(&pixels).unwrap();
+        }
+        gif.finish().unwrap();
+        path
+    }
+
+    #[test]
+    fn a_gif_becomes_an_mp4_beside_it_at_a_free_name() {
+        if !files_win::can_encode_h264() {
+            eprintln!("skipped: no H.264 encoder here");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let gif = gif_in(dir.path(), "clip.gif", 6);
+        std::fs::write(dir.path().join("clip.mp4"), b"someone else's").unwrap();
+        let mp4 = mp4_beside(&gif).unwrap();
+        assert_eq!(mp4, dir.path().join("clip (2).mp4"));
+        assert_eq!(files_win::media_info(&mp4).unwrap().frames, 6);
+        assert_eq!(
+            std::fs::read(dir.path().join("clip.mp4")).unwrap(),
+            b"someone else's",
+            "never over a file already there"
+        );
+        assert!(gif.exists(), "Make an MP4 of the GIF keeps the GIF");
+        let names: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            !names.iter().any(|n| n.ends_with(".files-partial")),
+            "{names:?}"
+        );
+        // Not a GIF: refused, nothing made.
+        let not_gif = mp4_beside(&dir.path().join("clip.mp4")).unwrap_err();
+        assert_eq!(not_gif.message, "clip.mp4 isn't a GIF.");
+    }
+
+    #[test]
+    fn as_mp4_instead_bins_the_gif_once_the_mp4_is_made() {
+        if !files_win::can_encode_h264() {
+            eprintln!("skipped: no H.264 encoder here");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let gif = gif_in(dir.path(), "big.gif", 3);
+        let binned = std::cell::RefCell::new(Vec::new());
+        let mp4 = swap_for_mp4(&gif, &|path| {
+            binned.borrow_mut().push(path.to_path_buf());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(mp4, dir.path().join("big.mp4"));
+        assert_eq!(*binned.borrow(), std::slice::from_ref(&gif));
+        // The bin refusing keeps both, and says so.
+        let other = gif_in(dir.path(), "other.gif", 2);
+        let refused =
+            swap_for_mp4(&other, &|_| Err(std::io::Error::other("bin is off"))).unwrap_err();
+        assert_eq!(
+            refused.message,
+            "other.mp4 was made, but the GIF stayed: bin is off"
+        );
+        assert!(other.exists() && dir.path().join("other.mp4").exists());
     }
 
     #[test]

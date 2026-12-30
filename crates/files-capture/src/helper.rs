@@ -17,7 +17,7 @@ use crate::link::{HelperCalls, HelperEnd, TrayItem};
 use crate::messages::{
     CaptureEvent, CaptureKind, CaptureRequest, CaptureSettings, KeysReport, RecordingState,
 };
-use crate::record::{Control, RecordingStats, record_mp4};
+use crate::record::{Control, RecordForm, RecordingStats, record};
 use crate::snip::{pick_recording, take_still};
 
 /// CREATE_NO_WINDOW, for a main started from the tray: no console behind it.
@@ -68,7 +68,7 @@ pub fn request_for_key(key: CaptureKey) -> Option<CaptureRequest> {
         CaptureKey::Window => CaptureKind::Window,
         CaptureKey::Region | CaptureKey::Snip => CaptureKind::Region,
         CaptureKey::RecordMp4 => CaptureKind::Mp4,
-        CaptureKey::RecordGif => return None,
+        CaptureKey::RecordGif => CaptureKind::Gif,
     };
     Some(CaptureRequest {
         kind,
@@ -95,7 +95,7 @@ struct Captures {
 impl Captures {
     fn ask(&self, request: CaptureRequest) {
         if self.busy.swap(true, Ordering::SeqCst) {
-            if request.kind == CaptureKind::Mp4 {
+            if request.kind.is_recording() {
                 self.stop_recording();
             }
             return;
@@ -132,7 +132,8 @@ fn run_captures(
                 }
                 let now = lock(&settings).settings.clone();
                 let ended = match request.kind {
-                    CaptureKind::Mp4 => record(&request, &now, &captures, &end),
+                    CaptureKind::Mp4 => record_as(RecordForm::Mp4, &request, &now, &captures, &end),
+                    CaptureKind::Gif => record_as(RecordForm::Gif, &request, &now, &captures, &end),
                     _ => take_still(&request, &now.folder),
                 };
                 let ended = match ended {
@@ -150,7 +151,8 @@ fn run_captures(
 }
 
 /// A recording: picked (or given), then recorded until stopped; main hears while it runs.
-fn record(
+fn record_as(
+    form: RecordForm,
     request: &CaptureRequest,
     settings: &CaptureSettings,
     captures: &Captures,
@@ -166,8 +168,9 @@ fn record(
         paused: false,
     });
     let mut stats = RecordingStats::default();
-    let result = record_mp4(
+    let result = record(
         target,
+        form,
         settings,
         heard,
         controls,
@@ -457,5 +460,16 @@ mod tests {
             kind(CaptureKey::RecordMp4),
             Some((CaptureKind::Mp4, None, 0))
         );
+        assert_eq!(
+            kind(CaptureKey::RecordGif),
+            Some((CaptureKind::Gif, None, 0))
+        );
+    }
+
+    #[test]
+    fn only_recordings_are_recordings() {
+        assert!(CaptureKind::Mp4.is_recording());
+        assert!(CaptureKind::Gif.is_recording());
+        assert!(!CaptureKind::Region.is_recording());
     }
 }

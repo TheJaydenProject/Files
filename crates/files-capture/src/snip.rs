@@ -48,7 +48,9 @@ pub fn take_still(request: &CaptureRequest, folder: &Path) -> Result<Option<Capt
             );
             (part, Some(picked))
         }
-        (CaptureKind::Mp4, _) => return Err("A recording isn't a still.".into()),
+        (CaptureKind::Mp4 | CaptureKind::Gif, _) => {
+            return Err("A recording isn't a still.".into());
+        }
     };
     if frame.width == 0 || frame.height == 0 {
         return Err("The capture came out empty.".into());

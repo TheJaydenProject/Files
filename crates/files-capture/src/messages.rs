@@ -59,6 +59,15 @@ pub enum CaptureKind {
     Region,
     /// An MP4 recording of a region or a followed window.
     Mp4,
+    /// A GIF recording of a region or a followed window.
+    Gif,
+}
+
+impl CaptureKind {
+    /// A recording, rather than a still.
+    pub fn is_recording(self) -> bool {
+        matches!(self, CaptureKind::Mp4 | CaptureKind::Gif)
+    }
 }
 
 /// Main asks the helper for a capture (`capture.start {kind, region?}`).

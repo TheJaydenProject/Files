@@ -157,6 +157,20 @@ export const ROW_WORDS = {
     "frame rate",
     "fps",
   ],
+  captureGifFps: [
+    "Make the GIF",
+    "captures.gif_fps",
+    "Captures",
+    "GIF",
+    "frame rate",
+  ],
+  captureGifOffer: [
+    "Offer an MP4 for GIFs over (MB)",
+    "captures.gif_offer_mb",
+    "Captures",
+    "GIF",
+    "MP4",
+  ],
   gitShow: ["Show git state", "git.show", "Git", "badges", "branch"],
   gitClean: [
     "Also mark clean files and folders",
@@ -195,6 +209,8 @@ export const SECTION_ROWS = {
     ROW_WORDS.captureTracks,
     ROW_WORDS.captureAwake,
     ROW_WORDS.captureFps,
+    ROW_WORDS.captureGifFps,
+    ROW_WORDS.captureGifOffer,
   ],
   windows: [
     ROW_WORDS.explorerFolders,

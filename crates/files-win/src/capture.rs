@@ -407,101 +407,8 @@ impl Drop for Mta {
 
 #[cfg(test)]
 mod tests {
-    use windows::Win32::Foundation::{COLORREF, HWND, LRESULT, WPARAM};
-    use windows::Win32::Graphics::Gdi::{CreateSolidBrush, DeleteObject, HBRUSH, HGDIOBJ};
-    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, MSG, PM_REMOVE,
-        PeekMessageW, RegisterClassExW, SW_SHOWNOACTIVATE, ShowWindow, TranslateMessage,
-        WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
-    };
-    use windows::core::w;
-
     use super::*;
-
-    /// A plain window of the test's own, filled with one colour, on the second monitor and
-    /// never activated, so it takes nothing from whoever uses the PC.
-    struct TestWindow {
-        hwnd: HWND,
-        brush: HBRUSH,
-    }
-
-    impl TestWindow {
-        /// None on a PC with one monitor: the primary is never used.
-        fn on_second_monitor(fill: COLORREF) -> Option<TestWindow> {
-            let second = monitors().ok()?.into_iter().find(|m| !m.primary)?;
-            // SAFETY (whole block): a window class and window of this thread's own; the
-            // brush is the class's background until the window goes in Drop.
-            unsafe {
-                let brush = CreateSolidBrush(fill);
-                let instance = GetModuleHandleW(None).ok()?;
-                let class = WNDCLASSEXW {
-                    cbSize: size_of::<WNDCLASSEXW>() as u32,
-                    lpfnWndProc: Some(plain_procedure),
-                    hInstance: instance.into(),
-                    hbrBackground: brush,
-                    lpszClassName: w!("FilesCaptureTest"),
-                    ..Default::default()
-                };
-                RegisterClassExW(&raw const class);
-                let hwnd = CreateWindowExW(
-                    WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-                    w!("FilesCaptureTest"),
-                    w!("Files capture test"),
-                    WS_POPUP,
-                    second.rect.left + 100,
-                    second.rect.top + 100,
-                    320,
-                    240,
-                    None,
-                    None,
-                    Some(instance.into()),
-                    None,
-                )
-                .ok()?;
-                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-                let window = TestWindow { hwnd, brush };
-                window.pump(std::time::Duration::from_millis(300));
-                Some(window)
-            }
-        }
-
-        /// Runs this thread's messages for `how_long`, so the window paints.
-        fn pump(&self, how_long: std::time::Duration) {
-            let until = std::time::Instant::now() + how_long;
-            while std::time::Instant::now() < until {
-                let mut message = MSG::default();
-                // SAFETY: this thread's own message queue.
-                unsafe {
-                    while PeekMessageW(&raw mut message, None, 0, 0, PM_REMOVE).as_bool() {
-                        let _ = TranslateMessage(&raw const message);
-                        DispatchMessageW(&raw const message);
-                    }
-                }
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-        }
-    }
-
-    unsafe extern "system" fn plain_procedure(
-        hwnd: HWND,
-        message: u32,
-        wparam: WPARAM,
-        lparam: LPARAM,
-    ) -> LRESULT {
-        // SAFETY: Windows' own handling for a window that does nothing of its own.
-        unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
-    }
-
-    impl Drop for TestWindow {
-        fn drop(&mut self) {
-            // SAFETY: the window and brush made in on_second_monitor, gone once here.
-            unsafe {
-                let _ = DestroyWindow(self.hwnd);
-                let _ = DeleteObject(HGDIOBJ(self.brush.0));
-            }
-        }
-    }
+    use crate::test_window::TestWindow;
 
     // Ignored: it shows a window of its own on the second monitor (never the primary) and
     // captures that window alone, never a screen. Run it on a PC with two monitors with
@@ -509,12 +416,11 @@ mod tests {
     #[test]
     #[ignore]
     fn a_window_this_test_made_is_captured() {
-        // COLORREF is 0x00BBGGRR: red 0x20, green 0x80, blue 0xC0.
-        let Some(window) = TestWindow::on_second_monitor(COLORREF(0x00C0_8020)) else {
+        let Some(window) = TestWindow::on_second_monitor([0x20, 0x80, 0xC0]) else {
             eprintln!("skipped: the test needs a second monitor");
             return;
         };
-        let frame = grab_window(window.hwnd.0 as isize, false).unwrap();
+        let frame = grab_window(window.hwnd(), false).unwrap();
         assert!(
             frame.width >= 300 && frame.height >= 200,
             "{} x {}",

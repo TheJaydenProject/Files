@@ -37,6 +37,8 @@ mod shell_thumb;
 mod sort;
 mod sound;
 mod space;
+#[cfg(any(test, feature = "test-window"))]
+mod test_window;
 mod theme;
 mod time;
 mod toast;
@@ -107,6 +109,8 @@ pub use shell_thumb::{ShellThumbnail, shell_thumbnail};
 pub use sort::sort_key;
 pub use sound::{SoundCapture, SoundSource};
 pub use space::{free_space, same_volume, volume_root};
+#[cfg(any(test, feature = "test-window"))]
+pub use test_window::TestWindow;
 pub use theme::apps_use_light_theme;
 pub use time::{LocalTime, local_now, utc_offset_minutes, utc_offset_minutes_at};
 pub use toast::{register_app_id, show_toast};

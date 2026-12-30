@@ -23,6 +23,9 @@ pub struct RecordingPlan {
 
 /// The largest side H.264 hardware encoders take.
 pub const LARGEST_SIDE: u32 = 4096;
+/// The smallest side H.264 encoders here take (32 is refused, 48 taken): a smaller
+/// region is scaled up to it.
+pub const SMALLEST_SIDE: u32 = 48;
 /// GIF can't time frames shorter than 20 ms.
 pub const GIF_MAX_FPS: u32 = 50;
 
@@ -41,7 +44,7 @@ pub fn plan(source: SourceSize, refresh_hz: f64, max_fps: u32) -> RecordingPlan 
         height = height * u64::from(LARGEST_SIDE) / largest;
     }
     // The encoder needs even sides: odd ones lose their last column or row.
-    let even = |side: u64| (u32::try_from(side).unwrap_or(LARGEST_SIDE) & !1).max(2);
+    let even = |side: u64| (u32::try_from(side).unwrap_or(LARGEST_SIDE) & !1).max(SMALLEST_SIDE);
     let (width, height) = (even(width), even(height));
     let fps = if refresh_hz.is_finite() && refresh_hz >= 0.5 {
         (refresh_hz.round() as u32).clamp(1, max_fps.max(1))
@@ -119,10 +122,13 @@ mod tests {
     }
 
     #[test]
-    fn plan_never_goes_below_two_pixels_or_one_frame() {
+    fn plan_never_goes_below_what_encoders_take() {
+        // H.264 encoders here refuse sides of 32 pixels and take 48.
         let p = plan(sz(1, 1), 0.0, 60);
-        assert_eq!((p.width, p.height, p.fps), (2, 2, 1));
+        assert_eq!((p.width, p.height, p.fps), (48, 48, 1));
         assert!(p.bitrate_bps > 0);
+        let thin = plan(sz(640, 20), 60.0, 60);
+        assert_eq!((thin.width, thin.height), (640, 48));
     }
 
     #[test]

@@ -304,6 +304,16 @@ export const commands = {
 	 * the helper takes it; how it ends comes as CaptureEnded.
 	 */
 	captureStart: (request: CaptureStartRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("capture_start", { request }, options)),
+	/**
+	 * "Make an MP4 of the GIF": each chosen GIF as an MP4 beside it, the GIFs kept; the
+	 * MP4s made. Off the window's thread: it encodes.
+	 */
+	captureGifToMp4: (items: Items_Deserialize, options?: InvokeOptions) => typedError<string[], IpcError_Serialize>(__TAURI_INVOKE("capture_gif_to_mp4", { items }, options)),
+	/**
+	 * "As MP4 instead": the GIF just recorded (its full path, from CaptureEnded) becomes an
+	 * MP4 beside it, and the GIF goes to the Recycle Bin; the MP4.
+	 */
+	captureAsMp4Instead: (path: string, options?: InvokeOptions) => typedError<string, IpcError_Serialize>(__TAURI_INVOKE("capture_as_mp4_instead", { path }, options)),
 	/** What the last count in `folder` says of its caps, once: shown under the pane. */
 	sizesNote: (request: SizesNoteRequest, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("sizes_note", { request }, options),
 	/**
@@ -618,6 +628,10 @@ export type CaptureStartKind = "screen" | "window" | "region" |
 "recordMp4" | 
 /**  "Record the last region again (MP4)". */
 "recordLastRegionMp4" | 
+/**  "Record a GIF": a region or window picked over the frozen screens. */
+"recordGif" | 
+/**  "Record the last region again (GIF)". */
+"recordLastRegionGif" | 
 /**  "Record 1280x720 here": `captures.size` around the pointer. */
 "recordHere";
 

@@ -9,6 +9,9 @@ rust-version.workspace = true
 [dependencies]
 files-win.workspace = true
 thiserror.workspace = true
+# GIF recordings (DESIGN D-25): MIT or Apache-2.0, and NeuQuant's colour reduction (MIT).
+gif = "0.13"
+color_quant = "1.1"
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { type CapturesStatus_Serialize, commands } from "../../../bindings";
-import { describeCaptureKeys } from "../capture-lines";
+import { describeCaptureKeys, numberChoices } from "../capture-lines";
 import { ROW_WORDS, type SectionProps } from "../settings-catalog";
 import { SwitchRow } from "./switch-row";
 
@@ -8,18 +8,31 @@ import { SwitchRow } from "./switch-row";
 const SETTLE_MS = 400;
 
 /** `captures.keep_awake`'s choices, in minutes after a recording. */
-const KEEP_AWAKE: readonly { value: number; label: string }[] = [
-  { value: 0, label: "Only while recording" },
-  { value: 1, label: "1 minute after" },
-  { value: 5, label: "5 minutes after" },
-  { value: 15, label: "15 minutes after" },
-  { value: 30, label: "30 minutes after" },
-];
+const KEEP_AWAKE = {
+  values: [0, 1, 5, 15, 30],
+  labelOf: (minutes: number) =>
+    minutes === 0
+      ? "Only while recording"
+      : `${minutes} minute${minutes === 1 ? "" : "s"} after`,
+};
+
+/** `captures.gif_fps`'s choices: GIF times frames in hundredths, so 50 at most (D-34). */
+const GIF_FPS = {
+  values: [10, 15, 20, 25, 30, 50],
+  labelOf: (fps: number) => `at ${fps} frames a second`,
+};
+
+/** `captures.gif_offer_mb`'s choices. */
+const GIF_OFFER_MB = {
+  values: [2, 4, 8, 16, 32, 64],
+  labelOf: (mb: number) => `${mb} MB`,
+};
 
 /** `captures.max_fps`'s choices (DESIGN D-34). */
-const MAX_FPS: readonly { value: number; label: string }[] = [
-  30, 60, 120, 144, 240,
-].map((fps) => ({ value: fps, label: `${fps} frames a second` }));
+const MAX_FPS = {
+  values: [30, 60, 120, 144, 240],
+  labelOf: (fps: number) => `${fps} frames a second`,
+};
 
 /** A setting with a few numbers to choose from, as a drop-down. */
 function NumberChoiceRow({
@@ -34,7 +47,7 @@ function NumberChoiceRow({
   label: string;
   help: string;
   value: number;
-  choices: readonly { value: number; label: string }[];
+  choices: { values: readonly number[]; labelOf: (n: number) => string };
   save: SectionProps["save"];
 }) {
   const id = `settings-${settingKey.replace(".", "-")}`;
@@ -51,9 +64,9 @@ function NumberChoiceRow({
           save(settingKey, { kind: "int", value: Number(e.target.value) })
         }
       >
-        {choices.map((choice) => (
-          <option key={choice.value} value={choice.value}>
-            {choice.label}
+        {numberChoices(choices.values, value).map((n) => (
+          <option key={n} value={n}>
+            {choices.labelOf(n)}
           </option>
         ))}
       </select>
@@ -199,6 +212,28 @@ export function CapturesSection({
           help="Recordings take the screen's own refresh rate, up to this. Higher rates make files several times bigger."
           value={config.captures.max_fps}
           choices={MAX_FPS}
+          save={save}
+        />
+      )}
+      {isShown(ROW_WORDS.captureGifFps) && (
+        <NumberChoiceRow
+          settingKey="captures.gif_fps"
+          label="Make the GIF"
+          help="GIF recordings keep their own frame rate: more frames move more smoothly and make bigger files."
+          value={config.captures.gif_fps}
+          choices={GIF_FPS}
+          save={save}
+        />
+      )}
+      {isShown(ROW_WORDS.captureGifOffer) && (
+        <NumberChoiceRow
+          settingKey="captures.gif_offer_mb"
+          label="Offer an MP4 for GIFs over (MB)"
+          help={
+            'A bigger GIF\'s note offers "As MP4 instead": the same recording, many times smaller.'
+          }
+          value={config.captures.gif_offer_mb}
+          choices={GIF_OFFER_MB}
           save={save}
         />
       )}

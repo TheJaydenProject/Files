@@ -9,40 +9,78 @@ import { getCommand, listCommands, resetRegistryForTests } from "./registry";
 
 const CTX = { area: "main" as const };
 const started: CaptureStart[] = [];
+const done: string[] = [];
+const here = { isGif: false, hasRecordedGif: false };
 const controls: CaptureControls = {
   start: (kind) => started.push(kind),
+  isGifHere: () => here.isGif,
+  makeMp4: () => done.push("makeMp4"),
+  hasRecordedGif: () => here.hasRecordedGif,
+  asMp4Instead: () => done.push("asMp4Instead"),
 };
 
 beforeEach(() => {
   resetRegistryForTests();
   started.length = 0;
+  done.length = 0;
+  here.isGif = false;
+  here.hasRecordedGif = false;
   registerCaptureCommands(controls);
 });
 
-test("the still captures are in the pane menu, in Part II's words", () => {
-  const items = menuEntries(listCommands(), "pane", CTX, () => []).flatMap(
-    (e) => (e.kind === "item" ? [e.title] : []),
+const paneItems = () =>
+  menuEntries(listCommands(), "pane", CTX, () => []).flatMap((e) =>
+    e.kind === "item" ? [{ title: e.title, isEnabled: e.isEnabled }] : [],
   );
-  expect(items).toEqual([
+
+test("the captures are in the pane menu, in Part II's words and order", () => {
+  expect(paneItems().map((i) => i.title)).toEqual([
     "Capture the whole screen",
     "Capture the front window",
     "Capture a region",
     "Capture the last region again",
     "Record an MP4",
+    "Record a GIF",
     "Record the last region again (MP4)",
+    "Record the last region again (GIF)",
     "Record 1280x720 here",
+    "As MP4 instead",
   ]);
 });
 
-test("each recording asks the helper for its MP4", async () => {
+test("Make an MP4 of the GIF shows with a GIF under the cursor", async () => {
+  here.isGif = true;
+  expect(paneItems().map((i) => i.title)).toContain("Make an MP4 of the GIF");
+  await getCommand("capture.gifToMp4")?.run(CTX);
+  expect(done).toEqual(["makeMp4"]);
+});
+
+test("As MP4 instead waits for a GIF to be recorded", async () => {
+  const offered = () => paneItems().find((i) => i.title === "As MP4 instead");
+  expect(offered()?.isEnabled).toBe(false);
+  here.hasRecordedGif = true;
+  expect(offered()?.isEnabled).toBe(true);
+  await getCommand("capture.asMp4Instead")?.run(CTX);
+  expect(done).toEqual(["asMp4Instead"]);
+});
+
+test("each recording asks the helper for its MP4 or GIF", async () => {
   for (const id of [
     "capture.recordMp4",
+    "capture.recordGif",
     "capture.recordLastRegionMp4",
+    "capture.recordLastRegionGif",
     "capture.recordHere",
   ]) {
     await getCommand(id)?.run(CTX);
   }
-  expect(started).toEqual(["recordMp4", "recordLastRegionMp4", "recordHere"]);
+  expect(started).toEqual([
+    "recordMp4",
+    "recordGif",
+    "recordLastRegionMp4",
+    "recordLastRegionGif",
+    "recordHere",
+  ]);
 });
 
 test("each asks the helper for its capture", async () => {

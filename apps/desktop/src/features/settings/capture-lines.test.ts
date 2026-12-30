@@ -1,5 +1,11 @@
 import { expect, test } from "bun:test";
-import { describeCaptureKeys } from "./capture-lines";
+import { describeCaptureKeys, numberChoices } from "./capture-lines";
+
+test("a drop-down's numbers keep a value set by hand, in order", () => {
+  expect(numberChoices([2, 4, 8, 16], 8)).toEqual([2, 4, 8, 16]);
+  expect(numberChoices([2, 4, 8, 16], 10)).toEqual([2, 4, 8, 10, 16]);
+  expect(numberChoices([10, 15], 0)).toEqual([0, 10, 15]);
+});
 
 const RUNNING = {
   running: true,
