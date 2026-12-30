@@ -47,6 +47,11 @@ impl Reading {
         self.lock().book(&path.display().to_string())
     }
 
+    /// When the book at `path` was last read, in ms since 1970.
+    pub fn book_read_at(&self, path: &Path) -> Option<i64> {
+        self.lock().book_read_at(&path.display().to_string())
+    }
+
     pub fn set_pdf(&self, path: &Path, pos: PdfPos, now_ms: i64) {
         let mut store = self.lock();
         store.set_pdf(&path.display().to_string(), pos, now_ms);
@@ -356,6 +361,7 @@ pub struct BookPart {
 
 /// A book opened for a window's page: where it reads the book's parts.
 #[derive(Debug, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
 pub struct BookToken {
     pub token: String,
     pub format: BookFormat,
@@ -368,6 +374,9 @@ pub struct BookToken {
     pub parts: Vec<BookPart>,
     /// Where this book was left last time (reading.toml).
     pub resume: Option<BookPos>,
+    /// When it was last read before this opening, in ms since 1970.
+    #[specta(type = Option<u32>)]
+    pub last_read_ms: Option<i64>,
 }
 
 /// A token for the book at `path` in `window`, by the book's kind.
@@ -392,6 +401,7 @@ pub fn book_token(
             size: doc.size,
             parts: Vec::new(),
             resume: None,
+            last_read_ms: None,
         });
     }
     let size = std::fs::metadata(path)
@@ -428,6 +438,7 @@ pub fn book_token(
         size,
         parts,
         resume: None,
+        last_read_ms: None,
     })
 }
 
@@ -446,6 +457,7 @@ pub fn book_open(
         &path,
     )?;
     book.resume = state.reading.book(&path);
+    book.last_read_ms = state.reading.book_read_at(&path);
     Ok(book)
 }
 

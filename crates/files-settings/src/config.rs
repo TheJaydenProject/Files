@@ -23,6 +23,7 @@ pub struct Config {
     pub thumbs: ThumbsConfig,
     pub pictures: PicturesConfig,
     pub viewer: ViewerConfig,
+    pub books: BooksConfig,
     pub sizes: SizesConfig,
     pub git: GitConfig,
     pub search: SearchConfig,
@@ -53,6 +54,7 @@ impl Default for Config {
             thumbs: ThumbsConfig::default(),
             pictures: PicturesConfig::default(),
             viewer: ViewerConfig::default(),
+            books: BooksConfig::default(),
             sizes: SizesConfig::default(),
             git: GitConfig::default(),
             search: SearchConfig::default(),
@@ -200,6 +202,88 @@ impl Default for ViewerConfig {
             ink_width: 2.0,
             book_flow: BookFlow::Paginated,
             book_columns: 1,
+        }
+    }
+}
+
+/// `[books]`: the books folder and server, and Part II's reading settings (DESIGN 8.2,
+/// FR-13). The reader keeps each number in its range and step and each choice among its
+/// own (the catalog in apps/desktop's books settings-model.ts); unknown keys are kept.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[serde(default)]
+pub struct BooksConfig {
+    /// Where the Books shelf reads; empty is Files' own, `<data folder>\books`.
+    pub folder: String,
+    /// The books' server (Q-4): not set up yet.
+    pub server: String,
+    /// `book`, `serif` or `sans`.
+    pub font: String,
+    /// `book` or `cascadia`.
+    pub mono: String,
+    /// Text size, 50 to 300 %.
+    pub size: u32,
+    pub weight: u32,
+    /// The smallest text, in pixels; 0 is none.
+    pub min_size: u32,
+    pub line_height: f64,
+    /// Space between paragraphs, in em.
+    pub paragraph: f64,
+    /// First-line indent, in em.
+    pub indent: f64,
+    pub word_spacing: f64,
+    pub letter_spacing: f64,
+    /// Top and bottom margins, in pixels.
+    pub margin: u32,
+    /// Side margins, in % of the page's width.
+    pub gap: u32,
+    /// Line length, in characters.
+    pub measure: u32,
+    /// `book`, `justify` or `left`.
+    pub align: String,
+    pub hyphenate: bool,
+    pub chapter_title: bool,
+    pub page_progress: bool,
+    pub progress_line: bool,
+    /// `files`, `light`, `sepia`, `dark` or `custom` ("Your own").
+    pub theme: String,
+    pub text_color: String,
+    pub page_color: String,
+    /// `keep`, `fit` or `replace`.
+    pub book_colors: String,
+    pub invert_pictures: bool,
+    /// `keep` or `override`.
+    pub styles: String,
+}
+
+impl Default for BooksConfig {
+    fn default() -> Self {
+        Self {
+            folder: String::new(),
+            server: String::new(),
+            font: "book".to_owned(),
+            mono: "book".to_owned(),
+            size: 100,
+            weight: 400,
+            min_size: 0,
+            line_height: 1.5,
+            paragraph: 1.0,
+            indent: 1.5,
+            word_spacing: 0.0,
+            letter_spacing: 0.0,
+            margin: 48,
+            gap: 6,
+            measure: 72,
+            align: "book".to_owned(),
+            hyphenate: true,
+            chapter_title: true,
+            page_progress: true,
+            progress_line: true,
+            theme: "files".to_owned(),
+            text_color: "#1b1b1b".to_owned(),
+            page_color: "#fdfcf8".to_owned(),
+            book_colors: "keep".to_owned(),
+            invert_pictures: false,
+            styles: "keep".to_owned(),
         }
     }
 }
@@ -602,6 +686,27 @@ mod tests {
         assert!(config.viewer.pdf_cover);
         assert_eq!(config.viewer.book_flow, BookFlow::Scrolled);
         assert_eq!(config.viewer.strip_size, 96);
+    }
+
+    #[test]
+    fn the_books_reading_settings_start_at_part_iis_defaults() {
+        let books = Config::default().books;
+        assert_eq!((books.folder.as_str(), books.server.as_str()), ("", ""));
+        assert_eq!((books.font.as_str(), books.mono.as_str()), ("book", "book"));
+        assert_eq!((books.size, books.weight, books.min_size), (100, 400, 0));
+        assert_eq!((books.paragraph, books.indent), (1.0, 1.5));
+        assert_eq!((books.margin, books.gap, books.measure), (48, 6, 72));
+        assert_eq!(books.theme, "files");
+        assert!(books.hyphenate && books.chapter_title && books.page_progress);
+        assert!(!books.invert_pictures);
+        // Values set by hand are read as written (the reader keeps each in its range);
+        // the keys not given keep their defaults.
+        let text = "[books]\nsize = 120\ntheme = \"sepia\"\nline_height = 1.8\n";
+        let config: Config = toml::from_str(text).unwrap();
+        assert_eq!(config.books.size, 120);
+        assert_eq!(config.books.theme, "sepia");
+        assert_eq!(config.books.line_height, 1.8);
+        assert_eq!(config.books.weight, 400);
     }
 
     #[test]

@@ -20,6 +20,9 @@ export interface BookControls {
   setColumns(columns: 1 | 2): void;
   isScrolled(): boolean;
   toggleScrolled(): void;
+  /** The reading settings over the book (`A`). */
+  settingsShown(): boolean;
+  toggleSettings(): void;
   isFullScreen(): boolean;
   toggleFullScreen(): void;
   leave(): void;
@@ -38,7 +41,8 @@ export interface BookControls {
  * The books reader's commands (DESIGN Part II "Books"), in the reader's own key area.
  * The toolbar slots are Part II's: Previous and Next at 10.5 and 20.5, larger and
  * smaller text, Fit, Contents at 66, One column, Two columns and Scrolled at 67.1 to
- * 67.3, then the shared tail of Mark, Rename, Delete and the copy and link commands,
+ * 67.3, Aa reading settings at 67.5, then the shared tail of Mark, Rename, Delete and
+ * the copy and link commands,
  * numbered as the image viewer's. Space turns the page here, so Mark has no key.
  */
 export function registerBookCommands(controls: BookControls): void {
@@ -153,6 +157,15 @@ export function registerBookCommands(controls: BookControls): void {
     bar: 67.3,
     lit: () => controls.isScrolled(),
     run: () => controls.toggleScrolled(),
+  });
+  add({
+    id: "book.settings",
+    title: "Reading settings",
+    short: "Aa",
+    keys: ["A"],
+    bar: 67.5,
+    lit: () => controls.settingsShown(),
+    run: () => controls.toggleSettings(),
   });
   add({
     id: "book.full-screen",

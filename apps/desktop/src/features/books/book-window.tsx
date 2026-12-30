@@ -8,6 +8,16 @@ import { startJob } from "../ops/jobs";
 import { setActiveBook } from "./active-book";
 import { type BookControls, bookToolbar } from "./book-commands";
 import { createBookView, openBook, whyBookNotOpened } from "./open-book";
+import { ReadingSettings } from "./reading-settings";
+import {
+  type BookKey,
+  type BookValues,
+  bookCss,
+  clampSetting,
+  defaultBookValues,
+  measurePx,
+  valuesOf,
+} from "./settings-model";
 import type { FoliateBook, TocItem } from "./vendor/foliate-js/book";
 import type { RelocateDetail, View } from "./vendor/foliate-js/view.js";
 import "../viewer/viewer.css";
@@ -19,8 +29,25 @@ const CTX = { area: "book" as const };
  * reading.toml at most every 2 s. */
 const POSITION_SAVE_DELAY_MS = 400;
 
-/** `books.size` (Part II): 50 to 300 %, in steps of 10. */
-const SIZE = { least: 50, most: 300, step: 10, normal: 100 } as const;
+/** How Ctrl+= and Ctrl+- move the text size (Part II's step for `books.size`). */
+const SIZE_STEP = 10;
+
+/** What the paginator shows above and below the pages: one element per column. */
+interface Marginals {
+  heads?: HTMLElement[] | null;
+  feet?: HTMLElement[] | null;
+  page?: number;
+  pages?: number;
+}
+
+/** The settings value of a reading setting, as settings_set takes it. */
+function settingValue(value: string | number | boolean) {
+  if (typeof value === "boolean") return { kind: "bool" as const, value };
+  if (typeof value === "string") return { kind: "str" as const, value };
+  return Number.isInteger(value)
+    ? { kind: "int" as const, value }
+    : { kind: "float" as const, value };
+}
 
 /** Segoe Fluent Icons for the toolbar's buttons that have one. */
 const GLYPHS: Record<string, string> = {
@@ -56,11 +83,6 @@ function folderOf(path: string): string {
 
 function joinPath(folder: string, name: string): string {
   return folder.endsWith("\\") ? `${folder}${name}` : `${folder}\\${name}`;
-}
-
-/** The reader's own styles for the book's pages: the text size, for now. */
-function bookCss(size: number): string {
-  return `html { font-size: ${size}% !important; }`;
 }
 
 /** The contents as nested lists; the chapter being read is marked. */
@@ -122,7 +144,11 @@ export function BookWindow() {
   const [isContentsShown, setIsContentsShown] = useState(false);
   const [columns, setColumns] = useState<1 | 2>(1);
   const [isScrolled, setIsScrolled] = useState(false);
-  const [size, setSize] = useState<number>(SIZE.normal);
+  /** The reading settings (`[books]`), each in its range. */
+  const [books, setBooks] = useState<BookValues>(defaultBookValues);
+  const [isSettingsShown, setIsSettingsShown] = useState(false);
+  /** When this book was read before this opening; null the first time. */
+  const [lastReadMs, setLastReadMs] = useState<number | null>(null);
   const [zoom, setZoom] = useState<"fit-page" | "fit-width">("fit-page");
   const [isFullScreen, setIsFullScreen] = useState(false);
   const [isMarked, setIsMarked] = useState(false);
@@ -146,6 +172,7 @@ export function BookWindow() {
         setSettings(result.data);
         setColumns(viewer.book_columns === 2 ? 2 : 1);
         setIsScrolled(viewer.book_flow === "scrolled");
+        setBooks(valuesOf(result.data.config.books));
       })
       .finally(() => setIsSettled(true));
     void commands.readerFirst().then((result) => {
@@ -159,13 +186,36 @@ export function BookWindow() {
     });
   }, []);
 
+  /** The chapter's title above the pages and the page's place below them, as the
+   * Header and footer settings ask. */
+  const showMarginals = useEffectEvent((detail: RelocateDetail | null) => {
+    const renderer = viewRef.current?.renderer as Marginals | undefined;
+    if (renderer === undefined) return;
+    const chapter = detail?.tocItem?.label?.trim() ?? "";
+    for (const [at, head] of (renderer.heads ?? []).entries()) {
+      head.textContent = books.chapter_title && at === 0 ? chapter : "";
+    }
+    const feet = renderer.feet ?? [];
+    // The paginator counts a blank page before and after the chapter's own.
+    const pages = (renderer.pages ?? 2) - 2;
+    const page = renderer.page ?? 0;
+    const place =
+      books.page_progress && detail !== null && pages > 0
+        ? `Page ${page} of ${pages} · ${Math.max(0, pages - page)} left in the chapter · ${Math.round(detail.fraction * 100)}%`
+        : "";
+    for (const [at, foot] of feet.entries()) {
+      foot.textContent = at === feet.length - 1 ? place : "";
+    }
+  });
+
   const onRelocate = useEffectEvent((detail: RelocateDetail) => {
     setLocation(detail);
     cfiRef.current = detail.cfi;
+    showMarginals(detail);
   });
 
   /** Lays the book out as the reader is set now: paginated or scrolled, one column or
-   * two, the text's size; a comic's zoom. */
+   * two, the reading settings; a comic's zoom. */
   const applyLayout = useEffectEvent(() => {
     const view = viewRef.current;
     if (view === null) return;
@@ -176,8 +226,22 @@ export function BookWindow() {
     }
     renderer.setAttribute("flow", isScrolled ? "scrolled" : "paginated");
     renderer.setAttribute("max-column-count", String(columns));
-    renderer.setStyles?.(bookCss(size));
+    renderer.setAttribute("margin", `${books.margin}px`);
+    renderer.setAttribute("gap", `${books.gap}%`);
+    renderer.setAttribute("max-inline-size", `${measurePx(books)}px`);
+    renderer.setStyles?.(bookCss(books));
+    showMarginals(view.lastLocation);
   });
+
+  /** Changes a reading setting: shown at once, and kept in `[books]`. */
+  const setBook = (key: BookKey, value: string | number | boolean) => {
+    const kept = clampSetting(`books.${key}`, value);
+    setBooks((now) => ({ ...now, [key]: kept }));
+    void commands.settingsSet({
+      key: `books.${key}`,
+      value: settingValue(kept),
+    });
+  };
 
   // The book: a token for this window, foliate-js laying it out, then where it was left.
   useEffect(() => {
@@ -195,6 +259,7 @@ export function BookWindow() {
         return;
       }
       tokenRef.current = result.data.token;
+      setLastReadMs(result.data.lastReadMs);
       book = await openBook(result.data, bookName);
       const shown = await createBookView();
       if (!isCurrent) {
@@ -231,10 +296,10 @@ export function BookWindow() {
   useEffect(() => {
     void isScrolled;
     void columns;
-    void size;
+    void books;
     void zoom;
     applyLayout();
-  }, [isScrolled, columns, size, zoom]);
+  }, [isScrolled, columns, books, zoom]);
 
   // Where the reader is, kept for next time once the pages stop turning.
   const savePosition = useEffectEvent(() => {
@@ -305,17 +370,13 @@ export function BookWindow() {
     right: () => turn("right"),
     start: () => void viewRef.current?.goToFraction(0),
     end: () => void viewRef.current?.goToFraction(1),
+    // books.size, changed as the book is read (Part II): Fit puts it back to 100 %.
     textSize: (way) =>
-      setSize((now) =>
+      setBook(
+        "size",
         way === "reset"
-          ? SIZE.normal
-          : Math.min(
-              SIZE.most,
-              Math.max(
-                SIZE.least,
-                now + (way === "larger" ? SIZE.step : -SIZE.step),
-              ),
-            ),
+          ? defaultBookValues().size
+          : books.size + (way === "larger" ? SIZE_STEP : -SIZE_STEP),
       ),
     zoom: () => {
       if (isFixedLayout) {
@@ -338,13 +399,16 @@ export function BookWindow() {
       setIsScrolled(!isScrolled);
       saveViewer("book_flow", isScrolled ? "paginated" : "scrolled");
     },
+    settingsShown: () => isSettingsShown,
+    toggleSettings: () => setIsSettingsShown(!isSettingsShown),
     isFullScreen: () => isFullScreen,
     toggleFullScreen: () =>
       void commands.windowToggleFullScreen().then((result) => {
         if (result.status === "ok") setIsFullScreen(result.data);
       }),
     leave: () => {
-      if (prompt !== null) setPrompt(null);
+      if (isSettingsShown) setIsSettingsShown(false);
+      else if (prompt !== null) setPrompt(null);
       else if (isFullScreen) controls.toggleFullScreen();
       else void commands.windowClose();
     },
@@ -421,8 +485,11 @@ export function BookWindow() {
   useEffect(() => {
     const dispatcher = createDispatcher(keymap, runCommand);
     const onKeyDown = (e: KeyboardEvent) => {
+      // A setting's box or list keeps its own keys (digits, arrows).
       const target = e.target as { tagName?: string } | null;
-      const inField = target?.tagName === "INPUT";
+      const inField = ["INPUT", "SELECT", "TEXTAREA"].includes(
+        target?.tagName ?? "",
+      );
       if (dispatcher.handle(e, "book", inField)) e.preventDefault();
     };
     window.addEventListener("keydown", onKeyDown);
@@ -458,6 +525,7 @@ export function BookWindow() {
     "book.one-column": columns === 1,
     "book.two-columns": columns === 2,
     "book.scrolled": isScrolled,
+    "book.settings": isSettingsShown,
     "book.mark": isMarked,
     "book.link": isLinked,
   };
@@ -567,12 +635,52 @@ export function BookWindow() {
             </p>
           )}
           <div ref={hostRef} className="book-host" />
+          {isSettingsShown && (
+            <ReadingSettings
+              values={books}
+              progress={
+                location === null
+                  ? null
+                  : {
+                      chapter: location.tocItem?.label?.trim() ?? "",
+                      fraction: location.fraction,
+                    }
+              }
+              lastReadMs={lastReadMs}
+              onChange={setBook}
+              onClose={() => setIsSettingsShown(false)}
+            />
+          )}
         </div>
       </div>
+      {books.progress_line && location !== null && !isFullScreen && (
+        <input
+          key={location.cfi}
+          className="book-progress-line"
+          type="range"
+          min={0}
+          max={1000}
+          defaultValue={Math.round(location.fraction * 1000)}
+          aria-label="Progress: click or drag to go there"
+          title="Click or drag to go there"
+          onPointerUp={(e) =>
+            void viewRef.current?.goToFraction(
+              Number(e.currentTarget.value) / 1000,
+            )
+          }
+          onKeyUp={(e) =>
+            void viewRef.current?.goToFraction(
+              Number(e.currentTarget.value) / 1000,
+            )
+          }
+        />
+      )}
       <p className="viewer-status" role="status">
         <span>{location?.tocItem?.label?.trim() ?? ""}</span>
         <span>{percent === null ? "" : `${percent}%`}</span>
-        {size !== SIZE.normal && <span>Text {size}%</span>}
+        {books.size !== defaultBookValues().size && (
+          <span>Text {books.size}%</span>
+        )}
         {isLinked && <span>Linked to the pane</span>}
         {notice !== null && <span>{notice}</span>}
       </p>

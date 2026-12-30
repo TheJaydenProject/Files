@@ -109,6 +109,14 @@ impl ReadingStore {
             .map(|e| e.pos.clone())
     }
 
+    /// When the book at `path` was last read, in ms since 1970.
+    pub fn book_read_at(&self, path: &str) -> Option<i64> {
+        self.book
+            .iter()
+            .find(|e| same_path(&e.path, path))
+            .and_then(|e| unix_ms_of(&e.last))
+    }
+
     pub fn pdf_count(&self) -> usize {
         self.pdf.len()
     }
@@ -213,6 +221,12 @@ mod tests {
         assert_eq!(again.pdf(r"C:\books\manual.pdf"), Some(pdf));
         // Paths match as Windows matches them, whatever their case.
         assert_eq!(again.book(r"c:\BOOKS\novel.epub"), Some(book));
+        // When it was last read, for the reader's Last read tab and the shelf.
+        assert_eq!(
+            again.book_read_at(r"C:\books\novel.epub"),
+            Some(20_001 * DAY_MS)
+        );
+        assert_eq!(again.book_read_at(r"C:\books\other.epub"), None);
         assert_eq!(again.pdf(r"C:\books\other.pdf"), None);
         // A zoom set by hand is a number.
         let mut zoomed = again.clone();

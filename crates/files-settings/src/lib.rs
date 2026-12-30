@@ -11,11 +11,11 @@ mod time;
 mod watch;
 
 pub use config::{
-    ADMIN_MINUTES, AdminConfig, BookFlow, CapturesConfig, Config, ContextMenuConfig, DateStyle,
-    DeletingConfig, ExplorerConfig, Favourite, FoldersConfig, GitConfig, KeyBinding, LookConfig,
-    Material, NewMenuConfig, PastedPicturesConfig, PictureType, PicturesConfig, PinnedEntry,
-    SearchConfig, SizesConfig, Theme, ThumbsConfig, TreeConfig, UndoConfig, UpdateCheck,
-    UpdatesConfig, ViewerConfig, WinEOpens, WindowConfig,
+    ADMIN_MINUTES, AdminConfig, BookFlow, BooksConfig, CapturesConfig, Config, ContextMenuConfig,
+    DateStyle, DeletingConfig, ExplorerConfig, Favourite, FoldersConfig, GitConfig, KeyBinding,
+    LookConfig, Material, NewMenuConfig, PastedPicturesConfig, PictureType, PicturesConfig,
+    PinnedEntry, SearchConfig, SizesConfig, Theme, ThumbsConfig, TreeConfig, UndoConfig,
+    UpdateCheck, UpdatesConfig, ViewerConfig, WinEOpens, WindowConfig,
 };
 pub use paths::{APP_ID, DataDir};
 pub use reading::{BookPos, PdfPos, PdfZoom, READING_KEPT, ReadingStore, ZoomWord, save_reading};

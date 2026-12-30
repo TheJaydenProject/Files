@@ -640,6 +640,8 @@ export type BookToken_Deserialize = {
 	parts: BookPart[],
 	/**  Where this book was left last time (reading.toml). */
 	resume?: BookPos | null,
+	/**  When it was last read before this opening, in ms since 1970. */
+	lastReadMs?: number | null,
 };
 
 /**  A book opened for a window's page: where it reads the book's parts. */
@@ -656,6 +658,113 @@ export type BookToken_Serialize = {
 	parts: BookPart[],
 	/**  Where this book was left last time (reading.toml). */
 	resume: BookPos | null,
+	/**  When it was last read before this opening, in ms since 1970. */
+	lastReadMs: number | null,
+};
+
+/**
+ *  `[books]`: the books folder and server, and Part II's reading settings (DESIGN 8.2,
+ *  FR-13). The reader keeps each number in its range and step and each choice among its
+ *  own (the catalog in apps/desktop's books settings-model.ts); unknown keys are kept.
+ */
+export type BooksConfig = BooksConfig_Serialize | BooksConfig_Deserialize;
+
+/**
+ *  `[books]`: the books folder and server, and Part II's reading settings (DESIGN 8.2,
+ *  FR-13). The reader keeps each number in its range and step and each choice among its
+ *  own (the catalog in apps/desktop's books settings-model.ts); unknown keys are kept.
+ */
+export type BooksConfig_Deserialize = {
+	/**  Where the Books shelf reads; empty is Files' own, `<data folder>\books`. */
+	folder?: string,
+	/**  The books' server (Q-4): not set up yet. */
+	server?: string,
+	/**  `book`, `serif` or `sans`. */
+	font?: string,
+	/**  `book` or `cascadia`. */
+	mono?: string,
+	/**  Text size, 50 to 300 %. */
+	size?: number,
+	weight?: number,
+	/**  The smallest text, in pixels; 0 is none. */
+	min_size?: number,
+	line_height?: number | null,
+	/**  Space between paragraphs, in em. */
+	paragraph?: number | null,
+	/**  First-line indent, in em. */
+	indent?: number | null,
+	word_spacing?: number | null,
+	letter_spacing?: number | null,
+	/**  Top and bottom margins, in pixels. */
+	margin?: number,
+	/**  Side margins, in % of the page's width. */
+	gap?: number,
+	/**  Line length, in characters. */
+	measure?: number,
+	/**  `book`, `justify` or `left`. */
+	align?: string,
+	hyphenate?: boolean,
+	chapter_title?: boolean,
+	page_progress?: boolean,
+	progress_line?: boolean,
+	/**  `files`, `light`, `sepia`, `dark` or `custom` ("Your own"). */
+	theme?: string,
+	text_color?: string,
+	page_color?: string,
+	/**  `keep`, `fit` or `replace`. */
+	book_colors?: string,
+	invert_pictures?: boolean,
+	/**  `keep` or `override`. */
+	styles?: string,
+};
+
+/**
+ *  `[books]`: the books folder and server, and Part II's reading settings (DESIGN 8.2,
+ *  FR-13). The reader keeps each number in its range and step and each choice among its
+ *  own (the catalog in apps/desktop's books settings-model.ts); unknown keys are kept.
+ */
+export type BooksConfig_Serialize = {
+	/**  Where the Books shelf reads; empty is Files' own, `<data folder>\books`. */
+	folder: string,
+	/**  The books' server (Q-4): not set up yet. */
+	server: string,
+	/**  `book`, `serif` or `sans`. */
+	font: string,
+	/**  `book` or `cascadia`. */
+	mono: string,
+	/**  Text size, 50 to 300 %. */
+	size: number,
+	weight: number,
+	/**  The smallest text, in pixels; 0 is none. */
+	min_size: number,
+	line_height: number | null,
+	/**  Space between paragraphs, in em. */
+	paragraph: number | null,
+	/**  First-line indent, in em. */
+	indent: number | null,
+	word_spacing: number | null,
+	letter_spacing: number | null,
+	/**  Top and bottom margins, in pixels. */
+	margin: number,
+	/**  Side margins, in % of the page's width. */
+	gap: number,
+	/**  Line length, in characters. */
+	measure: number,
+	/**  `book`, `justify` or `left`. */
+	align: string,
+	hyphenate: boolean,
+	chapter_title: boolean,
+	page_progress: boolean,
+	progress_line: boolean,
+	/**  `files`, `light`, `sepia`, `dark` or `custom` ("Your own"). */
+	theme: string,
+	text_color: string,
+	page_color: string,
+	/**  `keep`, `fit` or `replace`. */
+	book_colors: string,
+	invert_pictures: boolean,
+	/**  `keep` or `override`. */
+	styles: string,
 };
 
 /**  `[captures]`: the resident helper, and screen captures from Slice 9 (DESIGN 8.2). */
@@ -839,6 +948,7 @@ export type Config_Deserialize = {
 	thumbs?: ThumbsConfig_Deserialize,
 	pictures?: PicturesConfig_Deserialize,
 	viewer?: ViewerConfig_Deserialize,
+	books?: BooksConfig_Deserialize,
 	sizes?: SizesConfig_Deserialize,
 	git?: GitConfig_Deserialize,
 	search?: SearchConfig_Deserialize,
@@ -870,6 +980,7 @@ export type Config_Serialize = {
 	thumbs: ThumbsConfig_Serialize,
 	pictures: PicturesConfig_Serialize,
 	viewer: ViewerConfig_Serialize,
+	books: BooksConfig_Serialize,
 	sizes: SizesConfig_Serialize,
 	git: GitConfig_Serialize,
 	search: SearchConfig_Serialize,

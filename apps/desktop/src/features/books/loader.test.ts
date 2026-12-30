@@ -26,6 +26,7 @@ function epubToken(): BookToken {
       { name: "OEBPS/fonts/serif.woff2", size: 30000 },
     ],
     resume: null,
+    lastReadMs: null,
   };
 }
 
