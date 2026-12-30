@@ -3,7 +3,7 @@
 # to edit here; parity.test.ts checks every row whose slice is at most CURRENT_SLICE
 # and not pending (a slice built out of order that hasn't landed yet).
 CURRENT_SLICE = 10
-PENDING_SLICES = [9]
+PENDING_SLICES = []
 
 [[key]]
 area = "main"
@@ -1575,6 +1575,7 @@ slice = 10
 [[menu]]
 menu = "pane"
 item = "all 13 capture commands"
+files = "Capture the whole screen"
 slice = 9
 
 [[menu]]
@@ -1982,18 +1983,22 @@ slice = 6
 
 [[dialog]]
 dialog = "captures.trim"
+command = "capture.trim"
 slice = 9
 
 [[dialog]]
 dialog = "captures.gif"
+command = "capture.makeGif"
 slice = 9
 
 [[dialog]]
 dialog = "captures.fileAway"
+command = "capture.fileAway"
 slice = 9
 
 [[dialog]]
 dialog = "captures.folder"
+command = "capture.folder"
 slice = 9
 
 [[dialog]]
@@ -2003,6 +2008,7 @@ slice = 10
 
 [[dialog]]
 dialog = "exit.ask"
+command = "app.exit"
 slice = 9
 
 [[dialog]]

@@ -13,6 +13,8 @@ use windows_sys::Win32::System::Registry::{
 };
 
 pub const RECORD: &str = r"Software\TheJaydenProject\Files\WinE";
+/// The snip key's record, as files-shell's SNIP_RECORD names it.
+const SNIP_RECORD: &str = r"Software\TheJaydenProject\Files\Snip";
 const ADVANCED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced";
 const HOTKEYS: &str = "DisabledHotkeys";
 /// Win+E's command and folder opening's, as files-shell's WIN_E and FOLDER_VERBS name them.
@@ -198,9 +200,61 @@ fn delete_tree(key: &str) {
     }
 }
 
+/// Takes each of `added` out of DisabledHotkeys under `root`, once; an empty value goes,
+/// so none is left where none was (A-M13).
+fn take_out_hotkeys(root: &str, added: &str) {
+    if added.is_empty() {
+        return;
+    }
+    let advanced = format!("{root}{ADVANCED}");
+    let mut kept: Vec<char> = text(&advanced, HOTKEYS)
+        .unwrap_or_default()
+        .chars()
+        .collect();
+    for letter in added.chars() {
+        if let Some(at) = kept.iter().position(|c| c.eq_ignore_ascii_case(&letter)) {
+            kept.remove(at);
+        }
+    }
+    let kept: String = kept.into_iter().collect();
+    if kept.is_empty() {
+        delete_value(&advanced, HOTKEYS);
+    } else {
+        let data: Vec<u8> = wide(&kept)
+            .iter()
+            .flat_map(|unit| unit.to_le_bytes())
+            .collect();
+        set(&advanced, HOTKEYS, REG_SZ, &data);
+    }
+}
+
+/// The vendor keys go once nothing is left in them.
+fn forget_vendor_keys(root: &str) {
+    for vendor in [
+        r"Software\TheJaydenProject\Files",
+        r"Software\TheJaydenProject",
+    ] {
+        delete_if_empty(&format!("{root}{vendor}"));
+    }
+}
+
+/// Gives back the S the snip key added to DisabledHotkeys, so Win+S and Win+Shift+S work
+/// again (B-I3), and forgets its record.
+fn give_back_snip(root: &str) {
+    let record = format!("{root}{SNIP_RECORD}");
+    let Some(added) = text(&record, "added") else {
+        return;
+    };
+    take_out_hotkeys(root, &added);
+    delete_tree(&record);
+    forget_vendor_keys(root);
+}
+
 /// Puts back what the record under `root` says (`root` is "" for HKCU itself), removes the
-/// keys takeover made and the hotkey letters it added, and forgets the record.
+/// keys takeover made and the hotkey letters it and the snip key added, and forgets the
+/// records.
 pub fn restore(root: &str) {
+    give_back_snip(root);
     let record = format!("{root}{RECORD}");
     if get(&record, "count").is_none() {
         return repair(root);
@@ -223,29 +277,7 @@ pub fn restore(root: &str) {
             delete_value(&path, &name);
         }
     }
-    let added = text(&record, "hotkeys_added").unwrap_or_default();
-    if !added.is_empty() {
-        let advanced = format!("{root}{ADVANCED}");
-        let mut kept: Vec<char> = text(&advanced, HOTKEYS)
-            .unwrap_or_default()
-            .chars()
-            .collect();
-        for letter in added.chars() {
-            if let Some(at) = kept.iter().position(|c| c.eq_ignore_ascii_case(&letter)) {
-                kept.remove(at);
-            }
-        }
-        let kept: String = kept.into_iter().collect();
-        if kept.is_empty() && number(&record, "hotkeys_had") == 0 {
-            delete_value(&advanced, HOTKEYS);
-        } else {
-            let data: Vec<u8> = wide(&kept)
-                .iter()
-                .flat_map(|unit| unit.to_le_bytes())
-                .collect();
-            set(&advanced, HOTKEYS, REG_SZ, &data);
-        }
-    }
+    take_out_hotkeys(root, &text(&record, "hotkeys_added").unwrap_or_default());
     // Keys takeover made go again, deepest first, while nothing else is in them.
     for j in 0..number(&record, "created") {
         if let Some(key) = text(&record, &format!("c{j}")) {
@@ -253,12 +285,7 @@ pub fn restore(root: &str) {
         }
     }
     delete_tree(&record);
-    for vendor in [
-        r"Software\TheJaydenProject\Files",
-        r"Software\TheJaydenProject",
-    ] {
-        delete_if_empty(&format!("{root}{vendor}"));
-    }
+    forget_vendor_keys(root);
 }
 
 #[cfg(test)]
@@ -316,6 +343,46 @@ mod tests {
         assert!(!files_win::hkcu_key_exists(&root.path(RECORD)));
     }
 
+    #[test]
+    fn the_stub_gives_back_the_snip_key_too() {
+        // Files deleted without its uninstaller, with Win+E held by the tray and the snip
+        // key on: the stub puts Explorer back and gives back the S as well, so Win+S and
+        // Win+Shift+S work again, and leaves no empty DisabledHotkeys (B-I3, A-M13).
+        let sandbox = Sandbox(RegRoot::sandbox(&format!(
+            "stub-snip-{}",
+            std::process::id()
+        )));
+        let root = &sandbox.0;
+        let hold_win_e = || {
+            let options = TakeoverOptions {
+                folders: true,
+                win_e: true,
+                tray_holds_win_e: true,
+            };
+            Takeover::new(root.clone())
+                .enable(
+                    options,
+                    Path::new(r"C:\x\files-open.exe"),
+                    Path::new(r"C:\x\files.exe"),
+                )
+                .unwrap();
+        };
+        hold_win_e();
+        Takeover::new(root.clone()).take_snip_key().unwrap();
+        assert_eq!(text(&root.path(ADVANCED), HOTKEYS).as_deref(), Some("ES"));
+        restore(&root.path(""));
+        assert_eq!(text(&root.path(ADVANCED), HOTKEYS), None);
+        assert!(!files_win::hkcu_key_exists(
+            &root.path(files_shell::SNIP_RECORD)
+        ));
+        // An S that was there before Files stays.
+        files_win::hkcu_set(&root.path(ADVANCED), HOTKEYS, &RegValue::string("S")).unwrap();
+        hold_win_e();
+        Takeover::new(root.clone()).take_snip_key().unwrap();
+        restore(&root.path(""));
+        assert_eq!(text(&root.path(ADVANCED), HOTKEYS).as_deref(), Some("S"));
+    }
+
     fn enable_all(root: &RegRoot) {
         let options = TakeoverOptions {
             folders: true,
@@ -335,6 +402,7 @@ mod tests {
     fn the_stub_knows_the_keys_takeover_writes() {
         assert_eq!(TARGETS[0], WIN_E);
         assert_eq!(TARGETS[1..], FOLDER_VERBS);
+        assert_eq!(SNIP_RECORD, files_shell::SNIP_RECORD);
     }
 
     #[test]

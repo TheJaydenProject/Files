@@ -17,20 +17,25 @@ use windows::Win32::Security::{
     GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenUser,
 };
 use windows::Win32::Storage::FileSystem::{FILE_FLAGS_AND_ATTRIBUTES, SetFileAttributesW};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
 use windows::Win32::System::SystemServices::{
     PROCESS_MITIGATION_REDIRECTION_TRUST_POLICY, PROCESS_MITIGATION_REDIRECTION_TRUST_POLICY_0,
 };
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, GetExitCodeProcess, GetProcessId, GetProcessMitigationPolicy, OpenProcess,
-    OpenProcessToken, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
-    ProcessRedirectionTrustPolicy, QueryFullProcessImageNameW, SetProcessMitigationPolicy,
-    TerminateProcess, WaitForSingleObject,
+    GetCurrentProcess, GetExitCodeProcess, GetProcessId, GetProcessMitigationPolicy,
+    GetProcessTimes, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE, ProcessRedirectionTrustPolicy,
+    QueryFullProcessImageNameW, SetProcessMitigationPolicy, TerminateProcess, WaitForSingleObject,
 };
 use windows::Win32::UI::Shell::{
     SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
     ShellExecuteExW,
 };
-use windows::Win32::UI::WindowsAndMessaging::{SW_HIDE, SW_SHOWNORMAL};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetShellWindow, GetWindowThreadProcessId, SW_HIDE, SW_SHOWNORMAL,
+};
 use windows_core::{PCWSTR, PWSTR};
 
 /// STILL_ACTIVE: what GetExitCodeProcess says while a process runs.
@@ -301,9 +306,105 @@ pub fn run_elevated(exe: &Path, parameters: &str, window: StartWindow) -> io::Re
     Ok(Elevated { process, pid })
 }
 
+/// The program file names of every process running now (`explorer.exe`), as the capture
+/// keys' conflict check looks for ShareX.
+pub fn process_names() -> io::Result<Vec<String>> {
+    // SAFETY: the snapshot handle is closed by Owned; `entry` is a local whose dwSize
+    // says its size, as Process32FirstW and Process32NextW need.
+    unsafe {
+        let snapshot = Owned(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)?);
+        let mut entry = PROCESSENTRY32W {
+            dwSize: size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        let mut names = Vec::new();
+        let mut more = Process32FirstW(snapshot.0, &raw mut entry).is_ok();
+        while more {
+            let name = &entry.szExeFile;
+            let len = name
+                .iter()
+                .position(|&unit| unit == 0)
+                .unwrap_or(name.len());
+            names.push(String::from_utf16_lossy(&name[..len]));
+            more = Process32NextW(snapshot.0, &raw mut entry).is_ok();
+        }
+        Ok(names)
+    }
+}
+
+/// The CPU time this process has used, user and kernel, across every core (the capture
+/// budgets' CPU share, NFR-9).
+pub fn process_cpu_time() -> io::Result<std::time::Duration> {
+    let (mut created, mut exited, mut kernel, mut user) = Default::default();
+    // SAFETY: the current process's pseudo-handle and four FILETIME locals.
+    unsafe {
+        GetProcessTimes(
+            GetCurrentProcess(),
+            &raw mut created,
+            &raw mut exited,
+            &raw mut kernel,
+            &raw mut user,
+        )
+    }?;
+    let ticks = |t: windows::Win32::Foundation::FILETIME| {
+        (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime)
+    };
+    // FILETIME counts 100-nanosecond units.
+    Ok(std::time::Duration::from_nanos(
+        (ticks(kernel) + ticks(user)).saturating_mul(100),
+    ))
+}
+
+/// When the shell's File Explorer (the one drawing the taskbar) started, as a FILETIME
+/// (100 ns units since 1601); None when there is none or Windows won't say.
+pub fn shell_started() -> Option<u64> {
+    // SAFETY: plain queries; the window handle is only asked about, and the process handle
+    // opened here is closed by `Owned`.
+    unsafe {
+        let shell = GetShellWindow();
+        if shell.0.is_null() {
+            return None;
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(shell, Some(&raw mut pid));
+        if pid == 0 {
+            return None;
+        }
+        let process = open_limited(pid).ok()?;
+        let (mut created, mut exited, mut kernel, mut user) = Default::default();
+        GetProcessTimes(
+            process.0,
+            &raw mut created,
+            &raw mut exited,
+            &raw mut kernel,
+            &raw mut user,
+        )
+        .ok()?;
+        let created: windows::Win32::Foundation::FILETIME = created;
+        Some((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn this_process_counts_its_cpu_time() {
+        let before = process_cpu_time().unwrap();
+        // Busy for a while: the count grows by about that much.
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(200);
+        let mut spin = 0u64;
+        while std::time::Instant::now() < until {
+            spin = spin.wrapping_add(1);
+        }
+        assert!(spin > 0);
+        let used = process_cpu_time().unwrap() - before;
+        assert!(
+            used >= std::time::Duration::from_millis(100),
+            "about 200 ms of work: {used:?}"
+        );
+    }
 
     #[test]
     fn a_program_shows_its_window_and_the_helper_none() {
@@ -326,6 +427,22 @@ mod tests {
     #[test]
     fn the_user_has_a_sid() {
         assert!(user_sid().unwrap().starts_with("S-1-"));
+    }
+
+    #[test]
+    fn the_running_programs_include_this_one() {
+        let names = process_names().unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let mine = exe.file_name().unwrap().to_string_lossy().to_lowercase();
+        assert!(
+            names.iter().any(|name| name.to_lowercase() == mine),
+            "{mine} among {} programs",
+            names.len()
+        );
+        assert!(
+            names.iter().all(|name| !name.contains('\\')),
+            "names, not paths"
+        );
     }
 
     #[test]

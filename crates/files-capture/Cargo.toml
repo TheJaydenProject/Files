@@ -8,5 +8,11 @@ rust-version.workspace = true
 
 [dependencies]
 files-ipc.workspace = true
+files-media.workspace = true
 files-win.workspace = true
+serde.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+files-win = { workspace = true, features = ["test-window"] }
+tempfile.workspace = true

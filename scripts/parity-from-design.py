@@ -180,6 +180,8 @@ MENU_WORDING: dict[tuple[str, str], str] = {
     ): "Always show folder sizes on local disks",
     # Part II's line names the pane's size items by their Stop.
     ("pane", "size items including Stop calculating folder sizes"): "Stop calculating folder sizes",
+    # Part II counts the capture group; the first of its 13 stands for them.
+    ("pane", "all 13 capture commands"): "Capture the whole screen",
     # Part II folds the pane's two terminal items into one line; Files has an item for each.
     ("pane", "Open terminal here / in folder under cursor"): "Open terminal here",
     # Slice 6's words, as tests/parity.toml has kept them.
@@ -220,6 +222,12 @@ DIALOG_COMMANDS: dict[str, str] = {
     "ops.details": "ops.details",
     "ops.finished": "ops.finished",
     "sizes.ask": "sizes.calculate-all",
+    "captures.trim": "capture.trim",
+    "captures.gif": "capture.makeGif",
+    "captures.fileAway": "capture.fileAway",
+    "captures.folder": "capture.folder",
+    # Exit asks it while a recording runs.
+    "exit.ask": "app.exit",
     "net.dialog": "net.connect",
     "net.cache": "net.cache",
     "smb.signin": "smb.sign-in",

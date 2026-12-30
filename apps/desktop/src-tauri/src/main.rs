@@ -26,5 +26,8 @@ fn main() {
     if cli.is_print_only() {
         std::process::exit(cli::run_cli(cli, &mut io) as i32);
     }
+    // Before anything can load the graphics driver (a shell thumbnail, a recording, a
+    // trim): the PDF thumbnails' renderer comes first, so Files' exit stays clean.
+    files_win::load_pdf_renderer_first();
     files_desktop_lib::run(cli);
 }

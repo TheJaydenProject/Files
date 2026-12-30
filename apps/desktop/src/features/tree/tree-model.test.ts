@@ -133,6 +133,7 @@ test("the Recycle Bin sits under This PC after the drives, selected while it sho
     "Local Disk (C:)",
     "Data (D:)",
     "Recycle Bin",
+    "Captures",
   ]);
   const bin = row(rows, "Recycle Bin");
   expect([bin?.kind, bin?.place, bin?.depth, bin?.canExpand]).toEqual([
@@ -147,6 +148,20 @@ test("the Recycle Bin sits under This PC after the drives, selected while it sho
   // This PC closed: no bin row either.
   const shut = treeModel({ ...base, expanded: new Set(), follow: false });
   expect(row(shut, "Recycle Bin")).toBeUndefined();
+});
+
+test("the Captures sit under This PC after the Recycle Bin, selected while they show", () => {
+  const rows = treeModel({ ...base, activePath: "captures://Captures" });
+  const captures = row(rows, "Captures");
+  expect([
+    captures?.kind,
+    captures?.place,
+    captures?.depth,
+    captures?.canExpand,
+  ]).toEqual(["captures", "captures://Captures", 1, false]);
+  expect(rows.filter((r) => r.isSelected).map((r) => r.label)).toEqual([
+    "Captures",
+  ]);
 });
 
 test("drives are named as Explorer names them", () => {

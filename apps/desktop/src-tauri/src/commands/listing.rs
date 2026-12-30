@@ -301,11 +301,20 @@ struct PaneEntry {
     searches: Arc<Searches>,
     /// The archives' passwords given this session.
     passwords: Arc<ArchivePasswords>,
+    /// The captures folder, which `captures://Captures` lists.
+    captures: Arc<Mutex<PathBuf>>,
     /// What `ssh://` addresses list from: live connections and the offline cache.
     remote: Option<Arc<crate::commands::net::RemoteSource>>,
     /// The Books shelf, for `books://Books`.
     shelf: Arc<Shelf>,
 }
+
+/// The Captures place's order: the newest first, whatever the tab sorts folders by.
+const NEWEST_FIRST: SortSpec = SortSpec {
+    field: files_core::SortField::Modified,
+    descending: true,
+    folders_first: true,
+};
 
 /// Archives' passwords given this session, by the archive's lower-cased path; kept until
 /// Files quits, never written anywhere.
@@ -366,6 +375,8 @@ pub struct Panes {
     /// The searches run this session (DESIGN 7.7 `search://<id>`).
     searches: Arc<Searches>,
     passwords: Arc<ArchivePasswords>,
+    /// The captures folder (`captures.folder`, or Captures in Pictures).
+    captures: Arc<Mutex<PathBuf>>,
     /// Remote places (DESIGN FR-10), once the app has them.
     remote: Mutex<Option<Arc<crate::commands::net::RemoteSource>>>,
     /// The Books shelf's folder, and what its columns read.
@@ -483,6 +494,11 @@ impl Panes {
     ) -> Result<PaneView, IpcError> {
         let address = Address::parse(address)
             .map_err(|e| IpcError::new(ErrorCode::Invalid, e.to_string()))?;
+        let sort = if address == Address::Captures {
+            Some(NEWEST_FIRST)
+        } else {
+            sort
+        };
         let sink: Sink = Arc::new(sink);
         let (shared, next) = {
             let mut tabs = lock(&self.tabs);
@@ -523,6 +539,7 @@ impl Panes {
                     work_tree: None,
                     searches: Arc::clone(&self.searches),
                     passwords: Arc::clone(&self.passwords),
+                    captures: Arc::clone(&self.captures),
                     remote: lock(&self.remote).clone(),
                     shelf: Arc::clone(&self.shelf),
                 };
@@ -557,6 +574,11 @@ impl Panes {
     /// The searches run this session, which `search://` tabs list.
     pub fn searches(&self) -> &Arc<Searches> {
         &self.searches
+    }
+
+    /// The captures folder `captures://Captures` lists from its next read.
+    pub fn set_captures_folder(&self, folder: PathBuf) {
+        *lock(&self.captures) = folder;
     }
 
     /// What `ssh://` tabs list from; tabs opened from now on use it.
@@ -1472,6 +1494,11 @@ fn begin_read(entry: &mut PaneEntry) -> Result<NextRead, IpcError> {
         Address::Bin => {
             let place: Arc<dyn files_vfs::Place> = Arc::new(crate::commands::bin::BinPlace);
             Some((place, Address::Bin))
+        }
+        Address::Captures => {
+            let folder = lock(&entry.captures).clone();
+            let place: Arc<dyn files_vfs::Place> = Arc::new(files_vfs::CapturesPlace::new(folder));
+            Some((place, Address::Captures))
         }
         // From the live connection, or the words that Files connects only when asked.
         Address::Ssh { .. } | Address::Dav { .. } => {
@@ -3071,6 +3098,37 @@ mod tests {
                 ("a.txt".to_owned(), files_shell::type_name(".txt")),
             ]
         );
+        panes.close(&tab(1));
+    }
+
+    #[test]
+    fn the_captures_place_lists_newest_first_whatever_the_tab_sorts_by() {
+        let d = tempfile::tempdir().unwrap();
+        let month = d.path().join("2026-12");
+        std::fs::create_dir(&month).unwrap();
+        for (name, minutes_ago) in [("a old.png", 30u64), ("b new.png", 1), ("c mid.mp4", 10)] {
+            let path = month.join(name);
+            std::fs::write(&path, b"x").unwrap();
+            let then = std::time::SystemTime::now() - Duration::from_secs(minutes_ago * 60);
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(then)
+                .unwrap();
+        }
+        let panes = Panes::default();
+        panes.set_captures_folder(d.path().to_path_buf());
+        // The tab sorts by name; the Captures still show the newest first.
+        last(&open(&panes, &tab(1), "captures://Captures"));
+        let names: Vec<String> = panes
+            .window(&tab(1), 0, 10)
+            .unwrap()
+            .rows
+            .into_iter()
+            .map(|r| r.name)
+            .collect();
+        assert_eq!(names, ["b new.png", "c mid.mp4", "a old.png"]);
         panes.close(&tab(1));
     }
 

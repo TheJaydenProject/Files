@@ -1,0 +1,117 @@
+/* The trim and GIF dialogs (captures.trim, captures.gif): a header, the key frames as a
+   strip to click, and the numbers to set. */
+.capture-header {
+  margin: 0;
+  padding: 12px 16px 4px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.capture-strip {
+  display: flex;
+  gap: 4px;
+  min-width: 0;
+  margin: 0;
+  overflow-x: auto;
+  padding: 8px 16px;
+  border: none;
+}
+
+.capture-frame {
+  flex: none;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 4px;
+  background: none;
+  line-height: 0;
+  cursor: pointer;
+}
+
+.capture-frame[data-inside] {
+  border-color: var(--cursor-row);
+}
+
+/* Read by screen readers only: the trim dialog's live region. */
+.capture-live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.capture-frame:focus-visible {
+  outline: 2px solid var(--cursor-outline);
+  outline-offset: 2px;
+}
+
+.capture-frame img {
+  width: 96px;
+  height: auto;
+  border-radius: 2px;
+}
+
+.capture-fields {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 4px 16px;
+}
+
+.capture-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  font-size: 13px;
+  color: var(--fg);
+}
+
+.capture-field input,
+.capture-field select {
+  width: 96px;
+  min-height: 26px;
+  padding: 0 6px;
+  border: 1px solid var(--muted);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--fg);
+  font: inherit;
+}
+
+.capture-fields-stacked {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.capture-field-wide {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+}
+
+.capture-field-wide input {
+  width: auto;
+}
+
+.capture-field input:focus-visible,
+.capture-field select:focus-visible {
+  outline: 2px solid var(--cursor-outline);
+  outline-offset: 1px;
+}
+
+.capture-note {
+  margin: 0;
+  padding: 2px 16px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.capture-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 8px 16px;
+}

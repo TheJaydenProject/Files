@@ -103,9 +103,16 @@ pub fn apply_at_login(role: &str, config: &Config) {
 }
 
 /// Whether the helper runs from sign-in and stays when main quits: capture mode at
-/// login, or the tray holding Win+E, which Explorer then no longer answers.
+/// login, or the tray holding Win+E or the snip key holding Win+Shift+S, which Explorer
+/// then no longer answers (A-5).
 pub fn helper_is_resident(config: &Config) -> bool {
-    config.captures.at_login || config.explorer.tray_holds_win_e
+    config.captures.at_login || holds_a_key_explorer_gave_up(config)
+}
+
+/// Whether the helper holds a key Explorer was told to leave: Win+E for the tray, or
+/// Win+Shift+S for the snip key.
+fn holds_a_key_explorer_gave_up(config: &Config) -> bool {
+    config.explorer.tray_holds_win_e || config.captures.snip
 }
 
 /// Whether the helper ends when main does: after Exit Files, when it isn't resident, or
@@ -118,13 +125,13 @@ pub fn helper_exits_with_main(state: &AppState) -> bool {
     )
 }
 
-/// `helper_exits_with_main`, over what it reads. While the tray holds Win+E, Explorer
-/// doesn't answer it, so the helper stays even after Exit Files.
+/// `helper_exits_with_main`, over what it reads. While the helper holds Win+E or
+/// Win+Shift+S, Explorer doesn't answer them, so it stays even after Exit Files.
 fn helper_exits(tray_exit: bool, config: &Config, role: &str) -> bool {
     if role != "main" {
         return true;
     }
-    !config.explorer.tray_holds_win_e && (tray_exit || !helper_is_resident(config))
+    !holds_a_key_explorer_gave_up(config) && (tray_exit || !helper_is_resident(config))
 }
 
 #[cfg(test)]
@@ -150,6 +157,24 @@ mod tests {
         assert!(
             helper_exits(false, &config, "main-1a2b3c4d"),
             "a chosen data folder's helper never stays"
+        );
+    }
+
+    #[test]
+    fn the_helper_stays_while_it_holds_the_snip_key() {
+        // With S in DisabledHotkeys only the helper answers Win+Shift+S: it starts at
+        // sign-in and stays after Exit Files, as for Win+E (A-5).
+        let mut config = Config::default();
+        config.captures.at_login = false;
+        config.captures.snip = true;
+        assert!(helper_is_resident(&config));
+        assert!(
+            !helper_exits(true, &config, "main"),
+            "Exit Files leaves it holding the key"
+        );
+        assert!(
+            helper_exits(true, &config, "main-1a2b3c4d"),
+            "a data folder of its own never holds it"
         );
     }
 

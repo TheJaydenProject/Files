@@ -3,7 +3,8 @@
 use std::io;
 
 use windows::Win32::System::LibraryLoader::{
-    LOAD_LIBRARY_SEARCH_DEFAULT_DIRS, SetDefaultDllDirectories, SetDllDirectoryW,
+    LOAD_LIBRARY_SEARCH_DEFAULT_DIRS, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+    SetDefaultDllDirectories, SetDllDirectoryW,
 };
 use windows_core::w;
 
@@ -21,13 +22,36 @@ pub fn restrict_dll_search() -> io::Result<()> {
     Ok(())
 }
 
+/// Loads Windows.Data.Pdf (the PDF thumbnails' renderer) now and keeps it loaded. As the
+/// process ends it releases a Direct3D device it keeps; when the graphics driver was loaded
+/// before it, that release meets a driver ExitProcess has already half stopped, and dxgi
+/// raises exception 0x87A (DXGI_ERROR_INVALID_CALL): the exit crashes, after a recording, a
+/// trim or a GIF made a device before a PDF thumbnail drew. Loaded first, it ends after the
+/// driver, as when a thumbnail loads it before anything else, and the exit is clean. Call it
+/// before anything can load the graphics driver: first thing in main, and before a Direct3D
+/// device or Media Foundation starts. Later calls do nothing.
+pub fn load_pdf_renderer_first() {
+    static LOADED: std::sync::Once = std::sync::Once::new();
+    LOADED.call_once(|| {
+        // SAFETY: a static NUL-terminated name, looked for in System32 only. The module is
+        // kept loaded on purpose, so its handle is never freed.
+        let _ = unsafe {
+            LoadLibraryExW(
+                w!("Windows.Data.Pdf.dll"),
+                None,
+                LOAD_LIBRARY_SEARCH_SYSTEM32,
+            )
+        };
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use std::iter::once;
     use std::path::PathBuf;
 
     use windows::Win32::Foundation::FreeLibrary;
-    use windows::Win32::System::LibraryLoader::LoadLibraryW;
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, LoadLibraryW};
     use windows_core::PCWSTR;
 
     use super::*;
@@ -91,5 +115,50 @@ mod tests {
         assert!(out.status.success(), "{said}");
         // The probe ran (a filter that matched nothing would pass too).
         assert!(said.contains("1 passed"), "{said}");
+    }
+
+    /// Tells the probe below what to start: "direct3d" or "media".
+    const STARTS: &str = "FILES_PDF_FIRST_PROBE";
+
+    /// Run by the test below in a process of its own, where nothing has loaded the PDF
+    /// renderer yet.
+    #[test]
+    #[ignore = "the_pdf_renderer_is_loaded_before_the_graphics_driver_can_be runs it in a process of its own"]
+    fn pdf_first_probe() {
+        let Some(starts) = std::env::var_os(STARTS) else {
+            return;
+        };
+        // SAFETY: a static NUL-terminated name; the module is only looked up.
+        let loaded = || unsafe { GetModuleHandleW(w!("Windows.Data.Pdf.dll")) }.is_ok();
+        assert!(!loaded(), "before: nothing has loaded it");
+        let _started: Box<dyn std::any::Any> = match starts.to_str() {
+            Some("direct3d") => Box::new(crate::d3d::D3d::new().unwrap()),
+            Some("media") => Box::new(crate::media::Started::new().unwrap()),
+            other => panic!("nothing to start for {other:?}"),
+        };
+        assert!(loaded(), "after: {starts:?} loaded it first");
+    }
+
+    #[test]
+    fn the_pdf_renderer_is_loaded_before_the_graphics_driver_can_be() {
+        for starts in ["direct3d", "media"] {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "dll::tests::pdf_first_probe",
+                    "--exact",
+                    "--ignored",
+                    "--nocapture",
+                ])
+                .env(STARTS, starts)
+                .output()
+                .unwrap();
+            let said = format!(
+                "{}\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(out.status.success(), "{starts}: {said}");
+            assert!(said.contains("1 passed"), "{starts}: {said}");
+        }
     }
 }

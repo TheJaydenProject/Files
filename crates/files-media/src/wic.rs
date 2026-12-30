@@ -11,6 +11,9 @@ pub enum MediaError {
     /// A decoder read it and failed.
     #[error("This picture couldn't be read. {0}")]
     Unreadable(String),
+    /// Making a picture or a recording failed; the text says why.
+    #[error("{0}")]
+    Failed(String),
     /// A PDF that opens only with its password: its first page can't be drawn.
     #[error("This PDF opens only with its password.")]
     Locked,

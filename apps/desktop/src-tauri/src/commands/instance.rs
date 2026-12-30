@@ -211,10 +211,13 @@ pub fn open_window_at(app: &tauri::AppHandle, folder: Option<&str>) {
     }
 }
 
-/// Quits as Exit does: while jobs run (or an editor holds unsaved changes, or a terminal
-/// runs a program), the front window asks first.
+/// Quits as Exit does: a running recording asks first, then running jobs, an editor's
+/// unsaved changes or a terminal's running program; the front window asks.
 pub fn quit(app: &tauri::AppHandle) {
     let state = app.state::<AppState>();
+    if crate::commands::app::ask_if_recording(app, &state, None) {
+        return;
+    }
     let busy = crate::commands::app::busy(&state);
     let confirmed = state.quit_anyway.load(Ordering::SeqCst);
     if !crate::commands::app::asks_before_quitting(true, busy, confirmed) {
@@ -241,18 +244,28 @@ pub fn instance_keep(app: tauri::AppHandle, state: tauri::State<'_, AppState>) {
     }
 }
 
-/// Switch: the copy just launched starts once this one has quit. Refused while jobs run,
-/// since quitting would stop them.
+/// Why Switch waits: quitting would stop `jobs` still running, or cut a `recording` short
+/// (B-C1).
+pub fn switch_refusal(jobs: usize, recording: bool) -> Option<&'static str> {
+    if jobs > 0 {
+        return Some("Jobs are still running. Let them finish, or cancel them, then switch.");
+    }
+    recording.then_some("A recording is running. Stop it, then switch.")
+}
+
+/// Switch: the copy just launched starts once this one has quit. Refused while jobs or a
+/// recording run, since quitting would stop them.
 #[tauri::command]
 pub fn instance_switch(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<(), IpcError> {
-    if !state.running_jobs.list().is_empty() {
-        return Err(IpcError::new(
-            ErrorCode::Invalid,
-            "Jobs are still running. Let them finish, or cancel them, then switch.",
-        ));
+    let refusal = switch_refusal(
+        state.running_jobs.list().len(),
+        crate::commands::app::recording_runs(&state),
+    );
+    if let Some(refusal) = refusal {
+        return Err(IpcError::new(ErrorCode::Invalid, refusal));
     }
     let pending = state
         .stale_launch
@@ -302,6 +315,21 @@ pub fn finish_switch(state: &AppState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switching_waits_for_jobs_and_for_a_recording() {
+        // Switching quits this Files and its helper: a recording would be cut short
+        // (B-C1), as jobs would.
+        assert_eq!(switch_refusal(0, false), None);
+        assert_eq!(
+            switch_refusal(2, false),
+            Some("Jobs are still running. Let them finish, or cancel them, then switch.")
+        );
+        assert_eq!(
+            switch_refusal(0, true),
+            Some("A recording is running. Stop it, then switch.")
+        );
+    }
 
     #[test]
     fn a_chosen_data_folder_is_an_instance_of_its_own() {

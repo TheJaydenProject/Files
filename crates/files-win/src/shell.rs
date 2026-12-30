@@ -8,12 +8,12 @@ use std::path::{Path, PathBuf};
 
 use windows::Win32::Foundation::{ERROR_CANCELLED, HWND};
 use windows::Win32::System::Com::{
-    COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+    COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoTaskMemFree, CoUninitialize,
 };
 use windows::Win32::UI::Shell::{
-    OAIF_ALLOW_REGISTRATION, OAIF_EXEC, OPENASINFO, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC,
-    SHELLEXECUTEINFOW, SHMultiFileProperties, SHOP_FILEPATH, SHObjectProperties, SHOpenWithDialog,
-    ShellExecuteExW,
+    FOLDERID_Pictures, KF_FLAG_DEFAULT, OAIF_ALLOW_REGISTRATION, OAIF_EXEC, OPENASINFO,
+    SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, SHGetKnownFolderPath,
+    SHMultiFileProperties, SHOP_FILEPATH, SHObjectProperties, SHOpenWithDialog, ShellExecuteExW,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -93,6 +93,19 @@ pub fn open_with(hwnd: isize, path: &Path) -> io::Result<()> {
     }
 }
 
+/// The Pictures folder, wherever it is: OneDrive or a moved folder may hold it, so it is
+/// asked of Windows' Known Folder list, never built from the home folder (DESIGN A-5).
+pub fn pictures_folder() -> io::Result<PathBuf> {
+    // SAFETY: SHGetKnownFolderPath hands back a NUL-terminated string Windows allocated,
+    // read once here and freed with CoTaskMemFree as it says.
+    unsafe {
+        let path = SHGetKnownFolderPath(&FOLDERID_Pictures, KF_FLAG_DEFAULT, None)?;
+        let text = path.to_string();
+        CoTaskMemFree(Some(path.0.cast_const().cast()));
+        Ok(PathBuf::from(text.map_err(io::Error::other)?))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -102,5 +115,15 @@ mod tests {
     #[test]
     fn opening_a_missing_file_fails() {
         assert!(shell_open(Path::new(r"C:\does-not-exist-files-test.txt")).is_err());
+    }
+
+    #[test]
+    fn the_pictures_folder_is_a_full_path() {
+        let pictures = pictures_folder().unwrap();
+        assert!(pictures.is_absolute(), "{}", pictures.display());
+        assert!(
+            !pictures.to_string_lossy().starts_with(r"\\?\"),
+            "a plain path, as people see it"
+        );
     }
 }

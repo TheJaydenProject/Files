@@ -40,6 +40,16 @@ export type Overlay =
   | "extractTo"
   /** Compress to zip or 7z… (archive.compress): the archive's name, kind and folder. */
   | "compress"
+  /** Trim the recording… (captures.trim): the key frames, the start and the end. */
+  | "captureTrim"
+  /** Make a GIF of the recording… (captures.gif): its size and frame rate. */
+  | "captureGif"
+  /** Rename and file away… (captures.fileAway): the name, and the folder. */
+  | "captureFileAway"
+  /** Captures folder… (captures.folder): where captures go. */
+  | "captureFolder"
+  /** A recording is running. Stop it and exit? (exit.ask) */
+  | "exitAsk"
   /** Connect… (net.dialog): a remote place, saved or typed. */
   | "connect"
   /** Connections…: the live connections and the saved ones. */

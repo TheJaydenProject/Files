@@ -88,9 +88,17 @@ pub fn settings_set(
     state: tauri::State<'_, AppState>,
     request: SettingsSetRequest,
 ) -> Result<SettingsDto, IpcError> {
+    // The captures folder is a full path or Files' own: a relative one would send
+    // captures to the helper's start folder (B-I5).
+    let value = match (request.key.as_str(), request.value) {
+        ("captures.folder", SettingValue::Str(text)) => {
+            SettingValue::Str(crate::commands::capture::captures_folder_setting(&text)?)
+        }
+        (_, value) => value,
+    };
     let config = state
         .settings
-        .set_config(&request.key, request.value.into_item())
+        .set_config(&request.key, value.into_item())
         .map_err(to_ipc_error)?;
     // The file watcher skips Files' own saves, so what they change applies here.
     crate::window::apply_look_everywhere(&app, &config.look);
@@ -104,9 +112,60 @@ pub fn settings_set(
             state.settings.dir(),
             &config.books,
         ));
+    apply(&state, after_setting(&request.key));
+    if request.key == "captures.folder" {
+        crate::commands::capture::captures_changed(&app);
+    }
     // Every window hears of it, as of an edit on disk: another window's copy of the
     // settings would otherwise stay as it was.
     Ok(announce(&app, &state))
+}
+
+/// What a setting changes beyond config.toml once it is saved: the file watcher skips
+/// Files' own saves, so `settings_set` applies these itself (B-I4).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AfterSetting {
+    /// The snip key: S in DisabledHotkeys, or out again.
+    pub snip: bool,
+    /// The helper's start at sign-in, which the snip key and the tray's Win+E change too.
+    pub at_login: bool,
+    /// The capture settings the helper works by.
+    pub captures: bool,
+}
+
+/// What changing `key` changes at once.
+pub fn after_setting(key: &str) -> AfterSetting {
+    AfterSetting {
+        snip: key == "captures.snip",
+        at_login: matches!(
+            key,
+            "captures.at_login" | "captures.snip" | "explorer.tray_holds_win_e"
+        ),
+        captures: key.starts_with("captures."),
+    }
+}
+
+/// What start applies: all of it, so a setting edited by hand while Files was closed
+/// takes effect (B-10).
+pub fn on_start() -> AfterSetting {
+    AfterSetting {
+        snip: true,
+        at_login: true,
+        captures: true,
+    }
+}
+
+/// Applies `after` for the settings as they stand now.
+pub fn apply(state: &AppState, after: AfterSetting) {
+    if after.snip {
+        crate::commands::capture::sync_snip(state);
+    }
+    if after.at_login {
+        crate::commands::tray::apply_at_login(&state.role, &state.settings.config());
+    }
+    if after.captures {
+        crate::commands::capture::push_settings(state);
+    }
 }
 
 /// The favourites with `place` added at the end, unless it is one already (places match
@@ -314,6 +373,27 @@ mod tests {
         assert!(shows_after_toggle(&folders(true, false)));
         assert!(shows_after_toggle(&folders(false, true)));
         assert!(!shows_after_toggle(&folders(true, true)));
+    }
+
+    #[test]
+    fn what_a_setting_changes_at_once() {
+        // The file watcher skips Files' own saves, so what they change applies here: the
+        // sign-in start at once (B-I4), and the helper's residency with the snip key (A-5).
+        let at_login = after_setting("captures.at_login");
+        assert!(at_login.at_login && at_login.captures && !at_login.snip);
+        let snip = after_setting("captures.snip");
+        assert!(snip.snip && snip.at_login && snip.captures);
+        assert!(after_setting("explorer.tray_holds_win_e").at_login);
+        assert_eq!(after_setting("look.theme"), AfterSetting::default());
+        // At start Files applies them all: a hand-edited snip = true takes effect (B-10).
+        assert_eq!(
+            on_start(),
+            AfterSetting {
+                snip: true,
+                at_login: true,
+                captures: true
+            }
+        );
     }
 
     #[test]

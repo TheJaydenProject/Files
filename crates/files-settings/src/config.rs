@@ -78,6 +78,9 @@ impl Default for Config {
     }
 }
 
+/// The frame rates a recording may be capped at (DESIGN D-34).
+pub const MAX_FPS: [u32; 5] = [30, 60, 120, 144, 240];
+
 /// A `[[connection]]` entry as written (DESIGN 8.2): a remote place kept by name. Nothing
 /// is judged here; files-net's rules leave out an entry or option that breaks them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -145,17 +148,68 @@ pub enum TerminalShell {
     Cmd,
 }
 
-/// `[captures]`: the resident helper, and screen captures from Slice 9 (DESIGN 8.2).
+/// `[captures]`: the resident helper and screen captures (DESIGN 8.2, FR-16, D-34).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
 #[serde(default)]
 pub struct CapturesConfig {
+    /// The helper takes the capture keys (PrtSc and the rest).
+    pub keys: bool,
     /// Windows starts the resident helper (the tray icon, the hotkeys) at sign-in.
     pub at_login: bool,
+    /// Win+Shift+S snips; also turns off Win+S, Windows search.
+    pub snip: bool,
+    /// A finished recording goes on the clipboard as a file.
+    pub copy_recordings: bool,
+    /// ffmpeg, only for formats Windows can't handle (B-10); empty: none.
+    pub ffmpeg: String,
+    /// A GIF recording's frame rate (at most 50).
+    pub gif_fps: u32,
+    /// A GIF over this many MB offers an MP4 instead.
+    pub gif_offer_mb: u32,
+    /// Recordings take the screen's refresh rate up to this (D-34).
+    #[serde(deserialize_with = "one_of_the_max_fps")]
+    #[specta(type = u32)]
+    pub max_fps: u32,
+    /// The recording follows the clicked window and ends when it closes.
+    pub follow_window: bool,
+    /// "Record 1280x720 here": the size preset, `<width>x<height>`.
+    pub size: String,
+    /// System sound and the microphone as two tracks.
+    pub audio_two_tracks: bool,
+    /// Minutes kept awake after a recording; 0: only while recording.
+    pub keep_awake: u32,
+    /// Where captures go; empty: Captures in the Pictures folder.
+    pub folder: String,
 }
 
 impl Default for CapturesConfig {
     fn default() -> Self {
-        Self { at_login: true }
+        Self {
+            keys: true,
+            at_login: true,
+            snip: false,
+            copy_recordings: true,
+            ffmpeg: String::new(),
+            gif_fps: 15,
+            gif_offer_mb: 8,
+            max_fps: 60,
+            follow_window: false,
+            size: "1280x720".into(),
+            audio_two_tracks: false,
+            keep_awake: 0,
+            folder: String::new(),
+        }
+    }
+}
+
+fn one_of_the_max_fps<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Error> {
+    let fps = u32::deserialize(d)?;
+    if MAX_FPS.contains(&fps) {
+        Ok(fps)
+    } else {
+        Err(serde::de::Error::custom(
+            "max_fps is 30, 60, 120, 144 or 240",
+        ))
     }
 }
 
@@ -1140,6 +1194,34 @@ host = "https://dav.example.com/files"
         assert!(Config::default().captures.at_login);
         let config: Config = toml::from_str("[captures]\nat_login = false\n").unwrap();
         assert!(!config.captures.at_login);
+    }
+
+    #[test]
+    fn captures_take_design_defaults() {
+        let captures = Config::default().captures;
+        assert!(captures.keys && captures.at_login && captures.copy_recordings);
+        assert!(!captures.snip && !captures.follow_window && !captures.audio_two_tracks);
+        assert_eq!(captures.ffmpeg, "");
+        assert_eq!((captures.gif_fps, captures.gif_offer_mb), (15, 8));
+        assert_eq!(captures.max_fps, 60);
+        assert_eq!(captures.size, "1280x720");
+        assert_eq!(captures.keep_awake, 0);
+        assert_eq!(captures.folder, "");
+        let text = "[captures]\nkeys = false\nmax_fps = 144\nfolder = 'D:\\Shots'\ngif_fps = 25\n";
+        let config: Config = toml::from_str(text).unwrap();
+        assert!(!config.captures.keys);
+        assert_eq!(config.captures.max_fps, 144);
+        assert_eq!(config.captures.folder, r"D:\Shots");
+        assert_eq!(config.captures.gif_fps, 25);
+        // D-34: the cap is one of five rates.
+        assert!(toml::from_str::<Config>("[captures]\nmax_fps = 75\n").is_err());
+        for fps in MAX_FPS {
+            let text = format!("[captures]\nmax_fps = {fps}\n");
+            assert_eq!(
+                toml::from_str::<Config>(&text).unwrap().captures.max_fps,
+                fps
+            );
+        }
     }
 
     #[test]

@@ -241,23 +241,38 @@ fn notice(app: &AppHandle, message: String) {
     }
 }
 
-/// "Restart to update": installs the waiting update once no job runs; Files exits and comes
-/// back as the new version. True while it waits for jobs to finish.
+/// Whether an update installs now: installing ends Files and its helper, so it waits while
+/// `jobs` run or a `recording` does (A-1).
+pub fn installs_now(jobs: usize, recording: bool) -> bool {
+    jobs == 0 && !recording
+}
+
+/// Whether an update could install now, from what runs.
+fn idle(state: &AppState) -> bool {
+    installs_now(
+        state.running_jobs.list().len(),
+        crate::commands::app::recording_runs(state),
+    )
+}
+
+/// "Restart to update": installs the waiting update once no job or recording runs; Files
+/// exits and comes back as the new version. True while it waits for them to finish.
 #[tauri::command]
 pub fn update_restart(app: AppHandle, state: tauri::State<'_, AppState>) -> Result<bool, IpcError> {
     let ready = lock(&state.update_ready)
         .take()
         .ok_or_else(|| IpcError::new(ErrorCode::NotFound, "No update is ready yet."))?;
-    let waits = !state.running_jobs.list().is_empty();
+    let waits = !idle(&state);
     std::thread::spawn(move || install(&app, ready, true));
     Ok(waits)
 }
 
-/// Installs `ready` once no job runs. Files saves what an exit saves, and the helper lets go
-/// so the installer can replace files.exe; Files comes back afterwards when `restart` says so.
+/// Installs `ready` once no job or recording runs. Files saves what an exit saves, and the
+/// helper lets go so the installer can replace files.exe; Files comes back afterwards when
+/// `restart` says so.
 fn install(app: &AppHandle, ready: Ready, restart: bool) {
     let state = app.state::<AppState>();
-    let jobs_idle = || state.running_jobs.list().is_empty();
+    let jobs_idle = || idle(&state);
     let before_installing = || {
         state.save_before_exit();
         let helper = state
@@ -473,6 +488,20 @@ pub fn check_due(check: UpdateCheck, last: Option<SystemTime>, now: SystemTime) 
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod recording_tests {
+    use super::*;
+
+    #[test]
+    fn an_update_waits_for_a_recording_as_for_jobs() {
+        // Installing ends the helper: a running recording waits as a running job does
+        // (A-1), and "Restart to update" says it waits.
+        assert!(installs_now(0, false));
+        assert!(!installs_now(1, false));
+        assert!(!installs_now(0, true));
+    }
 }
 
 #[cfg(test)]

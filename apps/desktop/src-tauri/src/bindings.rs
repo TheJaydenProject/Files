@@ -1,9 +1,9 @@
 use tauri_specta::{ErrorHandlingMode, collect_commands, collect_events};
 
 use crate::commands::{
-    admin, app, archive, bin, clipboard, dragdrop, editor, explorer, git, held, index, instance,
-    keys, layout, links, listing, ops, places, preview, properties, search, settings, shell_menu,
-    sizes, tray, tree, viewer, window,
+    admin, app, archive, bin, capture, clipboard, dragdrop, editor, explorer, git, held, index,
+    instance, keys, layout, links, listing, ops, places, preview, properties, search, settings,
+    shell_menu, sizes, tray, tree, viewer, window,
 };
 
 /// Every command and event the UI may use; `bindings.ts` is generated from this list.
@@ -68,6 +68,8 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             ops::partials_left,
             ops::partials_delete,
             app::app_quit_anyway,
+            app::app_stop_recording_and_exit,
+            app::app_cancel_exit,
             clipboard::clipboard_copy,
             clipboard::clipboard_copy_paths,
             clipboard::clipboard_copy_picture,
@@ -128,6 +130,16 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::commands::rename::rename_preview,
             crate::commands::rename::rename_run,
             bin::bin_restore,
+            capture::captures_status,
+            capture::capture_start,
+            capture::capture_gif_to_mp4,
+            capture::capture_as_mp4_instead,
+            capture::capture_recording_info,
+            capture::capture_trim,
+            capture::capture_make_gif,
+            capture::capture_file_away,
+            capture::capture_own_folder,
+            capture::capture_choose_folder,
             editor::editor_show,
             editor::editor_session,
             editor::editor_keep,
@@ -225,8 +237,11 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             admin::AdminChanged,
             ops::JobChanged,
             app::QuitAsked,
+            app::ExitDuringRecording,
             instance::StaleCopy,
             tray::HelperRestarted,
+            capture::CaptureEnded,
+            capture::CapturesChanged,
             links::LinkWaiting,
             viewer::ViewerShowing,
             editor::EditorOpenFiles,

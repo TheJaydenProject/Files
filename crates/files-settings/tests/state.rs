@@ -1,7 +1,8 @@
 use files_settings::{
-    DataDir, EditorState, EditorTab, Flags, FrameState, PaletteState, PaneState, RecentFolder,
-    RecentState, SavedWindow, State, WindowGeometry, WindowTabState, datetime_from_unix_ms,
-    save_editor, save_flags, save_palette, save_recent, save_windows, unix_ms_of,
+    CapturesState, DataDir, EditorState, EditorTab, Flags, FrameState, PaletteState, PaneState,
+    RecentFolder, RecentState, SavedWindow, State, WindowGeometry, WindowTabState,
+    datetime_from_unix_ms, save_captures, save_editor, save_flags, save_palette, save_recent,
+    save_windows, unix_ms_of,
 };
 
 /// One window tab: its frame and its two panes.
@@ -200,6 +201,33 @@ fn flags_save_and_keep_the_rest_of_state_toml() {
         "the note was shown, and when updates were asked for"
     );
     assert_eq!(state.palette, palette, "other sections stay");
+}
+
+#[test]
+fn the_last_region_is_kept_as_part_two_spells_it() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = DataDir::at(d.path());
+    save_flags(
+        &dir,
+        &Flags {
+            tray_told: true,
+            ..Flags::default()
+        },
+    )
+    .unwrap();
+    let captures = CapturesState {
+        last: vec![-1920, 40, 640, 480],
+    };
+    save_captures(&dir, &captures).unwrap();
+    let text = std::fs::read_to_string(dir.state()).unwrap();
+    assert!(
+        text.contains("[captures]") && text.contains("last = [-1920, 40, 640, 480]"),
+        "{text}"
+    );
+    let (state, problem) = State::load(&dir);
+    assert_eq!(problem, None);
+    assert_eq!(state.captures, captures);
+    assert!(state.flags.tray_told, "other sections stay");
 }
 
 #[test]

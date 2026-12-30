@@ -3,6 +3,7 @@
 
 mod archive_place;
 mod books_place;
+mod captures_place;
 mod columns;
 mod groups;
 mod listing;
@@ -18,6 +19,7 @@ pub use archive_place::{
     ArchivePlace, archive_index, archive_index_until, error_of as archive_error,
 };
 pub use books_place::{BOOK_EXTENSIONS, BooksPlace, is_book_name};
+pub use captures_place::CapturesPlace;
 pub use columns::{
     BookKeys, COLUMNS, ColumnDef, ColumnKind, ColumnValue, GitBadge, Places, Subject, attr_letters,
     column, dims_of, is_picture, picture_dims, type_name, use_book_keys, use_type_names,

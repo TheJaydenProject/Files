@@ -10,7 +10,12 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 export const commands = {
 	settingsGet: (options?: InvokeOptions) => typedError<SettingsDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("settings_get", undefined, options)),
 	settingsSet: (request: SettingsSetRequest, options?: InvokeOptions) => typedError<SettingsDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("settings_set", { request }, options)),
-	/** Quits Files (`app.exit`); with jobs still running, the window asks first. */
+	/**
+	 * Quits Files (`app.exit`). A running recording asks first, since "Stop it and exit"
+	 * only stops it and keeps it, then comes back here; then running jobs, an editor's
+	 * unsaved changes and a terminal's running program ask, whose Quit anyway ends Files.
+	 * Cancel at either step leaves nothing lost and no answer standing.
+	 */
 	appExit: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("app_exit", undefined, options)),
 	/** The folder a new pane starts in: your profile folder, as in Explorer. */
 	appHome: (options?: InvokeOptions) => typedError<string, IpcError_Serialize>(__TAURI_INVOKE("app_home", undefined, options)),
@@ -151,6 +156,17 @@ export const commands = {
 	 * (for at most PUT_BACK_WAIT); the other jobs stop where they are.
 	 */
 	appQuitAnyway: (options?: InvokeOptions) => __TAURI_INVOKE<void>("app_quit_anyway", undefined, options),
+	/**
+	 * "Stop it and exit" (exit.ask): the recording stops and is kept, then Files quits as
+	 * Exit does (running jobs still ask). Cancel while it stops keeps Files open. A refusal
+	 * is the dialog's second face: "Files did not exit" and why.
+	 */
+	appStopRecordingAndExit: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("app_stop_recording_and_exit", undefined, options)),
+	/**
+	 * Cancel or Esc in exit.ask while the recording stops: the recording is still finished
+	 * and kept, but Files stays open (B-6).
+	 */
+	appCancelExit: (options?: InvokeOptions) => __TAURI_INVOKE<void>("app_cancel_exit", undefined, options),
 	/** Ctrl+C and Ctrl+X: the items as files on the clipboard, copied or moved where pasted. */
 	clipboardCopy: (request: ClipboardCopyRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("clipboard_copy", { request }, options)),
 	/** Copy path (Ctrl+Shift+C) and Copy folder path: the paths as text, one per line. */
@@ -344,6 +360,54 @@ export const commands = {
 	renameRun: (request: BatchRenameRequest_Deserialize, channel: Channel<JobProgress_Serialize>, options?: InvokeOptions) => typedError<JobId, IpcError_Serialize>(__TAURI_INVOKE("rename_run", { request, channel }, options)),
 	/** "Restore" in the Recycle Bin: what is chosen goes back where it was. */
 	binRestore: (request: BinRestoreRequest_Deserialize, options?: InvokeOptions) => typedError<BinRestored, IpcError_Serialize>(__TAURI_INVOKE("bin_restore", { request }, options)),
+	/** Settings, Captures: which capture keys are held, who holds the rest, and the fixes. */
+	capturesStatus: (options?: InvokeOptions) => __TAURI_INVOKE<CapturesStatus_Serialize>("captures_status", undefined, options),
+	/**
+	 * "Capture the whole screen", "the front window", "a region", "the last region again":
+	 * the helper takes it; how it ends comes as CaptureEnded.
+	 */
+	captureStart: (request: CaptureStartRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("capture_start", { request }, options)),
+	/**
+	 * "Make an MP4 of the GIF": each chosen GIF as an MP4 beside it, the GIFs kept; the
+	 * MP4s made. Off the window's thread: it encodes.
+	 */
+	captureGifToMp4: (items: Items_Deserialize, options?: InvokeOptions) => typedError<MadeMp4_Serialize[], IpcError_Serialize>(__TAURI_INVOKE("capture_gif_to_mp4", { items }, options)),
+	/**
+	 * "As MP4 instead": the GIF just recorded (its full path, from CaptureEnded) becomes an
+	 * MP4 beside it, and the GIF goes to the Recycle Bin.
+	 */
+	captureAsMp4Instead: (path: string, options?: InvokeOptions) => typedError<AsMp4Done, IpcError_Serialize>(__TAURI_INVOKE("capture_as_mp4_instead", { path }, options)),
+	/**
+	 * The trim dialog's (with `filmstrip`) or the GIF dialog's facts of the recording at
+	 * `path`. Off the window's thread: it decodes.
+	 */
+	captureRecordingInfo: (path: string, filmstrip: boolean, options?: InvokeOptions) => typedError<RecordingInfo, IpcError_Serialize>(__TAURI_INVOKE("capture_recording_info", { path, filmstrip }, options)),
+	/**
+	 * "Trim the recording…": the recording at `path` from `start_ms` to `end_ms`, beside
+	 * it. Off the window's thread: it copies or encodes.
+	 */
+	captureTrim: (path: string, startMs: number, endMs: number, options?: InvokeOptions) => typedError<TrimDone, IpcError_Serialize>(__TAURI_INVOKE("capture_trim", { path, startMs, endMs }, options)),
+	/**
+	 * "Make a GIF of the recording…": the GIF beside it. Off the window's thread: it
+	 * decodes and encodes.
+	 */
+	captureMakeGif: (path: string, width: number, height: number, fps: number, options?: InvokeOptions) => typedError<string, IpcError_Serialize>(__TAURI_INVOKE("capture_make_gif", { path, width, height, fps }, options)),
+	/**
+	 * "Rename and file away…": the chosen captures, renamed and moved into `folder`, as
+	 * one undo step; where each went.
+	 */
+	captureFileAway: (items: Items_Deserialize, name: string, folder: string, options?: InvokeOptions) => typedError<string[], IpcError_Serialize>(__TAURI_INVOKE("capture_file_away", { items, name, folder }, options)),
+	/**
+	 * The captures folder Files picks when `captures.folder` is empty: Captures in your
+	 * Pictures folder ("Files' own: <path>" in `captures.folder`).
+	 */
+	captureOwnFolder: (options?: InvokeOptions) => __TAURI_INVOKE<string>("capture_own_folder", undefined, options),
+	/**
+	 * "Choose…" in the file-away and captures-folder dialogs: Windows' folder picker over
+	 * `window`, starting at `start`; None when cancelled. Off the window's thread: it waits
+	 * for the person.
+	 */
+	captureChooseFolder: (title: string, start: string, options?: InvokeOptions) => typedError<string | null, IpcError_Serialize>(__TAURI_INVOKE("capture_choose_folder", { title, start }, options)),
 	/**
 	 * Opens what is chosen in a pane in Files' editor (F3, "Open in text editor"); folders
 	 * are left out, and a choice of folders only is refused.
@@ -492,8 +556,8 @@ export const commands = {
 	 */
 	adminRunAs: (request: ItemsRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("admin_run_as", { request }, options)),
 	/**
-	 * Switch: the copy just launched starts once this one has quit. Refused while jobs run,
-	 * since quitting would stop them.
+	 * Switch: the copy just launched starts once this one has quit. Refused while jobs or a
+	 * recording run, since quitting would stop them.
 	 */
 	instanceSwitch: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("instance_switch", undefined, options)),
 	/** Keep: this Files does what the copy launched asked. */
@@ -528,8 +592,8 @@ export const commands = {
 	 */
 	linksRegister: (on: boolean, options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("links_register", { on }, options)),
 	/**
-	 * "Restart to update": installs the waiting update once no job runs; Files exits and comes
-	 * back as the new version. True while it waits for jobs to finish.
+	 * "Restart to update": installs the waiting update once no job or recording runs; Files
+	 * exits and comes back as the new version. True while it waits for them to finish.
 	 */
 	updateRestart: (options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("update_restart", undefined, options)),
 	diagnosticsInfo: (options?: InvokeOptions) => __TAURI_INVOKE<DiagnosticsInfo_Serialize>("diagnostics_info", undefined, options),
@@ -641,9 +705,12 @@ export const commands = {
 /** Events */
 export const events = {
 	adminChanged: makeEvent<AdminChanged_Serialize, AdminChanged_Deserialize>("admin-changed"),
+	captureEnded: makeEvent<CaptureEnded_Serialize, CaptureEnded_Deserialize>("capture-ended"),
+	capturesChanged: makeEvent<CapturesChanged, CapturesChanged>("captures-changed"),
 	dragOverWindow: makeEvent<DragOverWindow, DragOverWindow>("drag-over-window"),
 	editorCloseAsked: makeEvent<EditorCloseAsked, EditorCloseAsked>("editor-close-asked"),
 	editorOpenFiles: makeEvent<EditorOpenFiles, EditorOpenFiles>("editor-open-files"),
+	exitDuringRecording: makeEvent<ExitDuringRecording, ExitDuringRecording>("exit-during-recording"),
 	gitChanged: makeEvent<GitChanged, GitChanged>("git-changed"),
 	helperRestarted: makeEvent<HelperRestarted, HelperRestarted>("helper-restarted"),
 	jobChanged: makeEvent<JobChanged_Serialize, JobChanged_Deserialize>("job-changed"),
@@ -818,6 +885,12 @@ export type ArchivePasswordRequest = {
 	/**  The archive's path, as its `zip://` address names it. */
 	file: string,
 	password: string,
+};
+
+/**  What "As MP4 instead" made, and the note that says what became of the GIF. */
+export type AsMp4Done = {
+	path: string,
+	message: string,
 };
 
 export type BatchRenameRequest = BatchRenameRequest_Serialize | BatchRenameRequest_Deserialize;
@@ -1167,19 +1240,149 @@ export type CacheScope =
 /**  Clear cache: everything. */
 "all";
 
-/**  `[captures]`: the resident helper, and screen captures from Slice 9 (DESIGN 8.2). */
-export type CapturesConfig = CapturesConfig_Serialize | CapturesConfig_Deserialize;
+/**
+ *  Told to the windows when a capture ends: the note to show, and the file when there is
+ *  one (a pane showing its folder reads it again).
+ */
+export type CaptureEnded = CaptureEnded_Serialize | CaptureEnded_Deserialize;
 
-/**  `[captures]`: the resident helper, and screen captures from Slice 9 (DESIGN 8.2). */
-export type CapturesConfig_Deserialize = {
-	/**  Windows starts the resident helper (the tray icon, the hotkeys) at sign-in. */
-	at_login?: boolean,
+/**
+ *  Told to the windows when a capture ends: the note to show, and the file when there is
+ *  one (a pane showing its folder reads it again).
+ */
+export type CaptureEnded_Deserialize = {
+	message: string,
+	path?: string | null,
 };
 
-/**  `[captures]`: the resident helper, and screen captures from Slice 9 (DESIGN 8.2). */
+/**
+ *  Told to the windows when a capture ends: the note to show, and the file when there is
+ *  one (a pane showing its folder reads it again).
+ */
+export type CaptureEnded_Serialize = {
+	message: string,
+	path: string | null,
+};
+
+/**  What a capture the windows ask for takes. */
+export type CaptureStartKind = "screen" | "window" | "region" | 
+/**  The region `[captures] last` keeps. */
+"lastRegion" | 
+/**  "Record an MP4": a region or window picked over the frozen screens. */
+"recordMp4" | 
+/**  "Record the last region again (MP4)". */
+"recordLastRegionMp4" | 
+/**  "Record a GIF": a region or window picked over the frozen screens. */
+"recordGif" | 
+/**  "Record the last region again (GIF)". */
+"recordLastRegionGif" | 
+/**  "Record 1280x720 here": `captures.size` around the pointer. */
+"recordHere";
+
+export type CaptureStartRequest = {
+	kind: CaptureStartKind,
+};
+
+/**
+ *  Told to the windows when a command made, moved or put back captures: a pane showing
+ *  the Captures place reads it again, since that place has no folder watch (B-12).
+ */
+export type CapturesChanged = null;
+
+/**  `[captures]`: the resident helper and screen captures (DESIGN 8.2, FR-16, D-34). */
+export type CapturesConfig = CapturesConfig_Serialize | CapturesConfig_Deserialize;
+
+/**  `[captures]`: the resident helper and screen captures (DESIGN 8.2, FR-16, D-34). */
+export type CapturesConfig_Deserialize = {
+	/**  The helper takes the capture keys (PrtSc and the rest). */
+	keys?: boolean,
+	/**  Windows starts the resident helper (the tray icon, the hotkeys) at sign-in. */
+	at_login?: boolean,
+	/**  Win+Shift+S snips; also turns off Win+S, Windows search. */
+	snip?: boolean,
+	/**  A finished recording goes on the clipboard as a file. */
+	copy_recordings?: boolean,
+	/**  ffmpeg, only for formats Windows can't handle (B-10); empty: none. */
+	ffmpeg?: string,
+	/**  A GIF recording's frame rate (at most 50). */
+	gif_fps?: number,
+	/**  A GIF over this many MB offers an MP4 instead. */
+	gif_offer_mb?: number,
+	/**  Recordings take the screen's refresh rate up to this (D-34). */
+	max_fps?: number,
+	/**  The recording follows the clicked window and ends when it closes. */
+	follow_window?: boolean,
+	/**  "Record 1280x720 here": the size preset, `<width>x<height>`. */
+	size?: string,
+	/**  System sound and the microphone as two tracks. */
+	audio_two_tracks?: boolean,
+	/**  Minutes kept awake after a recording; 0: only while recording. */
+	keep_awake?: number,
+	/**  Where captures go; empty: Captures in the Pictures folder. */
+	folder?: string,
+};
+
+/**  `[captures]`: the resident helper and screen captures (DESIGN 8.2, FR-16, D-34). */
 export type CapturesConfig_Serialize = {
+	/**  The helper takes the capture keys (PrtSc and the rest). */
+	keys: boolean,
 	/**  Windows starts the resident helper (the tray icon, the hotkeys) at sign-in. */
 	at_login: boolean,
+	/**  Win+Shift+S snips; also turns off Win+S, Windows search. */
+	snip: boolean,
+	/**  A finished recording goes on the clipboard as a file. */
+	copy_recordings: boolean,
+	/**  ffmpeg, only for formats Windows can't handle (B-10); empty: none. */
+	ffmpeg: string,
+	/**  A GIF recording's frame rate (at most 50). */
+	gif_fps: number,
+	/**  A GIF over this many MB offers an MP4 instead. */
+	gif_offer_mb: number,
+	/**  Recordings take the screen's refresh rate up to this (D-34). */
+	max_fps: number,
+	/**  The recording follows the clicked window and ends when it closes. */
+	follow_window: boolean,
+	/**  "Record 1280x720 here": the size preset, `<width>x<height>`. */
+	size: string,
+	/**  System sound and the microphone as two tracks. */
+	audio_two_tracks: boolean,
+	/**  Minutes kept awake after a recording; 0: only while recording. */
+	keep_awake: number,
+	/**  Where captures go; empty: Captures in the Pictures folder. */
+	folder: string,
+};
+
+/**  The capture keys as Settings shows them (DESIGN Part II, Capture hotkeys). */
+export type CapturesStatus = CapturesStatus_Serialize | CapturesStatus_Deserialize;
+
+/**  The capture keys as Settings shows them (DESIGN Part II, Capture hotkeys). */
+export type CapturesStatus_Deserialize = {
+	/**  The helper answers: capture mode is running. */
+	running: boolean,
+	/**  This Files keeps a data folder of its own, so it leaves the keys alone. */
+	ownFolder: boolean,
+	/**  `[captures] keys`. */
+	keysOn: boolean,
+	/**  The keys held, as chords ("PrtSc"). */
+	held: string[],
+	failed: FailedKey_Deserialize[],
+	/**  Each conflict's sentence, with its fix. */
+	fixes: string[],
+};
+
+/**  The capture keys as Settings shows them (DESIGN Part II, Capture hotkeys). */
+export type CapturesStatus_Serialize = {
+	/**  The helper answers: capture mode is running. */
+	running: boolean,
+	/**  This Files keeps a data folder of its own, so it leaves the keys alone. */
+	ownFolder: boolean,
+	/**  `[captures] keys`. */
+	keysOn: boolean,
+	/**  The keys held, as chords ("PrtSc"). */
+	held: string[],
+	failed: FailedKey_Serialize[],
+	/**  Each conflict's sentence, with its fix. */
+	fixes: string[],
 };
 
 /**
@@ -2000,6 +2203,14 @@ export type ErrorCode = "not_found" | "access_denied" | "in_use" | "busy" | "can
 /**  An encrypted archive: the password dialog asks for it (`archive.password`). */
 "needs_password" | "unsupported" | "internal";
 
+/**
+ *  Sent to the windows when exiting would cut a recording short: the front one asks
+ *  first (DESIGN Part II `exit.ask`).
+ */
+export type ExitDuringRecording = {
+	paused: boolean,
+};
+
 /**  `[explorer]`: Explorer takeover (DESIGN 8.2, FR-1, B-4). */
 export type ExplorerConfig = ExplorerConfig_Serialize | ExplorerConfig_Deserialize;
 
@@ -2042,6 +2253,25 @@ export type ExtractWhere =
 /**  A folder typed in Extract to…, or the other pane's: made when it isn't there. */
 { kind: "folder"; path: string };
 
+/**  A capture key the helper couldn't take. */
+export type FailedKey = FailedKey_Serialize | FailedKey_Deserialize;
+
+/**  A capture key the helper couldn't take. */
+export type FailedKey_Deserialize = {
+	/**  "Ctrl+PrtSc". */
+	chord: string,
+	/**  Who holds it, when Files can tell. */
+	holder?: string | null,
+};
+
+/**  A capture key the helper couldn't take. */
+export type FailedKey_Serialize = {
+	/**  "Ctrl+PrtSc". */
+	chord: string,
+	/**  Who holds it, when Files can tell. */
+	holder: string | null,
+};
+
 /**  A favourite place: shown in the tree and the favourites bar. */
 export type Favourite = {
 	name: string,
@@ -2062,6 +2292,13 @@ export type FavouriteRemoveRequest = {
 export type FileStamp = {
 	size: number,
 	modifiedMs: number,
+};
+
+/**  A key frame in the trim dialog's filmstrip. */
+export type FilmFrame = {
+	tsMs: number,
+	/**  A small PNG of it, as a data: URL. */
+	picture: string,
 };
 
 export type FindFilesRequest = {
@@ -2856,6 +3093,21 @@ export type LookConfig_Serialize = {
 	theme: Theme,
 	scale: number | null,
 	material: Material,
+};
+
+/**  An MP4 made of a GIF, and what its note adds: a GIF damaged part way. */
+export type MadeMp4 = MadeMp4_Serialize | MadeMp4_Deserialize;
+
+/**  An MP4 made of a GIF, and what its note adds: a GIF damaged part way. */
+export type MadeMp4_Deserialize = {
+	path: string,
+	note?: string | null,
+};
+
+/**  An MP4 made of a GIF, and what its note adds: a GIF damaged part way. */
+export type MadeMp4_Serialize = {
+	path: string,
+	note: string | null,
 };
 
 export type MarkRequest = {
@@ -3653,6 +3905,19 @@ export type RecentFolderDto = {
 export type RecentVisitRequest = {
 	/**  The place a pane went to, as Rust wrote it. */
 	folder: string,
+};
+
+/**  What the trim and GIF dialogs show of a recording. */
+export type RecordingInfo = {
+	name: string,
+	width: number,
+	height: number,
+	fps: number | null,
+	durationMs: number,
+	/**  Every key frame's time, for the rule that a lossless trim starts on one. */
+	keyframesMs: number[],
+	/**  Pictures of some of them, when asked for. */
+	filmstrip: FilmFrame[],
 };
 
 /**  A rectangle in the view's pixels. */
@@ -4583,6 +4848,13 @@ export type TreeConfig_Deserialize = {
 export type TreeConfig_Serialize = {
 	/**  The folder tree opens to the active pane's folder as it changes. */
 	follow: boolean,
+};
+
+/**  A trim, as the window hears of it. */
+export type TrimDone = {
+	path: string,
+	/**  Copied as stored, from a key frame. */
+	lossless: boolean,
 };
 
 /**  `[undo]`: how much the undo journal keeps (DESIGN 8.2, B-8). */

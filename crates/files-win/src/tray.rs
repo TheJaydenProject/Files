@@ -23,7 +23,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     HICON, MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
     SetForegroundWindow, SetWindowLongPtrW, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
     TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY,
-    WM_HOTKEY, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSEXW,
+    WM_ENDSESSION, WM_HOTKEY, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSEXW,
 };
 use windows::core::{PCWSTR, w};
 
@@ -32,6 +32,8 @@ const TRAY_MESSAGE: u32 = WM_APP + 1;
 /// Asks the tray's own thread to hold Win+E (wparam 1) or let it go (0): Windows ties a
 /// hotkey to the thread that owns the window it's registered on.
 const HOLD_WIN_E: u32 = WM_APP + 2;
+/// Asks the tray's own thread to run what was queued for it (`TrayPick::Wake`).
+const WAKE: u32 = WM_APP + 3;
 /// The id Win+E is registered under.
 const WIN_E_ID: i32 = 1;
 const VK_E: u32 = 0x45;
@@ -48,6 +50,16 @@ pub enum TrayPick {
     /// Whether the tray holds Win+E now, after it was asked to hold it or let it go
     /// (Explorer keeps it until it restarts with `E` in DisabledHotkeys).
     WinEHeld(bool),
+    /// Another key registered on the tray's window (or posted by a `KeyHook`) was
+    /// pressed: its id.
+    Hotkey(i32),
+    /// `TrayQuitter::wake` was called: run what was queued for this thread.
+    Wake,
+    /// Explorer restarted and its new taskbar is up (the icon was put back): keys the
+    /// old Explorer held may be free now.
+    TaskbarCreated,
+    /// Windows is ending the session (signing out, restarting, shutting down).
+    EndSession,
 }
 
 /// Files' icon in the notification area, owned by the thread that made it.
@@ -197,6 +209,25 @@ impl TrayQuitter {
         }
     }
 
+    /// Has the tray's thread report `TrayPick::Wake`, so work that must run there (keys
+    /// are tied to the thread that registers them) runs there.
+    pub fn wake(&self) {
+        // SAFETY: posting to a window that's gone fails harmlessly.
+        unsafe {
+            let _ = PostMessageW(
+                Some(HWND(self.0 as *mut c_void)),
+                WAKE,
+                WPARAM(0),
+                LPARAM(0),
+            );
+        }
+    }
+
+    /// The tray's hidden window, which keys register on and a `KeyHook` posts to.
+    pub fn window(&self) -> isize {
+        self.0
+    }
+
     /// Ends the tray's `run`: its icon goes and its window closes.
     pub fn quit(&self) {
         // SAFETY: posting to a window that's gone fails harmlessly.
@@ -239,6 +270,12 @@ unsafe extern "system" fn tray_procedure(
             }
             if message == (*live).taskbar_created {
                 let _ = Shell_NotifyIconW(NIM_ADD, &raw const (*live).data);
+                ((*live).on_pick)(TrayPick::TaskbarCreated);
+                return LRESULT(0);
+            }
+            // The session ends once this returns: the helper keeps a recording first.
+            if message == WM_ENDSESSION && wparam.0 != 0 {
+                ((*live).on_pick)(TrayPick::EndSession);
                 return LRESULT(0);
             }
             if message == HOLD_WIN_E {
@@ -252,6 +289,14 @@ unsafe extern "system" fn tray_procedure(
             }
             if message == WM_HOTKEY && wparam.0 == WIN_E_ID as usize {
                 ((*live).on_pick)(TrayPick::WinE);
+                return LRESULT(0);
+            }
+            if message == WM_HOTKEY {
+                ((*live).on_pick)(TrayPick::Hotkey(wparam.0 as i32));
+                return LRESULT(0);
+            }
+            if message == WAKE {
+                ((*live).on_pick)(TrayPick::Wake);
                 return LRESULT(0);
             }
             if message == WM_CLOSE {

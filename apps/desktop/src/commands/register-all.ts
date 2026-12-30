@@ -34,6 +34,10 @@ import {
 import { type BinControls, registerBinCommands } from "./bin-commands";
 import { type BooksControls, registerBooksCommands } from "./books-commands";
 import {
+  type CaptureControls,
+  registerCaptureCommands,
+} from "./capture-commands";
+import {
   type ChecksumControls,
   registerChecksumCommands,
 } from "./checksum-commands";
@@ -103,6 +107,7 @@ export interface AllControls {
   rename: RenameControls;
   bin: BinControls;
   compare: CompareControls;
+  capture: CaptureControls;
   remote: RemoteControls;
   editor: EditorControls;
   jsonTree: JsonTreeControls;
@@ -139,6 +144,7 @@ export function registerAllCommands(controls: AllControls): void {
   registerRenameCommands(controls.rename);
   registerBinCommands(controls.bin);
   registerCompareCommands(controls.compare);
+  registerCaptureCommands(controls.capture);
   registerRemoteCommands(controls.remote);
   registerEditorCommands(controls.editor);
   registerJsonTreeCommands(controls.jsonTree);

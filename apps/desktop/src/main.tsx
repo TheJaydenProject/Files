@@ -8,6 +8,7 @@ import { archiveControls } from "./features/archive/archive-actions";
 import { binControls } from "./features/bin/bin-actions";
 import { bookControls } from "./features/books/active-book";
 import { booksControls } from "./features/books/books-actions";
+import { captureControls } from "./features/capture/capture-actions";
 import { compareControls } from "./features/compare/compare-actions";
 import { byteControls } from "./features/editor/active-byte-view";
 import { EDITOR_LABEL, editorControls } from "./features/editor/active-editor";
@@ -135,6 +136,7 @@ registerAllCommands({
   rename: renameControls,
   bin: binControls,
   compare: compareControls,
+  capture: captureControls,
   remote: remoteControls,
   editor: editorControls,
   jsonTree: jsonTreeControls,

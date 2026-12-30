@@ -36,6 +36,19 @@ import { ExtractToDialog } from "./features/archive/extract-to-dialog";
 import { PasswordDialog } from "./features/archive/password-dialog";
 import { booksFolderOfferNow } from "./features/books/books-actions";
 import { BooksFolderDialog } from "./features/books/books-folder-dialog";
+import {
+  fileAwayAskNow,
+  folderAskNow,
+  gifAskNow,
+  rememberCapture,
+  saveCapturesFolder,
+  trimAskNow,
+} from "./features/capture/capture-actions";
+import { CapturesFolderDialog } from "./features/capture/captures-folder-dialog";
+import { ExitAskDialog } from "./features/capture/exit-ask-dialog";
+import { FileAwayDialog } from "./features/capture/file-away-dialog";
+import { GifDialog } from "./features/capture/gif-dialog";
+import { TrimDialog } from "./features/capture/trim-dialog";
 import { CompareOverlay } from "./features/compare/compare-view";
 import { DiagnosticsPage } from "./features/diagnostics/diagnostics-page";
 import { Frame } from "./features/frame/frame";
@@ -217,6 +230,11 @@ export function App() {
   // What Extract to… and Compress to zip or 7z… ask about, kept when they opened.
   const extractToAsk = overlay === "extractTo" ? extractToAskNow() : null;
   const compressAsk = overlay === "compress" ? compressAskNow() : null;
+  // The recording the trim or GIF dialog is about, kept when it opened.
+  const trimAsk = overlay === "captureTrim" ? trimAskNow() : null;
+  const gifAsk = overlay === "captureGif" ? gifAskNow() : null;
+  const fileAwayAsk = overlay === "captureFileAway" ? fileAwayAskNow() : null;
+  const folderAsk = overlay === "captureFolder" ? folderAskNow() : null;
   const smbAsk = overlay === "smb" ? smbAskNow() : null;
   const keyChange = overlay === "keyChanged" ? keyChangeNow() : null;
   // The folder Books folder... offers, worked out as it opened (the shelf fills the pane).
@@ -408,6 +426,15 @@ export function App() {
     const restarted = events.helperRestarted.listen(() => {
       notify("Capture mode restarted.");
     });
+    // A capture ended (FR-16): where it went, or why it failed.
+    const captured = events.captureEnded.listen((e) => {
+      rememberCapture(e.payload.path);
+      notify(e.payload.message);
+    });
+    // Exiting would cut a recording short: ask first (exit.ask).
+    const recordingAsked = events.exitDuringRecording.listen(() => {
+      setOverlay("exitAsk");
+    });
     // A files-app:// link (B-11), taken as this window starts (Files may have been
     // started by the link) and whenever Files says one is waiting for this window.
     const takeLink = () => {
@@ -448,6 +475,8 @@ export function App() {
       void asked.then((stop) => stop());
       void stale.then((stop) => stop());
       void restarted.then((stop) => stop());
+      void captured.then((stop) => stop());
+      void recordingAsked.then((stop) => stop());
       void linked.then((stop) => stop());
       void updated.then((stop) => stop());
     };
@@ -568,6 +597,29 @@ export function App() {
       )}
       {overlay === "compress" && compressAsk !== null && (
         <CompressDialog ask={compressAsk} onClose={() => setOverlay(null)} />
+      )}
+      {overlay === "captureTrim" && trimAsk !== null && (
+        <TrimDialog ask={trimAsk} onClose={() => setOverlay(null)} />
+      )}
+      {overlay === "captureGif" && gifAsk !== null && (
+        <GifDialog
+          ask={gifAsk}
+          fps={settings?.config.captures.gif_fps ?? 15}
+          onClose={() => setOverlay(null)}
+        />
+      )}
+      {overlay === "captureFileAway" && fileAwayAsk !== null && (
+        <FileAwayDialog ask={fileAwayAsk} onClose={() => setOverlay(null)} />
+      )}
+      {overlay === "captureFolder" && folderAsk !== null && (
+        <CapturesFolderDialog
+          ask={folderAsk}
+          save={saveCapturesFolder}
+          onClose={() => setOverlay(null)}
+        />
+      )}
+      {overlay === "exitAsk" && (
+        <ExitAskDialog onClose={() => setOverlay(null)} />
       )}
       {overlay === "notes" && <NotesList onClose={() => setOverlay(null)} />}
       {overlay === "diagnostics" && (

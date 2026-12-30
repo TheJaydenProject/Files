@@ -206,10 +206,12 @@ pub fn run_cli(cli: Cli, io: &mut dyn CliIo) -> ExitCode {
 /// `[explorer]` as `--restore-explorer` leaves it, so Settings and the tray agree.
 fn turn_switches_off(dir: DataDir) -> Result<(), files_settings::EditError> {
     let settings = files_settings::Settings::load(dir);
-    let explorer = &settings.config().explorer;
+    let config = settings.config();
+    let explorer = &config.explorer;
     let is_off = !explorer.folders
         && explorer.win_e_opens == files_settings::WinEOpens::Explorer
-        && !explorer.tray_holds_win_e;
+        && !explorer.tray_holds_win_e
+        && !config.captures.snip;
     // Off already: writing would make a config.toml (and a settings folder) for nothing.
     if is_off {
         return Ok(());
@@ -219,6 +221,8 @@ fn turn_switches_off(dir: DataDir) -> Result<(), files_settings::EditError> {
             ("explorer.folders", toml_edit::value(false)),
             ("explorer.win_e_opens", toml_edit::value("explorer")),
             ("explorer.tray_holds_win_e", toml_edit::value(false)),
+            // Win+Shift+S goes back to Explorer with Win+E.
+            ("captures.snip", toml_edit::value(false)),
         ])
         .map(drop)
 }
@@ -247,7 +251,8 @@ fn uninstall(io: &mut dyn CliIo) -> ExitCode {
     restored
 }
 
-/// `--restore-explorer`: Win+E and folder opening back to Explorer, the stub gone.
+/// `--restore-explorer`: Win+E, Win+Shift+S and folder opening back to Explorer, the stub
+/// gone.
 fn restore_explorer(io: &mut dyn CliIo) -> ExitCode {
     let switched_off = io
         .data_dir()
@@ -256,13 +261,32 @@ fn restore_explorer(io: &mut dyn CliIo) -> ExitCode {
     if let Err(e) = switched_off {
         io.err(&format!("Settings weren't changed: {e}"));
     }
-    match crate::commands::explorer::restore_explorer() {
-        Ok(report) if report.values > 0 => {
-            io.out("Win+E and folder opening are Explorer's again.");
+    give_back_explorer(
+        io,
+        &files_shell::Takeover::new(files_shell::RegRoot::user()),
+        crate::commands::explorer::restore_explorer,
+    )
+}
+
+/// Gives Win+Shift+S back through `takeover` (only the S Files added, and its record even
+/// when the S was taken out by hand, so none stays behind after uninstalling), then Win+E
+/// and folder opening through `restore`, and says so (B-I3, A-M13).
+fn give_back_explorer(
+    io: &mut dyn CliIo,
+    takeover: &files_shell::Takeover,
+    restore: impl FnOnce() -> Result<files_shell::RestoreReport, files_core::IpcError>,
+) -> ExitCode {
+    let had_snip = takeover.snip_key_recorded();
+    if let Err(e) = takeover.give_back_snip_key() {
+        io.err(&format!("Win+Shift+S wasn't given back: {e}"));
+    }
+    match restore() {
+        Ok(report) if report.values > 0 || had_snip => {
+            io.out("Win+E, Win+Shift+S and folder opening are Explorer's again.");
             ExitCode::Ok
         }
         Ok(_) => {
-            io.out("Explorer has Win+E and folder opening already.");
+            io.out("Explorer has Win+E, Win+Shift+S and folder opening already.");
             ExitCode::Ok
         }
         Err(e) => {
@@ -560,6 +584,16 @@ mod tests {
     }
 
     #[test]
+    fn restoring_explorer_turns_the_snip_key_off_too() {
+        // Win+Shift+S is Explorer's key as much as Win+E is (DESIGN 7.11, FR-16).
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("config.toml"), "[captures]\nsnip = true\n").unwrap();
+        turn_switches_off(DataDir::at(dir.path().to_path_buf())).unwrap();
+        let settings = files_settings::Settings::load(DataDir::at(dir.path().to_path_buf()));
+        assert!(!settings.config().captures.snip);
+    }
+
+    #[test]
     fn check_config_reports_line_and_column_and_exits_4() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("config.toml"), "[look]\ntheme = dark\n").unwrap();
@@ -630,6 +664,48 @@ mod tests {
             &LaunchAction::OpenLink("files-app://settings".into()),
             true
         ));
+    }
+
+    /// A registry sandbox of the test's own, removed however the test ends: the real
+    /// DisabledHotkeys is never read or written (privacy rule 4).
+    struct Sandbox(files_shell::RegRoot);
+
+    impl Drop for Sandbox {
+        fn drop(&mut self) {
+            let _ = self.0.remove_sandbox();
+        }
+    }
+
+    #[test]
+    fn restoring_explorer_gives_back_win_shift_s_and_says_so() {
+        // Even an S taken out by hand clears Files' record (else it stays behind after
+        // uninstalling), and the output names Win+Shift+S beside Win+E (B-I3, A-M13).
+        let sandbox = Sandbox(files_shell::RegRoot::sandbox(&format!(
+            "cli-snip-{}",
+            std::process::id()
+        )));
+        let root = &sandbox.0;
+        let takeover = files_shell::Takeover::new(root.clone());
+        takeover.take_snip_key().unwrap();
+        files_win::hkcu_delete_value(&root.path(files_shell::ADVANCED), files_shell::HOTKEYS)
+            .unwrap();
+        let mut io = Captured::default();
+        let code = give_back_explorer(&mut io, &takeover, || {
+            Ok(files_shell::RestoreReport {
+                values: 2,
+                ..Default::default()
+            })
+        });
+        assert_eq!(code, ExitCode::Ok);
+        assert!(!files_win::hkcu_key_exists(
+            &root.path(files_shell::SNIP_RECORD)
+        ));
+        assert!(
+            io.out
+                .contains("Win+E, Win+Shift+S and folder opening are Explorer's again."),
+            "{}",
+            io.out
+        );
     }
 
     #[test]

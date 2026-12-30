@@ -31,8 +31,9 @@ pub trait Place: Send + Sync {
 /// The place that lists `address`; None for This PC, whose drives the app reads itself,
 /// for searches, which the app keeps, for the Recycle Bin, which the app reads through
 /// files-shell (not a crate files-vfs may use), for remote places, which the app reads
-/// through files-net, and for the Books shelf, whose folder is a setting the app knows
-/// (`BooksPlace`). An archive is read without a password here; the app makes its own
+/// through files-net, and for the Captures and the Books shelf, whose folders are settings
+/// the app knows (it makes a `CapturesPlace` or a `BooksPlace`). An archive is read without
+/// a password here; the app makes its own
 /// `ArchivePlace` with one.
 pub fn place_for(address: &Address) -> Option<Arc<dyn Place>> {
     match address {
@@ -41,6 +42,7 @@ pub fn place_for(address: &Address) -> Option<Arc<dyn Place>> {
         Address::Pc
         | Address::Search(_)
         | Address::Bin
+        | Address::Captures
         | Address::Ssh { .. }
         | Address::Dav { .. }
         | Address::Books => None,

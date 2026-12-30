@@ -1,8 +1,20 @@
 import type { DriveDto, DriveKindDto, GitBadge } from "../../bindings";
-import { BIN_ADDRESS, BOOKS_ADDRESS, PC_ADDRESS } from "../panes/crumbs";
+import {
+  BIN_ADDRESS,
+  BOOKS_ADDRESS,
+  CAPTURES_ADDRESS,
+  PC_ADDRESS,
+} from "../panes/crumbs";
 
 export type TreeNodeKind =
-  "home" | "favourite" | "pc" | "drive" | "folder" | "bin" | "books";
+  | "home"
+  | "favourite"
+  | "pc"
+  | "drive"
+  | "folder"
+  | "bin"
+  | "captures"
+  | "books";
 
 /** One visible row of the folder tree. */
 export interface TreeNode {
@@ -135,6 +147,10 @@ export function treeModel(input: TreeInput): TreeNode[] {
     forced.add("pc");
     selected = "bin";
   }
+  if (input.follow && input.activePath === CAPTURES_ADDRESS) {
+    forced.add("pc");
+    selected = "captures";
+  }
   if (input.follow && input.activePath === BOOKS_ADDRESS) selected = "books";
   const isOpen = (id: string) =>
     (expanded.has(id) || forced.has(id)) && !input.collapsed?.has(id);
@@ -233,6 +249,17 @@ export function treeModel(input: TreeInput): TreeNode[] {
       depth: 1,
       isExpanded: false,
       isSelected: selected === "bin",
+      canExpand: false,
+    });
+    // Every capture, newest first (FR-16): a place of its own, like the bin.
+    rows.push({
+      id: "captures",
+      kind: "captures",
+      label: "Captures",
+      place: CAPTURES_ADDRESS,
+      depth: 1,
+      isExpanded: false,
+      isSelected: selected === "captures",
       canExpand: false,
     });
   }

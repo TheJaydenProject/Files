@@ -20,6 +20,9 @@ pub enum Address {
     },
     /// The Recycle Bin (DESIGN 7.7: `bin://Recycle Bin`, B-17).
     Bin,
+    /// Every capture in the captures folder, newest first (DESIGN 7.7:
+    /// `captures://Captures`, FR-16).
+    Captures,
     /// A folder on an SSH server, over SFTP (DESIGN 7.7: `ssh://[user@]host[:port]/path`).
     /// `host` is in lower case; `path` is absolute (`/var/log`) or `~` (the home folder)
     /// with what lies under it (`~/docs`).
@@ -44,6 +47,8 @@ pub enum Address {
 }
 
 const PC_ADDRESS: &str = "pc://This PC";
+const CAPTURES_SCHEME: &str = "captures://";
+const CAPTURES_NAME: &str = "Captures";
 const SSH_SCHEME: &str = "ssh://";
 const HTTPS_SCHEME: &str = "https://";
 const HTTP_SCHEME: &str = "http://";
@@ -121,6 +126,14 @@ impl Address {
                 Err(AddressError::Unsupported)
             };
         }
+        if let Some(name) = strip_prefix_ignore_case(s, CAPTURES_SCHEME) {
+            let name = name.trim();
+            return if name.is_empty() || name.eq_ignore_ascii_case(CAPTURES_NAME) {
+                Ok(Address::Captures)
+            } else {
+                Err(AddressError::Unsupported)
+            };
+        }
         if let Some(name) = strip_prefix_ignore_case(s, BOOKS_SCHEME) {
             let name = name.trim();
             return if name.is_empty() || name.eq_ignore_ascii_case(BOOKS_NAME) {
@@ -169,6 +182,7 @@ impl Address {
             Address::Search(id) => format!("{SEARCH_SCHEME}{id}"),
             Address::Archive { file, inner } => format!("{ARCHIVE_SCHEME}{file}|{inner}"),
             Address::Bin => format!("{BIN_SCHEME}{BIN_NAME}"),
+            Address::Captures => format!("{CAPTURES_SCHEME}{CAPTURES_NAME}"),
             Address::Ssh {
                 user,
                 host,
@@ -232,7 +246,7 @@ impl Address {
                     .to_owned(),
             });
         }
-        if matches!(self, Address::Bin | Address::Books) {
+        if matches!(self, Address::Bin | Address::Captures | Address::Books) {
             return Some(Address::Pc);
         }
         let Address::Local(s) = self else {
@@ -294,6 +308,9 @@ impl Address {
         }
         if *self == Address::Bin {
             return Some(BIN_NAME.to_owned());
+        }
+        if *self == Address::Captures {
+            return Some(CAPTURES_NAME.to_owned());
         }
         if *self == Address::Books {
             return Some(BOOKS_NAME.to_owned());
@@ -597,6 +614,26 @@ mod tests {
             Address::parse("zip://a.zip|x"),
             Err(AddressError::NotAbsolute)
         );
+    }
+
+    #[test]
+    fn the_captures_are_a_place_of_their_own() {
+        let captures = Address::parse("captures://Captures").unwrap();
+        assert_eq!(captures, Address::Captures);
+        assert_eq!(captures.display(), "captures://Captures");
+        assert_eq!(
+            Address::parse(" CAPTURES://captures "),
+            Ok(Address::Captures)
+        );
+        assert_eq!(Address::parse("captures://"), Ok(Address::Captures));
+        assert_eq!(
+            Address::parse("captures://Snips"),
+            Err(AddressError::Unsupported)
+        );
+        // Not a folder on disk; it sits under This PC, as in the tree.
+        assert_eq!(captures.parent(), Some(Address::Pc));
+        assert_eq!(captures.file_name().as_deref(), Some("Captures"));
+        assert_eq!(captures.verbatim(), None);
     }
 
     #[test]

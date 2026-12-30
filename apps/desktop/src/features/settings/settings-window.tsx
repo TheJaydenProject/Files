@@ -8,6 +8,7 @@ import type { Keymap } from "../../commands/keymap";
 import { listCommands } from "../../commands/registry";
 import { useModalDialog } from "../../components/use-modal-dialog";
 import { describeProblem } from "./problems";
+import { CapturesSection } from "./sections/captures-section";
 import { FoldersSection } from "./sections/folders-section";
 import { GitSection } from "./sections/git-section";
 import { LookSection } from "./sections/look-section";
@@ -68,6 +69,17 @@ export function SettingsWindow({
     else setSaveError({ key, message: result.error.message });
   };
 
+  // The Captures folder dialog shows its own refusal, so it gets the words back.
+  const saveCapturesFolder = async (folder: string) => {
+    const result = await commands.settingsSet({
+      key: "captures.folder",
+      value: { kind: "str", value: folder },
+    });
+    if (result.status === "error") return result.error.message;
+    onSaved(result.data);
+    return null;
+  };
+
   const q = filter.trim().toLowerCase();
   const isShown = (words: readonly string[]) =>
     q === "" || words.some((w) => w.toLowerCase().includes(q));
@@ -83,6 +95,7 @@ export function SettingsWindow({
     window: SECTION_ROWS.window.some(isShown),
     keys: keyRows.length > 0,
     file: isShown(ROW_WORDS.file),
+    captures: SECTION_ROWS.captures.some(isShown),
     terminal: SECTION_ROWS.terminal.some(isShown),
     windows: SECTION_ROWS.windows.some(isShown),
     git: SECTION_ROWS.git.some(isShown),
@@ -174,6 +187,9 @@ export function SettingsWindow({
       )}
       {settings !== null && shows.file && (
         <SettingsFileSection file={settings.file} onOpenFolder={onOpenFolder} />
+      )}
+      {sectionProps !== null && shows.captures && (
+        <CapturesSection {...sectionProps} saveFolder={saveCapturesFolder} />
       )}
       {sectionProps !== null && shows.terminal && (
         <TerminalSection {...sectionProps} />
