@@ -38,17 +38,19 @@ pub struct KeptCopy {
     pub eol: Eol,
 }
 
-/// This run's copies: their folder, and what they hold, so the same text isn't written
-/// twice.
-struct Round {
-    folder: PathBuf,
-    fingerprint: u64,
+/// This run's rounds, oldest first (more than one only while a copy failed, as the earlier
+/// ones may hold the only copy of its tab), and what the newest holds, so the same text
+/// isn't written twice.
+#[derive(Default)]
+struct Own {
+    folders: Vec<PathBuf>,
+    fingerprint: Option<u64>,
 }
 
-/// This run's copies, in a folder of its own, and the copies earlier runs left.
+/// This run's copies, in folders of its own, and the copies earlier runs left.
 pub struct Recovery {
     root: PathBuf,
-    round: Mutex<Option<Round>>,
+    own: Mutex<Own>,
     /// The window that offers earlier runs' copies this run, chosen when the first asks.
     offered_in: Mutex<Option<Option<String>>>,
 }
@@ -58,7 +60,7 @@ impl Recovery {
     pub fn new(data_root: &Path) -> Recovery {
         Recovery {
             root: data_root.join("recovery"),
-            round: Mutex::new(None),
+            own: Mutex::new(Own::default()),
             offered_in: Mutex::new(None),
         }
     }
@@ -75,8 +77,9 @@ impl Recovery {
     }
 
     /// Keeps `texts` as this run's copies; none removes them. A new folder is written
-    /// whole, its list last, before this run's earlier one goes, so an end that cuts it
-    /// short leaves the earlier copies; the same text again writes nothing.
+    /// whole, its list last, before this run's earlier ones go (kept when a copy failed,
+    /// as they may hold that tab's only copy), so an end that cuts it short leaves the
+    /// earlier copies; the same text again writes nothing.
     pub fn keep(&self, texts: &[UnsavedText]) -> std::io::Result<()> {
         self.keep_with(texts, &write_synced)
     }
@@ -86,80 +89,59 @@ impl Recovery {
         texts: &[UnsavedText],
         write: &dyn Fn(&Path, &[u8]) -> std::io::Result<()>,
     ) -> std::io::Result<()> {
-        let mut round = self.round.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut own = self.own.lock().unwrap_or_else(PoisonError::into_inner);
         if texts.is_empty() {
-            if let Some(old) = round.take() {
-                remove_round(&old.folder);
+            for folder in own.folders.drain(..) {
+                remove_round(&folder);
             }
+            own.fingerprint = None;
             return Ok(());
         }
         let fingerprint = fingerprint_of(texts);
-        if round
-            .as_ref()
-            .is_some_and(|r| r.fingerprint == fingerprint && r.folder.join(LIST).is_file())
-        {
+        let is_kept = own.fingerprint == Some(fingerprint)
+            && own.folders.last().is_some_and(|f| f.join(LIST).is_file());
+        if is_kept {
             return Ok(());
         }
-        let folder = new_round(&self.root)?;
-        let mut copies = Vec::new();
-        let mut failed = None;
-        let mut taken = HashSet::new();
-        for text in texts {
-            let name = free_name(&safe_name(&text.name), &mut taken);
-            let copy = folder.join(&name);
-            // One copy that can't be written doesn't cost the others.
-            match write(&copy, text.text.as_bytes()) {
-                Ok(()) => copies.push(KeptCopy {
-                    copy: copy.display().to_string(),
-                    original: text.path.clone(),
-                    name: text.name.clone(),
-                    encoding: text.encoding.clone(),
-                    bom: text.bom,
-                    eol: text.eol,
-                }),
-                Err(e) => {
-                    tracing::warn!(error = %e, copy = %copy.display(), "a copy of unsaved text wasn't written");
-                    failed = Some(e);
-                }
+        let (folder, failed) = write_round(&self.root, texts, write)?;
+        if failed.is_none() {
+            for earlier in own.folders.drain(..) {
+                remove_round(&earlier);
             }
         }
-        if copies.is_empty() {
-            remove_round(&folder);
-            return Err(failed.unwrap_or_else(|| std::io::Error::other("nothing was kept")));
+        own.folders.push(folder);
+        own.fingerprint = failed.is_none().then_some(fingerprint);
+        failed.map_or(Ok(()), Err)
+    }
+
+    /// Keeps `texts` in a round this run never takes away (a crashed editor's unsaved
+    /// text, as its window closes): the next start offers it.
+    pub fn keep_apart(&self, texts: &[UnsavedText]) -> std::io::Result<()> {
+        if texts.is_empty() {
+            return Ok(());
         }
-        // The list last: a folder without one was never finished and isn't offered.
-        let list = serde_json::to_vec_pretty(&copies).map_err(std::io::Error::other)?;
-        if let Err(e) = write(&folder.join(LIST), &list) {
-            remove_round(&folder);
-            return Err(e);
-        }
-        if let Some(old) = round.replace(Round {
-            folder,
-            fingerprint,
-        }) {
-            remove_round(&old.folder);
-        }
+        let (_folder, failed) = write_round(&self.root, texts, &write_synced)?;
         failed.map_or(Ok(()), Err)
     }
 
     /// The session's end was called off: this run's copies go.
     pub fn drop_round(&self) {
-        let old = self
-            .round
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        if let Some(old) = old {
-            remove_round(&old.folder);
+        let folders: Vec<PathBuf> = {
+            let mut own = self.own.lock().unwrap_or_else(PoisonError::into_inner);
+            own.fingerprint = None;
+            own.folders.drain(..).collect()
+        };
+        for folder in folders {
+            remove_round(&folder);
         }
     }
 
     /// The copies earlier runs kept that nobody has answered for yet, oldest first.
     pub fn waiting(&self) -> Vec<KeptCopy> {
-        let own = self.own_folder();
+        let own = self.own_folders();
         let mut offered = Vec::new();
         for folder in self.rounds() {
-            if Some(&folder) == own.as_ref() {
+            if own.contains(&folder) {
                 continue;
             }
             let list = folder.join(LIST);
@@ -177,11 +159,11 @@ impl Recovery {
     /// The person answered for `copies` (opened them, or left them where they are): their
     /// rounds aren't offered again, and the copies themselves stay.
     pub fn answered(&self, copies: &[KeptCopy]) {
-        let own = self.own_folder();
+        let own = self.own_folders();
         let folders: HashSet<PathBuf> = copies
             .iter()
             .filter_map(|c| self.round_of(Path::new(&c.copy)))
-            .filter(|folder| Some(folder) != own.as_ref())
+            .filter(|folder| !own.contains(folder))
             .collect();
         for folder in folders {
             if let Err(e) = std::fs::remove_file(folder.join(LIST)) {
@@ -194,22 +176,22 @@ impl Recovery {
     /// the recovery folder's own, whose list nobody has answered for yet.
     pub fn is_waiting(&self, copy: &Path) -> bool {
         self.round_of(copy).is_some_and(|folder| {
-            Some(&folder) != self.own_folder().as_ref() && folder.join(LIST).is_file()
+            !self.own_folders().contains(&folder) && folder.join(LIST).is_file()
         })
     }
 
     /// The round folder holding `copy`, when it is one of the recovery folder's own.
-    fn round_of(&self, copy: &Path) -> Option<PathBuf> {
+    pub fn round_of(&self, copy: &Path) -> Option<PathBuf> {
         let folder = copy.parent()?;
         (folder.parent() == Some(self.root.as_path())).then(|| folder.to_path_buf())
     }
 
-    fn own_folder(&self) -> Option<PathBuf> {
-        self.round
+    fn own_folders(&self) -> Vec<PathBuf> {
+        self.own
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .map(|r| r.folder.clone())
+            .folders
+            .clone()
     }
 
     /// The rounds with a list, oldest first (named by when they were kept).
@@ -229,6 +211,52 @@ impl Recovery {
 
 /// The list of a round's copies, written after them.
 const LIST: &str = "copies.json";
+
+/// Writes `texts` as a new round under `root`: each copy, then the list naming those
+/// written. The folder, and the error of a copy that couldn't be written (the others
+/// still are); an error when nothing, or not the list, could be written.
+fn write_round(
+    root: &Path,
+    texts: &[UnsavedText],
+    write: &dyn Fn(&Path, &[u8]) -> std::io::Result<()>,
+) -> std::io::Result<(PathBuf, Option<std::io::Error>)> {
+    let folder = new_round(root)?;
+    let mut copies = Vec::new();
+    let mut failed = None;
+    // The list's own name is taken first: a tab on a file called copies.json gets
+    // "copies (2).json", never the list's place (review W1).
+    let mut taken = HashSet::from([LIST.to_owned()]);
+    for text in texts {
+        let name = free_name(&safe_name(&text.name), &mut taken);
+        let copy = folder.join(&name);
+        // One copy that can't be written doesn't cost the others.
+        match write(&copy, text.text.as_bytes()) {
+            Ok(()) => copies.push(KeptCopy {
+                copy: copy.display().to_string(),
+                original: text.path.clone(),
+                name: text.name.clone(),
+                encoding: text.encoding.clone(),
+                bom: text.bom,
+                eol: text.eol,
+            }),
+            Err(e) => {
+                tracing::warn!(error = %e, copy = %copy.display(), "a copy of unsaved text wasn't written");
+                failed = Some(e);
+            }
+        }
+    }
+    if copies.is_empty() {
+        remove_round(&folder);
+        return Err(failed.unwrap_or_else(|| std::io::Error::other("nothing was kept")));
+    }
+    // The list last: a folder without one was never finished and isn't offered.
+    let list = serde_json::to_vec_pretty(&copies).map_err(std::io::Error::other)?;
+    if let Err(e) = write(&folder.join(LIST), &list) {
+        remove_round(&folder);
+        return Err(e);
+    }
+    Ok((folder, failed))
+}
 
 /// What `texts` hold, to tell a keep of the same text from a new one.
 fn fingerprint_of(texts: &[UnsavedText]) -> u64 {
@@ -269,8 +297,17 @@ fn new_round(root: &Path) -> std::io::Result<PathBuf> {
     }
 }
 
-/// Takes a round away, its copies and its list.
+/// Takes a round away: its list first, so a removal cut short leaves copies no list names,
+/// never a list naming copies that are gone (review W7); a list that won't go leaves the
+/// copies it names.
 fn remove_round(folder: &Path) {
+    let list = folder.join(LIST);
+    if let Err(e) = std::fs::remove_file(&list)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(error = %e, folder = %folder.display(), "a list of kept copies stayed, and so did its copies");
+        return;
+    }
     if let Err(e) = std::fs::remove_dir_all(folder) {
         tracing::warn!(error = %e, folder = %folder.display(), "kept copies stayed");
     }
@@ -530,6 +567,103 @@ mod tests {
             ]
         );
         assert_eq!(read(&offered[1]), "two");
+    }
+
+    #[test]
+    fn a_tab_named_like_the_list_keeps_its_own_copy() {
+        // Review W1: a tab on C:\proj\copies.json was copied to <round>\copies.json, and
+        // the list then wrote over it, so the next start offered JSON as the file's text.
+        let data = tempfile::tempdir().unwrap();
+        Recovery::new(data.path())
+            .keep(&[
+                text(
+                    Some(r"C:\proj\copies.json"),
+                    "copies.json",
+                    "{\"mine\": true}",
+                ),
+                text(Some(r"C:\other\COPIES.JSON"), "COPIES.JSON", "upper"),
+            ])
+            .unwrap();
+        let offered = Recovery::new(data.path()).waiting();
+        let names: Vec<String> = offered.iter().map(file_name).collect();
+        assert_eq!(names, ["copies (2).json", "COPIES (3).JSON"]);
+        assert_eq!(read(&offered[0]), "{\"mine\": true}");
+        assert_eq!(read(&offered[1]), "upper");
+    }
+
+    #[test]
+    fn a_copy_that_cant_be_written_keeps_the_earlier_round_that_holds_it() {
+        // Review W6: B's new copy failed (disk nearly full), A's and C's didn't, and the
+        // earlier round, the only one holding B, was removed.
+        let data = tempfile::tempdir().unwrap();
+        let run = Recovery::new(data.path());
+        run.keep(&[
+            text(Some(r"C:\a.txt"), "a.txt", "a1"),
+            text(Some(r"C:\b.txt"), "b.txt", "b1"),
+        ])
+        .unwrap();
+        let not_b = |path: &Path, bytes: &[u8]| {
+            if path.ends_with("b.txt") {
+                Err(std::io::Error::other("disk full"))
+            } else {
+                write_synced(path, bytes)
+            }
+        };
+        assert!(
+            run.keep_with(
+                &[
+                    text(Some(r"C:\a.txt"), "a.txt", "a2"),
+                    text(Some(r"C:\b.txt"), "b.txt", "b2"),
+                ],
+                &not_b,
+            )
+            .is_err()
+        );
+        let texts: Vec<String> = Recovery::new(data.path())
+            .waiting()
+            .iter()
+            .map(read)
+            .collect();
+        assert!(
+            texts.contains(&"b1".to_owned()),
+            "B's only copy went: {texts:?}"
+        );
+        assert!(texts.contains(&"a2".to_owned()), "{texts:?}");
+        // The next whole keep replaces both rounds.
+        run.keep(&[text(Some(r"C:\a.txt"), "a.txt", "a3")]).unwrap();
+        let texts: Vec<String> = Recovery::new(data.path())
+            .waiting()
+            .iter()
+            .map(read)
+            .collect();
+        assert_eq!(texts, ["a3"]);
+    }
+
+    #[test]
+    fn a_removal_cut_short_never_leaves_a_list_naming_deleted_copies() {
+        // Review W7: remove_dir_all goes in name order, so an end between a.txt and
+        // copies.json left a list naming a copy that was gone. Here the list can't be
+        // deleted (held open), as a kill at that moment would leave it.
+        use std::os::windows::fs::OpenOptionsExt;
+        let data = tempfile::tempdir().unwrap();
+        let run = Recovery::new(data.path());
+        run.keep(&[text(Some(r"C:\a.txt"), "a.txt", "kept")])
+            .unwrap();
+        let folder = run.own_folders()[0].clone();
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(folder.join(LIST))
+            .unwrap();
+        run.keep(&[]).unwrap();
+        drop(held);
+        for copy in Recovery::new(data.path()).waiting() {
+            assert!(
+                Path::new(&copy.copy).is_file(),
+                "the list names a deleted copy: {}",
+                copy.copy
+            );
+        }
     }
 
     #[test]
