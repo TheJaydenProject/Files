@@ -27,7 +27,9 @@ pub use columns::{
 };
 pub use files_core::SortField;
 pub use groups::{GroupBy, GroupFacts, GroupLabel, Tz, git_group, group_of, unread_group};
-pub use listing::{Change, DriveColumns, EntryFacts, EntryId, GroupHeader, Listing, Row, SortSpec};
+pub use listing::{
+    Change, CloudBadge, DriveColumns, EntryFacts, EntryId, GroupHeader, Listing, Row, SortSpec,
+};
 pub use local::{Found, ListingEvent, read_local};
 pub use pane::PaneSession;
 pub use pc::{drive_label, kind_name, pc_entries, pc_name_key, percent_full};

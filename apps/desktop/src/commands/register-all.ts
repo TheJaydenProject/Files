@@ -49,6 +49,7 @@ import {
   type ChecksumControls,
   registerChecksumCommands,
 } from "./checksum-commands";
+import { type CloudControls, registerCloudCommands } from "./cloud-commands";
 import {
   type ColumnsControls,
   registerColumnsCommands,
@@ -97,6 +98,7 @@ export interface AllControls {
   select: SelectControls;
   frame: FrameControls;
   workspaces: WorkspaceControls;
+  cloud: CloudControls;
   paneView: PaneViewControls;
   viewPane: ViewPaneControls;
   columns: ColumnsControls;
@@ -137,6 +139,7 @@ export function registerAllCommands(controls: AllControls): void {
   registerSelectCommands(controls.select);
   registerFrameCommands(controls.frame);
   registerWorkspaceCommands(controls.workspaces);
+  registerCloudCommands(controls.cloud);
   registerTabCommands(controls.frame);
   registerWindowTabCommands(controls.windowTabs);
   registerPaneCommands(controls.paneView, controls.view);

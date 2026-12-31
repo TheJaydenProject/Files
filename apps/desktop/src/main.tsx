@@ -39,6 +39,7 @@ import {
   selectControls,
   viewPaneControls,
 } from "./features/panes/active-pane";
+import { cloudControls } from "./features/panes/cloud-actions";
 import { gitControls } from "./features/panes/git-state";
 import { scaleStep } from "./features/panes/zoom";
 import { pdfControls } from "./features/pdf/active-pdf";
@@ -96,6 +97,7 @@ registerAllCommands({
   select: selectControls,
   frame: frameControls,
   workspaces: workspaceControls,
+  cloud: cloudControls,
   paneView: paneViewControls,
   viewPane: viewPaneControls,
   columns: columnsControls,

@@ -39,6 +39,8 @@ export const commands = {
 	 * off.
 	 */
 	wslDistrosList: (options?: InvokeOptions) => __TAURI_INVOKE<string[]>("wsl_distros_list", undefined, options),
+	/** Asks OneDrive to free the chosen files' space, or keep them on this device. */
+	cloudKeep: (request: CloudKeepRequest_Deserialize, options?: InvokeOptions) => typedError<CloudKeepOutcome, IpcError_Serialize>(__TAURI_INVOKE("cloud_keep", { request }, options)),
 	listingOpen: (request: ListingOpenRequest_Deserialize, channel: Channel<ListingDelta_Serialize>, options?: InvokeOptions) => typedError<PaneView_Serialize, IpcError_Serialize>(__TAURI_INVOKE("listing_open", { request, channel }, options)),
 	/** The tab closed: its read and its quiet size count stop, and its listing is dropped. */
 	listingClose: (request: TabRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("listing_close", { request }, options)),
@@ -1624,6 +1626,35 @@ export type ClipboardHolds = "files" | "picture" | "nothing";
 
 export type ClipboardTextRequest = {
 	text: string,
+};
+
+/**  A cloud file's state, as its badge shows it (B-28). */
+export type CloudBadge = 
+/**  Its data is in the cloud; opening it downloads it. */
+"onlineOnly" | 
+/**  Downloaded; OneDrive may free its space again. */
+"onThisPc" | 
+/**  Always kept on this device. */
+"alwaysKept";
+
+/**  How many were asked of OneDrive, and each refusal as "name: why". */
+export type CloudKeepOutcome = {
+	done: number,
+	refused: string[],
+};
+
+export type CloudKeepRequest = CloudKeepRequest_Serialize | CloudKeepRequest_Deserialize;
+
+export type CloudKeepRequest_Deserialize = {
+	items: Items_Deserialize,
+	/**  "Always keep on this device"; false for "Free up space". */
+	keep: boolean,
+};
+
+export type CloudKeepRequest_Serialize = {
+	items: Items_Serialize,
+	/**  "Always keep on this device"; false for "Free up space". */
+	keep: boolean,
 };
 
 /**  One cell's value, for the column in the same place of the request's list. */
@@ -4691,6 +4722,8 @@ export type Row_Deserialize = {
 	 *  search results).
 	 */
 	folder?: string | null,
+	/**  OneDrive's state for a cloud file's badge (B-28); None for any other entry. */
+	cloud?: CloudBadge | null,
 };
 
 /**
@@ -4739,6 +4772,8 @@ export type Row_Serialize = {
 	 *  search results).
 	 */
 	folder: string | null,
+	/**  OneDrive's state for a cloud file's badge (B-28); None for any other entry. */
+	cloud: CloudBadge | null,
 };
 
 /**  One rule. The rules apply in turn, each to the name the one before it made. */

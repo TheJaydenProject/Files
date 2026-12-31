@@ -7,6 +7,7 @@ mod blank;
 mod caption;
 mod capture;
 mod clipboard;
+mod cloud;
 mod compose;
 mod console;
 mod copy;
@@ -73,6 +74,10 @@ pub use capture::{
     pointer_position, use_physical_pixels, virtual_desktop, visible_windows, window_bounds,
 };
 pub use clipboard::{ClipFormat, clipboard_get, clipboard_has, clipboard_set};
+pub use cloud::{
+    CloudFacts, CloudState, FILE_ATTRIBUTE_PINNED, FILE_ATTRIBUTE_UNPINNED, cloud_state,
+    free_refusal, is_cloud_tag, pinned_attributes, set_cloud_keep, set_cloud_keep_with,
+};
 pub use compose::FrameComposer;
 pub use console::attach_parent_console;
 pub use copy::{CopyControl, copy_file, move_path, move_replacing};

@@ -128,6 +128,8 @@ function row(id: number, name: string, isDir: boolean): Row_Serialize {
     group: null,
     git: null,
     folder: null,
+    // One OneDrive file, so its badge is scanned too (B-28).
+    cloud: name === "notes.txt" ? "onThisPc" : null,
   };
 }
 

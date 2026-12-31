@@ -1,6 +1,7 @@
 import { type CSSProperties, useEffect, useRef, useState } from "react";
 import type { Row_Serialize } from "../../../bindings";
 import { formatSize } from "../../../lib/format-size";
+import { CloudMark, cloudWords } from "../cloud-badge";
 import { RenameBox, type Renaming } from "../details-row";
 import { GitMark } from "../git-badge";
 import { rowsToRender } from "../virtual-window";
@@ -342,9 +343,13 @@ function Tile({
             {renaming === null ? (
               <span className="pane-tile-name" data-git={row.git ?? undefined}>
                 {row.name}
+                {row.cloud !== null && <CloudMark state={row.cloud} />}
               </span>
             ) : (
               <RenameBox renaming={renaming} onDone={onRenameDone} />
+            )}
+            {row.cloud !== null && (
+              <span className="name-map-hidden">{`, ${cloudWords(row.cloud)}`}</span>
             )}
             {view === "tiles" && (
               <span className="pane-tile-detail">{row.typeName}</span>

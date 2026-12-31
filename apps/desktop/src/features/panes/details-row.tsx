@@ -1,5 +1,6 @@
 import { type ReactNode, useEffect, useRef } from "react";
 import type { ColumnValue, Row_Serialize } from "../../bindings";
+import { CloudMark, cloudWords } from "./cloud-badge";
 import { type ColumnDef, percentText, valueText } from "./columns";
 import { GitMark, gitLook } from "./git-badge";
 import { GroupHeaderRow } from "./group-header";
@@ -145,9 +146,13 @@ export function DetailsRow({
             ) : (
               <RenameBox renaming={renaming} onDone={onRenameDone} />
             )}
+            {row.cloud !== null && <CloudMark state={row.cloud} />}
             {/* The badge sits on the icon, but reads after the name (review B-13). */}
             {row.git !== null && (
               <span className="name-map-hidden">{`, ${gitLook(row.git).words}`}</span>
+            )}
+            {row.cloud !== null && (
+              <span className="name-map-hidden">{`, ${cloudWords(row.cloud)}`}</span>
             )}
           </Cell>
           {columns.map((column, k) => (

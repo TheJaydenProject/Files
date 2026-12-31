@@ -75,6 +75,13 @@
   color: var(--git-untracked);
 }
 
+/* A OneDrive file's state after its name (B-28), in the row's own colour. */
+.cloud-mark {
+  flex: none;
+  margin-left: 6px;
+  opacity: 0.75;
+}
+
 /* The icon with its badge. */
 .git-holder {
   position: relative;

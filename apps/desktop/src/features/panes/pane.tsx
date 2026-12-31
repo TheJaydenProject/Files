@@ -554,6 +554,10 @@ export function Pane({
       const row = pane.rowAt(state.cursor);
       return row === undefined || row.group ? null : row.name;
     },
+    cursorCloud: () => {
+      const row = pane.rowAt(state.cursor);
+      return row === undefined || row.group ? null : row.cloud;
+    },
     rename: () => {
       const row = pane.rowAt(state.cursor);
       if (row === undefined || row.group) return;

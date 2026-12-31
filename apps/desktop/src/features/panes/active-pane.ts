@@ -1,4 +1,9 @@
-import type { GroupBy, Items_Deserialize, SortSpec } from "../../bindings";
+import type {
+  CloudBadge,
+  GroupBy,
+  Items_Deserialize,
+  SortSpec,
+} from "../../bindings";
 import type { ColumnsControls } from "../../commands/columns-commands";
 import type { GroupControls } from "../../commands/group-commands";
 import type { PaneControls } from "../../commands/nav-commands";
@@ -62,6 +67,8 @@ export interface ActivePane
   openMenu(area: MenuArea): void;
   /** The name of the row under the cursor; null when there is none. */
   cursorName(): string | null;
+  /** OneDrive's state of the row under the cursor; null when it isn't a cloud file. */
+  cursorCloud(): CloudBadge | null;
   /** Edits the name of the row under the cursor where it is (F2). */
   rename(): void;
   /**
