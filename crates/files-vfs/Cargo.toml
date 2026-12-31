@@ -24,3 +24,7 @@ zip = { version = "9.10", default-features = false, features = ["deflate-flate2-
 [[bench]]
 name = "enumerate"
 harness = false
+
+[[bench]]
+name = "listing"
+harness = false

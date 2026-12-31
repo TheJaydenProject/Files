@@ -42,6 +42,19 @@ jobs:
       - run: git diff --exit-code apps/desktop/src/bindings.ts crates/files-settings/config.schema.json
       - run: uv run scripts/check-deps.py
 
+  bench:
+    # Listing, sorting and hashing benchmarks (DESIGN 16) against the parent commit, both
+    # measured on this runner: fails when one is surely over 10 % slower, twice running.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: uv run scripts/check-bench-test.py
+      - run: ./scripts/bench-against-parent.ps1
+
   deny:
     # A Docker action, so it runs on Linux; deny.toml judges the Windows dependency graph.
     runs-on: ubuntu-latest

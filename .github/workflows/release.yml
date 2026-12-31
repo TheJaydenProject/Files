@@ -2,7 +2,7 @@ name: Release
 
 # A tag such as v1.2.0 builds the installer, signs the update with the update key, and
 # publishes a GitHub Release holding the installer and latest.json, which installed
-# copies read once a day (DESIGN D-32).
+# copies read once a day (DESIGN D-32), once the release's checks pass.
 on:
   push:
     tags: ["v*"]
@@ -55,9 +55,17 @@ jobs:
           tagName: ${{ github.ref_name }}
           releaseName: Files ${{ github.ref_name }}
           generateReleaseNotes: true
-          releaseDraft: false
+          # A draft until the checks below pass; installed copies only see published ones.
+          releaseDraft: true
           prerelease: false
           uploadUpdaterJson: true
+      # NFR-6: the exe stays within 45 MB.
+      - name: Check the exe's size
+        shell: pwsh
+        run: |
+          $mb = (Get-Item target/release/files.exe).Length / 1MB
+          "files.exe: {0:N1} MB (45 at most)" -f $mb
+          if ($mb -gt 45) { throw "files.exe is over NFR-6's 45 MB." }
       # config.toml's schema (DESIGN B-5): a new config.toml names this release asset on
       # its first line, so editors complete and check setting names.
       - name: Attach config.schema.json
@@ -65,3 +73,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: gh release upload $env:GITHUB_REF_NAME crates/files-settings/config.schema.json --clobber
+      - name: Publish the release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release edit $env:GITHUB_REF_NAME --draft=false

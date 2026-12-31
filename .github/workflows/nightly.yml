@@ -19,3 +19,21 @@ jobs:
       - run: cargo test -p fault-tests -- --include-ignored
         env:
           FAULT_SAVE_KILLS: "10000"
+
+  reference-pc:
+    # The performance budgets (DESIGN 3.3, 16), which only the reference PC can judge:
+    # its own runner, set up as benches/baselines/README.md says, with the repository
+    # variable REFERENCE_PC set to "on". Until then this job is skipped. Only the schedule
+    # and a hand-started run reach it, never a pull request.
+    if: vars.REFERENCE_PC == 'on'
+    runs-on: [self-hosted, windows, reference-pc]
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v7
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.9
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: bun install --frozen-lockfile
+      - run: ./scripts/measure-reference-pc.ps1 -Work $env:RUNNER_TEMP

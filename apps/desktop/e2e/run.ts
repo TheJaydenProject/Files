@@ -3,12 +3,20 @@
 // Build with the test hooks, then run (from apps/desktop):
 //   $env:VITE_E2E = "1"; bunx tauri build --no-bundle
 //   $env:FILES_BIG_FOLDER = "$env:TEMP\files-100k"; $env:FILES_PERF = "1"; bun run e2e
-// Needs `cargo install tauri-driver --locked` and, in e2e/.bin, the msedgedriver.exe
-// that matches the installed WebView2 version.
+// FILES_FOLDER_1K and FILES_FOLDER_1M add the 1,000 and 1,000,000-entry folders
+// (make-big-folder output). Needs `cargo install tauri-driver --locked` and, in e2e/.bin,
+// the msedgedriver.exe that matches the installed WebView2 version.
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { bigFolder } from "./specs/big-folder.e2e";
 import { ipcRoundTrip } from "./specs/ipc-roundtrip.e2e";
+import {
+  coldStart,
+  dataFolder,
+  folderOpens,
+  memory,
+  warmWindows,
+} from "./specs/perf-budgets.e2e";
 import { Session } from "./webdriver";
 
 const DRIVER = "http://127.0.0.1:4444";
@@ -44,12 +52,20 @@ try {
   await driverReady();
   const session = await Session.start(DRIVER, app);
   try {
-    for (const [name, spec] of [
+    // Cold start reads the first listing's marks, so it goes first; memory is measured
+    // on ordinary folders, before the big ones and the extra windows.
+    const specs: [string, (s: Session, app: string) => Promise<void>][] = [
+      ["cold start (NFR-1)", coldStart],
+      ["memory, idle with three tabs (NFR-5)", memory],
       ["opens 100,000 entries fast and scrolls smoothly", bigFolder],
+      ["opens 1,000 and 1,000,000 entries (NFR-3)", folderOpens],
+      ["a window from a launch (NFR-2)", warmWindows],
       ["IPC round trip (E-1)", ipcRoundTrip],
-    ] as const) {
+      ["the data folder's size (NFR-16)", dataFolder],
+    ];
+    for (const [name, spec] of specs) {
       try {
-        await spec(session);
+        await spec(session, app);
         console.log(`pass  ${name}`);
       } catch (e) {
         failures++;

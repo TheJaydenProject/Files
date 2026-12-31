@@ -9,6 +9,16 @@ export interface FilesTestHooks {
    * the time between the frames drawn meanwhile.
    */
   holdKey(key: string, ms: number, intervalMs: number): Promise<number[]>;
+  /** Starts timing the frames drawn, as a folder loads, until takeFrames. */
+  startFrames(): void;
+  /** The time between the frames drawn since startFrames, which it stops. */
+  takeFrames(): number[];
+}
+
+interface FrameRun {
+  gaps: number[];
+  last: number;
+  isOn: boolean;
 }
 
 declare global {
@@ -18,7 +28,30 @@ declare global {
 }
 
 export function installTestHooks(): void {
+  let run: FrameRun | null = null;
   window.__filesTest = {
+    startFrames: () => {
+      const timing: FrameRun = {
+        gaps: [],
+        last: performance.now(),
+        isOn: true,
+      };
+      run = timing;
+      const onFrame = (now: number) => {
+        timing.gaps.push(now - timing.last);
+        timing.last = now;
+        if (timing.isOn) requestAnimationFrame(onFrame);
+      };
+      requestAnimationFrame(onFrame);
+    },
+    takeFrames: () => {
+      const timing = run;
+      run = null;
+      if (timing === null) return [];
+      timing.isOn = false;
+      // The first gap runs from the call, not from a frame.
+      return timing.gaps.slice(1);
+    },
     marks: () =>
       Object.fromEntries(
         performance.getEntriesByType("mark").map((m) => [m.name, m.startTime]),
