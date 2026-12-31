@@ -273,13 +273,13 @@ export const commands = {
 	 * preview_handlers` is off. Asked again for the same file, it only moves it.
 	 */
 	previewHostShow: (request: PreviewHostRequest, options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("preview_host_show", { request }, options)),
-	/** Unloads the handler shown in this window, if any. */
-	previewHostHide: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("preview_host_hide", undefined, options)),
+	/** Unloads the handler shown in this window for `owner`, if any. */
+	previewHostHide: (request: PreviewHostHideRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("preview_host_hide", { request }, options)),
 	/**
-	 * Whether the handler shown in this window for `path` is still there: false when none
-	 * shows; an error saying so when it stopped.
+	 * Whether the handler shown in this window for `owner` is still there: false when none
+	 * of theirs shows; an error saying so when it stopped.
 	 */
-	previewHostCheck: (request: PreviewOpenRequest, options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("preview_host_check", { request }, options)),
+	previewHostCheck: (request: PreviewHostCheckRequest, options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("preview_host_check", { request }, options)),
 	/** Opens Files' viewer at a picture, beside this window. */
 	viewerOpen: (request: PathRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("viewer_open", { request }, options)),
 	/** What this viewer window shows first: its picture's folder. */
@@ -4399,9 +4399,20 @@ export type PreviewFile = {
 	size: number,
 };
 
+export type PreviewHostCheckRequest = {
+	path: string,
+	owner: number,
+};
+
+export type PreviewHostHideRequest = {
+	owner: number,
+};
+
 export type PreviewHostRequest = {
 	path: string,
 	rect: HostRect,
+	/**  The panel asking, as it numbers itself: its late hide leaves a newer one's handler. */
+	owner: number,
 };
 
 export type PreviewOpenRequest = {

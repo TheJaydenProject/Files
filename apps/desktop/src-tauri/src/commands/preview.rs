@@ -92,6 +92,19 @@ pub struct HostRect {
 pub struct PreviewHostRequest {
     pub path: String,
     pub rect: HostRect,
+    /// The panel asking, as it numbers itself: its late hide leaves a newer one's handler.
+    pub owner: u32,
+}
+
+#[derive(Debug, Deserialize, specta::Type)]
+pub struct PreviewHostHideRequest {
+    pub owner: u32,
+}
+
+#[derive(Debug, Deserialize, specta::Type)]
+pub struct PreviewHostCheckRequest {
+    pub path: String,
+    pub owner: u32,
 }
 
 /// The preview thread, started the first time a handler shows.
@@ -133,33 +146,36 @@ pub fn preview_host_show(
     };
     let parent = parent_of(&window)?;
     hosting()?
-        .show(parent, &clsid, &path, rect_of(request.rect))
+        .show(parent, request.owner, &clsid, &path, rect_of(request.rect))
         .map_err(|e| host_error(&extension, e))?;
     Ok(true)
 }
 
-/// Unloads the handler shown in this window, if any.
+/// Unloads the handler shown in this window for `owner`, if any.
 #[tauri::command(async)]
-pub fn preview_host_hide(window: tauri::Window) -> Result<(), IpcError> {
+pub fn preview_host_hide(
+    window: tauri::Window,
+    request: PreviewHostHideRequest,
+) -> Result<(), IpcError> {
     if let Some(hosting) = HOSTING.get() {
-        hosting.hide(parent_of(&window)?);
+        hosting.hide(parent_of(&window)?, request.owner);
     }
     Ok(())
 }
 
-/// Whether the handler shown in this window for `path` is still there: false when none
-/// shows; an error saying so when it stopped.
+/// Whether the handler shown in this window for `owner` is still there: false when none
+/// of theirs shows; an error saying so when it stopped.
 #[tauri::command(async)]
 pub fn preview_host_check(
     window: tauri::Window,
-    request: PreviewOpenRequest,
+    request: PreviewHostCheckRequest,
 ) -> Result<bool, IpcError> {
     let Some(hosting) = HOSTING.get() else {
         return Ok(false);
     };
     let extension = extension_of(Path::new(&request.path)).unwrap_or_default();
     hosting
-        .check(parent_of(&window)?)
+        .check(parent_of(&window)?, request.owner)
         .map_err(|e| host_error(&extension, e))
 }
 

@@ -1,6 +1,16 @@
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import { HandlerPreview, hostRectOf, isSameRect } from "./handler-preview";
+import {
+  HandlerPreview,
+  hostRectOf,
+  isSameRect,
+  takeOwner,
+} from "./handler-preview";
+
+test("each showing takes a number of its own", () => {
+  const first = takeOwner();
+  expect(takeOwner()).toBe(first + 1);
+});
 
 test("the handler's area is measured in the window's own pixels (B-26)", () => {
   // At 150 % the page's 100 px are the window's 150.

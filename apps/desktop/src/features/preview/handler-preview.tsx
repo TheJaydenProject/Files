@@ -6,6 +6,23 @@ import "./preview.css";
 /** How often Files looks whether the handler's window moved or its process ended. */
 const CHECK_MS = 1000;
 
+/**
+ * The last number a panel took: each showing gets its own, so a hide that lands late
+ * (React mounts twice in development; a quick change of file does the same) leaves a
+ * newer showing's handler alone.
+ */
+let lastOwner = 0;
+
+/**
+ * A new showing's number. Taken through a call: the React Compiler reads a plain alias
+ * of a module variable (`const owner = lastOwner`) as the variable itself, so a late
+ * hide named the newer showing and unloaded its handler (seen in the app).
+ */
+export function takeOwner(): number {
+  lastOwner += 1;
+  return lastOwner;
+}
+
 /** The area's place in the window's own pixels, from the page's. */
 export function hostRectOf(
   box: { left: number; top: number; width: number; height: number },
@@ -46,6 +63,7 @@ export function HandlerPreview({
   useEffect(() => {
     const area = areaRef.current;
     if (area === null) return;
+    const owner = takeOwner();
     let isCurrent = true;
     let isShown = false;
     let isEnded = false;
@@ -54,11 +72,12 @@ export function HandlerPreview({
 
     const rectNow = () =>
       hostRectOf(area.getBoundingClientRect(), window.devicePixelRatio);
+    const hide = () => commands.previewHostHide({ owner });
     const end = (message: string) => {
       isEnded = true;
       isShown = false;
       setShowing({ message });
-      void commands.previewHostHide();
+      void hide();
     };
     const place = async () => {
       if (!isCurrent || isEnded) return;
@@ -66,17 +85,18 @@ export function HandlerPreview({
         if (isShown) {
           isShown = false;
           last = null;
-          await commands.previewHostHide();
+          await hide();
         }
         return;
       }
       const rect = rectNow();
       if (isShown && last !== null && isSameRect(rect, last)) return;
       last = rect;
-      const answer = await commands.previewHostShow({ path, rect });
-      // Unmounted while it asked: a show that landed after the hide is taken back.
+      const answer = await commands.previewHostShow({ path, rect, owner });
+      // Unmounted while it asked: a show that landed after the hide is taken back, and
+      // only it, as the hide names this showing.
       if (!isCurrent) {
-        void commands.previewHostHide();
+        void hide();
         return;
       }
       if (answer.status === "error") {
@@ -98,7 +118,7 @@ export function HandlerPreview({
     const timer = setInterval(() => {
       if (!isShown) return;
       void place();
-      void commands.previewHostCheck({ path }).then((answer) => {
+      void commands.previewHostCheck({ path, owner }).then((answer) => {
         if (isCurrent && isShown && answer.status === "error") {
           end(answer.error.message);
         }
@@ -109,7 +129,7 @@ export function HandlerPreview({
       resized.disconnect();
       unsubscribe();
       clearInterval(timer);
-      void commands.previewHostHide();
+      void hide();
     };
   }, [path, fallback]);
 

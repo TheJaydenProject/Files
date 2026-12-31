@@ -73,10 +73,12 @@ impl PreviewHosting {
     }
 
     /// Shows `path` with the handler `clsid` (a "{…}" CLSID) over `rect`, client pixels of
-    /// the window `parent`; when that window shows that file already, only moves it.
+    /// the window `parent`, for `owner` (the panel that asks, as it numbers itself); when
+    /// that window shows that file already, only moves it, and it is `owner`'s now.
     pub fn show(
         &self,
         parent: isize,
+        owner: u32,
         clsid: &str,
         path: &Path,
         rect: Rect,
@@ -84,28 +86,39 @@ impl PreviewHosting {
         let (clsid, path) = (clsid.to_owned(), path.to_path_buf());
         self.thread
             .run(ANSWER_WITHIN, move || {
-                with_host(parent, |host| host.show(&clsid, &path, rect))
+                with_host(parent, |host| host.show(owner, &clsid, &path, rect))
             })
             .unwrap_or(Err(HostError::NotAnswering))
     }
 
-    /// Unloads the handler over `parent`, if one shows there.
-    pub fn hide(&self, parent: isize) {
+    /// Unloads the handler over `parent` when it is `owner`'s (or none shows there).
+    pub fn hide(&self, parent: isize, owner: u32) {
         self.thread.spawn(move || {
-            HOSTS.with(|hosts| hosts.borrow_mut().remove(&parent));
+            HOSTS.with(|hosts| {
+                let mut hosts = hosts.borrow_mut();
+                let is_theirs = hosts
+                    .get(&parent)
+                    .is_some_and(|host| host.shown.as_ref().is_none_or(|s| s.owner == owner));
+                if is_theirs {
+                    hosts.remove(&parent);
+                }
+            });
         });
     }
 
-    /// Whether a handler shows over `parent`: Ok(false) when none does, Stopped when its
-    /// process has ended since it showed.
-    pub fn check(&self, parent: isize) -> Result<bool, HostError> {
+    /// Whether `owner`'s handler shows over `parent`: Ok(false) when none of theirs does,
+    /// Stopped when its process has ended since it showed.
+    pub fn check(&self, parent: isize, owner: u32) -> Result<bool, HostError> {
         self.thread
             .run(ANSWER_WITHIN, move || {
                 HOSTS.with(|hosts| {
-                    hosts
-                        .borrow_mut()
-                        .get_mut(&parent)
-                        .map_or(Ok(false), PreviewHost::check)
+                    let mut hosts = hosts.borrow_mut();
+                    match hosts.get_mut(&parent) {
+                        Some(host) if host.shown.as_ref().is_some_and(|s| s.owner == owner) => {
+                            host.check()
+                        }
+                        _ => Ok(false),
+                    }
                 })
             })
             .unwrap_or(Err(HostError::NotAnswering))
@@ -116,6 +129,7 @@ impl PreviewHosting {
     fn show_handler(
         &self,
         parent: isize,
+        owner: u32,
         path: &Path,
         rect: Rect,
         make: impl FnOnce() -> IPreviewHandler + Send + 'static,
@@ -123,7 +137,7 @@ impl PreviewHosting {
         let path = path.to_path_buf();
         self.thread
             .run(ANSWER_WITHIN, move || {
-                with_host(parent, |host| host.show_with(make(), &path, rect))
+                with_host(parent, |host| host.show_with(owner, make(), &path, rect))
             })
             .unwrap_or(Err(HostError::NotAnswering))
     }
@@ -162,6 +176,8 @@ struct PreviewHost {
 struct Shown {
     handler: IPreviewHandler,
     path: PathBuf,
+    /// The panel it shows for: a panel's late hide leaves a newer panel's handler alone.
+    owner: u32,
     /// Its window has been seen in ours: some handlers make it a moment after DoPreview.
     had_window: bool,
 }
@@ -181,8 +197,9 @@ impl PreviewHost {
         })
     }
 
-    fn show(&mut self, clsid: &str, path: &Path, rect: Rect) -> Result<(), HostError> {
-        if self.shown.as_ref().is_some_and(|shown| shown.path == path) {
+    fn show(&mut self, owner: u32, clsid: &str, path: &Path, rect: Rect) -> Result<(), HostError> {
+        if let Some(shown) = self.shown.as_mut().filter(|shown| shown.path == path) {
+            shown.owner = owner;
             return self.place(rect);
         }
         self.unload();
@@ -193,11 +210,12 @@ impl PreviewHost {
         // process, so it can't take this one down.
         let handler: IPreviewHandler =
             unsafe { CoCreateInstance(&clsid, None, CLSCTX_LOCAL_SERVER) }.map_err(classify)?;
-        self.show_with(handler, path, rect)
+        self.show_with(owner, handler, path, rect)
     }
 
     fn show_with(
         &mut self,
+        owner: u32,
         handler: IPreviewHandler,
         path: &Path,
         rect: Rect,
@@ -224,6 +242,7 @@ impl PreviewHost {
         self.shown = Some(Shown {
             handler,
             path: path.to_path_buf(),
+            owner,
             had_window,
         });
         Ok(())
@@ -651,23 +670,58 @@ mod tests {
         let file = Path::new(r"C:\files-test\a.xyz");
 
         // A handler whose process ends while it previews: Files hears that it stopped.
-        let shown = hosting.show_handler(parent, file, rect, || StandIn::handler(true));
+        let shown = hosting.show_handler(parent, 1, file, rect, || StandIn::handler(true));
         assert!(matches!(shown, Err(HostError::Stopped)), "{shown:?}");
-        assert!(matches!(hosting.check(parent), Ok(false)));
+        assert!(matches!(hosting.check(parent, 1), Ok(false)));
 
         // Files carries on: the next handler shows.
         let other = Path::new(r"C:\files-test\b.xyz");
-        let shown = hosting.show_handler(parent, other, rect, || StandIn::handler(false));
+        let shown = hosting.show_handler(parent, 1, other, rect, || StandIn::handler(false));
         assert!(shown.is_ok(), "{shown:?}");
-        assert!(matches!(hosting.check(parent), Ok(true)));
+        assert!(matches!(hosting.check(parent, 1), Ok(true)));
 
         // Its process ends after it showed: its window goes, and Files hears it stopped.
         end_handler_process(&hosting, parent);
-        let checked = hosting.check(parent);
+        let checked = hosting.check(parent, 1);
         assert!(matches!(checked, Err(HostError::Stopped)), "{checked:?}");
 
-        hosting.hide(parent);
-        assert!(matches!(hosting.check(parent), Ok(false)));
+        hosting.hide(parent, 1);
+        assert!(matches!(hosting.check(parent, 1), Ok(false)));
+    }
+
+    #[test]
+    fn a_late_hide_leaves_a_newer_panels_handler() {
+        // The panel shows a file, then shows it again from a new mount (React mounts twice
+        // in development; a quick change of file does the same) before the first mount's
+        // hide lands: that hide leaves the newer mount's handler showing.
+        let hosting = PreviewHosting::start().unwrap();
+        let parent = test_parent(&hosting);
+        let rect = Rect {
+            left: 0,
+            top: 0,
+            right: 200,
+            bottom: 100,
+        };
+        let file = Path::new(r"C:\files-test\a.xyz");
+        hosting
+            .show_handler(parent, 1, file, rect, || StandIn::handler(false))
+            .unwrap();
+        // Shown for the newer mount by the plain path, as the app shows it: the same file
+        // is only moved, and is the newer mount's now.
+        hosting
+            .thread
+            .run(WAIT, move || {
+                with_host(parent, |host| host.show(2, "{unused}", file, rect))
+            })
+            .unwrap()
+            .unwrap();
+        hosting.hide(parent, 1);
+        assert!(matches!(hosting.check(parent, 2), Ok(true)));
+        // The older mount sees nothing of its own.
+        assert!(matches!(hosting.check(parent, 1), Ok(false)));
+
+        hosting.hide(parent, 2);
+        assert!(matches!(hosting.check(parent, 2), Ok(false)));
     }
 
     #[test]
@@ -688,7 +742,7 @@ mod tests {
             right: 400,
             bottom: 300,
         };
-        hosting.show(parent, &clsid, &font, rect).unwrap();
+        hosting.show(parent, 1, &clsid, &font, rect).unwrap();
         let has_window = hosting
             .thread
             .run(WAIT, move || {
@@ -696,8 +750,8 @@ mod tests {
             })
             .unwrap();
         // Unloaded and let go now, so prevhost.exe can end.
-        hosting.hide(parent);
-        assert!(matches!(hosting.check(parent), Ok(false)));
+        hosting.hide(parent, 1);
+        assert!(matches!(hosting.check(parent, 1), Ok(false)));
         assert!(has_window, "the previewer drew its window in ours");
     }
 
