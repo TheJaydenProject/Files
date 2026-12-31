@@ -78,11 +78,29 @@ pub fn git_group(state: Option<GitBadge>) -> GroupLabel {
     }
 }
 
-/// The local time zone as an offset from UTC, for the date groups.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// The local time zone, for the date groups: minutes ahead of UTC at a moment
+/// (milliseconds since 1970), so each date is read with its own day's offset.
+#[derive(Debug, Clone, Copy)]
 pub struct Tz {
-    pub offset_minutes: i32,
+    pub offset_at: fn(i64) -> i32,
 }
+
+impl Default for Tz {
+    /// UTC.
+    fn default() -> Self {
+        Tz { offset_at: |_| 0 }
+    }
+}
+
+/// The same zone when it's the same function: a listing groups again only when the zone
+/// (or the time) it grouped by changes.
+impl PartialEq for Tz {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::fn_addr_eq(self.offset_at, other.offset_at)
+    }
+}
+
+impl Eq for Tz {}
 
 /// A group's name and where it stands: groups show by rank, then by title, ignoring case
 /// as names sort ("C:\a" before "C:\Docs").
@@ -203,9 +221,10 @@ fn date_group(ms: i64, now_ms: i64, tz: &Tz) -> GroupLabel {
     if ms <= NO_DATE_BEFORE {
         return label(u32::MAX, "No date");
     }
-    let offset = i64::from(tz.offset_minutes) * 60_000;
-    let day = ms.saturating_add(offset).div_euclid(DAY_MS);
-    let today = now_ms.saturating_add(offset).div_euclid(DAY_MS);
+    // Each moment on its own day's clock: a summer evening stays on its summer date.
+    let local = |at: i64| at.saturating_add(i64::from((tz.offset_at)(at)) * 60_000);
+    let day = local(ms).div_euclid(DAY_MS);
+    let today = local(now_ms).div_euclid(DAY_MS);
     if day > today {
         return label(0, "Later");
     }
@@ -378,14 +397,7 @@ mod tests {
         );
         // A local time zone moves the day's edge: 11 pm UTC is tomorrow in UTC+2.
         let late = at(NOW + 11 * 3_600_000);
-        let east = group_of(
-            GroupBy::Modified,
-            &late,
-            NOW,
-            &Tz {
-                offset_minutes: 120,
-            },
-        );
+        let east = group_of(GroupBy::Modified, &late, NOW, &Tz { offset_at: |_| 120 });
         assert_eq!(east.map(|label| label.title).as_deref(), Some("Later"));
         // Created and accessed use their own dates.
         let created = GroupFacts {
@@ -394,6 +406,31 @@ mod tests {
         };
         assert_eq!(title(GroupBy::Created, &created), "Yesterday");
         assert_eq!(title(GroupBy::Accessed, &created), "Today");
+    }
+
+    /// Central Europe in 2026: summer time (UTC+2) from 29 March to 25 October, 01:00 UTC.
+    fn europe(ms: i64) -> i32 {
+        if (1_774_746_000_000..1_792_890_000_000).contains(&ms) {
+            120
+        } else {
+            60
+        }
+    }
+
+    #[test]
+    fn a_date_falls_on_the_day_its_own_offset_says() {
+        // Monday 26 October 2026, 00:30 in Central Europe: winter time (UTC+1) since
+        // Sunday.
+        let now = 1_792_971_000_000;
+        // 22:30 UTC on Saturday the 24th was 00:30 on Sunday on that day's summer clock:
+        // yesterday, not last week.
+        let saved = GroupFacts {
+            modified_ms: 1_792_881_000_000,
+            ..file("a")
+        };
+        let tz = Tz { offset_at: europe };
+        let group = group_of(GroupBy::Modified, &saved, now, &tz).map(|g| g.title);
+        assert_eq!(group.as_deref(), Some("Yesterday"));
     }
 
     #[test]

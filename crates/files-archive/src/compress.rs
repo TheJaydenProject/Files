@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::ArchiveError;
+use crate::index::OffsetAt;
 
 /// How much is read at a time, and so how often the caller hears of it.
 const CHUNK: usize = 1 << 20;
@@ -116,17 +117,17 @@ pub fn plan_pack(sources: &[PathBuf]) -> Result<Planned, ArchiveError> {
 }
 
 /// Writes `entries` into a new archive at `out`: a zip with Deflate, or a 7z with LZMA2.
-/// A zip keeps times as this PC's clock shows them (`utc_offset_minutes` from UTC).
+/// A zip keeps times as this PC's clock showed them on each file's own date (`offset_at`).
 pub fn pack<P: Pack>(
     entries: &[ToPack],
     out: &Path,
     kind: NewArchive,
-    utc_offset_minutes: i32,
+    offset_at: OffsetAt,
     hooks: &mut P,
 ) -> Result<(), P::Error> {
     let file = File::create(out).map_err(|e| unwritable(&e))?;
     match kind {
-        NewArchive::Zip => pack_zip(entries, file, utc_offset_minutes, hooks),
+        NewArchive::Zip => pack_zip(entries, file, offset_at, hooks),
         NewArchive::SevenZ => pack_7z(entries, file, hooks),
     }
 }
@@ -134,7 +135,7 @@ pub fn pack<P: Pack>(
 fn pack_zip<P: Pack>(
     entries: &[ToPack],
     file: File,
-    utc_offset_minutes: i32,
+    offset_at: OffsetAt,
     hooks: &mut P,
 ) -> Result<(), P::Error> {
     let mut writer = zip::ZipWriter::new(BufWriter::new(file));
@@ -145,7 +146,7 @@ fn pack_zip<P: Pack>(
         hooks.adding(&entry.label)?;
         let name = entry.label.replace('\\', "/");
         let options = plain
-            .last_modified_time(zip_time(entry.modified, utc_offset_minutes))
+            .last_modified_time(zip_time(entry.modified, offset_at))
             .large_file(entry.size >= ZIP64_FROM);
         if entry.is_dir {
             writer
@@ -254,14 +255,14 @@ fn sevenz_unwritable(e: &sevenz_rust2::Error) -> ArchiveError {
 }
 
 /// `time` as a zip keeps it: the clock time where it is made, from 1980 to 2107.
-fn zip_time(time: Option<SystemTime>, utc_offset_minutes: i32) -> zip::DateTime {
+fn zip_time(time: Option<SystemTime>, offset_at: OffsetAt) -> zip::DateTime {
     let Some(secs) = time
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .and_then(|since| i64::try_from(since.as_secs()).ok())
     else {
         return zip::DateTime::default();
     };
-    let local = secs + i64::from(utc_offset_minutes) * 60;
+    let local = secs + i64::from(offset_at(secs.saturating_mul(1000))) * 60;
     let (days, of_day) = (local.div_euclid(86_400), local.rem_euclid(86_400));
     let (year, month, day) = civil_from_days(days);
     let parts = (
@@ -308,5 +309,16 @@ mod tests {
         assert_eq!(civil_from_days(20_605), (2026, 6, 1));
         assert_eq!(civil_from_days(11_016), (2000, 2, 29));
         assert_eq!(civil_from_days(-1), (1969, 12, 31));
+    }
+
+    #[test]
+    fn a_zip_keeps_each_files_time_on_the_clock_of_its_own_date() {
+        let at = |ms: u64| Some(UNIX_EPOCH + std::time::Duration::from_millis(ms));
+        // 10:00 UTC on 1 July 2026 is noon on a Central European summer clock.
+        let summer = zip_time(at(1_782_900_000_000), crate::index::tests::europe);
+        assert_eq!((summer.day(), summer.hour(), summer.minute()), (1, 12, 0));
+        // 11:00 UTC on 15 January 2026 is noon on its winter clock.
+        let winter = zip_time(at(1_768_474_800_000), crate::index::tests::europe);
+        assert_eq!((winter.day(), winter.hour(), winter.minute()), (15, 12, 0));
     }
 }

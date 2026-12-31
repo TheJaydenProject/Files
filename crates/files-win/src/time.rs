@@ -49,8 +49,53 @@ pub fn utc_offset_minutes() -> i32 {
 /// How many minutes the local time was, or will be, ahead of UTC at `ms` milliseconds
 /// since 1970 (UTC), by this PC's time zone and that year's summer-time rules: a file
 /// saved in summer reads its summer hour in winter too. The offset now when Windows can't
-/// say.
+/// say. Remembered by day, as a folder grouped by date asks about each of its files.
+//
+// SIMPLIFICATION: days are remembered for the thread's life, so a time zone changed while
+// Files runs shows in dates already seen only after a restart; the upgrade path is
+// clearing the days on WM_TIMECHANGE.
 pub fn utc_offset_minutes_at(ms: i64) -> i32 {
+    thread_local! {
+        static DAYS: std::cell::RefCell<DayCache> = std::cell::RefCell::new(DayCache::default());
+    }
+    DAYS.with(|days| days.borrow_mut().offset(ms, offset_from_windows))
+}
+
+const DAY_MS: i64 = 86_400_000;
+
+/// Offsets by UTC day: a zone changes its offset at most once in a day, so a look at each
+/// end of a day answers for all of it, and only a day with a change asks again.
+#[derive(Default)]
+struct DayCache {
+    /// The day's offset, or None for a day whose clocks change.
+    days: std::collections::HashMap<i64, Option<i32>>,
+}
+
+impl DayCache {
+    /// About 22 years of days, then they're forgotten and looked up again.
+    const KEPT: usize = 8192;
+
+    fn offset(&mut self, ms: i64, lookup: impl Fn(i64) -> i32) -> i32 {
+        let day = ms.div_euclid(DAY_MS);
+        let whole = match self.days.get(&day) {
+            Some(whole) => *whole,
+            None => {
+                let start = day.saturating_mul(DAY_MS);
+                let (first, last) = (lookup(start), lookup(start.saturating_add(DAY_MS - 1)));
+                if self.days.len() >= Self::KEPT {
+                    self.days.clear();
+                }
+                let whole = (first == last).then_some(first);
+                self.days.insert(day, whole);
+                whole
+            }
+        };
+        whole.unwrap_or_else(|| lookup(ms))
+    }
+}
+
+/// `utc_offset_minutes_at`, asking Windows every time.
+fn offset_from_windows(ms: i64) -> i32 {
     let Some(ticks) = ms
         .checked_add(MS_1601_TO_1970)
         .and_then(|from_1601| from_1601.checked_mul(10_000))
@@ -119,6 +164,56 @@ mod tests {
             + i64::from(now.hour) * 60
             + i64::from(now.minute);
         assert!((local - i64::from(offset) - utc).abs() <= 1);
+    }
+
+    /// Central Europe in 2026: summer time (UTC+2) from 29 March to 25 October, 01:00 UTC.
+    fn europe(ms: i64) -> i32 {
+        if (1_774_746_000_000..1_792_890_000_000).contains(&ms) {
+            120
+        } else {
+            60
+        }
+    }
+
+    #[test]
+    fn a_day_is_looked_up_once_unless_its_clocks_change() {
+        let asked = std::cell::Cell::new(0);
+        let lookup = |ms: i64| {
+            asked.set(asked.get() + 1);
+            europe(ms)
+        };
+        let mut days = DayCache::default();
+        // A whole summer day, every quarter hour: two lookups, one at each end.
+        let july = 1_782_864_000_000;
+        for quarter in 0..96 {
+            let ms = july + quarter * 900_000;
+            assert_eq!(days.offset(ms, lookup), europe(ms));
+        }
+        assert_eq!(asked.get(), 2);
+        // 25 October, when the clocks go back at 01:00 UTC: each moment asks again.
+        let change = 1_792_886_400_000;
+        for quarter in 0..96 {
+            let ms = change + quarter * 900_000;
+            assert_eq!(days.offset(ms, lookup), europe(ms), "{ms}");
+        }
+        assert_eq!(asked.get(), 2 + 2 + 96);
+    }
+
+    #[test]
+    fn a_remembered_day_gives_what_windows_says_through_a_change_of_clocks() {
+        // Every quarter hour of 2026 (zones change their offset only on a quarter hour),
+        // asked twice so the second answer comes from what was remembered.
+        let start = 1_767_225_600_000_i64;
+        for round in 0..2 {
+            for quarter in 0..(365 * 96) {
+                let ms = start + quarter * 900_000;
+                assert_eq!(
+                    utc_offset_minutes_at(ms),
+                    offset_from_windows(ms),
+                    "round {round}, {ms}"
+                );
+            }
+        }
     }
 
     #[test]

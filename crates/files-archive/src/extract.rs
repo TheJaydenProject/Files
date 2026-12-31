@@ -12,14 +12,13 @@ use crate::index::{
     clock_ticks, decoder, normalize, read_head, sevenz_error, sevenz_password, single_name,
     stream_format, tar_error, unix_ticks, zip_error,
 };
-use crate::{ArchiveError, UnsafePath, When, safe_join};
+use crate::{ArchiveError, OffsetAt, UnsafePath, When, safe_join};
 
 /// How much is read and written at a time, and so how often the caller hears of it.
 const CHUNK: usize = 1 << 20;
 /// What a file is called while it is written (DESIGN D-16), as copies are.
 const PARTIAL: &str = ".files-partial";
 const TICKS_PER_SECOND: i64 = 10_000_000;
-const TICKS_PER_MINUTE: i64 = 60 * TICKS_PER_SECOND;
 const FILETIME_TO_UNIX: i64 = 11_644_473_600;
 
 /// One entry, as the archive stores it.
@@ -58,8 +57,8 @@ pub struct Unpacking<'a> {
     pub only: &'a [String],
     /// The folder inside the archive the chosen entries are in, left off their names.
     pub base: &'a str,
-    /// This PC's offset from UTC, for a zip's clock times.
-    pub utc_offset_minutes: i32,
+    /// This PC's offset from UTC on a date, for a zip's clock times.
+    pub offset_at: OffsetAt,
 }
 
 /// What the unpacking asks of its caller.
@@ -239,7 +238,7 @@ impl<U: Unpack> Run<'_, U> {
                 .map_err(|e| unwritable(item, &e))?;
             self.hooks.wrote(n as u64)?;
         }
-        if let Some(time) = system_time(item.modified, self.job.utc_offset_minutes) {
+        if let Some(time) = system_time(item.modified, self.job.offset_at) {
             // A file that keeps today's time is still whole.
             let _ = out.set_modified(time);
         }
@@ -534,13 +533,9 @@ fn partial_of(at: &Path, n: u32) -> PathBuf {
     at.with_file_name(format!("{kept}{suffix}"))
 }
 
-/// An entry's time as the file's; a zip's clock time counts as this PC's.
-fn system_time(when: When, utc_offset_minutes: i32) -> Option<SystemTime> {
-    let ticks = match when {
-        When::Unknown => return None,
-        When::Utc(ticks) => ticks,
-        When::Local(ticks) => ticks - i64::from(utc_offset_minutes) * TICKS_PER_MINUTE,
-    };
+/// An entry's time as the file's; a zip's clock time counts as this PC's on that date.
+fn system_time(when: When, offset_at: OffsetAt) -> Option<SystemTime> {
+    let ticks = when.utc_ticks(offset_at)?;
     let since_unix = ticks - FILETIME_TO_UNIX * TICKS_PER_SECOND;
     let span = Duration::from_nanos(since_unix.unsigned_abs().checked_mul(100)?);
     if since_unix >= 0 {
@@ -603,7 +598,7 @@ mod tests {
                 target,
                 only,
                 base,
-                utc_offset_minutes: 0,
+                offset_at: |_| 0,
             },
             &mut taker,
         )?;
@@ -776,7 +771,7 @@ mod tests {
             target: d.path(),
             only: &[],
             base: "",
-            utc_offset_minutes: 0,
+            offset_at: |_| 0,
         };
         let mut taker = Taker::default();
         let mut run = Run {

@@ -107,7 +107,7 @@ fn round_trip_zip_and_7z() {
     for kind in [NewArchive::Zip, NewArchive::SevenZ] {
         let out = d.path().join(format!("pack{}", kind.extension()));
         let mut packed = Packed::default();
-        pack(&planned.entries, &out, kind, 0, &mut packed).unwrap();
+        pack(&planned.entries, &out, kind, |_| 0, &mut packed).unwrap();
         assert_eq!(packed.bytes, total_bytes, "{kind:?}");
         assert_eq!(
             packed.added.first().map(String::as_str),
@@ -127,7 +127,7 @@ fn round_trip_zip_and_7z() {
                 target: &back,
                 only: &[],
                 base: "",
-                utc_offset_minutes: 0,
+                offset_at: |_| 0,
             },
             &mut Taker,
         )

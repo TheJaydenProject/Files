@@ -43,7 +43,14 @@ fn zip_in(dir: &Path, name: &str, files: &[(&str, Vec<u8>)]) -> PathBuf {
         .collect();
     let archive = dir.join(name);
     let planned = plan_pack(&sources).unwrap();
-    pack(&planned.entries, &archive, NewArchive::Zip, 0, &mut Quiet).unwrap();
+    pack(
+        &planned.entries,
+        &archive,
+        NewArchive::Zip,
+        |_| 0,
+        &mut Quiet,
+    )
+    .unwrap();
     archive
 }
 
@@ -243,7 +250,14 @@ fn names_windows_refuses_come_out_under_names_it_takes() {
     }
     let archive = d.path().join("odd.zip");
     let planned = plan_pack(&[verbatim("con.txt"), verbatim("trail. ")]).unwrap();
-    pack(&planned.entries, &archive, NewArchive::Zip, 0, &mut Quiet).unwrap();
+    pack(
+        &planned.entries,
+        &archive,
+        NewArchive::Zip,
+        |_| 0,
+        &mut Quiet,
+    )
+    .unwrap();
     let out = d.path().join("out");
     fs::create_dir(&out).unwrap();
 

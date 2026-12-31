@@ -39,6 +39,35 @@ pub enum When {
     Local(i64),
 }
 
+/// Minutes the local clock is ahead of UTC at a moment (milliseconds since 1970, UTC):
+/// the app gives `files_win::utc_offset_minutes_at`, tests a zone of their own.
+pub type OffsetAt = fn(i64) -> i32;
+
+const TICKS_PER_MINUTE: i64 = 60 * TICKS_PER_SECOND;
+
+impl When {
+    /// The moment in UTC ticks; None when unknown. A zip's clock time is read with the
+    /// offset this PC's zone has on that date, so a summer time stays a summer time when
+    /// read in winter.
+    pub fn utc_ticks(self, offset_at: OffsetAt) -> Option<i64> {
+        match self {
+            When::Unknown => None,
+            When::Utc(ticks) => Some(ticks),
+            When::Local(ticks) => Some(local_to_utc(ticks, offset_at)),
+        }
+    }
+}
+
+/// A clock time as UTC, with the offset of the moment it names. The moment isn't known
+/// until the offset is, so the offset is looked up twice: first as if the clock time were
+/// UTC, then at the moment that gives; an hour the clocks skip or repeat still lands
+/// within that hour.
+fn local_to_utc(local_ticks: i64, offset_at: OffsetAt) -> i64 {
+    let ms_of = |ticks: i64| ticks / 10_000 - FILETIME_TO_UNIX * 1000;
+    let first = local_ticks - i64::from(offset_at(ms_of(local_ticks))) * TICKS_PER_MINUTE;
+    local_ticks - i64::from(offset_at(ms_of(first))) * TICKS_PER_MINUTE
+}
+
 /// One file or folder inside an archive.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArchiveEntry {
@@ -611,9 +640,32 @@ fn tar_extract(reader: impl Read, inner: &str, out: &mut dyn Write) -> Result<u6
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::fixtures;
+
+    /// Central Europe in 2026: summer time (UTC+2) from 29 March to 25 October, 01:00 UTC.
+    pub(crate) fn europe(ms: i64) -> i32 {
+        if (1_774_746_000_000..1_792_890_000_000).contains(&ms) {
+            120
+        } else {
+            60
+        }
+    }
+
+    #[test]
+    fn a_zip_clock_time_is_read_with_the_offset_of_its_own_date() {
+        let ticks = |ms: i64| (ms + FILETIME_TO_UNIX * 1000) * 10_000;
+        const HOUR: i64 = 3_600_000;
+        // Noon on 1 July 2026 by the maker's summer clock (UTC+2) is 10:00 UTC.
+        let summer = When::Local(ticks(1_782_900_000_000 + 2 * HOUR));
+        assert_eq!(summer.utc_ticks(europe), Some(ticks(1_782_900_000_000)));
+        // Noon on 15 January 2026 (winter, UTC+1) is 11:00 UTC.
+        let winter = When::Local(ticks(1_768_474_800_000 + HOUR));
+        assert_eq!(winter.utc_ticks(europe), Some(ticks(1_768_474_800_000)));
+        assert_eq!(When::Utc(7).utc_ticks(europe), Some(7));
+        assert_eq!(When::Unknown.utc_ticks(europe), None);
+    }
 
     /// Every entry as "path | size" ("folder" for folders), in index order.
     fn listed(index: &ArchiveIndex) -> Vec<String> {

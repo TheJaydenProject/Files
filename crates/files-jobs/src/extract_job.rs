@@ -9,7 +9,7 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use files_archive::{ArchiveError, Item, Unpack, Unpacking, UnsafePath, When};
+use files_archive::{ArchiveError, Item, OffsetAt, Unpack, Unpacking, UnsafePath};
 use files_core::{ErrorCode, IpcError, format_size};
 
 use crate::ask::{Asked, ClashKind, ForAll};
@@ -225,7 +225,7 @@ impl ExtractJob {
         }
         ctx.set_totals(run.items_total, bytes_total);
         ctx.set_state(JobState::Running);
-        let offset = files_win::utc_offset_minutes();
+        let offset: OffsetAt = files_win::utc_offset_minutes_at;
         for source in chosen {
             let (target, is_fresh) = target_of(source, run)?;
             let mut hooks = Hooks {
@@ -246,7 +246,7 @@ impl ExtractJob {
                     target: &target,
                     only: &source.only,
                     base: &source.base,
-                    utc_offset_minutes: offset,
+                    offset_at: offset,
                 },
                 &mut hooks,
             )
@@ -413,7 +413,7 @@ struct Hooks<'a> {
     /// The archive's Mark of the Web, which every file taken out of it keeps.
     zone: Option<Vec<u8>>,
     current: String,
-    offset: i32,
+    offset: OffsetAt,
 }
 
 impl Hooks<'_> {
@@ -431,13 +431,10 @@ impl Hooks<'_> {
         let Ok(target) = item_info(at) else {
             return Ok(Some((at.to_path_buf(), false)));
         };
-        let modified_ms = match item.modified {
-            When::Unknown => 0,
-            When::Utc(ticks) => ticks / TICKS_PER_MS - FILETIME_TO_UNIX_MS,
-            When::Local(ticks) => {
-                ticks / TICKS_PER_MS - FILETIME_TO_UNIX_MS - i64::from(self.offset) * 60_000
-            }
-        };
+        let modified_ms = item
+            .modified
+            .utc_ticks(self.offset)
+            .map_or(0, |ticks| ticks / TICKS_PER_MS - FILETIME_TO_UNIX_MS);
         let source = ItemInfo {
             name: item
                 .path
