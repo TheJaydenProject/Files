@@ -7,5 +7,5 @@ mod payload;
 mod session;
 
 pub use integration::{ShellOptions, spawn};
-pub use marks::{Mark, MarkParser, parse_marks};
+pub use marks::{Mark, MarkParser, parse_marks, parse_standard_marks};
 pub use session::{Output, Session, ShellChoice, pick_shell};

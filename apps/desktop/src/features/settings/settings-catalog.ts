@@ -329,6 +329,13 @@ export const ROW_WORDS = {
     "Terminal",
   ],
   terminalHistory: ["Shell history", "terminal.history", "Terminal"],
+  terminalMarks: [
+    "Follow other shells' folder marks",
+    "terminal.marks",
+    "Terminal",
+    "OSC 7",
+    "Git Bash",
+  ],
   linkKey: [
     "This PC's Link key",
     "link.key",

@@ -205,6 +205,9 @@ pub struct TerminalConfig {
     #[specta(type = String)]
     #[schemars(extend("pattern" = r"^(?:person|off|[A-Za-z]:[\\/].*|\\\\.*)$"))]
     pub history: String,
+    /// The pane follows the folder marks (OSC 7, OSC 9;9) other shells' prompts print, for
+    /// a shell without Files' script (B-33); they only ever move the pane.
+    pub marks: bool,
 }
 
 fn a_history_setting<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
@@ -226,6 +229,7 @@ impl Default for TerminalConfig {
             size: 14,
             close: true,
             history: "person".to_owned(),
+            marks: true,
         }
     }
 }
@@ -1157,6 +1161,13 @@ pub enum KeyBinding {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminals_follow_other_shells_folder_marks_unless_told() {
+        assert!(Config::default().terminal.marks);
+        let config: Config = toml::from_str("[terminal]\nmarks = false\n").unwrap();
+        assert!(!config.terminal.marks);
+    }
 
     #[test]
     fn the_tree_lists_wsl_distros_unless_told() {

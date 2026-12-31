@@ -5391,6 +5391,11 @@ export type TerminalConfig_Deserialize = {
 	close?: boolean,
 	/**  The shell's history: `person`, `off`, or a full path. */
 	history?: string,
+	/**
+	 *  The pane follows the folder marks (OSC 7, OSC 9;9) other shells' prompts print, for
+	 *  a shell without Files' script (B-33); they only ever move the pane.
+	 */
+	marks?: boolean,
 };
 
 /**  `[terminal]`: the embedded terminal (DESIGN 8.2, 7.8). */
@@ -5408,6 +5413,11 @@ export type TerminalConfig_Serialize = {
 	close: boolean,
 	/**  The shell's history: `person`, `off`, or a full path. */
 	history: string,
+	/**
+	 *  The pane follows the folder marks (OSC 7, OSC 9;9) other shells' prompts print, for
+	 *  a shell without Files' script (B-33); they only ever move the pane.
+	 */
+	marks: boolean,
 };
 
 /**  What a terminal sends its window. */

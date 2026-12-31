@@ -1021,6 +1021,11 @@
           "pattern": "^(?:person|off|[A-Za-z]:[\\\\/].*|\\\\\\\\.*)$",
           "type": "string"
         },
+        "marks": {
+          "default": true,
+          "description": "The pane follows the folder marks (OSC 7, OSC 9;9) other shells' prompts print, for a shell without Files' script; they only ever move the pane.",
+          "type": "boolean"
+        },
         "program": {
           "default": "",
           "description": "The shell's full path when it isn't on PATH; empty means \"From PATH\".",
@@ -1607,6 +1612,7 @@
       "default": {
         "close": true,
         "history": "person",
+        "marks": true,
         "program": "",
         "shell": "auto",
         "size": 14
