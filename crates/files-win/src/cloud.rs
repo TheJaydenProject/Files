@@ -197,7 +197,8 @@ pub fn set_cloud_keep_with(
     use std::os::windows::fs::MetadataExt;
     let found = facts(path).map_err(|e| {
         // ERROR_NOT_A_CLOUD_FILE; any sync provider's files are cloud files (13A fix X30).
-        if e.raw_os_error() == Some(376) {
+        // ERROR_INVALID_FUNCTION and ERROR_NOT_SUPPORTED: no cloud filter on that drive.
+        if matches!(e.raw_os_error(), Some(376 | 1 | 50)) {
             "It isn't a file a cloud provider keeps.".to_owned()
         } else {
             e.to_string()
@@ -344,6 +345,24 @@ mod tests {
             is_open: false,
         };
         assert!(free_refusal(&away).is_some());
+    }
+
+    #[test]
+    fn a_drive_without_a_cloud_filter_is_refused_by_name() {
+        // CfGetPlaceholderInfo answers ERROR_INVALID_FUNCTION where no cloud filter is
+        // attached (a PC without OneDrive, an exFAT stick) and ERROR_NOT_SUPPORTED on some
+        // network shares; seen on GitHub's runner, which has no OneDrive.
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("plain.txt");
+        std::fs::write(&file, "x").unwrap();
+        for code in [1, 50] {
+            let no_filter = |_: &Path| Err(io::Error::from_raw_os_error(code));
+            assert_eq!(
+                set_cloud_keep_with(&file, false, no_filter),
+                Err("It isn't a file a cloud provider keeps.".to_owned()),
+                "os error {code}"
+            );
+        }
     }
 
     #[test]
