@@ -7,7 +7,8 @@ import type { CloudControls } from "../../commands/cloud-commands";
 import { notify } from "../notifications/notes";
 import { activePane } from "./active-pane";
 
-/** What OneDrive was asked, then each refusal with its reason (B-28). */
+/** What the cloud provider was asked, then each refusal with its reason (B-28), in words
+ * for any provider (13A fix X30). */
 export function cloudOutcomeMessage(
   outcome: CloudKeepOutcome,
   keep: boolean,
@@ -18,8 +19,8 @@ export function cloudOutcomeMessage(
       ? []
       : [
           keep
-            ? `OneDrive keeps ${files} on this device.`
-            : `OneDrive frees the space of ${files}.`,
+            ? `Keeping ${files} on this device.`
+            : `Freeing up the space of ${files}.`,
         ];
   return [...asked, ...outcome.refused].join(" ");
 }

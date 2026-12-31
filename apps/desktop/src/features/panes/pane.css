@@ -527,6 +527,26 @@
   max-width: 100%;
 }
 
+/* The name and a cloud file's mark: the name clips, the mark after it stays in view
+   (13A fix X30). */
+.pane-tile-line {
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.pane-cells[data-view="tiles"] .pane-tile-line,
+.pane-cells[data-view="small"] .pane-tile-line,
+.pane-cells[data-view="list"] .pane-tile-line {
+  justify-content: flex-start;
+}
+
+.pane-tile-line > .pane-tile-name {
+  min-width: 0;
+}
+
 /* Up to two lines under a picture, then an ellipsis. */
 .pane-tile-name {
   display: -webkit-box;

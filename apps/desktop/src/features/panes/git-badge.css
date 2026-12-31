@@ -75,11 +75,19 @@
   color: var(--git-untracked);
 }
 
-/* A OneDrive file's state after its name (B-28), in the row's own colour. */
+/* A cloud file's state after its name (B-28), in the row's own colour. */
 .cloud-mark {
   flex: none;
   margin-left: 6px;
   opacity: 0.75;
+}
+
+/* High Contrast draws it at full strength in the row's own system colour (13A fix X30). */
+@media (forced-colors: active) {
+  .cloud-mark {
+    opacity: 1;
+    color: inherit;
+  }
 }
 
 /* The icon with its badge. */

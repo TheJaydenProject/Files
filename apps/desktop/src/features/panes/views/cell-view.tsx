@@ -52,6 +52,27 @@ interface CellViewProps {
   onRenameDone(text: string | null): void;
 }
 
+/** A cell's name and, for a cloud file, its mark beside it: the name clips with an
+ * ellipsis, the mark stays in view (13A fix X30). */
+export function TileName({
+  name,
+  git,
+  cloud,
+}: {
+  name: string;
+  git: Row_Serialize["git"];
+  cloud: Row_Serialize["cloud"];
+}) {
+  return (
+    <span className="pane-tile-line">
+      <span className="pane-tile-name" data-git={git ?? undefined}>
+        {name}
+      </span>
+      {cloud !== null && <CloudMark state={cloud} />}
+    </span>
+  );
+}
+
 /**
  * The icon views (DESIGN Part II): thumbnails, tiles, large and small icons in rows of
  * cells, and List in columns that scroll sideways. Only the cells on screen are rendered
@@ -341,10 +362,7 @@ function Tile({
           </span>
           <span className="pane-tile-text">
             {renaming === null ? (
-              <span className="pane-tile-name" data-git={row.git ?? undefined}>
-                {row.name}
-                {row.cloud !== null && <CloudMark state={row.cloud} />}
-              </span>
+              <TileName name={row.name} git={row.git} cloud={row.cloud} />
             ) : (
               <RenameBox renaming={renaming} onDone={onRenameDone} />
             )}

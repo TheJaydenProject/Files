@@ -1,12 +1,13 @@
 import { expect, test } from "bun:test";
 import { cloudOutcomeMessage } from "./cloud-actions";
 
-test("what OneDrive was asked, and each refusal with its reason, are said", () => {
+test("what the cloud provider was asked, and each refusal with its reason, are said", () => {
+  // 13A fix X30: in words for any provider, not only OneDrive.
   expect(cloudOutcomeMessage({ done: 1, refused: [] }, false)).toBe(
-    "OneDrive frees the space of 1 file.",
+    "Freeing up the space of 1 file.",
   );
   expect(cloudOutcomeMessage({ done: 3, refused: [] }, true)).toBe(
-    "OneDrive keeps 3 files on this device.",
+    "Keeping 3 files on this device.",
   );
   expect(
     cloudOutcomeMessage(
@@ -20,6 +21,6 @@ test("what OneDrive was asked, and each refusal with its reason, are said", () =
       false,
     ),
   ).toBe(
-    "OneDrive frees the space of 2 files. a.docx: It's open in another program.",
+    "Freeing up the space of 2 files. a.docx: It's open in another program.",
   );
 });

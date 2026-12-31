@@ -64,7 +64,7 @@ pub fn free_refusal(facts: &CloudFacts) -> Option<&'static str> {
     }
     if !facts.is_in_sync {
         return Some(
-            "It hasn't finished uploading, so the copy on this PC is the only one. Free its space once OneDrive shows it synced.",
+            "It hasn't finished uploading, so the copy on this PC is the only one. Free its space once it shows as synced.",
         );
     }
     if facts.is_open {
@@ -196,8 +196,9 @@ pub fn set_cloud_keep_with(
 ) -> Result<(), String> {
     use std::os::windows::fs::MetadataExt;
     let found = facts(path).map_err(|e| {
+        // ERROR_NOT_A_CLOUD_FILE; any sync provider's files are cloud files (13A fix X30).
         if e.raw_os_error() == Some(376) {
-            "It isn't a OneDrive file.".to_owned()
+            "It isn't a file a cloud provider keeps.".to_owned()
         } else {
             e.to_string()
         }
@@ -320,6 +321,8 @@ mod tests {
         };
         let refused = set_cloud_keep_with(&file, false, unsynced).unwrap_err();
         assert!(refused.contains("hasn't finished uploading"), "{refused}");
+        // 13A fix X30: the provider isn't named; it may not be OneDrive.
+        assert!(!refused.contains("OneDrive"), "{refused}");
         // Nothing was asked of OneDrive: the attributes are as they were.
         use std::os::windows::fs::MetadataExt;
         let after = std::fs::metadata(&file).unwrap();
@@ -350,9 +353,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("plain.txt");
         std::fs::write(&file, "x").unwrap();
+        // 13A fix X30: in words for any cloud provider, not only OneDrive.
         assert_eq!(
             set_cloud_keep(&file, false),
-            Err("It isn't a OneDrive file.".to_owned())
+            Err("It isn't a file a cloud provider keeps.".to_owned())
         );
         use std::os::windows::fs::MetadataExt;
         let attributes = std::fs::metadata(&file).unwrap().file_attributes();
