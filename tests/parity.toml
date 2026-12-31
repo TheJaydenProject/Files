@@ -2,7 +2,7 @@
 # script's tables and run it again. CURRENT_SLICE and PENDING_SLICES are the values
 # to edit here; parity.test.ts checks every row whose slice is at most CURRENT_SLICE
 # and not pending (a slice built out of order that hasn't landed yet).
-CURRENT_SLICE = 12
+CURRENT_SLICE = 13
 PENDING_SLICES = []
 
 [[key]]
