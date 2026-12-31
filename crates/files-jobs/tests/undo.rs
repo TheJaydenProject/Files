@@ -73,6 +73,33 @@ fn the_journals_write_ahead_log_stays_near_a_megabyte() {
 }
 
 #[test]
+fn pruning_keeps_only_what_finished_jobs_shows_and_can_still_undo() {
+    // NFR-16: the history behind Finished jobs grew without end, and the file with it.
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("journal.db");
+    let journal = Journal::open(&db).unwrap();
+    for at in 0..1_000 {
+        let op = OpRecord {
+            summary: "x".repeat(4_000),
+            ..op("rename", at)
+        };
+        let step = UndoStep::Rename {
+            from: dir.path().join(format!("{at}.a")),
+            to: dir.path().join(format!("{at}.b")),
+        };
+        journal.record(&op, &[step]).unwrap();
+    }
+    // The 10 newest steps stay undoable; Finished jobs lists the 200 newest jobs.
+    journal.prune(30, 10, 1_000).unwrap();
+    let kept = journal.finished(10_000).unwrap();
+    assert_eq!(kept.len(), files_jobs::FINISHED_KEPT as usize);
+    assert_eq!(kept[0].1.started_ms, 999);
+    drop(journal);
+    let size = fs::metadata(&db).unwrap().len();
+    assert!(size <= 1_500_000, "journal.db stayed at {size} bytes");
+}
+
+#[test]
 fn a_rename_undoes_after_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let (from, to) = (dir.path().join("a.txt"), dir.path().join("b.txt"));

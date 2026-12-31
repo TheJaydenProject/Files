@@ -37,11 +37,27 @@ $main = $ours | Where-Object { $_.CommandLine -notmatch '--capture|--files-admin
 if (-not $main) { throw 'Files is not running' }
 `;
 
-async function openFolder(s: Session, folder: string): Promise<void> {
-  // As big-folder.e2e.ts types it: WebDriver's clear would blur the box and cancel.
-  await s.click(await s.find(".pane-address"));
+/**
+ * Types `folder` into the active pane's address box, as a person would, and waits until
+ * its listing is sorted: marks from a listing opened after the key press, not before.
+ */
+export async function openFolder(
+  s: Session,
+  folder: string,
+  timeoutMs: number,
+): Promise<void> {
+  const pressed = await s.execute<number>("return performance.now();");
+  // Ctrl+L turns the breadcrumbs into the box (Task 1.9). Not WebDriver's clear: it
+  // blurs the box afterwards, and leaving the box cancels the edit.
+  await press(s, "l", "KeyL", true);
+  await waitFor(s, "document.querySelector('.pane-address-input')", 5_000);
   const input = await s.find(".pane-address-input");
   await s.type(input, `${CONTROL}a${RELEASE}${folder}${ENTER}`);
+  await waitFor(
+    s,
+    `window.__filesTest.marks()['listing:open'] > ${pressed} && window.__filesTest.marks()['listing:sorted'] !== undefined`,
+    timeoutMs,
+  );
 }
 
 async function marks(s: Session): Promise<Record<string, number>> {
@@ -76,12 +92,7 @@ export async function folderOpens(s: Session): Promise<void> {
   if (small === undefined)
     console.log("      1,000: skipped (set FILES_FOLDER_1K)");
   else {
-    await openFolder(s, small);
-    await waitFor(
-      s,
-      "window.__filesTest.marks()['listing:sorted'] !== undefined",
-      5_000,
-    );
+    await openFolder(s, small, 5_000);
     const m = await marks(s);
     const firstPaint =
       (m["listing:first-rows"] ?? Number.NaN) - (m["listing:open"] ?? 0);
@@ -99,12 +110,7 @@ export async function folderOpens(s: Session): Promise<void> {
     return;
   }
   await s.execute("window.__filesTest.startFrames();");
-  await openFolder(s, huge);
-  await waitFor(
-    s,
-    "window.__filesTest.marks()['listing:sorted'] !== undefined",
-    60_000,
-  );
+  await openFolder(s, huge, 60_000);
   const frames = await s.execute<number[]>(
     "return window.__filesTest.takeFrames();",
   );
@@ -119,7 +125,7 @@ export async function folderOpens(s: Session): Promise<void> {
     `      1,000,000 entries: complete in ${complete.toFixed(0)} ms, longest frame ${worst.toFixed(0)} ms of ${frames.length}`,
   );
   check(
-    status.includes("1,000,000 files"),
+    status.includes("/ 1,000,000 files"),
     `the status line reads "${status}"`,
   );
   if (PERF) {
@@ -154,6 +160,15 @@ export async function warmWindows(s: Session, app: string): Promise<void> {
     "const done = arguments[arguments.length - 1];" +
       "window.__TAURI_INTERNALS__.invoke('diagnostics_info').then((info) => done(info.windowOpens));",
   );
+  // The windows close again, each from inside, or the data folder's state would bring
+  // them back at the next start.
+  const main = await s.windowHandle();
+  for (const handle of await s.windowHandles()) {
+    if (handle === main) continue;
+    await s.switchToWindow(handle);
+    await s.execute("window.__TAURI_INTERNALS__.invoke('window_close');");
+  }
+  await s.switchToWindow(main);
   check(
     opens !== null && opens.count >= 5,
     `${opens?.count ?? 0} windows timed, not 5`,
@@ -176,29 +191,42 @@ interface Memory {
   webviewProcesses: number;
 }
 
-/** NFR-5: private bytes, idle, with both panes in each of three tabs. */
+/** A key as the window hears it: Files' commands listen on the window. */
+function press(s: Session, key: string, code: string, ctrlKey = false) {
+  return s.execute(
+    `window.dispatchEvent(new KeyboardEvent('keydown', { key: '${key}', code: '${code}', ctrlKey: ${ctrlKey}, bubbles: true }));`,
+  );
+}
+
+/** NFR-5: private bytes, idle, with three tabs in each of the two panes. */
 export async function memory(s: Session, app: string): Promise<void> {
-  for (let i = 0; i < 2; i++) {
-    await s.execute(
-      "window.dispatchEvent(new KeyboardEvent('keydown', { key: 't', code: 'KeyT', ctrlKey: true, bubbles: true }));",
-    );
-    await Bun.sleep(500);
+  // An ordinary folder first: a big listing held in the pane isn't "idle".
+  const ordinary = process.env.FILES_FOLDER_1K;
+  if (ordinary !== undefined) await openFolder(s, ordinary, 10_000);
+  for (const pane of [0, 1]) {
+    // Tab moves to the other pane.
+    if (pane === 1) await press(s, "Tab", "Tab");
+    for (let i = 0; i < 2; i++) {
+      await press(s, "t", "KeyT", true);
+      await Bun.sleep(500);
+    }
   }
   const tabs = await s.execute<number>(
     "return document.querySelectorAll('[role=tab]').length;",
   );
-  check(tabs >= 3, `${tabs} tabs open, not 3`);
+  check(tabs >= 6, `${tabs} tabs open, not 2 panes × 3`);
   await Bun.sleep(10_000);
   const mb = powershell<Memory>(
     app,
     `${FIND_MAIN}
 $helper = $ours | Where-Object { $_.CommandLine -match '--capture' } | Select-Object -First 1
-# WebView2: the browser process Files started and everything under it.
+# WebView2: the browser process Files started and everything under it. A process older
+# than Files only names it as parent because Windows reused a dead parent's id.
 $tree = @{}; $tree[$main.ProcessId] = $true
 do {
   $grew = $false
   foreach ($p in $all) {
-    if (-not $tree.ContainsKey($p.ProcessId) -and $tree.ContainsKey($p.ParentProcessId)) {
+    if (-not $tree.ContainsKey($p.ProcessId) -and $tree.ContainsKey($p.ParentProcessId) -and $p.CreationDate -ge $main.CreationDate) {
       $tree[$p.ProcessId] = $true; $grew = $true
     }
   }
@@ -218,6 +246,15 @@ foreach ($w in $web) { $webMb += Get-PrivateMb $w.ProcessId }
   console.log(
     `      private bytes, idle with ${tabs} tabs: main ${mb.main} MB, helper ${mb.helper ?? "not running"} MB, WebView2 ${mb.webview.toFixed(0)} MB in ${mb.webviewProcesses} processes`,
   );
+  // Back to one tab in each pane and the left pane active, as the specs after this one
+  // expect (the IPC round trip reads tab 1).
+  for (const pane of [1, 0]) {
+    for (let i = 0; i < 2; i++) {
+      await press(s, "w", "KeyW", true);
+      await Bun.sleep(300);
+    }
+    if (pane === 1) await press(s, "Tab", "Tab");
+  }
   if (PERF) {
     check(mb.helper !== null, "the resident helper isn't running");
     const both = mb.main + (mb.helper ?? 0);

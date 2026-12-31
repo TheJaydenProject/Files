@@ -43,7 +43,7 @@ pub use create::{NewContent, NewFile, new_file, new_folder};
 pub use delete::{DeleteEnv, DeleteJob, NoBinReason, bin_refusal};
 pub use extract_job::{ExtractInto, ExtractJob, ExtractSource, Limits, own_folder_name};
 pub use held::{Checked, Held, HeldBy, what_holds};
-pub use journal::{Journal, OpRecord, now_ms};
+pub use journal::{FINISHED_KEPT, Journal, OpRecord, now_ms};
 pub use leftovers::partials_in;
 pub use queue::{JobCtx, Queue};
 pub use remote::{RemoteCopyJob, RemoteDeleteJob};

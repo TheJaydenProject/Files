@@ -53,14 +53,15 @@ try {
   const session = await Session.start(DRIVER, app);
   try {
     // Cold start reads the first listing's marks, so it goes first; memory is measured
-    // on ordinary folders, before the big ones and the extra windows.
+    // on the start-up folders, before any big listing or the windows a launch opens; the
+    // IPC round trip reads tab 1's 100,000 rows.
     const specs: [string, (s: Session, app: string) => Promise<void>][] = [
       ["cold start (NFR-1)", coldStart],
-      ["memory, idle with three tabs (NFR-5)", memory],
+      ["memory, idle with three tabs in each pane (NFR-5)", memory],
       ["opens 100,000 entries fast and scrolls smoothly", bigFolder],
+      ["IPC round trip (E-1)", ipcRoundTrip],
       ["opens 1,000 and 1,000,000 entries (NFR-3)", folderOpens],
       ["a window from a launch (NFR-2)", warmWindows],
-      ["IPC round trip (E-1)", ipcRoundTrip],
       ["the data folder's size (NFR-16)", dataFolder],
     ];
     for (const [name, spec] of specs) {

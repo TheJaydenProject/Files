@@ -1,13 +1,7 @@
 // The design-proving test (DESIGN §16, NFR-3, NFR-4): 100,000 entries list fast and
 // scroll smoothly. Timing thresholds apply only with FILES_PERF=1 (the reference PC).
-import {
-  CONTROL,
-  check,
-  ENTER,
-  RELEASE,
-  type Session,
-  waitFor,
-} from "../webdriver";
+import { check, type Session, waitFor } from "../webdriver";
+import { openFolder } from "./perf-budgets.e2e";
 
 const PERF = process.env.FILES_PERF === "1";
 
@@ -18,19 +12,10 @@ export async function bigFolder(s: Session): Promise<void> {
   }
   await waitFor(
     s,
-    "window.__filesTest && document.querySelector('.pane-address')",
+    "window.__filesTest && document.querySelector('.pane-row')",
     15_000,
   );
-  // Types the path into the address bar, as a person would. Not WebDriver's clear:
-  // it blurs the box afterwards, and leaving the box cancels the edit.
-  await s.click(await s.find(".pane-address"));
-  const input = await s.find(".pane-address-input");
-  await s.type(input, `${CONTROL}a${RELEASE}${folder}${ENTER}`);
-  await waitFor(
-    s,
-    "window.__filesTest.marks()['listing:sorted'] !== undefined",
-    10_000,
-  );
+  await openFolder(s, folder, 10_000);
 
   const marks = await s.execute<Record<string, number>>(
     "return window.__filesTest.marks();",
@@ -38,8 +23,9 @@ export async function bigFolder(s: Session): Promise<void> {
   const status = await s.execute<string>(
     "return document.querySelector('.pane-status').textContent;",
   );
+  // "selected / all": "0 / 100 folders  0 / 100,000 files  …".
   check(
-    status.includes("100 folders  100,000 files"),
+    status.includes("/ 100 folders") && status.includes("/ 100,000 files"),
     `the status line reads "${status}"`,
   );
   const open = marks["listing:open"] ?? 0;

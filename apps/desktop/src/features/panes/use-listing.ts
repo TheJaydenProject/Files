@@ -16,6 +16,7 @@ import {
   type SortSpec,
 } from "../../bindings";
 import { ListingCache } from "./listing-cache";
+import { markListing, markListingOpen } from "./listing-marks";
 import {
   FOLLOWING,
   type SelectAction,
@@ -77,10 +78,6 @@ export function initialPane(address: string): PaneState {
     selecting: FOLLOWING,
     asks: [],
   };
-}
-
-function markOnce(name: string): void {
-  if (performance.getEntriesByName(name).length === 0) performance.mark(name);
 }
 
 function clampCursor(cursor: number, rowsInView: number): number {
@@ -265,13 +262,13 @@ export function usePane(
     if (isAwaitingListing.current) return;
     const rowsInView = state.delta?.rowsInView ?? 0;
     if (rowsInView > 0 && rows.row(0) !== undefined) {
-      markOnce("listing:first-rows");
+      markListing(tab, "listing:first-rows");
     }
     if (
       state.delta?.done &&
       (rowsInView === 0 || rows.row(state.cursor) !== undefined)
     ) {
-      markOnce("listing:sorted");
+      markListing(tab, "listing:sorted");
     }
   });
 
@@ -303,8 +300,7 @@ export function usePane(
         dispatch({ type: "delta", delta });
       };
       isAwaitingListing.current = true;
-      performance.clearMarks();
-      performance.mark("listing:open");
+      markListingOpen(tab);
       const result = await commands.listingOpen(
         { tab, address, sort: sortRef.current, group: groupRef.current },
         channel,

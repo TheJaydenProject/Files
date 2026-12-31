@@ -701,7 +701,7 @@ pub struct FinishedJob {
 pub fn jobs_finished(state: tauri::State<'_, AppState>) -> Result<Vec<FinishedJob>, IpcError> {
     Ok(state
         .journal
-        .finished(200)?
+        .finished(files_jobs::FINISHED_KEPT)?
         .into_iter()
         .map(|(id, op)| FinishedJob {
             id,
