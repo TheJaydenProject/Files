@@ -1,7 +1,7 @@
 import { type ReactNode, useEffect, useRef } from "react";
 import type { ColumnValue, Row_Serialize } from "../../bindings";
 import { type ColumnDef, percentText, valueText } from "./columns";
-import { GitMark } from "./git-badge";
+import { GitMark, gitLook } from "./git-badge";
 import { GroupHeaderRow } from "./group-header";
 import { iconUrl } from "./icon-url";
 import { Picture, type ThumbSource } from "./views/picture";
@@ -90,6 +90,8 @@ export function DetailsRow({
       role="row"
       aria-rowindex={index + 2}
       aria-selected={isSelected}
+      // A row not fetched yet still has a name (review B-13).
+      aria-label={row === undefined ? "Not read yet" : undefined}
       data-cursor={isCursor}
       // Where a drop on the row lands: a folder row takes it (drag.ts).
       data-name={row?.name}
@@ -132,7 +134,9 @@ export function DetailsRow({
                   thumbs={thumbs}
                 />
               )}
-              {row.git !== null && <GitMark state={row.git} look="small" />}
+              {row.git !== null && (
+                <GitMark state={row.git} look="small" isHidden />
+              )}
             </span>
             {renaming === null ? (
               <span className="pane-name-text" data-git={row.git ?? undefined}>
@@ -140,6 +144,10 @@ export function DetailsRow({
               </span>
             ) : (
               <RenameBox renaming={renaming} onDone={onRenameDone} />
+            )}
+            {/* The badge sits on the icon, but reads after the name (review B-13). */}
+            {row.git !== null && (
+              <span className="name-map-hidden">{`, ${gitLook(row.git).words}`}</span>
             )}
           </Cell>
           {columns.map((column, k) => (

@@ -11,7 +11,7 @@ import { useNow } from "../../lib/use-now";
 import { type ColumnDef, gridTemplate, sortFieldOf } from "./columns";
 import { DetailsRow, type Renaming } from "./details-row";
 import type { ThumbSource } from "./views/picture";
-import { computeWindow } from "./virtual-window";
+import { computeWindow, rowsToRender } from "./virtual-window";
 
 const OVERSCAN = 10;
 
@@ -380,7 +380,7 @@ export function VirtualList({
             } as CSSProperties
           }
         >
-          {Array.from({ length: count }, (_, k) => first + k).map((i) => (
+          {rowsToRender(first, count, cursor, rows).map((i) => (
             <DetailsRow
               key={i}
               index={i}

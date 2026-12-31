@@ -15,3 +15,19 @@ export function computeWindow(
   const end = Math.min(totalRows, endVisible + overscan);
   return { first, count: Math.max(0, end - first) };
 }
+
+/**
+ * The rows to render: the window's, and the cursor's wherever it is, so the grid's
+ * aria-activedescendant never names a row that isn't there yet (review B-13).
+ */
+export function rowsToRender(
+  first: number,
+  count: number,
+  cursor: number,
+  totalRows: number,
+): number[] {
+  const rows = Array.from({ length: count }, (_, k) => first + k);
+  const isCursorShown = cursor >= first && cursor < first + count;
+  if (!isCursorShown && cursor >= 0 && cursor < totalRows) rows.push(cursor);
+  return rows;
+}
