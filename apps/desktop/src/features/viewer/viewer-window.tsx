@@ -7,6 +7,7 @@ import {
 import { createDispatcher, fieldKeepsKey } from "../../commands/dispatcher";
 import { buildKeymap } from "../../commands/keymap";
 import { getCommand, listCommands, titleOf } from "../../commands/registry";
+import { nameWithShown } from "../../components/label-in-name";
 import { formatSize } from "../../lib/format-size";
 import { Titlebar } from "../frame/titlebar";
 import { startJob } from "../ops/jobs";
@@ -428,22 +429,24 @@ export function ViewerWindow() {
                   : command.id === "viewer.mark" && isMarked
                     ? "\uE735"
                     : GLYPHS[command.id];
+              const shown =
+                command.id === "viewer.speed"
+                  ? speedLabel(speed)
+                  : (command.short ?? title);
               return (
                 <button
                   key={command.id}
                   type="button"
                   className="viewer-button"
-                  aria-label={title}
+                  aria-label={
+                    glyph === undefined ? nameWithShown(title, shown) : title
+                  }
                   aria-pressed={typeof lit === "boolean" ? lit : undefined}
                   title={title}
                   onClick={() => runCommand(command.id)}
                 >
                   {glyph === undefined ? (
-                    <span className="viewer-button-text">
-                      {command.id === "viewer.speed"
-                        ? speedLabel(speed)
-                        : (command.short ?? title)}
-                    </span>
+                    <span className="viewer-button-text">{shown}</span>
                   ) : (
                     <span className="viewer-glyph" aria-hidden="true">
                       {glyph}

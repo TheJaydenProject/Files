@@ -5,8 +5,18 @@ import {
   parseListchars,
   softBackspace,
   softTabSpaces,
+  textAttributes,
   wrapsFor,
 } from "./setup";
+
+test("the editor's text box has a name, and its scroller something to focus", () => {
+  // The fix pass's axe scan of the editor window: CodeMirror's text box had no name,
+  // and its scrolling region held nothing axe counts as focusable.
+  expect(textAttributes("notes.txt")).toEqual({
+    "aria-label": "Text of notes.txt",
+    tabindex: "0",
+  });
+});
 
 test("listchars gives the characters for tabs and trailing spaces", () => {
   expect(parseListchars("tab:→ ,trail:·")).toEqual({ tab: "→", trail: "·" });

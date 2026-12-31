@@ -3,6 +3,7 @@ import { commands, type SettingsDto_Serialize } from "../../bindings";
 import { createDispatcher } from "../../commands/dispatcher";
 import { buildKeymap } from "../../commands/keymap";
 import { getCommand, listCommands, titleOf } from "../../commands/registry";
+import { nameWithShown } from "../../components/label-in-name";
 import { Titlebar } from "../frame/titlebar";
 import { startJob } from "../ops/jobs";
 import type { KeyTarget } from "../pdf/pdf-commands";
@@ -696,18 +697,19 @@ export function BookWindow() {
     const title = titleOf(command, CTX);
     const lit = pressed[id];
     const glyph = id === "book.mark" && isMarked ? "\uE735" : GLYPHS[id];
+    const shown = command.short ?? title;
     return (
       <button
         key={id}
         type="button"
         className="viewer-button"
-        aria-label={title}
+        aria-label={glyph === undefined ? nameWithShown(title, shown) : title}
         aria-pressed={typeof lit === "boolean" ? lit : undefined}
         title={title}
         onClick={() => runCommand(id)}
       >
         {glyph === undefined ? (
-          <span className="viewer-button-text">{command.short ?? title}</span>
+          <span className="viewer-button-text">{shown}</span>
         ) : (
           <span className="viewer-glyph" aria-hidden="true">
             {glyph}

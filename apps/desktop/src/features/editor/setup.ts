@@ -55,6 +55,14 @@ export interface EditorFile {
   indent?: string | null;
   /** The file kind's format mode is on (for Markdown: headings, code and tables styled). */
   formatOn?: boolean;
+  /** The tab's name, which names its text box for screen readers. */
+  name?: string;
+}
+
+/** The text box's own attributes: a name ("Text of notes.txt"), and a tab stop axe and
+ * screen readers count, so the scrolling region around it has something to focus. */
+export function textAttributes(name: string): Record<string, string> {
+  return { "aria-label": `Text of ${name}`, tabindex: "0" };
 }
 
 /**
@@ -519,6 +527,7 @@ export function buildExtensions(
     // First, so vim sees a key before the other keymaps (the window's own keys come
     // earlier still, from its capture listener).
     settings.vim ? vim({ status: true }) : [],
+    EditorView.contentAttributes.of(textAttributes(file.name ?? "the file")),
     numbersFor(settings),
     settings.cursorline
       ? [highlightActiveLine(), highlightActiveLineGutter()]

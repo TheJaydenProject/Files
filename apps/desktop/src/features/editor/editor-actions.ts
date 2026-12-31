@@ -259,6 +259,7 @@ function extensionsFor(tab: Tab) {
     keepsCr: tab.eol === "Mixed",
     formatOn: tab.formatOn,
     indent: tab.indent,
+    name: tab.name,
   });
 }
 

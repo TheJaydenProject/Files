@@ -967,10 +967,12 @@ export function EditorWindow() {
                 )}
                 {t.name}
               </button>
-              <button
-                type="button"
+              {/* The pointer twin of Ctrl+W, hidden from assistive tech, which uses
+                  that: a button here would put a non-tab inside the tab list (as the
+                  pane tabs do; the fix pass's axe scan of the editor window). */}
+              <span
                 className="editor-tab-close"
-                aria-label={`Close ${t.name}`}
+                aria-hidden="true"
                 title="Close (Ctrl+W)"
                 onClick={() => {
                   activate(t.id);
@@ -978,7 +980,7 @@ export function EditorWindow() {
                 }}
               >
                 ×
-              </button>
+              </span>
             </div>
           ))}
         </div>
