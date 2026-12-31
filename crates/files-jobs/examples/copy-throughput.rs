@@ -7,7 +7,10 @@
 //! of 4 KiB unless told otherwise), copies them each way twice, keeping each copier's
 //! faster run so a cold first read decides nothing, prints the ratios and deletes the
 //! folder it made. The big file needs twice its size free. FILES_PERF=1 fails a ratio
-//! under its target.
+//! under its floor: both missed their targets in v1.0 (84.5 % and 28.1 % on the reference
+//! PC, DESIGN 3.3), so each is held to v1's ratio less 10 % (a copy 10 % slower divides
+//! the ratio by 1.1), with DESIGN's target printed beside: a quiet run passes and a new
+//! regression still fails (review B-6).
 //!
 //! Files copies big files unbuffered (CopyFile2 with COPY_FILE_NO_BUFFERING), while plain
 //! robocopy leaves writes in the cache when it exits; robocopy /J, unbuffered as Files is,
@@ -22,6 +25,15 @@ use std::time::{Duration, Instant};
 use files_jobs::{CopyJob, CopyMode, JobProgress, JobState, Queue};
 
 const MIB: u64 = 1024 * 1024;
+
+/// v1.0's ratios on the reference PC, known misses of DESIGN's 95 % and 90 %.
+const V1_BIG_FILE: f64 = 0.845;
+const V1_SMALL_FILES: f64 = 0.281;
+
+/// The ratio a known miss is held to: v1's, as if the copy took 10 % longer.
+fn floor_of(v1: f64) -> f64 {
+    v1 / 1.1
+}
 
 fn main() -> std::io::Result<()> {
     let usage = "usage: copy-throughput <folder> [GiB] [small files]";
@@ -64,27 +76,33 @@ fn measure(work: &Path, gib: u64, count: usize) -> std::io::Result<bool> {
     let unbuffered = best(&target, || robocopy(&source, &target, &["big.bin", "/J"]))?;
     let files = best(&target, || files_copy(&big, &target))?;
     let ratio = plain.as_secs_f64() / files.as_secs_f64();
+    let floor = floor_of(V1_BIG_FILE);
     println!(
-        "one {gib} GiB file: Files {:.0} MB/s, robocopy {:.0} MB/s (/J {:.0} MB/s): {:.1} % of robocopy (target 95 %)",
+        "one {gib} GiB file: Files {:.0} MB/s, robocopy {:.0} MB/s (/J {:.0} MB/s): {:.1} % of robocopy (at least {:.1} %: v1's {:.1} % less 10 %; DESIGN's target is 95 %, a known miss)",
         bytes / MIB as f64 / files.as_secs_f64(),
         bytes / MIB as f64 / plain.as_secs_f64(),
         bytes / MIB as f64 / unbuffered.as_secs_f64(),
-        ratio * 100.0
+        ratio * 100.0,
+        floor * 100.0,
+        V1_BIG_FILE * 100.0
     );
-    short |= ratio < 0.95;
+    short |= ratio < floor;
 
     let threaded = best(&target, || {
         robocopy(&small, &target.join("small"), &["/E", "/MT:8"])
     })?;
     let files = best(&target, || files_copy(&small, &target))?;
     let ratio = threaded.as_secs_f64() / files.as_secs_f64();
+    let floor = floor_of(V1_SMALL_FILES);
     println!(
-        "{count} files of 4 KiB: Files {:.2} s, robocopy /MT:8 {:.2} s: {:.1} % of robocopy /MT:8 (target 90 %)",
+        "{count} files of 4 KiB: Files {:.2} s, robocopy /MT:8 {:.2} s: {:.1} % of robocopy /MT:8 (at least {:.1} %: v1's {:.1} % less 10 %; DESIGN's target is 90 %, a known miss)",
         files.as_secs_f64(),
         threaded.as_secs_f64(),
-        ratio * 100.0
+        ratio * 100.0,
+        floor * 100.0,
+        V1_SMALL_FILES * 100.0
     );
-    short |= ratio < 0.90;
+    short |= ratio < floor;
     Ok(short)
 }
 

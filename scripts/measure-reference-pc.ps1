@@ -1,21 +1,25 @@
 # The performance budgets on the reference PC (DESIGN 3.3: NFR-1 to NFR-7, NFR-16) in one
 # run: the benchmarks against benches/baselines/reference-pc.json, Files' copy against
-# robocopy, and the timings in the built app with FILES_PERF=1. The nightly workflow's
-# reference-pc job runs it; so can you, by hand, on a quiet PC (benches/baselines/README.md).
+# robocopy, and the timings in the built app with FILES_PERF=1. Run it by hand on a quiet
+# PC (benches/baselines/README.md); the nightly workflow's reference-pc job runs it too.
 #
-#   ./scripts/measure-reference-pc.ps1 [-Work <folder>] [-EdgeDriver <msedgedriver.exe>]
+#   ./scripts/measure-reference-pc.ps1 -Work <folder> [-EdgeDriver <msedgedriver.exe>]
 #
-# Works in a new folder inside -Work (about 25 GB for the copy test) and deletes it, and
-# the release build, at the end. Needs cargo, bun, uv and tauri-driver on the PATH.
+# Everything goes in a new folder inside -Work, the builds included (their own target
+# folder, never a CARGO_TARGET_DIR you share), and that folder is deleted at the end:
+# about 30 GB at its peak, and about 70 GB written in a run (a 10 GiB file, copied six
+# times). Budgets v1.0 missed are held to their v1 numbers plus 10 % and shown beside
+# DESIGN's targets. Needs cargo, bun, uv and tauri-driver on the PATH.
 param(
-  [string]$Work = $env:TEMP,
+  [Parameter(Mandatory = $true)][string]$Work,
   [string]$EdgeDriver = (Join-Path $env:LOCALAPPDATA 'files-perf\msedgedriver.exe')
 )
 
 $ErrorActionPreference = 'Stop'
-$root = Join-Path $Work ('files-perf-' + $PID)
-$targetDir = 'target'
-if ($env:CARGO_TARGET_DIR) { $targetDir = $env:CARGO_TARGET_DIR }
+if (-not (Test-Path $Work -PathType Container)) { throw "-Work names no folder: $Work" }
+$root = Join-Path (Resolve-Path $Work).Path ('files-perf-' + $PID)
+$targetDir = Join-Path $root 'target'
+$env:CARGO_TARGET_DIR = $targetDir
 $exe = Join-Path $targetDir 'release\files.exe'
 $env:FILES_PERF = '1'
 $script:failed = @()
@@ -67,8 +71,8 @@ try {
     try { bun run e2e } finally { Pop-Location }
   }
 } finally {
+  # Only what this run made: its own folder, builds included.
   Remove-Item -Recurse -Force $root -ErrorAction SilentlyContinue
-  Remove-Item -Recurse -Force (Join-Path $targetDir 'release') -ErrorAction SilentlyContinue
 }
 if ($script:failed.Count -gt 0) {
   Write-Host ('Over budget or failed: ' + ($script:failed -join '; '))
