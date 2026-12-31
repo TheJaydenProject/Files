@@ -143,7 +143,7 @@ impl Recovery {
         let folders: Vec<PathBuf> = {
             let mut own = self.own.lock().unwrap_or_else(PoisonError::into_inner);
             own.fingerprint = None;
-            own.folders.drain(..).collect()
+            std::mem::take(&mut own.folders)
         };
         for folder in folders {
             remove_round(&folder);
