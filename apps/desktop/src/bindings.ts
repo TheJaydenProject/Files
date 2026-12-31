@@ -267,6 +267,19 @@ export const commands = {
 	 * Windows.Data.Pdf (DESIGN D-19).
 	 */
 	previewPdf: (request: PreviewOpenRequest, options?: InvokeOptions) => typedError<PreviewFile, IpcError_Serialize>(__TAURI_INVOKE("preview_pdf", { request }, options)),
+	/**
+	 * Shows `path` over `rect` through the preview handler Windows has for its kind
+	 * (B-26): true when one shows, false when its kind has none or `[folders]
+	 * preview_handlers` is off. Asked again for the same file, it only moves it.
+	 */
+	previewHostShow: (request: PreviewHostRequest, options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("preview_host_show", { request }, options)),
+	/** Unloads the handler shown in this window, if any. */
+	previewHostHide: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("preview_host_hide", undefined, options)),
+	/**
+	 * Whether the handler shown in this window for `path` is still there: false when none
+	 * shows; an error saying so when it stopped.
+	 */
+	previewHostCheck: (request: PreviewOpenRequest, options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("preview_host_check", { request }, options)),
 	/** Opens Files' viewer at a picture, beside this window. */
 	viewerOpen: (request: PathRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("viewer_open", { request }, options)),
 	/** What this viewer window shows first: its picture's folder. */
@@ -2699,6 +2712,12 @@ export type FoldersConfig_Deserialize = {
 	dates?: DateStyle,
 	/**  A double click on empty space goes up a folder. */
 	up_on_double_click?: boolean,
+	/**
+	 *  The preview panel shows kinds it can't read itself through the preview handlers
+	 *  Windows has for them (Office documents, fonts), run in Windows' own preview process
+	 *  (B-26).
+	 */
+	preview_handlers?: boolean,
 };
 
 /**  `[folders]`: what the panes list and how (DESIGN 8.2). */
@@ -2718,6 +2737,12 @@ export type FoldersConfig_Serialize = {
 	dates: DateStyle,
 	/**  A double click on empty space goes up a folder. */
 	up_on_double_click: boolean,
+	/**
+	 *  The preview panel shows kinds it can't read itself through the preview handlers
+	 *  Windows has for them (Office documents, fonts), run in Windows' own preview process
+	 *  (B-26).
+	 */
+	preview_handlers: boolean,
 };
 
 /**  A picture a string holds. */
@@ -2873,6 +2898,14 @@ export type HeldBy = {
 
 /**  Sent to the windows after main restarted a helper that stopped answering (§10). */
 export type HelperRestarted = null;
+
+/**  Where the preview panel's empty area sits, in the window's client pixels. */
+export type HostRect = {
+	x: number,
+	y: number,
+	width: number,
+	height: number,
+};
 
 /**  How a text indents. */
 export type Indent = 
@@ -4364,6 +4397,11 @@ export type PinnedRunRequest_Serialize = {
 export type PreviewFile = {
 	url: string,
 	size: number,
+};
+
+export type PreviewHostRequest = {
+	path: string,
+	rect: HostRect,
 };
 
 export type PreviewOpenRequest = {

@@ -8,6 +8,7 @@ import {
 } from "react";
 import { commands } from "../../bindings";
 import { activePane } from "../panes/active-pane";
+import { HandlerPreview } from "./handler-preview";
 import { MediaPreview } from "./media-preview";
 import {
   decodeText,
@@ -40,7 +41,9 @@ type Shown =
   | { kind: "message"; text: string }
   | { kind: "text"; text: string; note: string | null }
   | { kind: "picture"; url: string; isPdf: boolean }
-  | { kind: "media"; media: "video" | "audio"; url: string; name: string };
+  | { kind: "media"; media: "video" | "audio"; url: string; name: string }
+  /** A kind Files can't read, offered to Windows' preview handler for it (B-26). */
+  | { kind: "handler"; path: string; fallback: string };
 
 /**
  * Opens a file for the panel and reads what it shows: a picture's URL (a PDF's is its
@@ -128,8 +131,13 @@ export function PreviewPanel({
     }
     const kind = previewKind(name, size);
     if (typeof kind === "object") {
-      setShown({ kind: "message", text: kind.unsupported });
-      return;
+      // Offered to Windows' handler once the cursor rests, as reading a file waits; it
+      // says the kind's words itself when there's none, or handlers are off.
+      setShown({ kind: "message", text: "" });
+      const offered = setTimeout(() => {
+        setShown({ kind: "handler", path, fallback: kind.unsupported });
+      }, SETTLE_MS);
+      return () => clearTimeout(offered);
     }
     let isCurrent = true;
     const timer = setTimeout(() => {
@@ -226,6 +234,13 @@ export function PreviewPanel({
                 {shown.text}
               </pre>
             </>
+          )}
+          {shown.kind === "handler" && (
+            <HandlerPreview
+              key={shown.path}
+              path={shown.path}
+              fallback={shown.fallback}
+            />
           )}
           {shown.kind === "media" && (
             <MediaPreview

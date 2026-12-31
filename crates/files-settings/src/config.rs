@@ -1034,6 +1034,10 @@ pub struct FoldersConfig {
     pub dates: DateStyle,
     /// A double click on empty space goes up a folder.
     pub up_on_double_click: bool,
+    /// The preview panel shows kinds it can't read itself through the preview handlers
+    /// Windows has for them (Office documents, fonts), run in Windows' own preview process
+    /// (B-26).
+    pub preview_handlers: bool,
 }
 
 impl Default for FoldersConfig {
@@ -1045,6 +1049,7 @@ impl Default for FoldersConfig {
             sizes: 1024,
             dates: DateStyle::Relative,
             up_on_double_click: false,
+            preview_handlers: false,
         }
     }
 }
@@ -1191,6 +1196,18 @@ mod tests {
         let config: Config = toml::from_str("[tree]\nwsl = false\n").unwrap();
         assert!(!config.tree.wsl);
         assert!(config.tree.follow, "the rest of [tree] keeps its defaults");
+    }
+
+    #[test]
+    fn preview_handlers_wait_to_be_turned_on() {
+        // B-26: other programs' code previews nothing until asked.
+        assert!(!Config::default().folders.preview_handlers);
+        let config: Config = toml::from_str("[folders]\npreview_handlers = true\n").unwrap();
+        assert!(config.folders.preview_handlers);
+        assert!(
+            config.folders.other_pane,
+            "the rest of [folders] keeps its defaults"
+        );
     }
 
     #[test]

@@ -748,6 +748,11 @@
           "description": "An orange line on the row of the other pane's folder.",
           "type": "boolean"
         },
+        "preview_handlers": {
+          "default": false,
+          "description": "The preview panel shows kinds it can't read itself through the preview handlers Windows has for them (Office documents, fonts), run in Windows' own preview process.",
+          "type": "boolean"
+        },
         "sizes": {
           "default": 1024,
           "description": "1024 (KB of 1,024 bytes) or 1000 (kB of 1,000).",
@@ -1493,6 +1498,7 @@
         "dates": "relative",
         "hidden": false,
         "other_pane": true,
+        "preview_handlers": false,
         "sizes": 1024,
         "system": false,
         "up_on_double_click": false

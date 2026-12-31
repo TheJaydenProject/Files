@@ -5,10 +5,10 @@ use std::io;
 
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, FILETIME, WIN32_ERROR};
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_EXPAND_SZ, REG_OPTION_NON_VOLATILE,
-    REG_SZ, REG_VALUE_TYPE, RRF_NOEXPAND, RRF_RT_ANY, RegCloseKey, RegCreateKeyExW,
-    RegDeleteKeyValueW, RegDeleteKeyW, RegDeleteTreeW, RegGetValueW, RegOpenKeyExW,
-    RegQueryInfoKeyW, RegSetValueExW,
+    HKEY, HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_EXPAND_SZ,
+    REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE, RRF_NOEXPAND, RRF_RT_ANY, RegCloseKey,
+    RegCreateKeyExW, RegDeleteKeyValueW, RegDeleteKeyW, RegDeleteTreeW, RegGetValueW,
+    RegOpenKeyExW, RegQueryInfoKeyW, RegSetValueExW,
 };
 use windows_core::PCWSTR;
 
@@ -72,15 +72,30 @@ impl Drop for Key {
     }
 }
 
+/// The value `name` of HKEY_CLASSES_ROOT\`key` as text ("" is the default value; the
+/// classes Windows merges from the machine's and the user's); None when it isn't there or
+/// isn't text.
+pub fn hkcr_text(key: &str, name: &str) -> Option<String> {
+    get_value(HKEY_CLASSES_ROOT, key, name)
+        .ok()
+        .flatten()
+        .and_then(|value| value.as_text())
+}
+
 /// The value `name` under HKCU\`key` ("" is the key's default value); None when the key
 /// or the value isn't there.
 pub fn hkcu_get(key: &str, name: &str) -> io::Result<Option<RegValue>> {
+    get_value(HKEY_CURRENT_USER, key, name)
+}
+
+/// The value `name` under `root`\`key`; None when the key or the value isn't there.
+fn get_value(root: HKEY, key: &str, name: &str) -> io::Result<Option<RegValue>> {
     let (key, name) = (wide(key), wide(name));
     let (mut kind, mut size) = (REG_VALUE_TYPE::default(), 0u32);
     // SAFETY: both strings are NUL-terminated; this call writes only the type and size.
     let asked = unsafe {
         RegGetValueW(
-            HKEY_CURRENT_USER,
+            root,
             PCWSTR(key.as_ptr()),
             PCWSTR(name.as_ptr()),
             RRF_RT_ANY | RRF_NOEXPAND,
@@ -97,7 +112,7 @@ pub fn hkcu_get(key: &str, name: &str) -> io::Result<Option<RegValue>> {
     // SAFETY: `data` holds `size` bytes.
     let read = unsafe {
         RegGetValueW(
-            HKEY_CURRENT_USER,
+            root,
             PCWSTR(key.as_ptr()),
             PCWSTR(name.as_ptr()),
             RRF_RT_ANY | RRF_NOEXPAND,

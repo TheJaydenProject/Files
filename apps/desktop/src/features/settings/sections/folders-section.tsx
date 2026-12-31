@@ -32,6 +32,16 @@ export function FoldersSection({
           saveError={saveError}
         />
       )}
+      {isShown(ROW_WORDS.previewHandlers) && (
+        <SwitchRow
+          settingKey="folders.preview_handlers"
+          label="Preview other kinds with Windows' preview handlers"
+          help="Office documents, fonts and other kinds Files can't read show in the preview through the programs Windows has for them, run in Windows' own preview process."
+          isOn={config.folders.preview_handlers}
+          save={save}
+          saveError={saveError}
+        />
+      )}
       {isShown(ROW_WORDS.sizesDepth) && (
         <NumberRow
           settingKey="sizes.max_depth"

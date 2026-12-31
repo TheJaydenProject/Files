@@ -90,6 +90,12 @@ export const ROW_WORDS = {
   scale: ["Interface scale", "look.scale", "Look", "zoom", "size"],
   hidden: ["Show hidden files", "folders.hidden", "Folders", "dot"],
   system: ["Show system files", "folders.system", "Folders", "desktop.ini"],
+  previewHandlers: [
+    "Preview other kinds with Windows' preview handlers",
+    "folders.preview_handlers",
+    "Folders",
+    "Office docx font",
+  ],
   sizesDepth: [
     "Folder sizes read this many levels deep",
     "sizes.max_depth",
@@ -446,6 +452,7 @@ export const SECTION_ROWS = {
   folders: [
     ROW_WORDS.hidden,
     ROW_WORDS.system,
+    ROW_WORDS.previewHandlers,
     ROW_WORDS.sizesDepth,
     ROW_WORDS.sizesEntries,
   ],

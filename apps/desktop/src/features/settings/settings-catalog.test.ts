@@ -48,6 +48,11 @@ test("number settings stay in Part II's ranges", () => {
   expect(clampNumber("cache.min_free_gib", Number.NaN)).toBe(0);
 });
 
+test("Windows' preview handlers are a Folders setting (B-26)", () => {
+  expect(ROW_WORDS.previewHandlers).toContain("folders.preview_handlers");
+  expect(SECTION_ROWS.folders).toContain(ROW_WORDS.previewHandlers);
+});
+
 test("the walk caps are settings in Folders, kept in a range a walk can use (B-34)", () => {
   expect(ROW_WORDS.sizesDepth).toContain("sizes.max_depth");
   expect(ROW_WORDS.sizesEntries).toContain("sizes.max_entries");

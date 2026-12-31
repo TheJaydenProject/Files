@@ -37,6 +37,7 @@ mod pdf;
 mod picture;
 mod pipe;
 mod power;
+mod preview_host;
 mod process;
 mod record_bar;
 mod region_overlay;
@@ -121,6 +122,7 @@ pub use pipe::{
     pipe_wake,
 };
 pub use power::KeepAwake;
+pub use preview_host::{HostError, PreviewHosting};
 pub use process::{
     Elevated, StartWindow, enforce_redirection_trust, enforces_redirection_trust, image_path,
     is_elevated, process_cpu_time, process_names, process_user_sid, run_elevated, set_attributes,
@@ -133,7 +135,7 @@ pub use region_overlay::{
 #[cfg(any(test, feature = "test-support"))]
 pub use registry::test_sandbox;
 pub use registry::{
-    RegValue, hkcu_delete_key_if_empty, hkcu_delete_tree, hkcu_delete_value, hkcu_get,
+    RegValue, hkcr_text, hkcu_delete_key_if_empty, hkcu_delete_tree, hkcu_delete_value, hkcu_get,
     hkcu_key_exists, hkcu_key_written, hkcu_set, hkcu_subkeys,
 };
 pub use seek::{disk_of, seek_penalty};
