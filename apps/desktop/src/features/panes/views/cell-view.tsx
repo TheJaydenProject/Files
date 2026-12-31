@@ -3,6 +3,7 @@ import type { Row_Serialize } from "../../../bindings";
 import { formatSize } from "../../../lib/format-size";
 import { RenameBox, type Renaming } from "../details-row";
 import { GitMark } from "../git-badge";
+import { rowsToRender } from "../virtual-window";
 import {
   cellPlace,
   cellsAcross,
@@ -222,7 +223,9 @@ export function CellView({
         className="pane-cells-space"
         style={{ ...space, "--pane-icon": `${layout.icon}px` } as CSSProperties}
       >
-        {Array.from({ length: count }, (_, k) => first + k).map((i) => {
+        {/* The cursor's cell too, wherever it is: aria-activedescendant names it
+            (review W10, as in the details view). */}
+        {rowsToRender(first, count, cursor, rows).map((i) => {
           const { line, at } = cellPlace(i, shape);
           const row = rowAt(i);
           return (
