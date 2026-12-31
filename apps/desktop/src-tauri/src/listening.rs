@@ -1,9 +1,9 @@
 //! Which windows' pages hear Files' exit questions yet (follow-up 4 to Slice 12): a window
 //! closed before its page listens would hold its close with nobody asking. Such a close
-//! waits for the page and is asked as soon as it listens; closed again before that, the
-//! window closes.
+//! waits for the page and runs again as soon as it listens, so its question says what is
+//! busy then; closed again before that, the window closes.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::{Mutex, PoisonError};
 
 use tauri::Manager;
@@ -12,11 +12,12 @@ use tauri_specta::Event;
 use crate::AppState;
 use crate::commands::app::{ExitDuringRecording, QuitAsked};
 
-/// Asks `question` in `window`'s page: now, once the page listens, or not at all when the
-/// person closed it again before it ever listened; true while the close waits.
+/// Asks `question` in `window`'s page now, or holds the close until the page listens
+/// (when the close runs again), or not at all when the person closed it again before it
+/// ever listened; true while the close waits.
 pub fn hold_to_ask(window: &tauri::Window, question: Waiting) -> bool {
     let state = window.state::<AppState>();
-    match state.listening.close_step(window.label(), question.clone()) {
+    match state.listening.close_step(window.label()) {
         CloseStep::AskNow => {
             ask(window.app_handle(), window.label(), &question);
             true
@@ -44,11 +45,14 @@ fn ask(app: &tauri::AppHandle, label: &str, question: &Waiting) {
 }
 
 /// This window's page hears the exit questions now (it says so once its listeners are in
-/// place): a close held before then is asked now.
+/// place): a close held before then runs again, and asks with what is busy now, or
+/// closes the window when nothing is any more.
 #[tauri::command]
 pub fn window_listening(window: tauri::Window, state: tauri::State<'_, AppState>) {
-    if let Some(question) = state.listening.listens(window.label()) {
-        ask(window.app_handle(), window.label(), &question);
+    if state.listening.listens(window.label()) == Listened::CloseAgain
+        && let Err(e) = window.close()
+    {
+        tracing::warn!(error = %e, window = window.label(), "a held close didn't run again");
     }
 }
 
@@ -70,36 +74,49 @@ pub enum CloseStep {
     Close,
 }
 
+/// What a page starting to listen means for its window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Listened {
+    Nothing,
+    /// A close waited for the page: it runs again now.
+    CloseAgain,
+}
+
 #[derive(Default)]
 struct Pages {
     listening: HashSet<String>,
-    waiting: HashMap<String, Waiting>,
+    /// Windows whose close waits for their page.
+    waiting: HashSet<String>,
 }
 
-/// The windows whose pages listen for exit questions, and the questions waiting for one.
+/// The windows whose pages listen for exit questions, and the closes waiting for one.
 #[derive(Default)]
 pub struct Listening(Mutex<Pages>);
 
 impl Listening {
-    /// A close of `label` needs `question`: what to do with it.
-    pub fn close_step(&self, label: &str, question: Waiting) -> CloseStep {
+    /// A close of `label` needs a question: what to do with it.
+    pub fn close_step(&self, label: &str) -> CloseStep {
         let mut pages = self.lock();
         if pages.listening.contains(label) {
             return CloseStep::AskNow;
         }
         // Closed again while the first close still waits: the person means it.
-        if pages.waiting.remove(label).is_some() {
+        if pages.waiting.remove(label) {
             return CloseStep::Close;
         }
-        pages.waiting.insert(label.to_owned(), question);
+        pages.waiting.insert(label.to_owned());
         CloseStep::AskWhenListening
     }
 
-    /// `label`'s page listens now: the question its close was waiting for, to ask now.
-    pub fn listens(&self, label: &str) -> Option<Waiting> {
+    /// `label`'s page listens now: whether a close was waiting for it.
+    pub fn listens(&self, label: &str) -> Listened {
         let mut pages = self.lock();
         pages.listening.insert(label.to_owned());
-        pages.waiting.remove(label)
+        if pages.waiting.remove(label) {
+            Listened::CloseAgain
+        } else {
+            Listened::Nothing
+        }
     }
 
     /// `label`'s page starts loading (again): it listens only once it says so.
@@ -123,57 +140,38 @@ impl Listening {
 mod tests {
     use super::*;
 
-    fn quit() -> Waiting {
-        Waiting::Quit(QuitAsked {
-            jobs: 1,
-            unsaved: false,
-            programs: 0,
-            ink: 0,
-        })
-    }
-
     #[test]
-    fn a_close_before_the_page_listens_is_asked_once_it_listens() {
+    fn a_close_before_the_page_listens_runs_again_once_it_listens() {
+        // Review A's busy-state point: the held close used to ask the first close's
+        // question ("1 job running") after the job had finished. It now runs again, so
+        // its question says what is busy when the page can ask.
         let pages = Listening::default();
-        assert_eq!(
-            pages.close_step("viewer-1", quit()),
-            CloseStep::AskWhenListening
-        );
-        let asked = pages.listens("viewer-1");
-        assert!(
-            matches!(&asked, Some(Waiting::Quit(q)) if q.jobs == 1),
-            "{asked:?}"
-        );
-        // Asked once; from now on its closes ask at once.
-        assert!(pages.listens("viewer-1").is_none());
-        assert_eq!(pages.close_step("viewer-1", quit()), CloseStep::AskNow);
+        assert_eq!(pages.close_step("viewer-1"), CloseStep::AskWhenListening);
+        assert_eq!(pages.listens("viewer-1"), Listened::CloseAgain);
+        // Once; from now on its closes ask at once.
+        assert_eq!(pages.listens("viewer-1"), Listened::Nothing);
+        assert_eq!(pages.close_step("viewer-1"), CloseStep::AskNow);
     }
 
     #[test]
     fn closed_again_before_its_page_ever_listens_a_window_closes() {
         let pages = Listening::default();
-        assert_eq!(
-            pages.close_step("editor", quit()),
-            CloseStep::AskWhenListening
-        );
-        assert_eq!(pages.close_step("editor", quit()), CloseStep::Close);
+        assert_eq!(pages.close_step("editor"), CloseStep::AskWhenListening);
+        assert_eq!(pages.close_step("editor"), CloseStep::Close);
         // Nothing waits for it any more.
-        assert!(pages.listens("editor").is_none());
+        assert_eq!(pages.listens("editor"), Listened::Nothing);
     }
 
     #[test]
     fn a_page_loading_again_listens_only_once_it_says_so() {
         let pages = Listening::default();
-        assert!(pages.listens("main").is_none());
-        assert_eq!(pages.close_step("main", quit()), CloseStep::AskNow);
+        assert_eq!(pages.listens("main"), Listened::Nothing);
+        assert_eq!(pages.close_step("main"), CloseStep::AskNow);
         pages.page_started("main");
-        assert_eq!(
-            pages.close_step("main", quit()),
-            CloseStep::AskWhenListening
-        );
+        assert_eq!(pages.close_step("main"), CloseStep::AskWhenListening);
         pages.forget("main");
         assert_eq!(
-            pages.close_step("main", quit()),
+            pages.close_step("main"),
             CloseStep::AskWhenListening,
             "a new window under the label starts afresh"
         );
