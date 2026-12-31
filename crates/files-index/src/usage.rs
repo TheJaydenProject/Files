@@ -123,10 +123,26 @@ pub fn size_note(result: &SizeResult, caps: Caps) -> Option<String> {
             None => format!("Couldn't read {folders}."),
         }
     });
-    match (stopped, unreadable) {
-        (Some(a), Some(b)) => Some(format!("{a} {b}")),
-        (a, b) => a.or(b),
-    }
+    let cloud_files = match result.cloud_files {
+        0 => None,
+        1 => Some("1 file is only in the cloud: counted at its full size, not downloaded.".into()),
+        n => Some(format!(
+            "{} files are only in the cloud: counted at their full size, not downloaded.",
+            thousands(n)
+        )),
+    };
+    let cloud_folders = match result.cloud_folders {
+        0 => None,
+        1 => Some("1 folder is only in the cloud, so what it holds wasn't counted.".into()),
+        n => Some(format!(
+            "{n} folders are only in the cloud, so what they hold wasn't counted."
+        )),
+    };
+    let said: Vec<String> = [stopped, unreadable, cloud_files, cloud_folders]
+        .into_iter()
+        .flatten()
+        .collect();
+    (!said.is_empty()).then(|| said.join(" "))
 }
 
 /// 100000 as "100,000".
@@ -201,5 +217,33 @@ mod tests {
             Some(r"Couldn't read 2 folders: C:\x: Access is denied.")
         );
         assert_eq!(size_note(&SizeResult::default(), caps), None);
+    }
+
+    #[test]
+    fn what_is_only_in_the_cloud_is_told() {
+        let caps = Caps::default();
+        let one = SizeResult {
+            cloud_files: 1,
+            cloud_bytes: 50,
+            ..SizeResult::default()
+        };
+        assert_eq!(
+            size_note(&one, caps).as_deref(),
+            Some("1 file is only in the cloud: counted at its full size, not downloaded.")
+        );
+        let many = SizeResult {
+            cloud_files: 12,
+            cloud_folders: 2,
+            stopped: Some(StopReason::Stopped),
+            ..SizeResult::default()
+        };
+        assert_eq!(
+            size_note(&many, caps).as_deref(),
+            Some(
+                "Counting stopped. Shows what was counted. 12 files are only in the cloud: \
+                 counted at their full size, not downloaded. 2 folders are only in the \
+                 cloud, so what they hold wasn't counted."
+            )
+        );
     }
 }

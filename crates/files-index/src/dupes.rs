@@ -3,10 +3,14 @@
 //! BLAKE3 of the whole file.
 
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::io::{Read, Seek, SeekFrom};
-use std::os::windows::fs::MetadataExt;
+use std::ops::ControlFlow;
+use std::os::windows::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+
+use crate::sizes::{Kind, kind_of};
 
 /// Files with the same content.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -21,18 +25,20 @@ pub struct DupeProgress {
     pub files_seen: u64,
     pub files_read: u64,
     pub bytes_read: u64,
+    /// Files whose data is only in the cloud: never read, since reading would download
+    /// them, so never compared.
+    pub cloud_only: u64,
 }
 
 /// How much of each end of a file the second pass reads.
 const ENDS: u64 = 64 * 1024;
 /// The whole-file pass reads in pieces this big, looking for a stop between them.
 const CHUNK: usize = 1024 * 1024;
-/// FILE_ATTRIBUTE_REPARSE_POINT: a junction or symbolic link, which could lead back up.
-const REPARSE_POINT: u32 = 0x400;
 
 /// Every set of two or more files with the same content under `root`, biggest first.
-/// Empty files, and links into other folders (junctions, symbolic links), are left out.
-/// A stop returns the sets found so far.
+/// Empty files, and links into other folders (junctions, symbolic links), are left out;
+/// files only in the cloud are counted in `cloud_only`, never read, since reading would
+/// download them. A stop returns the sets found so far.
 pub fn find_duplicates(
     root: &Path,
     cancel: &AtomicBool,
@@ -91,7 +97,9 @@ pub fn find_duplicates(
     sets
 }
 
-/// Every non-empty file under `root` by its size, links into other folders left out.
+/// Every non-empty file under `root` by its size, from the folders' listings: links into
+/// other folders are left out, a cloud placeholder folder (OneDrive's) is walked, and a
+/// file or folder only in the cloud is counted, never opened.
 fn files_by_size(
     root: &Path,
     cancel: &AtomicBool,
@@ -104,25 +112,32 @@ fn files_by_size(
         if cancel.load(Ordering::Relaxed) {
             break;
         }
+        let mut listed = Vec::new();
+        let read = files_win::read_dir_batches(&folder, &mut |batch| {
+            listed.extend_from_slice(batch);
+            ControlFlow::Continue(())
+        });
         // A folder that can't be read is passed over, as Explorer's search does.
-        let Ok(entries) = std::fs::read_dir(&folder) else {
+        if read.is_err() {
             continue;
-        };
-        for entry in entries.flatten() {
-            // On Windows this doesn't follow a link: a junction reads as itself.
-            let Ok(meta) = entry.metadata() else {
-                continue;
-            };
-            if meta.file_attributes() & REPARSE_POINT != 0 {
-                continue;
-            }
-            if meta.is_dir() {
-                folders.push(entry.path());
-                continue;
+        }
+        for entry in listed {
+            let path = folder.join(OsString::from_wide(&entry.name));
+            match kind_of(&entry) {
+                Kind::Link => continue,
+                Kind::Folder => {
+                    folders.push(path);
+                    continue;
+                }
+                Kind::CloudFolder | Kind::CloudFile => {
+                    progress.cloud_only += 1;
+                    continue;
+                }
+                Kind::File => {}
             }
             progress.files_seen += 1;
-            if meta.len() > 0 {
-                by_size.entry(meta.len()).or_default().push(entry.path());
+            if entry.size > 0 {
+                by_size.entry(entry.size).or_default().push(path);
             }
             if progress.files_seen.is_multiple_of(1000) {
                 on_progress(*progress);
@@ -215,6 +230,26 @@ mod tests {
         assert_eq!(names, ["a.bin", r"sub\b.bin"]);
         assert_eq!(sets[0].size, 300 * 1024);
         assert_eq!(last.files_seen, 6);
+    }
+
+    #[test]
+    fn files_only_in_the_cloud_are_never_read_and_are_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["a.bin", "b.bin", "c.bin"] {
+            write(&dir.path().join(name), b"same content");
+        }
+        // OFFLINE: data not on this PC; reading it would download it.
+        files_win::set_attributes(&dir.path().join("c.bin"), 0x1000).unwrap();
+        let mut last = DupeProgress::default();
+        let sets = find_duplicates(dir.path(), &AtomicBool::new(false), |p| last = p);
+        assert_eq!(sets.len(), 1, "{sets:?}");
+        let names: Vec<_> = sets[0]
+            .paths
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["a.bin", "b.bin"]);
+        assert_eq!(last.cloud_only, 1);
     }
 
     #[test]

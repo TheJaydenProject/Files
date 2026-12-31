@@ -29,3 +29,12 @@ test("the answer counts the sets and the room the extra copies take", () => {
     "1 set of files with the same content. The extra copy takes 5 bytes.",
   );
 });
+
+test("files only in the cloud are said to be left out, never read", () => {
+  expect(foundText([], 1)).toBe(
+    "No two files here have the same content. 1 file only in the cloud wasn't compared: reading it would download it.",
+  );
+  expect(foundText([{ size: 5, paths: ["a", "b"] }], 3)).toBe(
+    "1 set of files with the same content. The extra copy takes 5 bytes. 3 files only in the cloud weren't compared: reading them would download them.",
+  );
+});

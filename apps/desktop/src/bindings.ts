@@ -232,7 +232,7 @@ export const commands = {
 	 * The sets a finished Find duplicates job found, biggest first, once: None when that
 	 * job didn't finish or they were taken.
 	 */
-	duplicatesFound: (request: JobRequest, options?: InvokeOptions) => __TAURI_INVOKE<DuplicateSet[] | null>("duplicates_found", { request }, options),
+	duplicatesFound: (request: JobRequest, options?: InvokeOptions) => __TAURI_INVOKE<DuplicatesFound | null>("duplicates_found", { request }, options),
 	/** Opens `path` for this window's preview: a URL good only in this window. */
 	previewOpen: (request: PreviewOpenRequest, options?: InvokeOptions) => typedError<PreviewFile, IpcError_Serialize>(__TAURI_INVOKE("preview_open", { request }, options)),
 	/**
@@ -2037,6 +2037,13 @@ export type DuplicateSet = {
 	/**  Each file's size. */
 	size: number,
 	paths: string[],
+};
+
+/**  What Find duplicates found: the sets, and the files only in the cloud it left out. */
+export type DuplicatesFound = {
+	sets: DuplicateSet[],
+	/**  Never read, since reading them would download them. */
+	cloudOnly: number,
 };
 
 export type DuplicatesRequest = {

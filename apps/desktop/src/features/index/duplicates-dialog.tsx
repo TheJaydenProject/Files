@@ -10,7 +10,7 @@ import "./duplicates.css";
 type Shown =
   | { kind: "starting" }
   | { kind: "looking"; job: JobId }
-  | { kind: "found"; sets: DuplicateSet[] }
+  | { kind: "found"; sets: DuplicateSet[]; cloudOnly: number }
   | { kind: "failed"; message: string };
 
 /**
@@ -58,9 +58,13 @@ export function DuplicatesDialog({
     if (shown.kind !== "looking" || progress === undefined) return;
     if (progress.state === "done" && !asked.current) {
       asked.current = true;
-      void commands
-        .duplicatesFound({ job: shown.job })
-        .then((sets) => setShown({ kind: "found", sets: sets ?? [] }));
+      void commands.duplicatesFound({ job: shown.job }).then((found) =>
+        setShown({
+          kind: "found",
+          sets: found?.sets ?? [],
+          cloudOnly: found?.cloudOnly ?? 0,
+        }),
+      );
     } else if (progress.state === "failed") {
       setShown({ kind: "failed", message: progress.error?.message ?? "" });
     } else if (progress.state === "cancelled") {
@@ -100,7 +104,9 @@ export function DuplicatesDialog({
           <p className="job-question-message">{shown.message}</p>
         )}
         {shown.kind === "found" && (
-          <p className="job-question-message">{foundText(shown.sets)}</p>
+          <p className="job-question-message">
+            {foundText(shown.sets, shown.cloudOnly)}
+          </p>
         )}
       </div>
       {shown.kind === "found" && shown.sets.length > 0 && (
