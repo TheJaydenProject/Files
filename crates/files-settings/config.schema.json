@@ -891,6 +891,11 @@
           "default": false,
           "description": "SFTP folders are listed with one `find` command over SSH, falling back to SFTP's own listing where the server won't run it. Off: it runs a program on the server, which is the server's owner's to allow.",
           "type": "boolean"
+        },
+        "pageant": {
+          "default": false,
+          "description": "SSH sign-ins also try the keys PuTTY's Pageant holds, after the Windows OpenSSH agent's. Off: Pageant offers every key it holds to every server.",
+          "type": "boolean"
         }
       },
       "type": "object"
@@ -1032,8 +1037,8 @@
           "type": "string"
         },
         "marks": {
-          "default": true,
-          "description": "The pane follows the folder marks (OSC 7, OSC 9;9) other shells' prompts print, for a shell without Files' script; they only ever move the pane.",
+          "default": false,
+          "description": "The pane follows the folder marks (OSC 7, OSC 9;9) other shells' prompts print, for a shell without Files' script; they only ever move the pane. Off unless asked: any program's output can print a mark.",
           "type": "boolean"
         },
         "program": {
@@ -1557,7 +1562,8 @@
       ],
       "default": {
         "cache": true,
-        "find": false
+        "find": false,
+        "pageant": false
       }
     },
     "new_menu": {
@@ -1624,7 +1630,7 @@
       "default": {
         "close": true,
         "history": "person",
-        "marks": true,
+        "marks": false,
         "program": "",
         "shell": "auto",
         "size": 14

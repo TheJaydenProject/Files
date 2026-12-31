@@ -81,6 +81,15 @@ export function RemoteSection({
           {...rows}
         />
       )}
+      {isShown(ROW_WORDS.netPageant) && (
+        <SwitchRow
+          settingKey="net.pageant"
+          label="Sign in to SSH servers with keys from Pageant"
+          help="After the Windows OpenSSH agent's keys, the ones PuTTY's Pageant holds, starting with any the host's IdentityFile names. Pageant offers every key it holds to every server you connect to, so it's off until you allow it."
+          isOn={config.net.pageant}
+          {...rows}
+        />
+      )}
       {isShown(ROW_WORDS.cacheTrust) && (
         <NumberRow
           settingKey="cache.trust_listing_seconds"

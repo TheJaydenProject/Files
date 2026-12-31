@@ -53,10 +53,11 @@ async fn connects_through_a_jump_host() {
 }
 
 #[tokio::test]
-async fn pageant_is_tried_when_present() {
-    // B-32: after the Windows OpenSSH agent, Pageant; neither running here (no agent pipe
-    // is named, and no Pageant window is open in a test), so each is passed over and the
-    // password still signs in.
+async fn agents_are_asked_in_order_and_absent_ones_passed_over() {
+    // B-32: after the Windows OpenSSH agent, Pageant when allowed; neither running here (no
+    // agent pipe is named, and no Pageant window is open in a test), so each is passed
+    // over and the password still signs in. Named for what it proves (13A fix X22): a
+    // running Pageant's keys aren't faked here.
     use files_net::AgentSource;
     let server = TestServer::start(ServerOptions::default()).await;
     let mut ctx = SshContext::new(TestSecrets::new());

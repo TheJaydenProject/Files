@@ -3847,6 +3847,11 @@ export type NetConfig_Deserialize = {
 	 *  server, which is the server's owner's to allow.
 	 */
 	find?: boolean,
+	/**
+	 *  SSH sign-ins also try the keys PuTTY's Pageant holds, after the Windows OpenSSH
+	 *  agent's (B-32). Off: Pageant offers every key it holds to every server.
+	 */
+	pageant?: boolean,
 };
 
 /**  `[net]`: remote places (DESIGN 8.2). */
@@ -3859,6 +3864,11 @@ export type NetConfig_Serialize = {
 	 *  server, which is the server's owner's to allow.
 	 */
 	find: boolean,
+	/**
+	 *  SSH sign-ins also try the keys PuTTY's Pageant holds, after the Windows OpenSSH
+	 *  agent's (B-32). Off: Pageant offers every key it holds to every server.
+	 */
+	pageant: boolean,
 };
 
 export type NetConnectRequest = {
@@ -5475,7 +5485,8 @@ export type TerminalConfig_Deserialize = {
 	history?: string,
 	/**
 	 *  The pane follows the folder marks (OSC 7, OSC 9;9) other shells' prompts print, for
-	 *  a shell without Files' script (B-33); they only ever move the pane.
+	 *  a shell without Files' script (B-33); they only ever move the pane. Off unless
+	 *  asked: any program's output can print a mark.
 	 */
 	marks?: boolean,
 };
@@ -5497,7 +5508,8 @@ export type TerminalConfig_Serialize = {
 	history: string,
 	/**
 	 *  The pane follows the folder marks (OSC 7, OSC 9;9) other shells' prompts print, for
-	 *  a shell without Files' script (B-33); they only ever move the pane.
+	 *  a shell without Files' script (B-33); they only ever move the pane. Off unless
+	 *  asked: any program's output can print a mark.
 	 */
 	marks: boolean,
 };

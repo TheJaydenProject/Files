@@ -300,6 +300,14 @@ export const ROW_WORDS = {
     "SFTP",
     "speed",
   ],
+  netPageant: [
+    "Sign in to SSH servers with keys from Pageant",
+    "net.pageant",
+    "Remote files",
+    "Pageant",
+    "PuTTY",
+    "agent",
+  ],
   cacheTrust: [
     "Trust a listing for",
     "cache.trust_listing_seconds",
@@ -504,6 +512,7 @@ export const SECTION_ROWS = {
   remote: [
     ROW_WORDS.netCache,
     ROW_WORDS.netFind,
+    ROW_WORDS.netPageant,
     ROW_WORDS.cacheTrust,
     ROW_WORDS.cacheMaxAge,
     ROW_WORDS.cacheMaxSize,

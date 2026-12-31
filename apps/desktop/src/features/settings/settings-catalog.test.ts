@@ -70,6 +70,10 @@ test("every row a section shows is one its search keeps the section for", () => 
   expect(SECTION_ROWS.terminal).toContain(ROW_WORDS.terminalMarks);
   expect(SECTION_ROWS.remote).toContain(ROW_WORDS.netFind);
   expect(ROW_WORDS.netFind).toContain("net.find");
+  // 13A fix X11: Pageant is a setting of its own, found by its key and by name.
+  expect(SECTION_ROWS.remote).toContain(ROW_WORDS.netPageant);
+  expect(ROW_WORDS.netPageant).toContain("net.pageant");
+  expect(ROW_WORDS.netPageant).toContain("Pageant");
 });
 
 test("the viewer switch is named for pictures, PDFs and books, and found by its key", () => {

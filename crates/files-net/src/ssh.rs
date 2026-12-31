@@ -634,8 +634,11 @@ where
     let Ok(identities) = agent.request_identities().await else {
         return Ok(false);
     };
-    for identity in identities {
-        let key = identity.public_key().into_owned();
+    let keys = identities
+        .iter()
+        .map(|identity| identity.public_key().into_owned())
+        .collect();
+    for key in listed_first(keys, &listed_keys(target)) {
         let hash = rsa_hash(session, &key).await;
         match session
             .handle
@@ -649,6 +652,29 @@ where
         }
     }
     Ok(false)
+}
+
+/// The agent's keys in the order they are offered: those the host's IdentityFile names
+/// first (13A fix X11), so the right key goes before the server's limit on tries; the
+/// rest in the agent's order. Keys match by their data, not their comments.
+fn listed_first(mut keys: Vec<PublicKey>, listed: &[PublicKey]) -> Vec<PublicKey> {
+    // A stable sort: false (listed) before true.
+    keys.sort_by_key(|key| !listed.iter().any(|l| l.key_data() == key.key_data()));
+    keys
+}
+
+/// The public halves of the host's IdentityFile keys, from the `.pub` file beside each;
+/// a key without one is just not put first.
+fn listed_keys(target: &Target) -> Vec<PublicKey> {
+    target
+        .identity_files
+        .iter()
+        .filter_map(|file| {
+            let mut public = file.clone().into_os_string();
+            public.push(".pub");
+            russh::keys::load_public_key(PathBuf::from(public)).ok()
+        })
+        .collect()
 }
 
 /// The hash an RSA key signs with on this server; None for other keys.
@@ -839,6 +865,36 @@ mod tests {
         assert_eq!(
             refused.detail.as_deref(),
             Some("Revoked key: ssh-ed25519 SHA256:abc")
+        );
+    }
+
+    fn a_key(comment: &str) -> PublicKey {
+        let private =
+            russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519)
+                .unwrap();
+        let mut key = private.public_key().clone();
+        key.set_comment(comment);
+        key
+    }
+
+    #[test]
+    fn agent_keys_the_host_names_are_offered_first() {
+        // 13A fix X11 (review A-I3): the key IdentityFile names goes before the others an
+        // agent holds, so it is offered before the server's limit on tries; the rest keep
+        // the agent's order. A .pub file's comment needn't match the agent's.
+        let (work, home, named) = (a_key("work"), a_key("home"), a_key("in the agent"));
+        let mut listed = named.clone();
+        listed.set_comment("in the .pub file");
+        let offered = listed_first(vec![work.clone(), home.clone(), named.clone()], &[listed]);
+        assert_eq!(offered, [named, work.clone(), home.clone()]);
+        // Nothing named, or none of the agent's: the agent's order.
+        assert_eq!(
+            listed_first(vec![work.clone(), home.clone()], &[]),
+            [work.clone(), home.clone()]
+        );
+        assert_eq!(
+            listed_first(vec![work.clone(), home.clone()], &[a_key("elsewhere")]),
+            [work, home]
         );
     }
 }

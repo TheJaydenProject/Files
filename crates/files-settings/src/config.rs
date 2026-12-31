@@ -206,7 +206,8 @@ pub struct TerminalConfig {
     #[schemars(extend("pattern" = r"^(?:person|off|[A-Za-z]:[\\/].*|\\\\.*)$"))]
     pub history: String,
     /// The pane follows the folder marks (OSC 7, OSC 9;9) other shells' prompts print, for
-    /// a shell without Files' script (B-33); they only ever move the pane.
+    /// a shell without Files' script (B-33); they only ever move the pane. Off unless
+    /// asked: any program's output can print a mark.
     pub marks: bool,
 }
 
@@ -229,7 +230,7 @@ impl Default for TerminalConfig {
             size: 14,
             close: true,
             history: "person".to_owned(),
-            marks: true,
+            marks: false,
         }
     }
 }
@@ -792,6 +793,9 @@ pub struct NetConfig {
     /// own listing where the server won't run it (B-31). Off: it runs a program on the
     /// server, which is the server's owner's to allow.
     pub find: bool,
+    /// SSH sign-ins also try the keys PuTTY's Pageant holds, after the Windows OpenSSH
+    /// agent's (B-32). Off: Pageant offers every key it holds to every server.
+    pub pageant: bool,
 }
 
 impl Default for NetConfig {
@@ -799,6 +803,7 @@ impl Default for NetConfig {
         Self {
             cache: true,
             find: false,
+            pageant: false,
         }
     }
 }
@@ -1184,10 +1189,22 @@ mod tests {
     }
 
     #[test]
-    fn terminals_follow_other_shells_folder_marks_unless_told() {
-        assert!(Config::default().terminal.marks);
-        let config: Config = toml::from_str("[terminal]\nmarks = false\n").unwrap();
-        assert!(!config.terminal.marks);
+    fn pageant_is_asked_only_when_allowed() {
+        // 13A fix X11 (review A-I3): Pageant offers every key it holds to every server, so
+        // it is the person's to turn on.
+        assert!(!Config::default().net.pageant);
+        let config: Config = toml::from_str("[net]\npageant = true\n").unwrap();
+        assert!(config.net.pageant);
+        assert!(config.net.cache, "the rest of [net] keeps its defaults");
+    }
+
+    #[test]
+    fn terminals_follow_other_shells_folder_marks_only_when_asked() {
+        // Ruling R2: any program's output can print a mark, and marks change what the pane
+        // does for shells that already print them.
+        assert!(!Config::default().terminal.marks);
+        let config: Config = toml::from_str("[terminal]\nmarks = true\n").unwrap();
+        assert!(config.terminal.marks);
     }
 
     #[test]

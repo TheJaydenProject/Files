@@ -675,8 +675,9 @@ impl Net {
             on_pin: Some(keep),
             secrets: Arc::new(files_net::CredentialStore::default()),
             agent: agent_from(std::env::var("FILES_SSH_AGENT").ok()),
-            // After the OpenSSH agent, PuTTY's Pageant when it runs (B-32).
-            pageant: true,
+            // After the OpenSSH agent, PuTTY's Pageant when it runs and is allowed (B-32,
+            // 13A fix X11).
+            pageant: self.settings.config().net.pageant,
             connect_timeout: files_net::CONNECT_TIMEOUT,
         })
     }

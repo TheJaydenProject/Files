@@ -159,7 +159,7 @@ export function TerminalSection({
         <SwitchRow
           settingKey="terminal.marks"
           label="Follow other shells' folder marks"
-          help="Git Bash, cmd and WSL prompts can print where they are (OSC 7, OSC 9;9). Files only moves the pane by them, never runs anything."
+          help="Git Bash, cmd and WSL prompts can print where they are (OSC 7, OSC 9;9). Files only moves the pane by them, never runs anything. Off until you turn it on, since any program's output can print one."
           isOn={marks}
           save={save}
           saveError={saveError}
