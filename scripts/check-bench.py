@@ -16,6 +16,8 @@ relative change, with its 95 % confidence interval).
   stored <criterion folder> <file>      The reference PC (nightly): this run's means against
                                         the stored ones in <file>, over the limit fails.
   save <criterion folder> <file>        Writes this run's means to <file>.
+  base <event> [<before>]               Prints the commit CI compares with: the push's
+                                        `before` commit, else HEAD^1 (choose_base).
 
 --limit sets the limit in percent (10). Run: uv run scripts/check-bench.py compare
 target/criterion (CARGO_TARGET_DIR's criterion folder when it is set).
@@ -23,6 +25,7 @@ target/criterion (CARGO_TARGET_DIR's criterion folder when it is set).
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -90,7 +93,23 @@ def save(root: Path, file: Path) -> None:
     print(f"saved {len(means)} means to {file}")
 
 
+def choose_base(event: str, before: str | None) -> str:
+    """The commit CI measures this one against: on a push, the branch's tip before the
+    push (`github.event.before`), so every commit the push brings counts (Review Focus 4);
+    on a new branch or tag (forty zeros, or nothing), and on a pull request, whose merge
+    commit's first parent is the base branch, the parent."""
+    is_commit = before is not None and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", before) is not None
+    if event == "push" and is_commit and before.strip("0") != "":
+        return before
+    return "HEAD^1"
+
+
 def main() -> int:
+    if sys.argv[1:2] == ["base"]:
+        event = sys.argv[2] if len(sys.argv) > 2 else ""
+        before = sys.argv[3] if len(sys.argv) > 3 else None
+        print(choose_base(event, before))
+        return 0
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("mode", choices=["compare", "stored", "save"])
     parser.add_argument("criterion", type=Path)

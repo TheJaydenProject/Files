@@ -86,5 +86,25 @@ class CompareWithStored(unittest.TestCase):
         self.assertEqual(same, [])
 
 
+class ChooseBase(unittest.TestCase):
+    BEFORE = "3d3c42e5aac5ba805825da76410c181273ba90b1"
+
+    def test_a_push_compares_with_the_commit_before_the_push(self):
+        # Review Focus 4: commit 1 makes listing 30 % slower and commit 2 fixes a doc; both
+        # go in one push. Against HEAD^1 (commit 1) nothing changed: the base is the
+        # branch's tip before the push.
+        self.assertEqual(check_bench.choose_base("push", self.BEFORE), self.BEFORE)
+
+    def test_a_new_branch_or_a_pull_request_compares_with_the_parent(self):
+        # A new branch or a tag: GitHub sends forty zeros, or nothing.
+        for before in ("0" * 40, "", None):
+            self.assertEqual(check_bench.choose_base("push", before), "HEAD^1")
+        # A pull request's merge commit: its first parent is the base branch's tip.
+        self.assertEqual(check_bench.choose_base("pull_request", self.BEFORE), "HEAD^1")
+        self.assertEqual(check_bench.choose_base("workflow_dispatch", None), "HEAD^1")
+        # Only a commit id reaches git checkout.
+        self.assertEqual(check_bench.choose_base("push", "--orphan x"), "HEAD^1")
+
+
 if __name__ == "__main__":
     unittest.main()
