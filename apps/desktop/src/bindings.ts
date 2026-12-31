@@ -26,6 +26,14 @@ export const commands = {
 	layoutGet: (options?: InvokeOptions) => typedError<WindowLayoutDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("layout_get", undefined, options)),
 	/** Keeps the window's tabs; state.toml gets every window's at most twice a second. */
 	layoutSave: (request: LayoutSaveRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("layout_save", { request }, options)),
+	/** The saved workspaces' names, in the order they were first saved (B-38). */
+	workspaceList: (options?: InvokeOptions) => __TAURI_INVOKE<string[]>("workspace_list", undefined, options),
+	/** Save workspace…: keeps the window tab as `name`, replacing a workspace of that name. */
+	workspaceSave: (request: WorkspaceSaveRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("workspace_save", { request }, options)),
+	/** Open workspace…: the layout kept as `name`, for the window tab shown to take. */
+	workspaceOpen: (name: string, options?: InvokeOptions) => typedError<LayoutDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("workspace_open", { name }, options)),
+	/** Delete workspace…: takes `name` out; the others stay. */
+	workspaceDelete: (name: string, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("workspace_delete", { name }, options)),
 	listingOpen: (request: ListingOpenRequest_Deserialize, channel: Channel<ListingDelta_Serialize>, options?: InvokeOptions) => typedError<PaneView_Serialize, IpcError_Serialize>(__TAURI_INVOKE("listing_open", { request, channel }, options)),
 	/** The tab closed: its read and its quiet size count stop, and its listing is dropped. */
 	listingClose: (request: TabRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("listing_close", { request }, options)),
@@ -5942,6 +5950,20 @@ export type WindowNewRequest_Serialize = {
  */
 export type WindowStateChanged = {
 	maximized: boolean,
+};
+
+export type WorkspaceSaveRequest = WorkspaceSaveRequest_Serialize | WorkspaceSaveRequest_Deserialize;
+
+export type WorkspaceSaveRequest_Deserialize = {
+	name: string,
+	/**  The window tab to keep: its frame and panes. */
+	layout: LayoutDto_Deserialize,
+};
+
+export type WorkspaceSaveRequest_Serialize = {
+	name: string,
+	/**  The window tab to keep: its frame and panes. */
+	layout: LayoutDto_Serialize,
 };
 
 /**  The one word a zoom may be instead of a number. */

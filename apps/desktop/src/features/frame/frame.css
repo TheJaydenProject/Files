@@ -11,6 +11,16 @@
   display: none;
 }
 
+/* The workspaces kept, as buttons in the workspace dialog (B-38). */
+.workspace-names {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  padding: 8px 16px;
+  list-style: none;
+}
+
 /* The two panes side by side: tab strips on the first row, panes on the second.
    frame.tsx sets the column widths from the split and puts each pane in its column. */
 .frame {

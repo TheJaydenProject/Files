@@ -23,7 +23,9 @@ import {
   clampSplit,
   type Layout,
   type LayoutAction,
+  layoutFromDto,
   layoutReducer,
+  layoutToDto,
   SPLIT_MAX,
   SPLIT_MIN,
 } from "./layout-model";
@@ -347,6 +349,9 @@ export function Frame({
         });
         if (name !== null) showOnceMounted(key, folder, name);
       },
+      currentLayout: () => layoutToDto(layoutRef.current),
+      // The tabs that go stop their listings (the effect above); the new ones list.
+      restoreLayout: (saved) => update((l) => layoutFromDto(saved, l.home)),
       openPlace: (place, fromTab, where) => {
         const holds = (p: Layout["panes"][number]) =>
           p.tabs.some((t) => t.key === fromTab);

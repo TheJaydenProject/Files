@@ -28,6 +28,8 @@ const frame: FrameControls = {
   showFileInOtherPane: (folder, name) =>
     calls.push(`show ${name} in ${folder}`),
   panePlaces: () => ({ left: null, right: null }),
+  currentLayout: () => null,
+  restoreLayout: () => calls.push("restore"),
 };
 const pane = {
   moveCursor() {},

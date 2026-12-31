@@ -1,3 +1,4 @@
+import type { LayoutDto_Deserialize, LayoutDto_Serialize } from "../bindings";
 import { registerCommand } from "./registry";
 
 /** A tab named by its pane and its place in that pane's row. */
@@ -58,6 +59,10 @@ export interface FrameControls {
   showFileInOtherPane(folder: string, name: string): void;
   /** The folders the left and right panes show (Compare names its sides by them). */
   panePlaces(): { left: string | null; right: string | null };
+  /** The window tab shown, as Rust keeps layouts (Save workspace…, B-38). */
+  currentLayout(): LayoutDto_Deserialize | null;
+  /** The window tab shown takes `saved`'s frame and panes (Open workspace…, B-38). */
+  restoreLayout(saved: LayoutDto_Serialize): void;
 }
 
 /** How far "Widen the left/right pane" moves the split. */

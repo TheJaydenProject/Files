@@ -39,4 +39,6 @@ export const frameControls: FrameControls = {
   showFileInOtherPane: (folder, name) =>
     active?.showFileInOtherPane(folder, name),
   panePlaces: () => active?.panePlaces() ?? { left: null, right: null },
+  currentLayout: () => active?.currentLayout() ?? null,
+  restoreLayout: (saved) => active?.restoreLayout(saved),
 };

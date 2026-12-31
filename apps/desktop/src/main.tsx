@@ -20,6 +20,7 @@ import { jsonTreeControls } from "./features/editor/active-json-tree";
 import { frameControls } from "./features/frame/active-frame";
 import { windowTabControls } from "./features/frame/active-window-tabs";
 import { openNewWindow } from "./features/frame/new-window";
+import { workspaceControls } from "./features/frame/workspace-actions";
 import { checksumControls } from "./features/index/checksum-actions";
 import { linkActions, linkControls } from "./features/link/active-link";
 import { notesControls, notify } from "./features/notifications/notes";
@@ -94,6 +95,7 @@ registerAllCommands({
   pane: paneControls,
   select: selectControls,
   frame: frameControls,
+  workspaces: workspaceControls,
   paneView: paneViewControls,
   viewPane: viewPaneControls,
   columns: columnsControls,

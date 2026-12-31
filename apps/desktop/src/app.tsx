@@ -61,6 +61,11 @@ import { Toolbar } from "./features/frame/toolbar";
 import { useWindowTabs } from "./features/frame/use-window-tabs";
 import { WindowTabsBar } from "./features/frame/window-tab-strip";
 import { changeLayout } from "./features/frame/window-tabs-model";
+import {
+  filesWorkspaceDeps,
+  workspaceAskNow,
+} from "./features/frame/workspace-actions";
+import { WorkspaceDialog } from "./features/frame/workspace-dialog";
 import { duplicatesFolderNow } from "./features/index/checksum-actions";
 import { DuplicatesDialog } from "./features/index/duplicates-dialog";
 import { ConsentDialog } from "./features/link/consent-dialog";
@@ -245,6 +250,7 @@ export function App() {
   const gifAsk = overlay === "captureGif" ? gifAskNow() : null;
   const fileAwayAsk = overlay === "captureFileAway" ? fileAwayAskNow() : null;
   const folderAsk = overlay === "captureFolder" ? folderAskNow() : null;
+  const workspaceAsk = overlay === "workspace" ? workspaceAskNow() : null;
   const smbAsk = overlay === "smb" ? smbAskNow() : null;
   const keyChange = overlay === "keyChanged" ? keyChangeNow() : null;
   const connectStart = overlay === "connect" ? connectStartNow() : null;
@@ -666,6 +672,13 @@ export function App() {
       {overlay === "exitAsk" && (
         // Its reply can come after the quit question it led to has opened.
         <ExitAskDialog onClose={() => closeOverlay("exitAsk")} />
+      )}
+      {overlay === "workspace" && workspaceAsk !== null && (
+        <WorkspaceDialog
+          ask={workspaceAsk}
+          deps={filesWorkspaceDeps(notify)}
+          onClose={() => setOverlay(null)}
+        />
       )}
       {overlay === "notes" && <NotesList onClose={() => setOverlay(null)} />}
       {overlay === "diagnostics" && (

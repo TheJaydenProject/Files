@@ -85,6 +85,10 @@ import {
   registerWindowTabCommands,
   type WindowTabControls,
 } from "./window-tab-commands";
+import {
+  registerWorkspaceCommands,
+  type WorkspaceControls,
+} from "./workspace-commands";
 
 /** What every command group acts on; main.tsx gives the real ones. */
 export interface AllControls {
@@ -92,6 +96,7 @@ export interface AllControls {
   pane: PaneControls;
   select: SelectControls;
   frame: FrameControls;
+  workspaces: WorkspaceControls;
   paneView: PaneViewControls;
   viewPane: ViewPaneControls;
   columns: ColumnsControls;
@@ -131,6 +136,7 @@ export function registerAllCommands(controls: AllControls): void {
   registerNavCommands(controls.pane);
   registerSelectCommands(controls.select);
   registerFrameCommands(controls.frame);
+  registerWorkspaceCommands(controls.workspaces);
   registerTabCommands(controls.frame);
   registerWindowTabCommands(controls.windowTabs);
   registerPaneCommands(controls.paneView, controls.view);

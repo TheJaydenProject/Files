@@ -39,6 +39,61 @@ pub struct State {
     /// its owner accepted, by `host:port`; a later open must find the same key.
     #[specta(skip)]
     pub link_hosts: std::collections::BTreeMap<String, String>,
+    /// `[[workspace]]`: named window-tab layouts saved to open again (B-38).
+    #[serde(rename = "workspace")]
+    #[specta(skip)]
+    pub workspaces: Vec<WorkspaceState>,
+}
+
+/// One `[[workspace]]` (B-38): its name and a saved copy of a window tab's `[frame]` and
+/// `[[pane]]`.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WorkspaceState {
+    pub name: String,
+    #[serde(flatten)]
+    pub layout: WindowTabState,
+}
+
+/// Saves `layout` as workspace `name`, replacing one of that name in any case, and keeps
+/// the rest of `state.toml`. The list is read as it is now, so a hand edit is kept.
+pub fn save_workspace(dir: &DataDir, name: &str, layout: &WindowTabState) -> Result<(), EditError> {
+    let (state, _) = State::load(dir);
+    let mut workspaces = state.workspaces;
+    let saved = WorkspaceState {
+        name: name.to_owned(),
+        layout: layout.clone(),
+    };
+    match workspaces
+        .iter_mut()
+        .find(|w| w.name.to_lowercase() == name.to_lowercase())
+    {
+        Some(kept) => *kept = saved,
+        None => workspaces.push(saved),
+    }
+    save_workspaces(dir, &workspaces)
+}
+
+/// Takes workspace `name` (in any case) out of `state.toml`; nothing else changes.
+pub fn delete_workspace(dir: &DataDir, name: &str) -> Result<(), EditError> {
+    let (state, _) = State::load(dir);
+    let mut workspaces = state.workspaces;
+    let before = workspaces.len();
+    workspaces.retain(|w| w.name.to_lowercase() != name.to_lowercase());
+    if workspaces.len() == before {
+        return Ok(());
+    }
+    save_workspaces(dir, &workspaces)
+}
+
+/// Writes `[[workspace]]`; none leaves no key behind.
+fn save_workspaces(dir: &DataDir, workspaces: &[WorkspaceState]) -> Result<(), EditError> {
+    #[derive(Serialize)]
+    struct Doc<'a> {
+        #[serde(rename = "workspace", skip_serializing_if = "<[_]>::is_empty")]
+        workspaces: &'a [WorkspaceState],
+    }
+    save_keys(dir, &Doc { workspaces }, &["workspace"])
 }
 
 /// `[link]` in state.toml: `[[link.peer]]` (DESIGN 8.3).
@@ -161,6 +216,7 @@ impl Default for State {
             editor: EditorState::default(),
             link: LinkState::default(),
             link_hosts: std::collections::BTreeMap::new(),
+            workspaces: Vec::new(),
         }
     }
 }
@@ -200,6 +256,7 @@ impl State {
             editor: section(&table, "editor", &mut bad),
             link: section(&table, "link", &mut bad),
             link_hosts: section(&table, "link_hosts", &mut bad),
+            workspaces: section(&table, "workspace", &mut bad),
         };
         let problem = (!bad.is_empty()).then(|| {
             SettingsProblem::whole_file(
@@ -567,5 +624,72 @@ mod tests {
         ] {
             assert!(text.contains(k), "{k} is missing from:\n{text}");
         }
+    }
+
+    fn layout_at(left: &str, right: &str) -> WindowTabState {
+        WindowTabState {
+            frame: FrameState {
+                source: 1,
+                split: 0.3,
+                tree: false,
+            },
+            panes: vec![PaneState::at(left), PaneState::at(right)],
+        }
+    }
+
+    #[test]
+    fn save_then_restore_reproduces_layout() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = DataDir::at(dir.path().to_path_buf());
+        let mut work = layout_at(r"C:\src", r"D:\notes");
+        work.panes[0].tabs.push(TabState {
+            place: r"C:\src\app".to_owned(),
+            view: "tiles".to_owned(),
+            ..TabState::default()
+        });
+        work.panes[0].active = 1;
+        save_workspace(&data, "work", &work).unwrap();
+        // A window saved since keeps the workspace, and the workspace keeps it.
+        save_windows(&data, &[SavedWindow::default()]).unwrap();
+        let (state, problem) = State::load(&data);
+        assert_eq!(problem, None);
+        assert_eq!(state.windows.len(), 1);
+        assert_eq!(
+            state.workspaces,
+            vec![WorkspaceState {
+                name: "work".to_owned(),
+                layout: work.clone(),
+            }]
+        );
+        let text = std::fs::read_to_string(data.state()).unwrap();
+        assert!(text.contains("[[workspace]]"), "{text}");
+        assert!(text.contains("name = \"work\""), "{text}");
+        // Saving under a name that's taken (in any case) replaces that one.
+        let other = layout_at(r"E:\", r"F:\");
+        save_workspace(&data, "WORK", &other).unwrap();
+        let (state, _) = State::load(&data);
+        assert_eq!(state.workspaces.len(), 1);
+        assert_eq!(state.workspaces[0].name, "WORK");
+        assert_eq!(state.workspaces[0].layout, other);
+    }
+
+    #[test]
+    fn deleting_one_keeps_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = DataDir::at(dir.path().to_path_buf());
+        for name in ["work", "home", "photos"] {
+            save_workspace(&data, name, &layout_at(r"C:\", name)).unwrap();
+        }
+        delete_workspace(&data, "Home").unwrap();
+        let (state, _) = State::load(&data);
+        let names: Vec<&str> = state.workspaces.iter().map(|w| w.name.as_str()).collect();
+        assert_eq!(names, ["work", "photos"]);
+        assert_eq!(state.workspaces[1].layout, layout_at(r"C:\", "photos"));
+        // Deleting the last leaves no [[workspace]] behind; a name not kept changes nothing.
+        delete_workspace(&data, "nothing").unwrap();
+        delete_workspace(&data, "work").unwrap();
+        delete_workspace(&data, "photos").unwrap();
+        let text = std::fs::read_to_string(data.state()).unwrap();
+        assert!(!text.contains("workspace"), "{text}");
     }
 }

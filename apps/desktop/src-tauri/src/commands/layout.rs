@@ -74,3 +74,95 @@ pub fn layout_save(
     state.windows.set_layout(window.label(), request.layout);
     Ok(())
 }
+
+/// The longest workspace name kept.
+const WORKSPACE_NAME_MAX: usize = 100;
+
+/// A workspace's name as kept: trimmed; refused when empty or longer than 100 characters.
+fn workspace_name(name: &str) -> Result<String, IpcError> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(IpcError::new(
+            files_core::ErrorCode::Invalid,
+            "Type a name for the workspace.",
+        ));
+    }
+    if name.chars().count() > WORKSPACE_NAME_MAX {
+        return Err(IpcError::new(
+            files_core::ErrorCode::Invalid,
+            format!("A workspace's name can be at most {WORKSPACE_NAME_MAX} characters."),
+        ));
+    }
+    Ok(name.to_owned())
+}
+
+#[derive(Debug, Deserialize, specta::Type)]
+pub struct WorkspaceSaveRequest {
+    pub name: String,
+    /// The window tab to keep: its frame and panes.
+    pub layout: LayoutDto,
+}
+
+/// The saved workspaces' names, in the order they were first saved (B-38).
+#[tauri::command(async)]
+pub fn workspace_list(state: tauri::State<'_, AppState>) -> Vec<String> {
+    let (saved, _) = files_settings::State::load(state.settings.dir());
+    saved.workspaces.into_iter().map(|w| w.name).collect()
+}
+
+/// Save workspace…: keeps the window tab as `name`, replacing a workspace of that name.
+#[tauri::command(async)]
+pub fn workspace_save(
+    state: tauri::State<'_, AppState>,
+    request: WorkspaceSaveRequest,
+) -> Result<(), IpcError> {
+    let name = workspace_name(&request.name)?;
+    files_settings::save_workspace(
+        state.settings.dir(),
+        &name,
+        &WindowTabState::from(&request.layout),
+    )
+    .map_err(|e| IpcError::new(files_core::ErrorCode::Internal, e.to_string()))
+}
+
+/// Open workspace…: the layout kept as `name`, for the window tab shown to take.
+#[tauri::command(async)]
+pub fn workspace_open(
+    state: tauri::State<'_, AppState>,
+    name: String,
+) -> Result<LayoutDto, IpcError> {
+    let (saved, _) = files_settings::State::load(state.settings.dir());
+    saved
+        .workspaces
+        .into_iter()
+        .find(|w| w.name.to_lowercase() == name.to_lowercase())
+        .map(|w| LayoutDto::from(w.layout))
+        .ok_or_else(|| {
+            IpcError::new(
+                files_core::ErrorCode::NotFound,
+                format!("There's no workspace “{name}” any more."),
+            )
+        })
+}
+
+/// Delete workspace…: takes `name` out; the others stay.
+#[tauri::command(async)]
+pub fn workspace_delete(state: tauri::State<'_, AppState>, name: String) -> Result<(), IpcError> {
+    files_settings::delete_workspace(state.settings.dir(), &name)
+        .map_err(|e| IpcError::new(files_core::ErrorCode::Internal, e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspace_names_are_trimmed_and_must_say_something() {
+        assert_eq!(workspace_name("  work ").unwrap(), "work");
+        for refused in ["", "   ", &"x".repeat(WORKSPACE_NAME_MAX + 1)] {
+            let e = workspace_name(refused).unwrap_err();
+            assert_eq!(e.code, files_core::ErrorCode::Invalid, "{refused:?}");
+        }
+        assert!(workspace_name(&"x".repeat(WORKSPACE_NAME_MAX)).is_ok());
+    }
+}
