@@ -40,6 +40,12 @@ pub enum ForwardError {
     /// DESIGN §7.1 exit code 3.
     #[error("The running Files didn't answer within {} s.", .0.as_secs())]
     NoAnswer(Duration),
+    /// The running Files took the launch's message but not its work: too many launches
+    /// already wait for its window (13A second round, Y8).
+    #[error(
+        "The running Files has too many launches waiting for its window. Try again once it has caught up."
+    )]
+    Busy,
     #[error("The running Files couldn't be reached: {0}")]
     Io(#[from] io::Error),
 }
@@ -62,15 +68,20 @@ pub fn acquire(role: &str) -> io::Result<Instance> {
 }
 
 impl PrimaryGuard {
-    /// Answers later launches on a thread of its own: each is acknowledged at once, then
-    /// handed to `on_launch`. Err when another program holds the pipe's name.
-    pub fn serve(&self, on_launch: impl Fn(LaunchRequest) + Send + 'static) -> io::Result<()> {
+    /// Answers later launches on a thread of its own: each `admit` takes is acknowledged
+    /// at once, then handed to `on_launch`; one it doesn't is answered "busy" and left
+    /// (13A second round, Y8). Err when another program holds the pipe's name.
+    pub fn serve(
+        &self,
+        admit: impl Fn(&LaunchRequest) -> bool + Send + 'static,
+        on_launch: impl Fn(LaunchRequest) + Send + 'static,
+    ) -> io::Result<()> {
         let pipe = self.pipe.clone();
         let mut listener = first_listener(&pipe)?;
         thread::spawn(move || {
             loop {
                 if let Ok(mut client) = listener.accept()
-                    && let Some(request) = answer(&mut client)
+                    && let Some(request) = answer(&mut client, &admit)
                 {
                     on_launch(request);
                 }
@@ -118,25 +129,26 @@ fn first_listener(pipe: &str) -> io::Result<files_win::PipeListener> {
     }
 }
 
-/// Reads one launch and acknowledges it; an unknown kind gets an error reply (§7.3).
-fn answer(client: &mut File) -> Option<LaunchRequest> {
+/// Reads one launch and acknowledges it when `admit` takes it, "busy" when it doesn't;
+/// an unknown kind gets an error reply (§7.3).
+fn answer(client: &mut File, admit: &dyn Fn(&LaunchRequest) -> bool) -> Option<LaunchRequest> {
     let message = read_frame(client).ok()?;
     let request = (message.kind == "launch")
         .then(|| serde_json::from_value::<LaunchRequest>(message.body))
         .and_then(Result::ok);
+    let (kind, taken) = match request {
+        Some(request) if admit(&request) => ("launched", Some(request)),
+        Some(_) => ("busy", None),
+        None => ("error", None),
+    };
     let reply = Message {
         v: VERSION,
         id: message.id,
-        kind: if request.is_some() {
-            "launched"
-        } else {
-            "error"
-        }
-        .to_owned(),
+        kind: kind.to_owned(),
         body: serde_json::Value::Null,
     };
     write_frame(client, &reply).ok()?;
-    request
+    taken
 }
 
 impl SecondaryLink {
@@ -179,6 +191,7 @@ fn exchange(pipe: &str, message: &Message, deadline: Instant) -> Result<(), Forw
     write_frame(&mut server, message)?;
     match read_frame(&mut server)?.kind.as_str() {
         "launched" => Ok(()),
+        "busy" => Err(ForwardError::Busy),
         kind => Err(io::Error::other(format!("it answered “{kind}”")).into()),
     }
 }
@@ -206,9 +219,12 @@ mod tests {
         };
         let (heard, hear) = mpsc::channel();
         primary
-            .serve(move |request| {
-                let _ = heard.send(request);
-            })
+            .serve(
+                |_| true,
+                move |request| {
+                    let _ = heard.send(request);
+                },
+            )
             .unwrap();
         let Instance::Secondary(link) = acquire(&role).unwrap() else {
             panic!("a later launch is secondary");
@@ -222,6 +238,31 @@ mod tests {
     }
 
     #[test]
+    fn a_launch_the_running_files_cant_take_now_is_told_so() {
+        // 13A second round, Y8: too many launches wait for its window; this one is
+        // answered "busy" and never reaches the handler.
+        let role = format!("test-busy-{}", std::process::id());
+        let Instance::Primary(primary) = acquire(&role).unwrap() else {
+            panic!("the first launch is the primary");
+        };
+        let (heard, hear) = mpsc::channel();
+        primary
+            .serve(
+                |_| false,
+                move |request| {
+                    let _ = heard.send(request);
+                },
+            )
+            .unwrap();
+        let link = SecondaryLink {
+            pipe: primary.pipe.clone(),
+        };
+        let given = link.forward(&request(), Duration::from_secs(5));
+        assert!(matches!(given, Err(ForwardError::Busy)), "{given:?}");
+        assert!(hear.recv_timeout(Duration::from_millis(300)).is_err());
+    }
+
+    #[test]
     fn a_launch_that_lingers_after_its_answer_doesnt_stop_the_serving() {
         // The launch closes its end only after reading the answer: the serving thread,
         // making the next listener at once, can find the name still held.
@@ -231,9 +272,12 @@ mod tests {
         };
         let (heard, hear) = mpsc::channel();
         primary
-            .serve(move |request| {
-                let _ = heard.send(request);
-            })
+            .serve(
+                |_| true,
+                move |request| {
+                    let _ = heard.send(request);
+                },
+            )
             .unwrap();
         let mut first = files_win::pipe_client(&primary.pipe).unwrap();
         let launch = Message {
@@ -290,7 +334,7 @@ mod tests {
             thread::sleep(Duration::from_millis(300));
             drop(held);
         });
-        primary.serve(|_| {}).unwrap();
+        primary.serve(|_| true, |_| {}).unwrap();
         letting_go.join().unwrap();
     }
 

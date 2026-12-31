@@ -69,12 +69,25 @@ pub fn open_link(app: &tauri::AppHandle, uri: &str) {
 #[derive(Default)]
 pub struct PendingLinks(Mutex<VecDeque<LinkAnswer>>);
 
+/// How many links may wait for the window in front: a script launching `files --run`
+/// faster than a window takes them is refused past this, its launch exiting with 1 (13A
+/// second round, Y8). The page keeps as many (WAITING_MAX in active-frame.ts).
+pub const PENDING_MAX: usize = 32;
+
 impl PendingLinks {
-    pub fn push(&self, answer: LinkAnswer) {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push_back(answer);
+    /// Queues `answer`; false, leaving it out, when PENDING_MAX already wait.
+    pub fn push(&self, answer: LinkAnswer) -> bool {
+        let mut waiting = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if waiting.len() >= PENDING_MAX {
+            return false;
+        }
+        waiting.push_back(answer);
+        true
+    }
+
+    /// Whether one more may wait.
+    pub fn has_room(&self) -> bool {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).len() < PENDING_MAX
     }
 
     /// Everything waiting, oldest first; taking it leaves none.
@@ -90,7 +103,11 @@ impl PendingLinks {
 /// Files comes forward, and the window in front does `answer`: a link's, or a tray
 /// choice that needs a window ("Add a remote PC…", "Link settings…").
 pub fn hand_to_front(app: &tauri::AppHandle, answer: LinkAnswer) {
-    app.state::<AppState>().pending_link.push(answer);
+    // A launch is refused before it gets here (instance::admits); anything else past the
+    // limit is let go, and the window still comes forward to take what waits.
+    if !app.state::<AppState>().pending_link.push(answer) {
+        tracing::warn!("a link was left out: {PENDING_MAX} already wait for a window");
+    }
     crate::window::bring_forward(app);
     if let Some(window) = crate::window::front_window(app)
         && let Err(e) = LinkWaiting.emit_to(app, EventTarget::webview_window(window.label()))
@@ -208,6 +225,20 @@ mod tests {
             ]
         );
         assert!(pending.take_all().is_empty(), "taken once");
+    }
+
+    #[test]
+    fn no_more_than_pending_max_wait_for_a_window() {
+        // 13A second round, Y8: a script launching `files --run` in a loop while no window
+        // takes them.
+        let pending = PendingLinks::default();
+        for i in 0..PENDING_MAX {
+            assert!(pending.push(notice(&i.to_string())));
+        }
+        assert!(!pending.has_room());
+        assert!(!pending.push(notice("one more")), "left out");
+        assert_eq!(pending.take_all().len(), PENDING_MAX);
+        assert!(pending.has_room(), "room again once a window took them");
     }
 
     #[test]

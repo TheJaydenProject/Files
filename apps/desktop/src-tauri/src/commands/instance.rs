@@ -67,17 +67,39 @@ pub fn hand_over(link: &SecondaryLink) -> i32 {
     if launch.args.iter().any(|arg| arg == "--exit") {
         warn_on_exit();
     }
-    match link.forward(&launch, ANSWER_WITHIN) {
-        Ok(()) => 0,
-        Err(e @ ForwardError::NoAnswer(_)) => {
-            eprintln!("{e}");
-            3
-        }
-        Err(e) => {
-            eprintln!("{e}");
-            1
-        }
+    let handed = link.forward(&launch, ANSWER_WITHIN);
+    if let Err(e) = &handed {
+        eprintln!("{e}");
     }
+    exit_code_of(&handed)
+}
+
+/// A later launch's exit code for what handing over came to (DESIGN §7.1): 3 when the
+/// running Files didn't answer, 1 when it couldn't take the launch (busy, among others).
+fn exit_code_of(handed: &Result<(), ForwardError>) -> i32 {
+    match handed {
+        Ok(()) => 0,
+        Err(ForwardError::NoAnswer(_)) => 3,
+        Err(_) => 1,
+    }
+}
+
+/// Whether the running Files takes a later launch now: one whose work waits for the
+/// window in front (`--run`, `--open-tab`, `--select`, a link) only while fewer than
+/// PENDING_MAX wait. Refused, it is answered "busy" and exits with 1 (13A second round,
+/// Y8); any other launch is always taken, so a plain `files` still brings a window.
+pub fn admits(pending: &crate::commands::links::PendingLinks, request: &LaunchRequest) -> bool {
+    let args = std::iter::once("files".to_owned()).chain(request.args.iter().cloned());
+    let cli = <Cli as clap::Parser>::try_parse_from(args).unwrap_or_default();
+    let waits = matches!(
+        launch_action(&cli),
+        LaunchAction::RunCommand { .. }
+            | LaunchAction::OpenTab(_)
+            | LaunchAction::Select(_)
+            | LaunchAction::OpenLink(_)
+            | LaunchAction::OpenLinkPrompt(_)
+    );
+    !waits || pending.has_room()
 }
 
 /// `--exit` while Files holds Win+E or folder opening: says they stay with Files.
@@ -422,6 +444,33 @@ pub fn finish_switch(state: &AppState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_launch_that_waits_for_a_window_is_refused_once_too_many_wait() {
+        // 13A second round, Y8: a script launching `files --run` in a loop while no window
+        // takes them is told so (exit 1); a plain launch still brings a window.
+        use crate::commands::links::{LinkAnswer, PENDING_MAX, PendingLinks};
+        let launch = |args: &[&str]| LaunchRequest {
+            args: args.iter().map(|arg| (*arg).to_owned()).collect(),
+            cwd: r"C:\".to_owned(),
+            exe_path: String::new(),
+            version: String::new(),
+        };
+        let run = launch(&["--run", "frame.view.tiles"]);
+        let pending = PendingLinks::default();
+        assert!(admits(&pending, &run));
+        for _ in 0..PENDING_MAX {
+            pending.push(LinkAnswer::Notice {
+                message: String::new(),
+            });
+        }
+        assert!(!admits(&pending, &run), "--run waits for a window");
+        assert!(!admits(&pending, &launch(&["--open-tab", r"C:\x"])));
+        assert!(admits(&pending, &launch(&[])), "a plain launch");
+        assert_eq!(exit_code_of(&Err(ForwardError::Busy)), 1);
+        assert_eq!(exit_code_of(&Err(ForwardError::NoAnswer(ANSWER_WITHIN))), 3);
+        assert_eq!(exit_code_of(&Ok(())), 0);
+    }
 
     #[test]
     fn switching_waits_for_jobs_and_for_a_recording() {

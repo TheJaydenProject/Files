@@ -4,8 +4,13 @@ import {
   registerCommand,
   resetRegistryForTests,
 } from "../../commands/registry";
-import { setFrameControls } from "./active-frame";
-import { type LinkHandlers, openTabAt, takeLinkAnswer } from "./link-answer";
+import { setFrameControls, WAITING_MAX } from "./active-frame";
+import {
+  type LinkHandlers,
+  openTabAt,
+  TOO_MANY_WAITING,
+  takeLinkAnswer,
+} from "./link-answer";
 
 function recorder() {
   const seen: string[] = [];
@@ -97,6 +102,20 @@ test("commands a launch started Files with run once the frame mounts, in order",
     "say Paste can't run now: The clipboard holds no files.",
     "run frame.view.tiles [2]",
   ]);
+});
+
+test("only so many wait for the frame; one more is said, not kept (13A Y8)", () => {
+  // A script launching `files --run` faster than the window starts.
+  const { seen, to } = recorder();
+  setFrameControls(null);
+  for (let i = 0; i <= WAITING_MAX; i += 1) {
+    takeLinkAnswer({ kind: "command", id: "frame.view.tiles", args: null }, to);
+  }
+  expect(seen).toEqual([`say ${TOO_MANY_WAITING}`]);
+  setFrameControls({} as never);
+  expect(seen.filter((line) => line.startsWith("run ")).length).toBe(
+    WAITING_MAX,
+  );
 });
 
 test("a tab asked for before the frame mounts opens once it does", () => {

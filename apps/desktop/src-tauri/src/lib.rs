@@ -718,13 +718,17 @@ pub fn run(cli: cli::Cli) {
                 }
             }
             // Later launches reach this one once its windows exist.
-            let launches = app.handle().clone();
+            let (asked, launches) = (app.handle().clone(), app.handle().clone());
             let state = app.state::<AppState>();
             let instance = state.instance.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(guard) = instance.as_ref()
-                && let Err(e) = guard.serve(move |request| {
-                    commands::instance::take_launch(&launches, request);
-                })
+                && let Err(e) = guard.serve(
+                    move |request| {
+                        let pending = &asked.state::<AppState>().pending_link;
+                        commands::instance::admits(pending, request)
+                    },
+                    move |request| commands::instance::take_launch(&launches, request),
+                )
             {
                 tracing::warn!(error = %e, "later launches can't reach this Files: its pipe's name is taken");
             }

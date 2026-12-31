@@ -1,6 +1,11 @@
 import type { LinkAnswer_Serialize as LinkAnswer } from "../../bindings";
 import { getCommand, titleOf } from "../../commands/registry";
+import { notify } from "../notifications/notes";
 import { frameControls, whenFrameMounted } from "./active-frame";
+
+/** Said for a launch's request that came while too many already waited (Y8). */
+export const TOO_MANY_WAITING =
+  "Too many launches were waiting for the window: Files skipped one.";
 
 /** What the window in front does with what a link or a later launch handed it. */
 export interface LinkHandlers {
@@ -19,7 +24,9 @@ export interface LinkHandlers {
 export function takeLinkAnswer(link: LinkAnswer, to: LinkHandlers): void {
   switch (link.kind) {
     case "command":
-      whenFrameMounted(() => runLinkCommand(link.id, link.args, to));
+      if (!whenFrameMounted(() => runLinkCommand(link.id, link.args, to))) {
+        to.notify(TOO_MANY_WAITING);
+      }
       return;
     case "openTab":
       to.openTab(link.folder, link.name);
@@ -69,5 +76,7 @@ function runLinkCommand(
  * window still starting (Files started by the launch) opens it once its frame mounts.
  */
 export function openTabAt(folder: string, name: string | null): void {
-  whenFrameMounted(() => frameControls.openTabAt(folder, name));
+  if (!whenFrameMounted(() => frameControls.openTabAt(folder, name))) {
+    notify(TOO_MANY_WAITING);
+  }
 }
