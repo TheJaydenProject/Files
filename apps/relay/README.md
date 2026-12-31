@@ -11,9 +11,12 @@ sessions, no files.
 
 ## Build
 
-On the Linux box (any recent distribution, Rust from rustup):
+On the Linux box (any recent distribution, Rust from rustup). The TLS library builds a
+little C, so a C compiler comes first (`build-essential` on Debian and Ubuntu, `gcc` on
+Fedora):
 
 ```sh
+sudo apt install build-essential
 git clone https://github.com/TheJaydenProject/Files
 cd Files
 cargo build --release -p files-relay
@@ -64,16 +67,34 @@ Description=Files Link relay
 After=network-online.target
 
 [Service]
-ExecStart=/usr/local/bin/files-relay --listen 0.0.0.0:8443 --tls-cert /etc/letsencrypt/live/relay.example.net/fullchain.pem --tls-key /etc/letsencrypt/live/relay.example.net/privkey.pem --keys /etc/files-relay/keys.txt
+# systemd reads the root-only certificate, key and fingerprints itself and hands copies
+# to the service, which runs as a user of its own; %d is where they are.
+LoadCredential=fullchain.pem:/etc/letsencrypt/live/relay.example.net/fullchain.pem
+LoadCredential=privkey.pem:/etc/letsencrypt/live/relay.example.net/privkey.pem
+LoadCredential=keys.txt:/etc/files-relay/keys.txt
+ExecStart=/usr/local/bin/files-relay --listen 0.0.0.0:8443 --tls-cert %d/fullchain.pem --tls-key %d/privkey.pem --keys %d/keys.txt
 DynamicUser=yes
+# Each waiting PC holds a connection; the usual limit of 1024 is soon reached.
+LimitNOFILE=65536
 Restart=on-failure
 
 [Install]
 WantedBy=multi-user.target
 ```
 
-The service's user must be able to read the certificate and key; then
-`systemctl enable --now files-relay`.
+Then `systemctl daemon-reload` and `systemctl enable --now files-relay`.
+
+The relay reads the certificate when it starts, so a renewed one needs a restart. Let's
+Encrypt's certbot runs every script in `/etc/letsencrypt/renewal-hooks/deploy/` after a
+renewal; make `/etc/letsencrypt/renewal-hooks/deploy/files-relay` (and `chmod +x` it):
+
+```sh
+#!/bin/sh
+systemctl restart files-relay
+```
+
+Without it the certificate expires within three months, and every PC then reports "Link:
+relay unreachable".
 
 ## How it works
 
@@ -81,11 +102,17 @@ The service's user must be able to read the certificate and key; then
 2. The PC signs it with its Link key; the relay checks the signature (and the key file)
    and answers with the PC's id, the first 16 characters of its fingerprint.
 3. A PC waiting to be reached keeps that connection open; the relay tells it which other
-   PCs are waiting ("Online at the relay" in Files' tray).
-4. A viewer asks for a host's id. The relay pairs the two connections and from then on
-   only forwards binary frames between them, untouched. The two PCs run their own Noise
-   handshake through it; each checks the other's key, and the host asks before an
-   unknown PC may see and drive it.
+   PCs are waiting ("Online at the relay" in Files' tray) and pings it every 30 seconds.
+   A PC that hears nothing for 75 seconds takes the relay for lost and connects again.
+4. A viewer registers without waiting (so the same PC's own waiting connection keeps
+   its place) and asks for a host's id. The relay pairs the two connections and from
+   then on only forwards binary frames between them, untouched. The two PCs run their
+   own Noise handshake through it; each checks the other's key, and the host asks
+   before an unknown PC may see and drive it.
+
+A connection has 10 seconds in all for TLS, the WebSocket and registering. The relay
+takes at most 16 connections not yet registered from one address, and 512 in all; more
+are closed at once.
 
 ## Capacity
 
