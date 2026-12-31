@@ -820,12 +820,16 @@ mod tests {
             },
         );
         map.show("tab 1", Some(d.path()));
-        rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        // Generous: the panic hook prints a backtrace first, and where RUST_BACKTRACE is
+        // set (GitHub's runners) the first one in a process loads the test's symbols, which
+        // can take seconds. A passing run never waits this long.
+        let wait = Duration::from_secs(30);
+        rx.recv_timeout(wait).unwrap();
         let note = map.note(d.path()).unwrap();
         assert!(note.contains("the repository is broken"), "{note}");
         // Not stuck: the next change reads again.
         map.refresh(d.path());
-        rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        rx.recv_timeout(wait).unwrap();
         assert!(map.status(d.path()).is_some());
     }
 
