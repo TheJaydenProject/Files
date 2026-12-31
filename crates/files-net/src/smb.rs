@@ -18,6 +18,9 @@ pub enum WnetError {
     OpenFiles,
     /// The server wants a sign-in, or refused the one given.
     SignIn,
+    /// Windows holds a sign-in to that server under another user name
+    /// (ERROR_SESSION_CREDENTIAL_CONFLICT): asking for a password again can't help.
+    OtherUser,
     /// The letter is taken already.
     LetterTaken,
     /// Any other Win32 error, with Windows' words.
@@ -118,9 +121,11 @@ pub fn wnet_error(code: u32) -> WnetError {
     match code {
         // ERROR_OPEN_FILES, ERROR_DEVICE_IN_USE.
         2401 | 2404 => WnetError::OpenFiles,
-        // ERROR_ACCESS_DENIED, ERROR_INVALID_PASSWORD, ERROR_SESSION_CREDENTIAL_CONFLICT,
-        // ERROR_NOT_AUTHENTICATED, ERROR_LOGON_FAILURE.
-        5 | 86 | 1219 | 1244 | 1326 => WnetError::SignIn,
+        // ERROR_ACCESS_DENIED, ERROR_INVALID_PASSWORD, ERROR_NOT_AUTHENTICATED,
+        // ERROR_LOGON_FAILURE.
+        5 | 86 | 1244 | 1326 => WnetError::SignIn,
+        // ERROR_SESSION_CREDENTIAL_CONFLICT.
+        1219 => WnetError::OtherUser,
         // ERROR_ALREADY_ASSIGNED.
         85 => WnetError::LetterTaken,
         other => WnetError::Other(
@@ -186,6 +191,14 @@ fn error_of(e: WnetError, place: &str) -> IpcError {
         WnetError::SignIn => {
             IpcError::new(ErrorCode::NeedsAnswer, format!("{place} wants a sign-in"))
         }
+        WnetError::OtherUser => IpcError::new(
+            ErrorCode::Invalid,
+            format!(
+                "Windows is signed in to {place} under another user name already, and allows \
+                 one sign-in per server. Disconnect that connection, a mapped drive perhaps, \
+                 and try again."
+            ),
+        ),
         WnetError::OpenFiles => IpcError::new(
             ErrorCode::NeedsAnswer,
             format!("{place} has files open, so it was not disconnected."),
@@ -481,6 +494,19 @@ mod tests {
         assert_eq!(wnet_error(5), WnetError::SignIn);
         assert_eq!(wnet_error(85), WnetError::LetterTaken);
         assert!(matches!(wnet_error(67), WnetError::Other(67, _)));
+    }
+
+    #[test]
+    fn a_sign_in_under_another_user_name_is_said_plainly_not_asked_again() {
+        // ERROR_SESSION_CREDENTIAL_CONFLICT: Windows holds one sign-in per server, so a
+        // password typed for another name meets the same refusal.
+        assert_eq!(wnet_error(1219), WnetError::OtherUser);
+        let words = error_of(WnetError::OtherUser, r"\\nas\media");
+        assert_eq!(words.code, ErrorCode::Invalid);
+        assert_eq!(
+            words.message,
+            r"Windows is signed in to \\nas\media under another user name already, and allows one sign-in per server. Disconnect that connection, a mapped drive perhaps, and try again."
+        );
     }
 
     #[test]

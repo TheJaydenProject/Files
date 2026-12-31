@@ -397,6 +397,35 @@ test("a finished job also names what it passed over, when it says", () => {
   );
 });
 
+test("every kind Finished jobs lists reads with a verb of its own", () => {
+  const job = {
+    id: 1,
+    kind: "rename",
+    state: "done",
+    finishedMs: 0,
+    items: 3,
+    done: 3,
+    skipped: 0,
+    failed: null,
+    summary: "“a.txt” and 2 more",
+  };
+  const what = (kind: string, summary: string) =>
+    finishedRow({ ...job, kind, summary }).what;
+  expect(what("rename", "“a.txt” and 2 more")).toBe(
+    "Renamed “a.txt” and 2 more",
+  );
+  expect(what("new folder", "“Photos”")).toBe("Made the folder “Photos”");
+  expect(what("new file", "“notes.txt”")).toBe("Made the file “notes.txt”");
+  expect(what("paste picture", "“Picture 1.png”")).toBe(
+    "Pasted the picture as “Picture 1.png”",
+  );
+  expect(what("make shortcuts", "“a.txt - Shortcut.lnk”")).toBe(
+    "Made the shortcut “a.txt - Shortcut.lnk”",
+  );
+  // A kind this version doesn't know still starts the row with a capital.
+  expect(what("trim", "“clip.mp4”")).toBe("Trim “clip.mp4”");
+});
+
 test("Finished jobs rows name what was done and how it went", () => {
   const job = {
     id: 1,

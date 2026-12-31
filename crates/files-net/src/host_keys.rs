@@ -34,6 +34,8 @@ pub enum HostKeyCheck {
         old: Fingerprint,
         new: Fingerprint,
     },
+    /// A known_hosts file marks this very key `@revoked`: always blocked.
+    Revoked(Fingerprint),
 }
 
 /// The keys Files trusts: `known_hosts` files, read only, and the keys pinned in
@@ -59,10 +61,7 @@ impl HostKeys {
         let recorded = self.recorded(host, port);
         let same = |r: &Recorded| r.key.key_data() == key.key_data();
         if recorded.iter().any(|r| r.revoked && same(r)) {
-            return HostKeyCheck::Changed {
-                old: described(key),
-                new: described(key),
-            };
+            return HostKeyCheck::Revoked(described(key));
         }
         if recorded.iter().any(|r| !r.revoked && same(r)) {
             return HostKeyCheck::Known;
@@ -350,13 +349,13 @@ mod tests {
                 new: described(&new),
             }
         );
-        // A revoked key never passes.
+        // A revoked key never passes, and is called revoked: no old key to forget.
         let (_dir2, revoked) = known_hosts_file(&format!("@revoked * {}\n", line_of(&new)));
         let keys = HostKeys::new(vec![revoked], BTreeMap::new());
-        assert!(matches!(
+        assert_eq!(
             keys.check("any.example.com", 22, &new),
-            HostKeyCheck::Changed { .. }
-        ));
+            HostKeyCheck::Revoked(described(&new))
+        );
     }
 
     #[test]

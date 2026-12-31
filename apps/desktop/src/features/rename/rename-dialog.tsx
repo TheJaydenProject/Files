@@ -159,9 +159,10 @@ export function RenameDialog({ sources, onRun, onClose }: RenameDialogProps) {
           Add a rule
         </button>
         <p className="rename-help">
-          {"{1}"} to {"{9}"} take the find's parts; {"{name}"}, {"{ext}"},{" "}
-          {"{n}"} or {"{n:3}"} for numbers, {"{a}"} for letters; %Y %y %m %d %H
-          %M %S from the modified date.
+          Find reads each name without its extension. {"{1}"} to {"{9}"} take
+          the find's parts; {"{name}"}, {"{ext}"}, {"{n}"} or {"{n:3}"} for
+          numbers, {"{a}"} for letters; %Y %y %m %d %H %M %S from the modified
+          date.
         </p>
       </div>
       <p className="rename-problem" role="alert">

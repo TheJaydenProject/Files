@@ -107,6 +107,9 @@ pub fn plan_renames(
     plan_renames_beside(items, rules, offset_at, &|_, _| false)
 }
 
+/// The most UTF-16 units Windows takes in one name.
+const MAX_NAME: usize = 255;
+
 /// As `plan_renames`; `outside(folder, name)` says a file not in the batch has `name` in
 /// `folder`, which skips a rename to it.
 pub fn plan_renames_beside(
@@ -121,11 +124,18 @@ pub fn plan_renames_beside(
         .enumerate()
         .map(|(index, item)| {
             let name = new_name(item, &ready, index, offset_at);
+            let length = name.encode_utf16().count();
             if name == item.name {
                 RenameOutcome::Unchanged
             } else if let Some(problem) = name_problem(&name) {
                 RenameOutcome::Skipped {
                     reason: problem.explain(&name),
+                }
+            } else if length > MAX_NAME {
+                RenameOutcome::Skipped {
+                    reason: format!(
+                        "The new name is {length} characters long; Windows allows {MAX_NAME}."
+                    ),
                 }
             } else {
                 RenameOutcome::Renamed { name }
@@ -973,6 +983,18 @@ mod tests {
 
     fn rename(name: &str, rules: &[Rule]) -> String {
         shown(&plan_renames(&[item(name)], rules, &utc).unwrap()).remove(0)
+    }
+
+    #[test]
+    fn a_new_name_over_255_characters_is_skipped_in_the_preview() {
+        // Windows takes at most 255 UTF-16 units in a name; the job would skip it later.
+        let long = "x".repeat(251);
+        assert_eq!(
+            rename("a.txt", &[rule(None, &format!("{long}{{name}}.{{ext}}"))]),
+            "skipped: The new name is 256 characters long; Windows allows 255."
+        );
+        let fits = format!("{}.txt", "y".repeat(251));
+        assert_eq!(rename("a.txt", &[rule(None, &fits)]), fits);
     }
 
     #[test]

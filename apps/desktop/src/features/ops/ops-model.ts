@@ -353,6 +353,11 @@ const DONE_VERBS: Record<string, string> = {
   sync: "Synced",
   extract: "Extracted",
   compress: "Compressed into",
+  rename: "Renamed",
+  "new folder": "Made the folder",
+  "new file": "Made the file",
+  "paste picture": "Pasted the picture as",
+  "make shortcuts": "Made the shortcut",
 };
 
 /**
@@ -360,7 +365,10 @@ const DONE_VERBS: Record<string, string> = {
  * then "N items" with the done and skipped counts, "failed: …" or "cancelled job".
  */
 export function finishedRow(job: FinishedJob): { what: string; how: string } {
-  const what = `${DONE_VERBS[job.kind] ?? job.kind} ${job.summary}`;
+  const verb =
+    DONE_VERBS[job.kind] ??
+    `${job.kind.charAt(0).toUpperCase()}${job.kind.slice(1)}`;
+  const what = `${verb} ${job.summary}`;
   if (job.state === "cancelled") return { what, how: "cancelled job" };
   if (job.state === "failed") {
     return { what, how: `${items(job.items)} · failed: ${job.failed ?? ""}` };
