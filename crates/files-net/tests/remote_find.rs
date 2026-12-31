@@ -64,6 +64,47 @@ async fn non_gnu_find_falls_back() {
 }
 
 #[tokio::test]
+async fn a_listing_may_take_longer_than_the_probe_to_start() {
+    // 13A second round, Y6: the first-byte limit is the probe's. A big folder on a slow
+    // disk may take a while before find prints anything; it is listed, not given up on
+    // (which would turn find off for the whole connection).
+    let server = TestServer::start(ServerOptions {
+        find: FindMode::SlowListing,
+        ..ServerOptions::default()
+    })
+    .await;
+    std::fs::write(server.path("a.txt"), "x").unwrap();
+    let session = signed_in(&server).await;
+    probe_find(&session).await.unwrap();
+    let found = remote_find(&session, "/").await;
+    let names: Vec<&str> = found
+        .as_ref()
+        .map(|records| records.iter().map(|r| r.path.as_str()).collect())
+        .unwrap_or_default();
+    assert_eq!(names, ["a.txt"], "{found:?}");
+}
+
+#[tokio::test]
+async fn a_folder_that_isnt_a_full_path_is_refused_before_any_command() {
+    // 13A second round, Y7: find would read a name starting with `-` as an option
+    // (`-delete`); only a full path is ever sent, and nothing at all for anything else.
+    let server = TestServer::start(ServerOptions {
+        find: FindMode::Gnu,
+        ..ServerOptions::default()
+    })
+    .await;
+    let session = signed_in(&server).await;
+    for dir in ["-delete", "relative"] {
+        let refused = remote_find(&session, dir).await;
+        assert!(
+            matches!(refused, Err(Fallback::Failed(_))),
+            "{dir}: {refused:?}"
+        );
+    }
+    assert_eq!(server.exec_count(), 0, "no command was sent");
+}
+
+#[tokio::test]
 #[cfg_attr(
     debug_assertions,
     ignore = "timing: runs in release builds only (cargo test -p files-net --release --test remote_find)"

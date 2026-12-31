@@ -141,15 +141,16 @@ const SYMLINK_TAG: u32 = 0xA000_000C;
 
 /// The most a listing may print (about 800,000 entries); a server sending more is cut off.
 const OUTPUT_MAX: usize = 64 << 20;
-/// How long the first byte may take: a real server answers in well under this, and a key
-/// forced to sftp-server never answers at all (review A-I2).
+/// How long the probe's first byte may take: a real server answers in well under this,
+/// and a key forced to sftp-server never answers at all (review A-I2). Only the probe's:
+/// a big folder on a slow disk may take longer before find prints anything (Y6).
 const FIRST_BYTE_WITHIN: Duration = Duration::from_secs(5);
 /// How long the whole answer may take.
 const FIND_WITHIN: Duration = Duration::from_secs(120);
 
 /// Runs the constant probe on `session`; Ok when a POSIX sh with GNU find answered.
 pub async fn probe_find(session: &SshSession) -> Result<(), Fallback> {
-    let (output, exit) = run(session, PROBE_COMMAND, None).await?;
+    let (output, exit) = run(session, PROBE_COMMAND, None, Some(FIRST_BYTE_WITHIN)).await?;
     if probe_passes(&output, exit) {
         Ok(())
     } else {
@@ -168,7 +169,7 @@ pub async fn remote_find(session: &SshSession, dir: &str) -> Result<Vec<EntryRec
     }
     let mut stdin = dir.as_bytes().to_vec();
     stdin.push(0);
-    let (output, exit) = run(session, LIST_COMMAND, Some(&stdin)).await?;
+    let (output, exit) = run(session, LIST_COMMAND, Some(&stdin), None).await?;
     if exit != Some(0) {
         return Err(Fallback::Failed(format!("find ended with {exit:?}")));
     }
@@ -177,11 +178,13 @@ pub async fn remote_find(session: &SshSession, dir: &str) -> Result<Vec<EntryRec
 }
 
 /// Runs `command` on an exec channel, writing `stdin` (then its end) when given: what it
-/// printed and its exit code.
+/// printed and its exit code. Its first byte must come within `first_byte_within` when
+/// given; the whole answer within FIND_WITHIN.
 async fn run(
     session: &SshSession,
     command: &str,
     stdin: Option<&[u8]>,
+    first_byte_within: Option<Duration>,
 ) -> Result<(Vec<u8>, Option<u32>), Fallback> {
     let failed = |e: russh::Error| Fallback::Failed(e.to_string());
     let started = Instant::now();
@@ -202,10 +205,9 @@ async fn run(
     let mut exit = None;
     let mut heard = false;
     loop {
-        let limit = if heard {
-            FIND_WITHIN
-        } else {
-            FIRST_BYTE_WITHIN
+        let limit = match first_byte_within {
+            Some(first) if !heard => first,
+            _ => FIND_WITHIN,
         };
         let Some(left) = limit.checked_sub(started.elapsed()) else {
             let _ = channel.close().await;

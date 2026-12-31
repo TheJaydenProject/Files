@@ -87,6 +87,8 @@ pub enum FindMode {
     Silent,
     /// GNU find that leaves out the folder's own record, as a broken or lying one might.
     NoFolderRecord,
+    /// GNU find on a slow disk: a listing's first byte comes after the probe's limit.
+    SlowListing,
 }
 
 /// The probe Files sends before any folder (13A fix X1); only a POSIX sh with GNU find
@@ -563,6 +565,11 @@ impl server::Handler for Conn {
                 } else {
                     gnu_find_h(&state.root, &dir, true)
                 };
+                if state.options.find == FindMode::SlowListing {
+                    // Past the probe's first-byte limit (5 s): a listing has the whole
+                    // answer's time (13A second round, Y6).
+                    tokio::time::sleep(Duration::from_secs(6)).await;
+                }
                 for part in output.chunks(32 * 1024) {
                     let _ = channel.data(part).await;
                 }
@@ -573,7 +580,9 @@ impl server::Handler for Conn {
             return Ok(());
         }
         let (output, code) = match (mode, command.as_str()) {
-            (FindMode::Gnu | FindMode::NoFolderRecord, PROBE) => (PROBE_ANSWER.to_vec(), 0),
+            (FindMode::Gnu | FindMode::NoFolderRecord | FindMode::SlowListing, PROBE) => {
+                (PROBE_ANSWER.to_vec(), 0)
+            }
             (FindMode::BusyBox, PROBE) => {
                 session.extended_data(channel_id, 1, b"find: unrecognized: -printf\n".to_vec())?;
                 (b"a'b\\\0".to_vec(), 1)
