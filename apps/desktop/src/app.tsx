@@ -484,8 +484,11 @@ export function App() {
     void commands.recoveryWaiting().then(async (copies) => {
       if (!isCurrent || copies.length === 0) return;
       const answer = await askInTurn(recoveryQuestion(copies));
-      if (answer === "yes") void commands.recoveryOpen(copies);
-      else if (answer === "other") void commands.recoveryLeave(copies);
+      if (answer === "yes") {
+        // A copy that couldn't be put back is named, and offered again (review W5).
+        const opened = await commands.recoveryOpen(copies);
+        if (opened.problems.length > 0) notify(opened.problems.join(" "));
+      } else if (answer === "other") void commands.recoveryLeave(copies);
     });
     // B-22: a crash report Files hasn't asked about yet.
     void commands.diagnosticsCrashedLastTime().then((report) => {

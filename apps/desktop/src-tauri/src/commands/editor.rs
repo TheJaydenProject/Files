@@ -238,63 +238,157 @@ pub struct RestoredText {
     pub encoding: String,
     pub bom: bool,
     pub eol: Eol,
+    /// The file as the tab knew it when the copy was kept, which a save checks against.
+    pub stamp: Option<FileStamp>,
+}
+
+/// What Open puts back, what it couldn't (each named), and the copies whose rounds are
+/// answered: every round whose copies were all put back, or are gone.
+#[derive(Debug, Default)]
+struct PutBack {
+    restores: Vec<RestoredText>,
+    problems: Vec<String>,
+    answered: Vec<KeptCopy>,
+}
+
+/// What Open puts back for `copies`: each copy's text, read only from the recovery folder
+/// and only while it's still offered (a second answer restores nothing). The newest copy
+/// of each file binds to that file while it exists, with the stamp it was kept with
+/// (review W3, W4); older copies of it open as new texts named with when they were kept.
+/// A copy that won't read is named and its round stays offered (W5); one that's gone is
+/// named (W7).
+fn put_back(recovery: &crate::recovery::Recovery, copies: &[KeptCopy]) -> PutBack {
+    let offered: Vec<&KeptCopy> = copies
+        .iter()
+        .filter(|c| recovery.is_waiting(Path::new(&c.copy)))
+        .collect();
+    let round = |kept: &KeptCopy| recovery.round_of(Path::new(&kept.copy));
+    let when = |kept: &KeptCopy| {
+        round(kept)
+            .and_then(|f| f.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .unwrap_or_default()
+    };
+    // Each file's newest round (case aside, as Windows compares paths).
+    let mut newest: HashMap<String, String> = HashMap::new();
+    for kept in &offered {
+        if let Some(original) = &kept.original {
+            let at = when(kept);
+            let seen = newest.entry(original.to_lowercase()).or_default();
+            if at > *seen {
+                *seen = at;
+            }
+        }
+    }
+    let mut put = PutBack::default();
+    let mut unfinished = std::collections::HashSet::new();
+    for kept in &offered {
+        let copy = Path::new(&kept.copy);
+        let what = format!(
+            "{} ({})",
+            kept.name,
+            kept.original.as_deref().unwrap_or("a new text")
+        );
+        if !copy.exists() {
+            put.problems.push(format!(
+                "The copy of {what} is gone, so Files couldn't put it back."
+            ));
+            continue;
+        }
+        let text = match std::fs::read_to_string(copy) {
+            Ok(text) => text,
+            Err(e) => {
+                put.problems.push(format!(
+                    "Files couldn't put back {what} from {}: {e}. It's offered again at the next start.",
+                    copy.display()
+                ));
+                if let Some(folder) = round(kept) {
+                    unfinished.insert(folder);
+                }
+                continue;
+            }
+        };
+        let at = when(kept);
+        let is_newest = kept
+            .original
+            .as_ref()
+            .is_none_or(|o| newest.get(&o.to_lowercase()) == Some(&at));
+        let name = if kept.name.is_empty() {
+            copy.file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+        } else {
+            kept.name.clone()
+        };
+        let (path, name, stamp) = if is_newest {
+            let path = kept.original.clone().filter(|p| Path::new(p).is_file());
+            (path, name, kept.stamp.clone())
+        } else {
+            (None, format!("{name} (kept {})", shown_time(&at)), None)
+        };
+        put.restores.push(RestoredText {
+            path,
+            name,
+            text,
+            encoding: kept.encoding.clone(),
+            bom: kept.bom,
+            eol: kept.eol,
+            stamp,
+        });
+    }
+    put.answered = offered
+        .into_iter()
+        .filter(|kept| round(kept).is_none_or(|f| !unfinished.contains(&f)))
+        .cloned()
+        .collect();
+    put
+}
+
+/// A round's time as people read it: "2026-12-31 18-02-11" is "2026-12-31 18:02".
+fn shown_time(kept_at: &str) -> String {
+    let Some((date, time)) = kept_at.split_once(' ') else {
+        return kept_at.to_owned();
+    };
+    let mut parts = time.split('-');
+    match (parts.next(), parts.next()) {
+        (Some(hours), Some(minutes)) => format!("{date} {hours}:{minutes}"),
+        _ => kept_at.to_owned(),
+    }
+}
+
+/// What Open couldn't put back, each named, to show in a note.
+#[derive(Debug, Clone, Serialize, specta::Type)]
+pub struct RecoveryOpened {
+    pub problems: Vec<String>,
 }
 
 /// Opens kept copies in the editor as unsaved changes to their own files (Ctrl+S saves
-/// the file, never the copy), and stops offering them; the copies stay on disk.
+/// the file, never the copy), and stops offering the rounds put back whole; the copies
+/// stay on disk.
 #[tauri::command(async)]
-pub fn recovery_open(app: tauri::AppHandle, copies: Vec<KeptCopy>) {
+pub fn recovery_open(app: tauri::AppHandle, copies: Vec<KeptCopy>) -> RecoveryOpened {
     let state = app.state::<AppState>();
-    let restores = restores_of(&state.recovery, &copies);
-    if !restores.is_empty() {
-        open_in_editor_with(
-            &app,
-            Opening {
-                paths: Vec::new(),
-                restores,
-            },
-        );
+    let put = put_back(&state.recovery, &copies);
+    let mut problems = put.problems;
+    if !put.restores.is_empty() {
+        let opening = Opening {
+            paths: Vec::new(),
+            restores: put.restores,
+        };
+        if !open_in_editor_with(&app, opening) {
+            problems.push(
+                "The editor window didn't open, so Files offers the copies again at the next start."
+                    .to_owned(),
+            );
+            return RecoveryOpened { problems };
+        }
     }
-    state.recovery.answered(&copies);
+    state.recovery.answered(&put.answered);
+    RecoveryOpened { problems }
 }
 
 /// Leaves kept copies where they are and stops offering them.
 #[tauri::command(async)]
 pub fn recovery_leave(state: tauri::State<'_, AppState>, copies: Vec<KeptCopy>) {
     state.recovery.answered(&copies);
-}
-
-/// What the editor puts back for `copies`: each copy's text, read only from the
-/// recovery folder and only while it's still offered (a second answer restores nothing),
-/// bound to its original while that file exists.
-fn restores_of(recovery: &crate::recovery::Recovery, copies: &[KeptCopy]) -> Vec<RestoredText> {
-    copies
-        .iter()
-        .filter_map(|kept| {
-            let copy = Path::new(&kept.copy);
-            if !recovery.is_waiting(copy) {
-                return None;
-            }
-            let text = std::fs::read_to_string(copy)
-                .map_err(|e| tracing::warn!(error = %e, copy = %copy.display(), "a kept copy didn't read"))
-                .ok()?;
-            let path = kept.original.clone().filter(|p| Path::new(p).is_file());
-            let name = if kept.name.is_empty() {
-                copy.file_name()
-                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
-            } else {
-                kept.name.clone()
-            };
-            Some(RestoredText {
-                path,
-                name,
-                text,
-                encoding: kept.encoding.clone(),
-                bom: kept.bom,
-                eol: kept.eol,
-            })
-        })
-        .collect()
 }
 
 /// True when the editor window must not close yet: it holds unsaved changes, and has
@@ -335,8 +429,9 @@ pub fn open_in_editor(app: &tauri::AppHandle, paths: Vec<String>) {
     );
 }
 
-/// Opens files and kept copies in the editor window, as `open_in_editor` does.
-fn open_in_editor_with(app: &tauri::AppHandle, opening: Opening) {
+/// Opens files and kept copies in the editor window, as `open_in_editor` does; false when
+/// the window couldn't be built (what it was to show is dropped with it).
+fn open_in_editor_with(app: &tauri::AppHandle, opening: Opening) -> bool {
     let state = app.state::<AppState>();
     if let Some(window) = app.get_webview_window(EDITOR) {
         // A window still loading takes the files with its session (final review M6).
@@ -348,7 +443,7 @@ fn open_in_editor_with(app: &tauri::AppHandle, opening: Opening) {
         }
         let _ = window.unminimize();
         let _ = window.set_focus();
-        return;
+        return true;
     }
     {
         let mut pending = lock(&state.editors.pending);
@@ -359,7 +454,10 @@ fn open_in_editor_with(app: &tauri::AppHandle, opening: Opening) {
     let look = state.settings.config().look.clone();
     if let Err(e) = crate::window::build_window(app, EDITOR, &look, place.as_ref()) {
         tracing::warn!(error = %e, "the editor window didn't open");
+        *lock(&state.editors.pending) = Opening::default();
+        return false;
     }
+    true
 }
 
 /// Opens what is chosen in a pane in Files' editor (F3, "Open in text editor"); folders
@@ -1231,6 +1329,7 @@ mod tests {
             encoding: "UTF-8".to_owned(),
             bom: false,
             eol: Eol::Lf,
+            stamp: None,
         }
     }
 
@@ -1271,6 +1370,7 @@ mod tests {
             encoding: "UTF-8".to_owned(),
             bom: false,
             eol: Eol::Lf,
+            stamp: None,
         }
     }
 
@@ -1312,6 +1412,113 @@ mod tests {
         assert_eq!(editors.unsaved_texts(), [unsaved("b.txt", "b2")]);
     }
 
+    /// A round kept at `when`, holding `copies` (name, original, text; a None text leaves
+    /// the copy out, as a removal cut short does, and "<dir>" makes it unreadable).
+    fn round(data: &Path, when: &str, copies: &[(&str, Option<&str>, Option<&str>)]) {
+        let folder = data.join("recovery").join(when);
+        std::fs::create_dir_all(&folder).unwrap();
+        let listed: Vec<KeptCopy> = copies
+            .iter()
+            .map(|(name, original, body)| {
+                let copy = folder.join(name);
+                match body {
+                    Some("<dir>") => std::fs::create_dir(&copy).unwrap(),
+                    Some(text) => std::fs::write(&copy, text).unwrap(),
+                    None => {}
+                }
+                KeptCopy {
+                    copy: copy.display().to_string(),
+                    original: original.map(str::to_owned),
+                    name: (*name).to_owned(),
+                    encoding: "UTF-8".to_owned(),
+                    bom: false,
+                    eol: Eol::Lf,
+                    stamp: None,
+                    kept_at: String::new(),
+                    is_gone: false,
+                }
+            })
+            .collect();
+        std::fs::write(
+            folder.join("copies.json"),
+            serde_json::to_vec(&listed).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn the_newest_copy_of_a_file_takes_its_tab_and_older_ones_open_as_dated_new_texts() {
+        // Review W3: Not now, more edits, another forced restart: the older text bound to
+        // the file and the newer one opened untitled, so Ctrl+S wrote the older text.
+        let data = tempfile::tempdir().unwrap();
+        let files = tempfile::tempdir().unwrap();
+        let notes = files.path().join("notes.txt");
+        std::fs::write(&notes, "on disk").unwrap();
+        let original = notes.display().to_string();
+        round(
+            data.path(),
+            "2026-12-30 09-00-00",
+            &[("notes.txt", Some(&original), Some("older"))],
+        );
+        round(
+            data.path(),
+            "2026-12-31 18-02-11",
+            &[("notes.txt", Some(&original), Some("newer"))],
+        );
+        let recovery = crate::recovery::Recovery::new(data.path());
+        let put = put_back(&recovery, &recovery.waiting());
+        let shown: Vec<(Option<&str>, &str, &str)> = put
+            .restores
+            .iter()
+            .map(|r| (r.path.as_deref(), r.name.as_str(), r.text.as_str()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (None, "notes.txt (kept 2026-12-30 09:00)", "older"),
+                (Some(original.as_str()), "notes.txt", "newer"),
+            ]
+        );
+    }
+
+    #[test]
+    fn copies_that_cant_be_put_back_stay_offered_and_are_named() {
+        // Review W5: a copy that didn't read still had its list removed, silently. W7: a
+        // copy that's gone is named, and doesn't hold the rest back.
+        let data = tempfile::tempdir().unwrap();
+        round(
+            data.path(),
+            "2026-12-29 08-00-00",
+            &[("broken.txt", None, Some("<dir>"))],
+        );
+        round(
+            data.path(),
+            "2026-12-30 09-00-00",
+            &[("gone.txt", None, None), ("fine.txt", None, Some("fine"))],
+        );
+        let recovery = crate::recovery::Recovery::new(data.path());
+        let offered = recovery.waiting();
+        let put = put_back(&recovery, &offered);
+        assert_eq!(put.restores.len(), 1, "{:?}", put.restores);
+        assert_eq!(put.restores[0].text, "fine");
+        assert_eq!(put.problems.len(), 2, "{:?}", put.problems);
+        assert!(put.problems[0].contains("broken.txt"), "{:?}", put.problems);
+        assert!(
+            put.problems[0].contains("offered again"),
+            "{:?}",
+            put.problems
+        );
+        assert!(put.problems[1].contains("gone.txt"), "{:?}", put.problems);
+        // Only the round whose copies were all dealt with is answered.
+        recovery.answered(&put.answered);
+        let still: Vec<String> = crate::recovery::Recovery::new(data.path())
+            .waiting()
+            .iter()
+            .map(|c| c.name.clone())
+            .collect();
+        assert_eq!(still, ["broken.txt"]);
+    }
+
     #[test]
     fn kept_copies_are_offered_in_the_window_in_front_only() {
         // The focused pane window asks; a focused viewer or editor doesn't count.
@@ -1343,6 +1550,7 @@ mod tests {
             encoding: "windows-1252".to_owned(),
             bom: false,
             eol: Eol::CrLf,
+            stamp: None,
         };
         recovery
             .keep(&[
@@ -1357,7 +1565,7 @@ mod tests {
             copy: here.display().to_string(),
             ..copies[0].clone()
         });
-        let restores = restores_of(&later, &copies);
+        let restores = put_back(&later, &copies).restores;
         assert_eq!(restores.len(), 2, "{restores:?}");
         assert_eq!(restores[0].path.as_deref(), Some(here.to_str().unwrap()));
         assert_eq!(restores[0].text, "new text");
@@ -1371,7 +1579,7 @@ mod tests {
         assert_eq!(restores[1].text, "orphan");
         // Answered once (another window answered first): nothing is put back twice.
         later.answered(&copies);
-        assert_eq!(restores_of(&later, &copies), []);
+        assert_eq!(put_back(&later, &copies).restores, []);
     }
 
     #[test]

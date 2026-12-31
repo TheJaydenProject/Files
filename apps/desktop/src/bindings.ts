@@ -467,9 +467,10 @@ export const commands = {
 	recoveryWaiting: (options?: InvokeOptions) => __TAURI_INVOKE<KeptCopy_Serialize[]>("recovery_waiting", undefined, options),
 	/**
 	 * Opens kept copies in the editor as unsaved changes to their own files (Ctrl+S saves
-	 * the file, never the copy), and stops offering them; the copies stay on disk.
+	 * the file, never the copy), and stops offering the rounds put back whole; the copies
+	 * stay on disk.
 	 */
-	recoveryOpen: (copies: KeptCopy_Deserialize[], options?: InvokeOptions) => __TAURI_INVOKE<void>("recovery_open", { copies }, options),
+	recoveryOpen: (copies: KeptCopy_Deserialize[], options?: InvokeOptions) => __TAURI_INVOKE<RecoveryOpened>("recovery_open", { copies }, options),
 	/** Leaves kept copies where they are and stops offering them. */
 	recoveryLeave: (copies: KeptCopy_Deserialize[], options?: InvokeOptions) => __TAURI_INVOKE<void>("recovery_leave", { copies }, options),
 	/** Reads the vimrc `[editor] vimrc` names; None when it names none. */
@@ -3119,6 +3120,15 @@ export type KeptCopy_Deserialize = {
 	encoding: string,
 	bom: boolean,
 	eol: Eol,
+	/**
+	 *  The file as the tab last read or saved it: a save of the restored tab asks first
+	 *  when the file changed since (review W4).
+	 */
+	stamp?: FileStamp | null,
+	/**  When its round was kept ("2026-12-31 18-02-11"), filled as it's offered. */
+	keptAt?: string,
+	/**  Its copy is gone (a removal cut short), filled as it's offered. */
+	isGone?: boolean,
 };
 
 /**  A copy kept at a session's end, as a later start offers it. */
@@ -3133,6 +3143,15 @@ export type KeptCopy_Serialize = {
 	encoding: string,
 	bom: boolean,
 	eol: Eol,
+	/**
+	 *  The file as the tab last read or saved it: a save of the restored tab asks first
+	 *  when the file changed since (review W4).
+	 */
+	stamp: FileStamp | null,
+	/**  When its round was kept ("2026-12-31 18-02-11"), filled as it's offered. */
+	keptAt: string,
+	/**  Its copy is gone (a removal cut short), filled as it's offered. */
+	isGone: boolean,
 };
 
 /**  An unsaved tab's text, by the tab's id in the editor window. */
@@ -4463,6 +4482,11 @@ export type RecordingInfo = {
 	filmstrip: FilmFrame[],
 };
 
+/**  What Open couldn't put back, each named, to show in a note. */
+export type RecoveryOpened = {
+	problems: string[],
+};
+
 /**  A rectangle in the view's pixels. */
 export type Rect = {
 	x: number | null,
@@ -4551,6 +4575,8 @@ export type RestoredText_Deserialize = {
 	encoding: string,
 	bom: boolean,
 	eol: Eol,
+	/**  The file as the tab knew it when the copy was kept, which a save checks against. */
+	stamp?: FileStamp | null,
 };
 
 /**
@@ -4565,6 +4591,8 @@ export type RestoredText_Serialize = {
 	encoding: string,
 	bom: boolean,
 	eol: Eol,
+	/**  The file as the tab knew it when the copy was kept, which a save checks against. */
+	stamp: FileStamp | null,
 };
 
 /**
@@ -5491,13 +5519,13 @@ export type UndoRequest = {
 
 /**
  *  A tab's text that isn't saved: its file (None for a new text), its name, its text,
- *  and how its file is written.
+ *  how its file is written, and the file as the tab last read or saved it.
  */
 export type UnsavedText = UnsavedText_Serialize | UnsavedText_Deserialize;
 
 /**
  *  A tab's text that isn't saved: its file (None for a new text), its name, its text,
- *  and how its file is written.
+ *  how its file is written, and the file as the tab last read or saved it.
  */
 export type UnsavedText_Deserialize = {
 	path?: string | null,
@@ -5506,11 +5534,12 @@ export type UnsavedText_Deserialize = {
 	encoding: string,
 	bom: boolean,
 	eol: Eol,
+	stamp?: FileStamp | null,
 };
 
 /**
  *  A tab's text that isn't saved: its file (None for a new text), its name, its text,
- *  and how its file is written.
+ *  how its file is written, and the file as the tab last read or saved it.
  */
 export type UnsavedText_Serialize = {
 	path: string | null,
@@ -5519,6 +5548,7 @@ export type UnsavedText_Serialize = {
 	encoding: string,
 	bom: boolean,
 	eol: Eol,
+	stamp: FileStamp | null,
 };
 
 /**  How often Files looks for a new version. */

@@ -152,12 +152,18 @@ test("Save with encoding takes the names people write", () => {
 test("Rust is sent the changed text tabs that changed since, and a tab too large to keep is named", () => {
   // Review B-14: every pause sent every unsaved tab's whole text, and a tab over the
   // limit was dropped without a word.
+  // Each tab carries the file as it read it (review W4), which a restored tab's save
+  // checks against.
   const base = {
     path: String.raw`C:\a.txt`,
     name: "a.txt",
     encoding: "UTF-8",
     bom: false,
     eol: "Lf" as const,
+    stamp: { size: 3, modifiedMs: 1_798_718_400_000 } as {
+      size: number;
+      modifiedMs: number;
+    } | null,
     isChanged: true,
     isText: true,
     bytesOn: false,
@@ -168,7 +174,14 @@ test("Rust is sent the changed text tabs that changed since, and a tab too large
     // The byte view's edits live in Rust; a file too big to edit has no text here.
     { ...base, id: 3, bytesOn: true },
     { ...base, id: 4, isText: false },
-    { ...base, id: 5, path: null, name: "New text", eol: "CrLf" as const },
+    {
+      ...base,
+      id: 5,
+      path: null,
+      name: "New text",
+      eol: "CrLf" as const,
+      stamp: null,
+    },
     { ...base, id: 6, name: "big.log" },
   ];
   const texts = new Map([
@@ -194,6 +207,7 @@ test("Rust is sent the changed text tabs that changed since, and a tab too large
           name: "New text",
           text: "five",
           eol: "CrLf",
+          stamp: null,
         },
       },
     ],
@@ -225,12 +239,14 @@ function pick(tab: {
   encoding: string;
   bom: boolean;
   eol: "Lf" | "CrLf" | "Mixed";
+  stamp: { size: number; modifiedMs: number } | null;
 }) {
   return {
     name: tab.name,
     encoding: tab.encoding,
     bom: tab.bom,
     eol: tab.eol,
+    stamp: tab.stamp,
   };
 }
 

@@ -11,7 +11,10 @@ import { textToSave } from "./status";
 /** The most text of one tab Rust keeps for a Windows restart, in characters. */
 export const KEEPS_AT_MOST = 16 * 1024 * 1024;
 
-type KeptFields = Pick<Tab, "path" | "name" | "encoding" | "bom" | "eol">;
+type KeptFields = Pick<
+  Tab,
+  "path" | "name" | "encoding" | "bom" | "eol" | "stamp"
+>;
 
 /** A tab as Rust was last sent it: its text (CodeMirror's texts never change in place,
  * so a new edit is a new text) and how its file is written. */
@@ -54,6 +57,7 @@ export function unsavedChanges(
       encoding: tab.encoding,
       bom: tab.bom,
       eol: tab.eol,
+      stamp: tab.stamp,
       text,
     };
     now.set(tab.id, kept);
@@ -65,7 +69,8 @@ export function unsavedChanges(
       before.name === kept.name &&
       before.encoding === kept.encoding &&
       before.bom === kept.bom &&
-      before.eol === kept.eol;
+      before.eol === kept.eol &&
+      before.stamp === kept.stamp;
     if (!isSame) {
       changed.push({ id: tab.id, text: { ...kept, text: text.toString() } });
     }

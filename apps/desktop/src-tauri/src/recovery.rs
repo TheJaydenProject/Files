@@ -11,8 +11,10 @@ use std::sync::{Mutex, PoisonError};
 use files_text::Eol;
 use serde::{Deserialize, Serialize};
 
+use crate::commands::editor::FileStamp;
+
 /// A tab's text that isn't saved: its file (None for a new text), its name, its text,
-/// and how its file is written.
+/// how its file is written, and the file as the tab last read or saved it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, specta::Type)]
 pub struct UnsavedText {
     pub path: Option<String>,
@@ -21,10 +23,12 @@ pub struct UnsavedText {
     pub encoding: String,
     pub bom: bool,
     pub eol: Eol,
+    pub stamp: Option<FileStamp>,
 }
 
 /// A copy kept at a session's end, as a later start offers it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
 pub struct KeptCopy {
     /// The copy's own file.
     pub copy: String,
@@ -36,6 +40,16 @@ pub struct KeptCopy {
     pub encoding: String,
     pub bom: bool,
     pub eol: Eol,
+    /// The file as the tab last read or saved it: a save of the restored tab asks first
+    /// when the file changed since (review W4).
+    #[serde(default)]
+    pub stamp: Option<FileStamp>,
+    /// When its round was kept ("2026-12-31 18-02-11"), filled as it's offered.
+    #[serde(default)]
+    pub kept_at: String,
+    /// Its copy is gone (a removal cut short), filled as it's offered.
+    #[serde(default)]
+    pub is_gone: bool,
 }
 
 /// This run's rounds, oldest first (more than one only while a copy failed, as the earlier
@@ -136,7 +150,9 @@ impl Recovery {
         }
     }
 
-    /// The copies earlier runs kept that nobody has answered for yet, oldest first.
+    /// The copies earlier runs kept that nobody has answered for yet, oldest first, each
+    /// with its round's time and whether its copy is gone (a list never loses a copy
+    /// silently: the question names it, review W7).
     pub fn waiting(&self) -> Vec<KeptCopy> {
         let own = self.own_folders();
         let mut offered = Vec::new();
@@ -145,13 +161,21 @@ impl Recovery {
                 continue;
             }
             let list = folder.join(LIST);
-            match std::fs::read(&list)
+            let Some(copies) = std::fs::read(&list)
                 .ok()
                 .and_then(|bytes| serde_json::from_slice::<Vec<KeptCopy>>(&bytes).ok())
-            {
-                Some(copies) => offered.extend(copies),
-                None => tracing::warn!(list = %list.display(), "a list of kept copies didn't read"),
-            }
+            else {
+                tracing::warn!(list = %list.display(), "a list of kept copies didn't read");
+                continue;
+            };
+            let kept_at = folder
+                .file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+            offered.extend(copies.into_iter().map(|copy| KeptCopy {
+                kept_at: kept_at.clone(),
+                is_gone: !Path::new(&copy.copy).exists(),
+                ..copy
+            }));
         }
         offered
     }
@@ -238,6 +262,9 @@ fn write_round(
                 encoding: text.encoding.clone(),
                 bom: text.bom,
                 eol: text.eol,
+                stamp: text.stamp.clone(),
+                kept_at: String::new(),
+                is_gone: false,
             }),
             Err(e) => {
                 tracing::warn!(error = %e, copy = %copy.display(), "a copy of unsaved text wasn't written");
@@ -381,6 +408,7 @@ mod tests {
             encoding: "UTF-8".to_owned(),
             bom: false,
             eol: Eol::Lf,
+            stamp: None,
         }
     }
 
@@ -428,10 +456,15 @@ mod tests {
     #[test]
     fn a_copy_records_how_its_file_is_written() {
         let data = tempfile::tempdir().unwrap();
+        let stamp = FileStamp {
+            size: 8,
+            modified_ms: 1_798_718_400_000,
+        };
         let kept = UnsavedText {
             encoding: "UTF-16LE".to_owned(),
             bom: true,
             eol: Eol::CrLf,
+            stamp: Some(stamp.clone()),
             ..text(Some(r"C:\a.txt"), "a.txt", "line\nnext")
         };
         Recovery::new(data.path()).keep(&[kept]).unwrap();
@@ -439,6 +472,49 @@ mod tests {
         assert_eq!(
             (offered[0].encoding.as_str(), offered[0].bom, offered[0].eol),
             ("UTF-16LE", true, Eol::CrLf)
+        );
+        // The file as the tab read it (review W4): a save checks for changes since then.
+        assert_eq!(offered[0].stamp, Some(stamp));
+    }
+
+    #[test]
+    fn offered_copies_carry_their_rounds_time_and_say_when_a_copy_is_gone() {
+        // Review W3: two rounds for one file read the same in the question; W7: a list
+        // naming a copy that's gone offers the rest and names it.
+        let data = tempfile::tempdir().unwrap();
+        for (when, body) in [
+            ("2026-12-30 09-00-00", "older"),
+            ("2026-12-31 18-02-11", "newer"),
+        ] {
+            let folder = data.path().join("recovery").join(when);
+            std::fs::create_dir_all(&folder).unwrap();
+            let copy = folder.join("a.txt");
+            std::fs::write(&copy, body).unwrap();
+            let listed = vec![KeptCopy {
+                copy: copy.display().to_string(),
+                original: Some(r"C:\a.txt".to_owned()),
+                name: "a.txt".to_owned(),
+                encoding: "UTF-8".to_owned(),
+                bom: false,
+                eol: Eol::Lf,
+                stamp: None,
+                kept_at: String::new(),
+                is_gone: false,
+            }];
+            std::fs::write(folder.join(LIST), serde_json::to_vec(&listed).unwrap()).unwrap();
+        }
+        std::fs::remove_file(data.path().join("recovery/2026-12-30 09-00-00/a.txt")).unwrap();
+        let offered = Recovery::new(data.path()).waiting();
+        let seen: Vec<(&str, bool)> = offered
+            .iter()
+            .map(|c| (c.kept_at.as_str(), c.is_gone))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("2026-12-30 09-00-00", true),
+                ("2026-12-31 18-02-11", false)
+            ]
         );
     }
 
