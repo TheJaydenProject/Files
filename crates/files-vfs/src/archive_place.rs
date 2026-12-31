@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
-use files_archive::{ArchiveEntry, ArchiveError, ArchiveIndex, When};
+use files_archive::{ArchiveEntry, ArchiveError, ArchiveIndex, OffsetAt};
 use files_core::{Address, ErrorCode, IpcError};
 use files_win::{FILE_ATTRIBUTE_DIRECTORY, RawEntry};
 
@@ -15,7 +15,6 @@ use crate::{ListingEvent, Place, PlaceCaps};
 /// How many archives' indexes stay read, so moving between folders inside one doesn't read
 /// it again.
 const KEPT: usize = 4;
-const TICKS_PER_MINUTE: i64 = 60 * 10_000_000;
 
 /// An archive's path, its size and time when it was read, and its index.
 type Kept = (PathBuf, u64, Option<SystemTime>, Arc<ArchiveIndex>);
@@ -110,12 +109,12 @@ impl Place for ArchivePlace {
             )));
             return;
         }
-        // A zip's times are its maker's clock: this PC's offset makes them UTC.
-        //
-        // SIMPLIFICATION: today's offset, so a zip made across a daylight-saving change
-        // reads an hour off. Upgrade: the offset on each entry's own date.
-        let offset = i64::from(files_win::utc_offset_minutes()) * TICKS_PER_MINUTE;
-        let batch = index.children(inner).map(|e| raw_of(e, offset)).collect();
+        // A zip's times are its maker's clock: this PC's offset on each entry's own date
+        // makes them UTC.
+        let batch = index
+            .children(inner)
+            .map(|e| raw_of(e, files_win::utc_offset_minutes_at))
+            .collect();
         on_event(ListingEvent::Batch(batch));
         on_event(ListingEvent::Done);
     }
@@ -131,8 +130,9 @@ impl Place for ArchivePlace {
     }
 }
 
-/// An archive's entry as a listing's record; `offset` turns a zip's local time into UTC.
-fn raw_of(entry: &ArchiveEntry, offset: i64) -> RawEntry {
+/// An archive's entry as a listing's record; `offset_at` turns a zip's local time into
+/// UTC with the offset of the entry's own date.
+fn raw_of(entry: &ArchiveEntry, offset_at: OffsetAt) -> RawEntry {
     RawEntry {
         name: entry.name().encode_utf16().collect(),
         attributes: if entry.is_dir {
@@ -142,11 +142,7 @@ fn raw_of(entry: &ArchiveEntry, offset: i64) -> RawEntry {
         },
         size: entry.size,
         created: 0,
-        modified: match entry.modified {
-            When::Utc(ticks) => ticks,
-            When::Local(ticks) => ticks - offset,
-            When::Unknown => 0,
-        },
+        modified: entry.modified.utc_ticks(offset_at).unwrap_or(0),
         accessed: 0,
         file_id: 0,
         reparse_tag: 0,

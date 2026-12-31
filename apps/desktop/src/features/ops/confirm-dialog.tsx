@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useModalDialog } from "../../components/use-modal-dialog";
 import {
   answerConfirmation,
+  answerOther,
   type Confirmation,
   firstAnswer,
   isCareful,
@@ -57,7 +58,11 @@ export function ConfirmQuestion({ question }: { question: Confirmation }) {
       ref={dialogRef}
       className="job-question"
       aria-labelledby="confirm-message"
-      aria-describedby="confirm-detail"
+      aria-describedby={
+        question.items === undefined
+          ? "confirm-detail"
+          : "confirm-detail confirm-items"
+      }
       data-keeps-keys
       onKeyDown={(e) => {
         // The dialog is modal: the window's own keys wait for it.
@@ -79,6 +84,13 @@ export function ConfirmQuestion({ question }: { question: Confirmation }) {
           {question.detail}
         </p>
       )}
+      {question.items !== undefined && (
+        <ul id="confirm-items" className="job-question-items">
+          {question.items.map((item) => (
+            <li key={item}>{item}</li>
+          ))}
+        </ul>
+      )}
       <div className="job-question-buttons">
         <button
           ref={yesRef}
@@ -90,6 +102,11 @@ export function ConfirmQuestion({ question }: { question: Confirmation }) {
         >
           {question.confirm}
         </button>
+        {question.other !== undefined && (
+          <button type="button" className="button" onClick={answerOther}>
+            {question.other}
+          </button>
+        )}
         {question.isNotice !== true && (
           <button
             ref={cancelRef}

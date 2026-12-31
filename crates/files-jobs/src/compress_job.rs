@@ -94,7 +94,7 @@ impl CompressJob {
             &planned.entries,
             &partial,
             self.kind,
-            files_win::utc_offset_minutes(),
+            files_win::utc_offset_minutes_at,
             &mut hooks,
         );
         let (done, bytes_done) = (hooks.done, hooks.bytes);

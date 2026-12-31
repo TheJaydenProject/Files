@@ -37,6 +37,12 @@
   overflow-wrap: anywhere;
 }
 
+.job-question-items {
+  margin: 0;
+  padding-left: 20px;
+  overflow-wrap: anywhere;
+}
+
 .job-question-all {
   display: flex;
   align-items: center;

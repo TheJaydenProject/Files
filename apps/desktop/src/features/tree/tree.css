@@ -133,4 +133,17 @@
     color: HighlightText;
     background: Highlight;
   }
+
+  /* Its twisty, free space and git mark read on the highlight too (review B-2). */
+  .tree-list:focus .tree-row[data-cursor="true"] *:not(input),
+  .tree-list:focus .tree-row[data-cursor="true"] .tree-free,
+  .tree-list:focus .tree-row[data-cursor="true"] .tree-twisty {
+    color: HighlightText;
+  }
+
+  /* The pane's folder: an outline where the fill is dropped. */
+  .tree-row[aria-selected="true"] {
+    outline: 1px solid CanvasText;
+    outline-offset: -1px;
+  }
 }

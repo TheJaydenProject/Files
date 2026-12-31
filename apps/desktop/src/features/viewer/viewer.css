@@ -173,3 +173,22 @@
   color: var(--muted);
   font-size: 12px;
 }
+
+/* Windows' High Contrast (forced colours) replaces the accent colour: a pressed toggle
+   takes the system's highlight, the chosen thumbnail a ring. */
+@media (forced-colors: active) {
+  .viewer-button[aria-pressed="true"] {
+    forced-color-adjust: none;
+    color: HighlightText;
+    background: Highlight;
+  }
+
+  .viewer-button[aria-pressed="true"] *:not(input) {
+    color: HighlightText;
+  }
+
+  .viewer-thumb[aria-selected="true"] {
+    outline: 3px solid Highlight;
+    outline-offset: -3px;
+  }
+}

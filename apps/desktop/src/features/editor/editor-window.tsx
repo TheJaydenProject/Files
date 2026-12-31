@@ -27,6 +27,7 @@ import {
   insertTime,
   isTextFocused,
   isWrapped,
+  keepUnsavedSoon,
   nameOf,
   newText,
   openAt,
@@ -35,6 +36,7 @@ import {
   refreshPreview,
   reload,
   reopenWith,
+  restoreTexts,
   save,
   saveTab,
   stepTabBy,
@@ -732,7 +734,8 @@ export function EditorWindow() {
   useEffect(() => {
     let isCurrent = true;
     const opened = events.editorOpenFiles.listen((e) => {
-      void openPaths(e.payload.paths);
+      const { paths, restores } = e.payload;
+      void openPaths(paths).then(() => restoreTexts(restores));
     });
     void (async () => {
       const settings = await commands.settingsGet();
@@ -763,6 +766,7 @@ export function EditorWindow() {
         );
       }
       await openPaths(session.open);
+      await restoreTexts(session.restores);
       if (!isCurrent) return;
       // Last time's tabs are open: the session may be written from now on.
       keeper.restored();
@@ -776,6 +780,9 @@ export function EditorWindow() {
       void loadVimrc();
     });
     const asked = events.editorCloseAsked.listen(() => {
+      // Heard: the person answers. Unheard (a crashed page), Rust keeps the unsaved
+      // text and lets the window go after a wait (review W2).
+      void commands.editorCloseHeard();
       setStore({ prompt: { kind: "close-window" } });
     });
     return () => {
@@ -840,6 +847,15 @@ export function EditorWindow() {
   useEffect(() => {
     void commands.editorMarkUnsaved({ unsaved: isAnyChanged });
   }, [isAnyChanged]);
+  // Rust keeps the unsaved tabs' text for a Windows restart (DESIGN 10): again whenever
+  // which tabs are unsaved changes, at once when none is any more.
+  const unsavedIds = store.tabs
+    .filter((t) => t.isChanged)
+    .map((t) => t.id)
+    .join(" ");
+  useEffect(() => {
+    keepUnsavedSoon(unsavedIds === "");
+  }, [unsavedIds]);
 
   useEffect(() => {
     if (!store.isFollowing) return;
@@ -954,10 +970,12 @@ export function EditorWindow() {
                 )}
                 {t.name}
               </button>
-              <button
-                type="button"
+              {/* The pointer twin of Ctrl+W, hidden from assistive tech, which uses
+                  that: a button here would put a non-tab inside the tab list (as the
+                  pane tabs do; the fix pass's axe scan of the editor window). */}
+              <span
                 className="editor-tab-close"
-                aria-label={`Close ${t.name}`}
+                aria-hidden="true"
                 title="Close (Ctrl+W)"
                 onClick={() => {
                   activate(t.id);
@@ -965,7 +983,7 @@ export function EditorWindow() {
                 }}
               >
                 ×
-              </button>
+              </span>
             </div>
           ))}
         </div>

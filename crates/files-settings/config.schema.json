@@ -1,0 +1,1695 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "additionalProperties": false,
+  "definitions": {
+    "AdminConfig": {
+      "additionalProperties": false,
+      "description": "`[admin]`: how long admin mode lasts once on.",
+      "properties": {
+        "minutes": {
+          "default": 5,
+          "description": "1, 5, 15 or 30.",
+          "enum": [
+            1,
+            5,
+            15,
+            30
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "AwakeConfig": {
+      "additionalProperties": false,
+      "description": "`[awake]`: keeping this PC awake.",
+      "properties": {
+        "hours": {
+          "default": 0,
+          "description": "How long the tray's Keep awake lasts, 1 to 168 hours; 0: until turned off.",
+          "format": "uint32",
+          "maximum": 168,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "with_server": {
+          "default": false,
+          "description": "Kept awake while server mode is on.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "BlankConfig": {
+      "additionalProperties": false,
+      "description": "`[blank]`: this PC's screen while someone views it.",
+      "properties": {
+        "ignore_input": {
+          "default": false,
+          "description": "\"Also ignore this PC's keyboard and mouse\" while blanked.",
+          "type": "boolean"
+        },
+        "while_viewing": {
+          "default": false,
+          "description": "\"Blank while someone is viewing\": this PC's screens go black; the viewer still sees the desktop.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "BookFlow": {
+      "description": "How a book flows: page by page, or one long scroll (`S`).",
+      "enum": [
+        "paginated",
+        "scrolled"
+      ],
+      "type": "string"
+    },
+    "BooksConfig": {
+      "additionalProperties": false,
+      "description": "`[books]`: the books folder and server, and the reading settings. The reader keeps each number in its range and step and each choice among its own; unknown keys are kept.",
+      "properties": {
+        "align": {
+          "default": "book",
+          "description": "`book`, `justify` or `left`.",
+          "type": "string"
+        },
+        "book_colors": {
+          "default": "keep",
+          "description": "`keep`, `fit` or `replace`.",
+          "type": "string"
+        },
+        "chapter_title": {
+          "default": true,
+          "description": "The chapter's title above the page.",
+          "type": "boolean"
+        },
+        "folder": {
+          "default": "",
+          "description": "Where the Books shelf reads; empty is Files' own, `<data folder>\\books`.",
+          "type": "string"
+        },
+        "font": {
+          "default": "book",
+          "description": "`book`, `serif` or `sans`.",
+          "type": "string"
+        },
+        "gap": {
+          "default": 6,
+          "description": "Side margins, in % of the page's width.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "hyphenate": {
+          "default": true,
+          "description": "Hyphenate words at the ends of lines.",
+          "type": "boolean"
+        },
+        "indent": {
+          "default": 1.5,
+          "description": "First-line indent, in em.",
+          "format": "double",
+          "type": "number"
+        },
+        "invert_pictures": {
+          "default": false,
+          "description": "Pictures shown inverted, for a dark theme.",
+          "type": "boolean"
+        },
+        "letter_spacing": {
+          "default": 0.0,
+          "description": "Letter spacing, in em.",
+          "format": "double",
+          "type": "number"
+        },
+        "line_height": {
+          "default": 1.5,
+          "description": "Line height, as a multiple of the text size.",
+          "format": "double",
+          "type": "number"
+        },
+        "margin": {
+          "default": 48,
+          "description": "Top and bottom margins, in pixels.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "measure": {
+          "default": 72,
+          "description": "Line length, in characters.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "min_size": {
+          "default": 0,
+          "description": "The smallest text, in pixels; 0 is none.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "mono": {
+          "default": "book",
+          "description": "`book` or `cascadia`.",
+          "type": "string"
+        },
+        "page_color": {
+          "default": "#fdfcf8",
+          "description": "Your own theme's page colour, as `#rrggbb`.",
+          "type": "string"
+        },
+        "page_progress": {
+          "default": true,
+          "description": "Where you are in the chapter, below the page.",
+          "type": "boolean"
+        },
+        "paragraph": {
+          "default": 1.0,
+          "description": "Space between paragraphs, in em.",
+          "format": "double",
+          "type": "number"
+        },
+        "progress_line": {
+          "default": true,
+          "description": "A line along the bottom showing how far through the book you are.",
+          "type": "boolean"
+        },
+        "server": {
+          "default": "",
+          "description": "The books' server: not set up yet.",
+          "type": "string"
+        },
+        "size": {
+          "default": 100,
+          "description": "Text size, 50 to 300 %.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "styles": {
+          "default": "keep",
+          "description": "`keep` or `override`.",
+          "type": "string"
+        },
+        "text_color": {
+          "default": "#1b1b1b",
+          "description": "Your own theme's text colour, as `#rrggbb`.",
+          "type": "string"
+        },
+        "theme": {
+          "default": "files",
+          "description": "`files`, `light`, `sepia`, `dark` or `custom` (\"Your own\").",
+          "type": "string"
+        },
+        "weight": {
+          "default": 400,
+          "description": "Text weight, 100 to 900; 400 is regular.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "word_spacing": {
+          "default": 0.0,
+          "description": "Word spacing, in em.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "type": "object"
+    },
+    "BytesWidth": {
+      "anyOf": [
+        {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "`byteswidth`: a number of bytes a row, or a word (`\"fit\"`: as many as the window shows)."
+    },
+    "CacheConfig": {
+      "additionalProperties": false,
+      "description": "`[cache]`: the offline cache of remote listings and files. Ranges are kept where the values are used.",
+      "properties": {
+        "jobs_keep": {
+          "default": false,
+          "description": "\"Cache files that jobs download - for copies, archives and searches\".",
+          "type": "boolean"
+        },
+        "look_seconds": {
+          "default": 300,
+          "description": "How often the cache is cleaned up, 5 to 86,400 seconds.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_age_days": {
+          "default": 30,
+          "description": "\"Keep unused remote files for\", in days; 0 for no limit.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_size_gib": {
+          "default": 10,
+          "description": "The most a server's cached files may take, in GiB.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "min_free_gib": {
+          "default": 5,
+          "description": "The free space cleanup leaves on the disk, in GiB.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "trust_listing_seconds": {
+          "default": 60,
+          "description": "\"Trust a listing for\": a pane opens a listing this young without asking the server first; 0 always asks.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "CapturesConfig": {
+      "additionalProperties": false,
+      "description": "`[captures]`: the resident helper and screen captures.",
+      "properties": {
+        "at_login": {
+          "default": true,
+          "description": "Windows starts the resident helper (the tray icon, the hotkeys) at sign-in.",
+          "type": "boolean"
+        },
+        "audio_two_tracks": {
+          "default": false,
+          "description": "System sound and the microphone as two tracks.",
+          "type": "boolean"
+        },
+        "copy_recordings": {
+          "default": true,
+          "description": "A finished recording goes on the clipboard as a file.",
+          "type": "boolean"
+        },
+        "ffmpeg": {
+          "default": "",
+          "description": "ffmpeg, only for formats Windows can't handle; empty: none.",
+          "type": "string"
+        },
+        "folder": {
+          "default": "",
+          "description": "Where captures go; empty: Captures in the Pictures folder.",
+          "type": "string"
+        },
+        "follow_window": {
+          "default": false,
+          "description": "The recording follows the clicked window and ends when it closes.",
+          "type": "boolean"
+        },
+        "gif_fps": {
+          "default": 15,
+          "description": "A GIF recording's frame rate (at most 50).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "gif_offer_mb": {
+          "default": 8,
+          "description": "A GIF over this many MB offers an MP4 instead.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "keep_awake": {
+          "default": 0,
+          "description": "Minutes kept awake after a recording; 0: only while recording.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "keys": {
+          "default": true,
+          "description": "The helper takes the capture keys (PrtSc and the rest).",
+          "type": "boolean"
+        },
+        "max_fps": {
+          "default": 60,
+          "description": "Recordings take the screen's refresh rate up to this.",
+          "enum": [
+            30,
+            60,
+            120,
+            144,
+            240
+          ],
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "size": {
+          "default": "1280x720",
+          "description": "\"Record 1280x720 here\": the size preset, `<width>x<height>`.",
+          "type": "string"
+        },
+        "snip": {
+          "default": false,
+          "description": "Win+Shift+S snips; also turns off Win+S, Windows search.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "ConnectionConfig": {
+      "additionalProperties": false,
+      "description": "A `[[connection]]` entry as written: a remote place kept by name. Nothing is judged as it's read; an entry or option that breaks the rules is left out when Files connects.",
+      "properties": {
+        "host": {
+          "default": "",
+          "type": "string"
+        },
+        "id": {
+          "default": "",
+          "type": "string"
+        },
+        "kind": {
+          "default": "",
+          "description": "`ssh`, `smb`, `webdav` or `link`.",
+          "type": "string"
+        },
+        "name": {
+          "default": "",
+          "type": "string"
+        },
+        "options": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "type": "object"
+        },
+        "path": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "port": {
+          "default": null,
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "user": {
+          "default": "",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ContextMenuConfig": {
+      "additionalProperties": false,
+      "description": "`[context_menu]`: Windows menu entries pinned into Files' row menu.",
+      "properties": {
+        "pinned": {
+          "default": [],
+          "description": "Windows menu entries pinned into Files' row menu, each by its verb and the title it shows; \"Add from the system's menu...\" adds them.",
+          "items": {
+            "$ref": "#/definitions/PinnedEntry"
+          },
+          "type": "array"
+        },
+        "timeout_ms": {
+          "default": 500,
+          "description": "A pinned entry slower than this is reported, not silently dropped.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "CopyingConfig": {
+      "additionalProperties": false,
+      "description": "`[copying]`: \"Links when copying between places\": `ask`, `copy` (\"Copy targets\"), `make` (\"Make links\") or `skip`; another value reads as `ask` where used.",
+      "properties": {
+        "links": {
+          "default": "ask",
+          "description": "Links when copying between places: `ask`, `copy` (copy what they lead to), `make` (make links) or `skip`.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "DateStyle": {
+      "oneOf": [
+        {
+          "enum": [
+            "date"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "relative",
+          "description": "Today, Yesterday, a weekday, then the date.",
+          "type": "string"
+        }
+      ]
+    },
+    "DeletingConfig": {
+      "additionalProperties": false,
+      "description": "`[deleting]`: whether Del asks first.",
+      "properties": {
+        "confirm": {
+          "default": true,
+          "description": "\"Ask before deleting to the recycle bin - permanent deletes always ask\".",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "EditorConfig": {
+      "additionalProperties": false,
+      "description": "`[editor]`: the text editor. Values out of range are clamped where they are used.",
+      "properties": {
+        "bound": {
+          "default": 64,
+          "description": "Files up to this many MB (8 to 1024) are edited; bigger ones open read-only.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "bytes_copy": {
+          "default": 64,
+          "description": "The byte view inserts into files up to this many GiB (1 to 4096).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "bytescolours": {
+          "default": true,
+          "description": "The byte view colours bytes by kind.",
+          "type": "boolean"
+        },
+        "bytesgroup": {
+          "default": 1,
+          "description": "Bytes grouped by 1, 2, 4 or 8.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "bytesoffset": {
+          "default": "hex",
+          "description": "`hex` or `decimal`.",
+          "type": "string"
+        },
+        "bytestext": {
+          "default": "ascii",
+          "description": "The side column: `ascii`, `latin1`, `utf8`, `utf16le` or `utf16be`.",
+          "type": "string"
+        },
+        "bytesupper": {
+          "default": false,
+          "description": "The byte view writes hex in capitals.",
+          "type": "boolean"
+        },
+        "byteswidth": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/BytesWidth"
+            }
+          ],
+          "default": 16,
+          "description": "Bytes a row: 8, 16, 24, 32 or \"fit\"."
+        },
+        "cursorline": {
+          "default": true,
+          "description": "The cursor's line is marked.",
+          "type": "boolean"
+        },
+        "detect_indent": {
+          "default": true,
+          "description": "Find a file's indent when it opens.",
+          "type": "boolean"
+        },
+        "enter": {
+          "default": true,
+          "description": "Enter on a text file in a pane opens it in Files' editor.",
+          "type": "boolean"
+        },
+        "expandtab": {
+          "default": true,
+          "description": "Indent with spaces (`expandtab`/`et`).",
+          "type": "boolean"
+        },
+        "final_newline": {
+          "default": false,
+          "description": "A saved file ends with a line break.",
+          "type": "boolean"
+        },
+        "font": {
+          "default": "system",
+          "description": "The editor's font: `system`, or a font's name.",
+          "type": "string"
+        },
+        "ignorecase": {
+          "default": false,
+          "description": "Search ignores upper and lower case.",
+          "type": "boolean"
+        },
+        "leader": {
+          "default": ",",
+          "description": "One character.",
+          "type": "string"
+        },
+        "list": {
+          "default": true,
+          "description": "Show tabs and trailing spaces, drawn as `listchars` says.",
+          "type": "boolean"
+        },
+        "listchars": {
+          "default": "tab:→ ,trail:·",
+          "description": "How tabs and trailing spaces show (`listchars`).",
+          "type": "string"
+        },
+        "minimap": {
+          "default": true,
+          "description": "The minimap (`Alt+M`).",
+          "type": "boolean"
+        },
+        "new_eol": {
+          "default": "LF",
+          "description": "A new file's line ends: `LF` or `CRLF`.",
+          "type": "string"
+        },
+        "number": {
+          "default": true,
+          "description": "Line numbers.",
+          "type": "boolean"
+        },
+        "pictures": {
+          "default": true,
+          "description": "Pictures found in JSON's base64 are drawn.",
+          "type": "boolean"
+        },
+        "protobuf_descriptors": {
+          "default": "",
+          "description": "`;`-separated `.desc` files the inspector decodes protobuf with.",
+          "type": "string"
+        },
+        "relativenumber": {
+          "default": false,
+          "description": "Line numbers counted from the cursor's line.",
+          "type": "boolean"
+        },
+        "shiftwidth": {
+          "default": 4,
+          "description": "Spaces per indent (`shiftwidth`/`sw`), 1 to 16.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "smartcase": {
+          "default": true,
+          "description": "Search heeds case when what you search for has capitals.",
+          "type": "boolean"
+        },
+        "softtabstop": {
+          "default": 0,
+          "description": "Spaces a Tab inserts in vim (`softtabstop`); 0 uses `tabstop`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tabstop": {
+          "default": 4,
+          "description": "A tab's width (`tabstop`/`ts`), 1 to 16.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "text_size": {
+          "default": 13,
+          "description": "Text size in px, 8 to 32 (`Ctrl+=`, `Ctrl+-`, `Ctrl+0`).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "trim_on_save": {
+          "default": false,
+          "description": "Spaces and tabs at the ends of lines go as a file is saved.",
+          "type": "boolean"
+        },
+        "vim": {
+          "default": true,
+          "description": "Vim keys.",
+          "type": "boolean"
+        },
+        "vimrc": {
+          "default": "",
+          "description": "Your vimrc's path; lines Files can't do are listed, not ignored silently.",
+          "type": "string"
+        },
+        "wrap": {
+          "default": false,
+          "description": "Wrap lines (`Alt+Z`).",
+          "type": "boolean"
+        },
+        "wrap_prose": {
+          "default": true,
+          "description": "Wrap Markdown.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "ExplorerConfig": {
+      "additionalProperties": false,
+      "description": "`[explorer]`: Explorer takeover.",
+      "properties": {
+        "folders": {
+          "default": false,
+          "description": "Folders open in Files.",
+          "type": "boolean"
+        },
+        "tray_holds_win_e": {
+          "default": false,
+          "description": "The tray holds Win+E itself: instant, with no new process.",
+          "type": "boolean"
+        },
+        "win_e_folder": {
+          "default": "home",
+          "description": "The folder Win+E opens in Files: `home`, or a full path.",
+          "type": "string"
+        },
+        "win_e_opens": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/WinEOpens"
+            }
+          ],
+          "default": "explorer",
+          "description": "What Win+E opens: `explorer` or `files`."
+        }
+      },
+      "type": "object"
+    },
+    "Favourite": {
+      "additionalProperties": false,
+      "description": "A favourite place: shown in the tree and the favourites bar.",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "place": {
+          "description": "An address the panes accept; it may be gone by now.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "place"
+      ],
+      "type": "object"
+    },
+    "FoldersConfig": {
+      "additionalProperties": false,
+      "description": "`[folders]`: what the panes list and how.",
+      "properties": {
+        "dates": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/DateStyle"
+            }
+          ],
+          "default": "relative",
+          "description": "Dates: `relative` (Today, Yesterday, a weekday, then the date) or `date`."
+        },
+        "hidden": {
+          "default": false,
+          "description": "Hidden entries: the hidden attribute, and names starting with a dot. Ctrl+H toggles this and `system` together.",
+          "type": "boolean"
+        },
+        "other_pane": {
+          "default": true,
+          "description": "An orange line on the row of the other pane's folder.",
+          "type": "boolean"
+        },
+        "sizes": {
+          "default": 1024,
+          "description": "1024 (KB of 1,024 bytes) or 1000 (kB of 1,000).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "system": {
+          "default": false,
+          "description": "Entries with the system attribute, such as desktop.ini.",
+          "type": "boolean"
+        },
+        "up_on_double_click": {
+          "default": false,
+          "description": "A double click on empty space goes up a folder.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "GitConfig": {
+      "additionalProperties": false,
+      "description": "`[git]`: git state in the listings and the status line.",
+      "properties": {
+        "clean": {
+          "default": false,
+          "description": "`git.clean`: also mark files and folders git tracks with nothing changed.",
+          "type": "boolean"
+        },
+        "show": {
+          "default": true,
+          "description": "`git.show`: badges, the Git column's state and the branch in the status line.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "KeyBinding": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      ],
+      "description": "A `[keys]` line: a string adds beside the command's default keys, an array replaces them, and `[]` unbinds the command."
+    },
+    "LinkConfig": {
+      "additionalProperties": false,
+      "description": "`[link]`: one PC seeing and driving another.",
+      "properties": {
+        "mark": {
+          "default": false,
+          "description": "The viewer may draw marks on this screen for a moment.",
+          "type": "boolean"
+        },
+        "relay": {
+          "default": "",
+          "description": "The relay that reaches PCs outside the LAN: a `wss://` (or `ws://`) address, empty for none.",
+          "pattern": "^(?:[wW][sS][sS]?://\\S+)?$",
+          "type": "string"
+        },
+        "second": {
+          "default": false,
+          "description": "The viewer's pointer shows as a second cursor instead of moving this one's.",
+          "type": "boolean"
+        },
+        "serve": {
+          "default": false,
+          "description": "Server mode: other PCs may ask to see and drive this one.",
+          "type": "boolean"
+        },
+        "take_over": {
+          "default": false,
+          "description": "The viewer's keyboard and mouse drive this PC; off, the viewer only sees.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "LookConfig": {
+      "additionalProperties": false,
+      "description": "`[look]`: how Files looks.",
+      "properties": {
+        "material": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Material"
+            }
+          ],
+          "default": "mica",
+          "description": "The window's material: `mica`, `mica-alt`, `acrylic`, `blur` or `none`."
+        },
+        "scale": {
+          "default": 1.0,
+          "description": "How big everything shows; 1.0 is as Windows scales it (`Ctrl+Shift+=`, `Ctrl+Shift+-`, `Ctrl+Shift+0`).",
+          "format": "double",
+          "type": "number"
+        },
+        "theme": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Theme"
+            }
+          ],
+          "default": "dark",
+          "description": "`dark`, `light`, or `system` to follow Windows' own apps."
+        }
+      },
+      "type": "object"
+    },
+    "Material": {
+      "enum": [
+        "mica",
+        "mica-alt",
+        "acrylic",
+        "blur",
+        "none"
+      ],
+      "type": "string"
+    },
+    "NetConfig": {
+      "additionalProperties": false,
+      "description": "`[net]`: remote places.",
+      "properties": {
+        "cache": {
+          "default": true,
+          "description": "`net.cache`: remote listings are kept, so a pane opens with the last one.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "NewMenuConfig": {
+      "additionalProperties": false,
+      "description": "`[new_menu]`: the New submenu.",
+      "properties": {
+        "hidden": {
+          "default": [],
+          "description": "The ShellNew extensions not shown, e.g. `[\".bmp\"]`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "PastedPicturesConfig": {
+      "additionalProperties": false,
+      "description": "`[pasted_pictures]`: a picture pasted into a folder becomes a file.",
+      "properties": {
+        "format": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/PictureType"
+            }
+          ],
+          "default": "png",
+          "description": "What a pasted picture is written as: `png` or `jpg`."
+        },
+        "name": {
+          "default": "Pasted %Y-%m-%d %H-%M-%S",
+          "description": "Its name before the extension; %Y %y %m %d %H %M %S are the date and time.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "PictureType": {
+      "description": "What a pasted picture is written as.",
+      "enum": [
+        "png",
+        "jpg"
+      ],
+      "type": "string"
+    },
+    "PicturesConfig": {
+      "additionalProperties": false,
+      "description": "`[pictures]`.",
+      "properties": {
+        "open_in_viewer": {
+          "default": true,
+          "description": "Opening a picture in a pane shows it in Files' viewer, not Windows' app.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "PinnedEntry": {
+      "additionalProperties": false,
+      "description": "`[[context_menu.pinned]]`: a Windows menu entry by its verb, and the title it shows.",
+      "properties": {
+        "title": {
+          "type": "string"
+        },
+        "verb": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "verb",
+        "title"
+      ],
+      "type": "object"
+    },
+    "SearchConfig": {
+      "additionalProperties": false,
+      "description": "`[search]`: name and content search.",
+      "properties": {
+        "by_folder": {
+          "default": false,
+          "description": "`search.by_folder`: results are grouped by the folder they're in.",
+          "type": "boolean"
+        },
+        "everything": {
+          "default": true,
+          "description": "`search.everything`: whole-PC name searches ask Everything when it runs.",
+          "type": "boolean"
+        },
+        "follow": {
+          "default": false,
+          "description": "`search.follow`: the other pane follows the result under the cursor.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "SizesConfig": {
+      "additionalProperties": false,
+      "description": "`[sizes]`: folder sizes.",
+      "properties": {
+        "always_on": {
+          "default": false,
+          "description": "`sizes.always-on`: folders on this PC's own disks show their sizes as they list.",
+          "type": "boolean"
+        },
+        "max_depth": {
+          "default": 16,
+          "description": "A walk reads folders this many levels deep at most.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_entries": {
+          "default": 100000,
+          "description": "A walk stops after this many entries.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "TerminalConfig": {
+      "additionalProperties": false,
+      "description": "`[terminal]`: the embedded terminal.",
+      "properties": {
+        "close": {
+          "default": true,
+          "description": "Close the terminal when its shell exits.",
+          "type": "boolean"
+        },
+        "history": {
+          "default": "person",
+          "description": "The shell's history: `person`, `off`, or a full path.",
+          "pattern": "^(?:person|off|[A-Za-z]:[\\\\/].*|\\\\\\\\.*)$",
+          "type": "string"
+        },
+        "program": {
+          "default": "",
+          "description": "The shell's full path when it isn't on PATH; empty means \"From PATH\".",
+          "type": "string"
+        },
+        "shell": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/TerminalShell"
+            }
+          ],
+          "default": "auto",
+          "description": "The shell a new terminal runs: `auto` (the first found of pwsh, powershell and cmd), `pwsh`, `powershell` or `cmd`."
+        },
+        "size": {
+          "default": 14,
+          "description": "Text size in px (Ctrl+wheel changes it, Ctrl+0 sets it back).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "TerminalShell": {
+      "description": "Which shell a new terminal runs: `auto` is the first found of pwsh, powershell, cmd.",
+      "enum": [
+        "auto",
+        "pwsh",
+        "powershell",
+        "cmd"
+      ],
+      "type": "string"
+    },
+    "Theme": {
+      "enum": [
+        "dark",
+        "light",
+        "system"
+      ],
+      "type": "string"
+    },
+    "ThumbsConfig": {
+      "additionalProperties": false,
+      "description": "`[thumbs]`: Files' own thumbnail cache, `cache\\thumbs.db`.",
+      "properties": {
+        "max_cache_gib": {
+          "default": 1,
+          "description": "The cache's cap in GiB; past it the least recently used thumbnails go. 0 keeps none.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "TreeConfig": {
+      "additionalProperties": false,
+      "description": "`[tree]`: the folder tree beside the panes.",
+      "properties": {
+        "follow": {
+          "default": true,
+          "description": "The folder tree opens to the active pane's folder as it changes.",
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "UndoConfig": {
+      "additionalProperties": false,
+      "description": "`[undo]`: how much the undo journal keeps.",
+      "properties": {
+        "keep_days": {
+          "default": 30,
+          "description": "Undo steps older than this many days are forgotten.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_ops": {
+          "default": 1000,
+          "description": "At most this many operations can be undone.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "UpdateCheck": {
+      "description": "How often Files looks for a new version.",
+      "enum": [
+        "daily",
+        "weekly",
+        "off"
+      ],
+      "type": "string"
+    },
+    "UpdatesConfig": {
+      "additionalProperties": false,
+      "description": "`[updates]`: automatic updates. The update public key is built into the app, never set here.",
+      "properties": {
+        "check": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/UpdateCheck"
+            }
+          ],
+          "default": "daily",
+          "description": "How often Files looks for a new version: `daily`, `weekly` or `off`."
+        },
+        "feed": {
+          "default": "",
+          "description": "Empty: the official latest.json on GitHub Releases. Set only for testing.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ViewerConfig": {
+      "additionalProperties": false,
+      "description": "`[viewer]`: the image viewer and the readers.",
+      "properties": {
+        "book_columns": {
+          "default": 1,
+          "description": "Columns of a paginated book: 1 or 2.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "book_flow": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/BookFlow"
+            }
+          ],
+          "default": "paginated",
+          "description": "How a book flows: `paginated`, or `scrolled` as one long page (`S`)."
+        },
+        "ink_color": {
+          "default": "#e5484d",
+          "description": "Ink's colour, as `#rrggbb`.",
+          "type": "string"
+        },
+        "ink_width": {
+          "default": 2.0,
+          "description": "Ink's line width, in points.",
+          "format": "double",
+          "type": "number"
+        },
+        "keep_zoom": {
+          "default": false,
+          "description": "A new picture keeps the zoom and position (`K`), until toggled.",
+          "type": "boolean"
+        },
+        "pdf_columns": {
+          "default": 1,
+          "description": "Pages to a row in the PDF reader: 1 to 5 (the reader clamps a hand edit).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pdf_cover": {
+          "default": false,
+          "description": "Page 1 alone on the first row, so spreads pair as in a printed book (`B`).",
+          "type": "boolean"
+        },
+        "pdf_toc": {
+          "default": false,
+          "description": "The PDF reader's contents sidebar is open (`F4`).",
+          "type": "boolean"
+        },
+        "pdf_toc_full": {
+          "default": false,
+          "description": "The contents show the whole bookmark tree open, not just its top.",
+          "type": "boolean"
+        },
+        "pdf_toc_width": {
+          "default": 280,
+          "description": "The contents sidebar's width, in pixels.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "strip_rows": {
+          "default": 1,
+          "description": "Rows of pictures in the thumbnail strip.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "strip_size": {
+          "default": 96,
+          "description": "The thumbnail strip's pictures, in pixels.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "WinEOpens": {
+      "description": "What Win+E opens.",
+      "enum": [
+        "explorer",
+        "files"
+      ],
+      "type": "string"
+    },
+    "WindowConfig": {
+      "additionalProperties": false,
+      "description": "`[window]` in config.toml.",
+      "properties": {
+        "buttons": {
+          "default": true,
+          "description": "The File buttons: Copy, Move, Rename, New Folder, Delete, Properties.",
+          "type": "boolean"
+        },
+        "close_to_tray": {
+          "default": true,
+          "description": "Closing the last window leaves Files running in the tray.",
+          "type": "boolean"
+        },
+        "favourites": {
+          "default": true,
+          "description": "The favourites bar.",
+          "type": "boolean"
+        },
+        "notice_seconds": {
+          "default": 4.0,
+          "description": "How long a notice stays, 0.5 to 30 seconds.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "description": "Your preferences for Files. Files reads this file while it runs, keeps your comments and order when it saves, and keeps any key it doesn't know.",
+  "properties": {
+    "admin": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/AdminConfig"
+        }
+      ],
+      "default": {
+        "minutes": 5
+      }
+    },
+    "awake": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/AwakeConfig"
+        }
+      ],
+      "default": {
+        "hours": 0,
+        "with_server": false
+      }
+    },
+    "blank": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/BlankConfig"
+        }
+      ],
+      "default": {
+        "ignore_input": false,
+        "while_viewing": false
+      }
+    },
+    "books": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/BooksConfig"
+        }
+      ],
+      "default": {
+        "align": "book",
+        "book_colors": "keep",
+        "chapter_title": true,
+        "folder": "",
+        "font": "book",
+        "gap": 6,
+        "hyphenate": true,
+        "indent": 1.5,
+        "invert_pictures": false,
+        "letter_spacing": 0.0,
+        "line_height": 1.5,
+        "margin": 48,
+        "measure": 72,
+        "min_size": 0,
+        "mono": "book",
+        "page_color": "#fdfcf8",
+        "page_progress": true,
+        "paragraph": 1.0,
+        "progress_line": true,
+        "server": "",
+        "size": 100,
+        "styles": "keep",
+        "text_color": "#1b1b1b",
+        "theme": "files",
+        "weight": 400,
+        "word_spacing": 0.0
+      }
+    },
+    "cache": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/CacheConfig"
+        }
+      ],
+      "default": {
+        "jobs_keep": false,
+        "look_seconds": 300,
+        "max_age_days": 30,
+        "max_size_gib": 10,
+        "min_free_gib": 5,
+        "trust_listing_seconds": 60
+      }
+    },
+    "captures": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/CapturesConfig"
+        }
+      ],
+      "default": {
+        "at_login": true,
+        "audio_two_tracks": false,
+        "copy_recordings": true,
+        "ffmpeg": "",
+        "folder": "",
+        "follow_window": false,
+        "gif_fps": 15,
+        "gif_offer_mb": 8,
+        "keep_awake": 0,
+        "keys": true,
+        "max_fps": 60,
+        "size": "1280x720",
+        "snip": false
+      }
+    },
+    "connection": {
+      "default": [],
+      "description": "`[[connection]]` entries as written; files-net judges them.",
+      "items": {
+        "$ref": "#/definitions/ConnectionConfig"
+      },
+      "type": "array"
+    },
+    "context_menu": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/ContextMenuConfig"
+        }
+      ],
+      "default": {
+        "pinned": [],
+        "timeout_ms": 500
+      }
+    },
+    "copying": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/CopyingConfig"
+        }
+      ],
+      "default": {
+        "links": "ask"
+      }
+    },
+    "deleting": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/DeletingConfig"
+        }
+      ],
+      "default": {
+        "confirm": true
+      }
+    },
+    "editor": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/EditorConfig"
+        }
+      ],
+      "default": {
+        "bound": 64,
+        "bytes_copy": 64,
+        "bytescolours": true,
+        "bytesgroup": 1,
+        "bytesoffset": "hex",
+        "bytestext": "ascii",
+        "bytesupper": false,
+        "byteswidth": 16,
+        "cursorline": true,
+        "detect_indent": true,
+        "enter": true,
+        "expandtab": true,
+        "final_newline": false,
+        "font": "system",
+        "ignorecase": false,
+        "leader": ",",
+        "list": true,
+        "listchars": "tab:→ ,trail:·",
+        "minimap": true,
+        "new_eol": "LF",
+        "number": true,
+        "pictures": true,
+        "protobuf_descriptors": "",
+        "relativenumber": false,
+        "shiftwidth": 4,
+        "smartcase": true,
+        "softtabstop": 0,
+        "tabstop": 4,
+        "text_size": 13,
+        "trim_on_save": false,
+        "vim": true,
+        "vimrc": "",
+        "wrap": false,
+        "wrap_prose": true
+      }
+    },
+    "explorer": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/ExplorerConfig"
+        }
+      ],
+      "default": {
+        "folders": false,
+        "tray_holds_win_e": false,
+        "win_e_folder": "home",
+        "win_e_opens": "explorer"
+      }
+    },
+    "favourite": {
+      "default": [],
+      "description": "`[[favourite]]` entries, in the order shown.",
+      "items": {
+        "$ref": "#/definitions/Favourite"
+      },
+      "type": "array"
+    },
+    "folders": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/FoldersConfig"
+        }
+      ],
+      "default": {
+        "dates": "relative",
+        "hidden": false,
+        "other_pane": true,
+        "sizes": 1024,
+        "system": false,
+        "up_on_double_click": false
+      }
+    },
+    "git": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/GitConfig"
+        }
+      ],
+      "default": {
+        "clean": false,
+        "show": true
+      }
+    },
+    "keys": {
+      "additionalProperties": {
+        "$ref": "#/definitions/KeyBinding"
+      },
+      "default": {},
+      "description": "In file order: when two lines claim one key, the first wins.",
+      "type": "object"
+    },
+    "link": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/LinkConfig"
+        }
+      ],
+      "default": {
+        "mark": false,
+        "relay": "",
+        "second": false,
+        "serve": false,
+        "take_over": false
+      }
+    },
+    "look": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/LookConfig"
+        }
+      ],
+      "default": {
+        "material": "mica",
+        "scale": 1.0,
+        "theme": "dark"
+      }
+    },
+    "net": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/NetConfig"
+        }
+      ],
+      "default": {
+        "cache": true
+      }
+    },
+    "new_menu": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/NewMenuConfig"
+        }
+      ],
+      "default": {
+        "hidden": []
+      }
+    },
+    "pasted_pictures": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/PastedPicturesConfig"
+        }
+      ],
+      "default": {
+        "format": "png",
+        "name": "Pasted %Y-%m-%d %H-%M-%S"
+      }
+    },
+    "pictures": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/PicturesConfig"
+        }
+      ],
+      "default": {
+        "open_in_viewer": true
+      }
+    },
+    "search": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/SearchConfig"
+        }
+      ],
+      "default": {
+        "by_folder": false,
+        "everything": true,
+        "follow": false
+      }
+    },
+    "sizes": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/SizesConfig"
+        }
+      ],
+      "default": {
+        "always_on": false,
+        "max_depth": 16,
+        "max_entries": 100000
+      }
+    },
+    "terminal": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/TerminalConfig"
+        }
+      ],
+      "default": {
+        "close": true,
+        "history": "person",
+        "program": "",
+        "shell": "auto",
+        "size": 14
+      }
+    },
+    "thumbs": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/ThumbsConfig"
+        }
+      ],
+      "default": {
+        "max_cache_gib": 1
+      }
+    },
+    "tree": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/TreeConfig"
+        }
+      ],
+      "default": {
+        "follow": true
+      }
+    },
+    "undo": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/UndoConfig"
+        }
+      ],
+      "default": {
+        "keep_days": 30,
+        "max_ops": 1000
+      }
+    },
+    "updates": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/UpdatesConfig"
+        }
+      ],
+      "default": {
+        "check": "daily",
+        "feed": ""
+      }
+    },
+    "version": {
+      "default": 1,
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "viewer": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/ViewerConfig"
+        }
+      ],
+      "default": {
+        "book_columns": 1,
+        "book_flow": "paginated",
+        "ink_color": "#e5484d",
+        "ink_width": 2.0,
+        "keep_zoom": false,
+        "pdf_columns": 1,
+        "pdf_cover": false,
+        "pdf_toc": false,
+        "pdf_toc_full": false,
+        "pdf_toc_width": 280,
+        "strip_rows": 1,
+        "strip_size": 96
+      }
+    },
+    "window": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/WindowConfig"
+        }
+      ],
+      "default": {
+        "buttons": true,
+        "close_to_tray": true,
+        "favourites": true,
+        "notice_seconds": 4.0
+      }
+    }
+  },
+  "title": "Files: config.toml",
+  "type": "object"
+}

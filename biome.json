@@ -10,6 +10,7 @@
     "includes": [
       "**",
       "!apps/desktop/src/bindings.ts",
+      "!crates/files-settings/config.schema.json",
       "!apps/desktop/src/features/books/vendor/foliate-js/**/*.js"
     ]
   },

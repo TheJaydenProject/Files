@@ -65,6 +65,11 @@
     color: HighlightText;
     background: Highlight;
   }
+
+  .titlebar-button:hover *:not(input),
+  .toolbar-button:hover *:not(input) {
+    color: HighlightText;
+  }
 }
 
 /* The File buttons (DESIGN Part II "Toolbars"): the icon row at the titlebar's right,
@@ -121,5 +126,9 @@
     forced-color-adjust: none;
     color: HighlightText;
     background: Highlight;
+  }
+
+  .toolbar-pill *:not(input) {
+    color: HighlightText;
   }
 }

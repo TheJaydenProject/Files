@@ -106,7 +106,7 @@ fn an_entry_named_like_a_partial_file_keeps_its_own_place() {
             target: &target,
             only: &[],
             base: "",
-            utc_offset_minutes: 0,
+            offset_at: |_| 0,
         },
         &mut Everything::default(),
     )
@@ -135,7 +135,7 @@ fn zip_slip_corpus_stays_inside_target() {
                 target: &target,
                 only: &[],
                 base: "",
-                utc_offset_minutes: 0,
+                offset_at: |_| 0,
             },
             &mut hooks,
         )

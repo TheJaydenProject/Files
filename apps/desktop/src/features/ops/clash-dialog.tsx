@@ -87,7 +87,7 @@ interface QuestionDialogProps {
  * that fits with its single-key accelerator, and "for all remaining". Enter takes the
  * default answer; Esc cancels the job, as Cancel does in a Windows dialog.
  */
-function QuestionDialog({ job, seq, question }: QuestionDialogProps) {
+export function QuestionDialog({ job, seq, question }: QuestionDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const defaultRef = useRef<HTMLButtonElement>(null);
   const [forAll, setForAll] = useState(false);

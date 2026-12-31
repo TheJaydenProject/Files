@@ -8,9 +8,12 @@ mod coalesce;
 mod commands;
 mod crash;
 mod diagnostics;
+mod listening;
 mod logging;
 mod open_windows;
 mod protocols;
+mod recovery;
+mod session_end;
 #[cfg(test)]
 mod tests;
 mod updates;
@@ -132,6 +135,12 @@ pub struct AppState {
     pub reader_ink: commands::readers::ReaderInk,
     /// Link: server mode, its consent questions, who views this PC (DESIGN FR-17).
     pub link: commands::link::LinkService,
+    /// Copies of the editor's unsaved text kept as Windows ends the session (DESIGN 10).
+    pub recovery: recovery::Recovery,
+    /// What every window tells about the session ending, made with the first window.
+    pub session_watch: std::sync::OnceLock<Arc<session_end::SessionWatch>>,
+    /// Which windows' pages hear the exit questions yet, and the questions waiting for one.
+    pub listening: listening::Listening,
 }
 
 impl AppState {
@@ -474,6 +483,19 @@ pub fn run(cli: cli::Cli) {
             reader_closes: commands::readers::ReaderCloses::default(),
             reader_ink: commands::readers::ReaderInk::default(),
             link: commands::link::LinkService::default(),
+            recovery: recovery::Recovery::new(settings.dir().root()),
+            session_watch: std::sync::OnceLock::new(),
+            listening: listening::Listening::default(),
+        })
+        .on_page_load(|webview, payload| {
+            if payload.event() == tauri::webview::PageLoadEvent::Started {
+                // A page loading (again) hears no exit question until it says it listens.
+                let state = webview.state::<AppState>();
+                state.listening.page_started(webview.label());
+                // Every window hears Windows ending the session, so none ends it with work
+                // lost.
+                session_end::watch(&webview.window());
+            }
         })
         .on_window_event(|window, event| match event {
             // Closed by the user; Exit closes windows without asking, and keeps them all.
@@ -516,27 +538,36 @@ pub fn run(cli: cli::Cli) {
                 }
                 // The last window closing ends Files, and the helper with it unless it stays
                 // resident: a recording would be cut short, so this window asks first (B-C1),
-                // as Exit does.
+                // as Exit does. Each question goes to this window's page, now or once it
+                // listens; closed again before it ever listened, the window closes.
+                let mut insists = false;
                 if commands::app::closing_asks(
                     is_last,
                     commands::tray::helper_exits_with_main(&state),
                     commands::app::recording_runs(&state),
                 ) {
-                    api.prevent_close();
-                    commands::app::ask_if_recording(
-                        window.app_handle(),
-                        &state,
-                        Some(window.label()),
-                    );
-                    return;
+                    let paused = state
+                        .recording
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .paused;
+                    let question = commands::app::ExitDuringRecording { paused };
+                    if listening::hold_to_ask(window, listening::Waiting::Recording(question)) {
+                        api.prevent_close();
+                        return;
+                    }
+                    insists = true;
                 }
                 // The last window closing quits Files: with jobs running, an editor's
                 // unsaved changes or a program in a terminal, it asks next.
                 let busy = commands::app::busy(&state);
                 let confirmed = state.quit_anyway.load(std::sync::atomic::Ordering::SeqCst);
-                if commands::app::asks_before_quitting(is_last, busy, confirmed) {
+                let question = listening::Waiting::Quit(commands::app::quit_question(busy));
+                if !insists
+                    && commands::app::asks_before_quitting(is_last, busy, confirmed)
+                    && listening::hold_to_ask(window, question)
+                {
                     api.prevent_close();
-                    commands::app::ask_before_quitting(window, busy);
                 } else if !is_viewer {
                     state.windows.close(window.label());
                 }
@@ -544,6 +575,7 @@ pub fn run(cli: cli::Cli) {
             // A closed window's tabs stop reading and free their listings.
             tauri::WindowEvent::Destroyed => {
                 let state = window.state::<AppState>();
+                state.listening.forget(window.label());
                 state.size_walks.stop_quiet_window(window.label());
                 state.panes.close_window(window.label());
                 // Its terminals' shells end with it: none runs on, hidden.

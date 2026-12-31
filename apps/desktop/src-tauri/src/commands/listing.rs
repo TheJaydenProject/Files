@@ -2235,8 +2235,9 @@ fn group_listing(listing: &mut Listing, group: GroupSpec) {
         .map_or(0, |since| {
             i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
         });
+    // Each date read with its own day's offset (summer time stays summer time).
     let tz = Tz {
-        offset_minutes: files_win::utc_offset_minutes(),
+        offset_at: files_win::utc_offset_minutes_at,
     };
     listing.set_group(group.by, group.headers, now_ms, tz);
 }

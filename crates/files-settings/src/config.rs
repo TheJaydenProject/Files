@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 
 /// `config.toml`: your preferences (DESIGN 8.2). Every field has a default, so a
 /// missing key or section never fails; later slices add their sections here.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(default)]
 pub struct Config {
     pub version: u32,
@@ -91,7 +91,9 @@ pub const MAX_FPS: [u32; 5] = [30, 60, 120, 144, 240];
 pub const AWAKE_MOST_HOURS: u32 = 168;
 
 /// `[link]`: one PC seeing and driving another (DESIGN 8.2, FR-17).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(
+    Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type, schemars::JsonSchema,
+)]
 #[serde(default)]
 pub struct LinkConfig {
     /// Server mode: other PCs may ask to see and drive this one.
@@ -100,6 +102,7 @@ pub struct LinkConfig {
     /// for none (Q-3).
     #[serde(deserialize_with = "a_relay_address")]
     #[specta(type = String)]
+    #[schemars(extend("pattern" = r"^(?:[wW][sS][sS]?://\S+)?$"))]
     pub relay: String,
     /// The viewer's keyboard and mouse drive this PC; off, the viewer only sees.
     pub take_over: bool,
@@ -127,7 +130,9 @@ fn a_relay_address<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::
 }
 
 /// `[blank]`: this PC's screen while someone views it (DESIGN 8.2).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(
+    Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type, schemars::JsonSchema,
+)]
 #[serde(default)]
 pub struct BlankConfig {
     /// "Blank while someone is viewing": this PC's screens go black; the viewer still
@@ -138,12 +143,15 @@ pub struct BlankConfig {
 }
 
 /// `[awake]`: keeping this PC awake (DESIGN 8.2).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(
+    Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type, schemars::JsonSchema,
+)]
 #[serde(default)]
 pub struct AwakeConfig {
     /// How long the tray's Keep awake lasts, 1 to 168 hours; 0: until turned off.
     #[serde(deserialize_with = "at_most_a_week")]
     #[specta(type = u32)]
+    #[schemars(range(max = 168))]
     pub hours: u32,
     /// Kept awake while server mode is on.
     pub with_server: bool,
@@ -161,8 +169,11 @@ fn at_most_a_week<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::Erro
 }
 
 /// A `[[connection]]` entry as written (DESIGN 8.2): a remote place kept by name. Nothing
-/// is judged here; files-net's rules leave out an entry or option that breaks them.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+/// is judged as it's read; an entry or option that breaks the rules is left out when
+/// Files connects.
+#[derive(
+    Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, specta::Type, schemars::JsonSchema,
+)]
 #[serde(default)]
 pub struct ConnectionConfig {
     pub id: String,
@@ -177,9 +188,11 @@ pub struct ConnectionConfig {
 }
 
 /// `[terminal]`: the embedded terminal (DESIGN 8.2, 7.8).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(default)]
 pub struct TerminalConfig {
+    /// The shell a new terminal runs: `auto` (the first found of pwsh, powershell and
+    /// cmd), `pwsh`, `powershell` or `cmd`.
     pub shell: TerminalShell,
     /// The shell's full path when it isn't on PATH; empty means "From PATH".
     pub program: String,
@@ -190,6 +203,7 @@ pub struct TerminalConfig {
     /// The shell's history: `person`, `off`, or a full path.
     #[serde(deserialize_with = "a_history_setting")]
     #[specta(type = String)]
+    #[schemars(extend("pattern" = r"^(?:person|off|[A-Za-z]:[\\/].*|\\\\.*)$"))]
     pub history: String,
 }
 
@@ -217,7 +231,18 @@ impl Default for TerminalConfig {
 }
 
 /// Which shell a new terminal runs: `auto` is the first found of pwsh, powershell, cmd.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, specta::Type)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Default,
+    Serialize,
+    Deserialize,
+    specta::Type,
+    schemars::JsonSchema,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum TerminalShell {
     #[default]
@@ -228,7 +253,7 @@ pub enum TerminalShell {
 }
 
 /// `[captures]`: the resident helper and screen captures (DESIGN 8.2, FR-16, D-34).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(default)]
 pub struct CapturesConfig {
     /// The helper takes the capture keys (PrtSc and the rest).
@@ -248,6 +273,7 @@ pub struct CapturesConfig {
     /// Recordings take the screen's refresh rate up to this (D-34).
     #[serde(deserialize_with = "one_of_the_max_fps")]
     #[specta(type = u32)]
+    #[schemars(extend("enum" = [30, 60, 120, 144, 240]))]
     pub max_fps: u32,
     /// The recording follows the clicked window and ends when it closes.
     pub follow_window: bool,
@@ -293,11 +319,12 @@ fn one_of_the_max_fps<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u32, D::
 }
 
 /// `[explorer]`: Explorer takeover (DESIGN 8.2, FR-1, B-4).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(default)]
 pub struct ExplorerConfig {
     /// Folders open in Files.
     pub folders: bool,
+    /// What Win+E opens: `explorer` or `files`.
     pub win_e_opens: WinEOpens,
     /// The folder Win+E opens in Files: `home`, or a full path.
     pub win_e_folder: String,
@@ -317,7 +344,9 @@ impl Default for ExplorerConfig {
 }
 
 /// What Win+E opens.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type, schemars::JsonSchema,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum WinEOpens {
     Explorer,
@@ -326,9 +355,10 @@ pub enum WinEOpens {
 
 /// `[updates]`: automatic updates (DESIGN 8.2, B-2, D-32). The update public key is built
 /// into the app, never set here.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(default)]
 pub struct UpdatesConfig {
+    /// How often Files looks for a new version: `daily`, `weekly` or `off`.
     pub check: UpdateCheck,
     /// Empty: the official latest.json on GitHub Releases. Set only for testing.
     pub feed: String,
@@ -344,7 +374,7 @@ impl Default for UpdatesConfig {
 }
 
 /// `[thumbs]`: Files' own thumbnail cache, `cache\thumbs.db` (DESIGN 8.5, NFR-16).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(default)]
 pub struct ThumbsConfig {
     /// The cache's cap in GiB; past it the least recently used thumbnails go. 0 keeps none.
@@ -358,7 +388,7 @@ impl Default for ThumbsConfig {
 }
 
 /// `[pictures]` (DESIGN 8.2).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(default)]
 pub struct PicturesConfig {
     /// Opening a picture in a pane shows it in Files' viewer, not Windows' app.
@@ -374,11 +404,12 @@ impl Default for PicturesConfig {
 }
 
 /// `[viewer]`: the image viewer and the readers (DESIGN 8.2, FR-11, FR-12, FR-13).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(default)]
 pub struct ViewerConfig {
     /// The thumbnail strip's pictures, in pixels.
     pub strip_size: u32,
+    /// Rows of pictures in the thumbnail strip.
     pub strip_rows: u32,
     /// A new picture keeps the zoom and position (`K`), until toggled.
     pub keep_zoom: bool,
@@ -396,6 +427,7 @@ pub struct ViewerConfig {
     pub ink_color: String,
     /// Ink's line width, in points.
     pub ink_width: f64,
+    /// How a book flows: `paginated`, or `scrolled` as one long page (`S`).
     pub book_flow: BookFlow,
     /// Columns of a paginated book: 1 or 2.
     pub book_columns: u32,
@@ -420,10 +452,10 @@ impl Default for ViewerConfig {
     }
 }
 
-/// `[books]`: the books folder and server, and Part II's reading settings (DESIGN 8.2,
-/// FR-13). The reader keeps each number in its range and step and each choice among its
+/// `[books]`: the books folder and server, and the reading settings (DESIGN 8.2, FR-13,
+/// Part II "Books reading settings"). The reader keeps each number in its range and step and each choice among its
 /// own (the catalog in apps/desktop's books settings-model.ts); unknown keys are kept.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(default)]
 pub struct BooksConfig {
     /// Where the Books shelf reads; empty is Files' own, `<data folder>\books`.
@@ -436,15 +468,19 @@ pub struct BooksConfig {
     pub mono: String,
     /// Text size, 50 to 300 %.
     pub size: u32,
+    /// Text weight, 100 to 900; 400 is regular.
     pub weight: u32,
     /// The smallest text, in pixels; 0 is none.
     pub min_size: u32,
+    /// Line height, as a multiple of the text size.
     pub line_height: f64,
     /// Space between paragraphs, in em.
     pub paragraph: f64,
     /// First-line indent, in em.
     pub indent: f64,
+    /// Word spacing, in em.
     pub word_spacing: f64,
+    /// Letter spacing, in em.
     pub letter_spacing: f64,
     /// Top and bottom margins, in pixels.
     pub margin: u32,
@@ -454,16 +490,23 @@ pub struct BooksConfig {
     pub measure: u32,
     /// `book`, `justify` or `left`.
     pub align: String,
+    /// Hyphenate words at the ends of lines.
     pub hyphenate: bool,
+    /// The chapter's title above the page.
     pub chapter_title: bool,
+    /// Where you are in the chapter, below the page.
     pub page_progress: bool,
+    /// A line along the bottom showing how far through the book you are.
     pub progress_line: bool,
     /// `files`, `light`, `sepia`, `dark` or `custom` ("Your own").
     pub theme: String,
+    /// Your own theme's text colour, as `#rrggbb`.
     pub text_color: String,
+    /// Your own theme's page colour, as `#rrggbb`.
     pub page_color: String,
     /// `keep`, `fit` or `replace`.
     pub book_colors: String,
+    /// Pictures shown inverted, for a dark theme.
     pub invert_pictures: bool,
     /// `keep` or `override`.
     pub styles: String,
@@ -503,7 +546,18 @@ impl Default for BooksConfig {
 }
 
 /// How a book flows: page by page, or one long scroll (`S`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, specta::Type)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Default,
+    Serialize,
+    Deserialize,
+    specta::Type,
+    schemars::JsonSchema,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum BookFlow {
     #[default]
@@ -512,7 +566,7 @@ pub enum BookFlow {
 }
 
 /// `[sizes]`: folder sizes (DESIGN 8.2, FR-8, B-34).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(default)]
 pub struct SizesConfig {
     /// `sizes.always-on`: folders on this PC's own disks show their sizes as they list.
@@ -535,7 +589,7 @@ impl Default for SizesConfig {
 }
 
 /// `[git]`: git state in the listings and the status line (DESIGN Part II, FR-22).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(default)]
 pub struct GitConfig {
     /// `git.show`: badges, the Git column's state and the branch in the status line.
@@ -554,7 +608,7 @@ impl Default for GitConfig {
 }
 
 /// `[search]`: name and content search (DESIGN Part II "Search").
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(default)]
 pub struct SearchConfig {
     /// `search.everything`: whole-PC name searches ask Everything when it runs.
@@ -577,7 +631,7 @@ impl Default for SearchConfig {
 
 /// `[cache]`: the offline cache of remote listings and files (DESIGN 8.2, Part II
 /// "Settings catalog"). Ranges are kept where the values are used.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(default)]
 pub struct CacheConfig {
     /// "Cache files that jobs download - for copies, archives and searches".
@@ -610,7 +664,7 @@ impl Default for CacheConfig {
 
 /// `[editor]`: the text editor (DESIGN 8.2; every key and range: Part II "Editor
 /// settings"). Values out of range are clamped where they are used.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(default)]
 pub struct EditorConfig {
     /// Indent with spaces (`expandtab`/`et`).
@@ -619,11 +673,15 @@ pub struct EditorConfig {
     pub shiftwidth: u32,
     /// A tab's width (`tabstop`/`ts`), 1 to 16.
     pub tabstop: u32,
+    /// Spaces a Tab inserts in vim (`softtabstop`); 0 uses `tabstop`.
     pub softtabstop: u32,
     /// Find a file's indent when it opens.
     pub detect_indent: bool,
+    /// Line numbers.
     pub number: bool,
+    /// Line numbers counted from the cursor's line.
     pub relativenumber: bool,
+    /// The cursor's line is marked.
     pub cursorline: bool,
     /// Wrap lines (`Alt+Z`).
     pub wrap: bool,
@@ -631,8 +689,11 @@ pub struct EditorConfig {
     pub wrap_prose: bool,
     /// Show tabs and trailing spaces, drawn as `listchars` says.
     pub list: bool,
+    /// How tabs and trailing spaces show (`listchars`).
     pub listchars: String,
+    /// Search ignores upper and lower case.
     pub ignorecase: bool,
+    /// Search heeds case when what you search for has capitals.
     pub smartcase: bool,
     /// The minimap (`Alt+M`).
     pub minimap: bool,
@@ -640,6 +701,7 @@ pub struct EditorConfig {
     pub pictures: bool,
     /// Text size in px, 8 to 32 (`Ctrl+=`, `Ctrl+-`, `Ctrl+0`).
     pub text_size: u32,
+    /// The editor's font: `system`, or a font's name.
     pub font: String,
     /// Vim keys.
     pub vim: bool,
@@ -651,7 +713,9 @@ pub struct EditorConfig {
     pub enter: bool,
     /// Files up to this many MB (8 to 1024) are edited; bigger ones open read-only.
     pub bound: u32,
+    /// Spaces and tabs at the ends of lines go as a file is saved.
     pub trim_on_save: bool,
+    /// A saved file ends with a line break.
     pub final_newline: bool,
     /// A new file's line ends: `LF` or `CRLF`.
     pub new_eol: String,
@@ -665,7 +729,9 @@ pub struct EditorConfig {
     pub bytesoffset: String,
     /// The side column: `ascii`, `latin1`, `utf8`, `utf16le` or `utf16be`.
     pub bytestext: String,
+    /// The byte view writes hex in capitals.
     pub bytesupper: bool,
+    /// The byte view colours bytes by kind.
     pub bytescolours: bool,
     /// `;`-separated `.desc` files the inspector decodes protobuf with.
     pub protobuf_descriptors: String,
@@ -713,7 +779,7 @@ impl Default for EditorConfig {
 }
 
 /// `[net]`: remote places (DESIGN 8.2).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(default)]
 pub struct NetConfig {
     /// `net.cache`: remote listings are kept, so a pane opens with the last one.
@@ -727,7 +793,9 @@ impl Default for NetConfig {
 }
 
 /// `byteswidth`: a number of bytes a row, or a word (`"fit"`: as many as the window shows).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type, schemars::JsonSchema,
+)]
 #[serde(untagged)]
 pub enum BytesWidth {
     Count(u32),
@@ -735,7 +803,9 @@ pub enum BytesWidth {
 }
 
 /// How often Files looks for a new version.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, specta::Type, schemars::JsonSchema,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum UpdateCheck {
     Daily,
@@ -744,11 +814,13 @@ pub enum UpdateCheck {
 }
 
 /// `[context_menu]`: Windows menu entries pinned into Files' row menu (DESIGN 8.2, B-9).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(default)]
 pub struct ContextMenuConfig {
     /// A pinned entry slower than this is reported, not silently dropped.
     pub timeout_ms: u32,
+    /// Windows menu entries pinned into Files' row menu, each by its verb and the title it
+    /// shows; "Add from the system's menu..." adds them.
     pub pinned: Vec<PinnedEntry>,
 }
 
@@ -762,16 +834,19 @@ impl Default for ContextMenuConfig {
 }
 
 /// `[[context_menu.pinned]]`: a Windows menu entry by its verb, and the title it shows.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type, schemars::JsonSchema,
+)]
 pub struct PinnedEntry {
     pub verb: String,
     pub title: String,
 }
 
 /// `[pasted_pictures]`: a picture pasted into a folder becomes a file (DESIGN 8.2).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(default)]
 pub struct PastedPicturesConfig {
+    /// What a pasted picture is written as: `png` or `jpg`.
     pub format: PictureType,
     /// Its name before the extension; %Y %y %m %d %H %M %S are the date and time.
     pub name: String,
@@ -787,7 +862,18 @@ impl Default for PastedPicturesConfig {
 }
 
 /// What a pasted picture is written as.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, specta::Type)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Default,
+    Serialize,
+    Deserialize,
+    specta::Type,
+    schemars::JsonSchema,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum PictureType {
     #[default]
@@ -796,7 +882,7 @@ pub enum PictureType {
 }
 
 /// `[deleting]`: whether Del asks first (DESIGN 8.2).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(default)]
 pub struct DeletingConfig {
     /// "Ask before deleting to the recycle bin - permanent deletes always ask".
@@ -811,9 +897,11 @@ impl Default for DeletingConfig {
 
 /// `[copying]`: "Links when copying between places" (DESIGN 8.2): `ask`, `copy` ("Copy
 /// targets"), `make` ("Make links") or `skip`; another value reads as `ask` where used.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(default)]
 pub struct CopyingConfig {
+    /// Links when copying between places: `ask`, `copy` (copy what they lead to), `make`
+    /// (make links) or `skip`.
     pub links: String,
 }
 
@@ -829,12 +917,13 @@ impl Default for CopyingConfig {
 pub const ADMIN_MINUTES: [u32; 4] = [1, 5, 15, 30];
 
 /// `[admin]`: how long admin mode lasts once on (DESIGN 8.2, §7.4).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(default)]
 pub struct AdminConfig {
     /// 1, 5, 15 or 30.
     #[serde(deserialize_with = "one_of_the_admin_minutes")]
     #[specta(type = u32)]
+    #[schemars(extend("enum" = [1, 5, 15, 30]))]
     pub minutes: u32,
 }
 
@@ -854,7 +943,7 @@ fn one_of_the_admin_minutes<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u3
 }
 
 /// `[undo]`: how much the undo journal keeps (DESIGN 8.2, B-8).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(default)]
 pub struct UndoConfig {
     /// Undo steps older than this many days are forgotten.
@@ -873,7 +962,9 @@ impl Default for UndoConfig {
 }
 
 /// `[new_menu]`: the New submenu (DESIGN 8.2).
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(
+    Debug, Clone, Default, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema,
+)]
 #[serde(default)]
 pub struct NewMenuConfig {
     /// The ShellNew extensions not shown, e.g. `[".bmp"]`.
@@ -881,7 +972,9 @@ pub struct NewMenuConfig {
 }
 
 /// A favourite place: shown in the tree and the favourites bar.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type, schemars::JsonSchema,
+)]
 pub struct Favourite {
     pub name: String,
     /// An address the panes accept; it may be gone by now.
@@ -889,13 +982,14 @@ pub struct Favourite {
 }
 
 /// `[window]` in config.toml (DESIGN 8.2).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(default)]
 pub struct WindowConfig {
     /// The favourites bar.
     pub favourites: bool,
     /// The File buttons: Copy, Move, Rename, New Folder, Delete, Properties.
     pub buttons: bool,
+    /// Closing the last window leaves Files running in the tray.
     pub close_to_tray: bool,
     /// How long a notice stays, 0.5 to 30 seconds.
     pub notice_seconds: f64,
@@ -913,7 +1007,7 @@ impl Default for WindowConfig {
 }
 
 /// `[folders]`: what the panes list and how (DESIGN 8.2).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(default)]
 pub struct FoldersConfig {
     /// Hidden entries: the hidden attribute, and names starting with a dot. Ctrl+H
@@ -925,6 +1019,7 @@ pub struct FoldersConfig {
     pub other_pane: bool,
     /// 1024 (KB of 1,024 bytes) or 1000 (kB of 1,000).
     pub sizes: u32,
+    /// Dates: `relative` (Today, Yesterday, a weekday, then the date) or `date`.
     pub dates: DateStyle,
     /// A double click on empty space goes up a folder.
     pub up_on_double_click: bool,
@@ -943,7 +1038,18 @@ impl Default for FoldersConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, specta::Type)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Default,
+    Serialize,
+    Deserialize,
+    specta::Type,
+    schemars::JsonSchema,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum DateStyle {
     /// Today, Yesterday, a weekday, then the date.
@@ -952,7 +1058,8 @@ pub enum DateStyle {
     Date,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+/// `[tree]`: the folder tree beside the panes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(default)]
 pub struct TreeConfig {
     /// The folder tree opens to the active pane's folder as it changes.
@@ -965,11 +1072,16 @@ impl Default for TreeConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type)]
+/// `[look]`: how Files looks.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, specta::Type, schemars::JsonSchema)]
 #[serde(default)]
 pub struct LookConfig {
+    /// `dark`, `light`, or `system` to follow Windows' own apps.
     pub theme: Theme,
+    /// How big everything shows; 1.0 is as Windows scales it (`Ctrl+Shift+=`,
+    /// `Ctrl+Shift+-`, `Ctrl+Shift+0`).
     pub scale: f64,
+    /// The window's material: `mica`, `mica-alt`, `acrylic`, `blur` or `none`.
     pub material: Material,
 }
 
@@ -983,7 +1095,18 @@ impl Default for LookConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, specta::Type)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Default,
+    Serialize,
+    Deserialize,
+    specta::Type,
+    schemars::JsonSchema,
+)]
 #[serde(rename_all = "lowercase")]
 pub enum Theme {
     #[default]
@@ -992,7 +1115,18 @@ pub enum Theme {
     System,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, specta::Type)]
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Default,
+    Serialize,
+    Deserialize,
+    specta::Type,
+    schemars::JsonSchema,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum Material {
     #[default]
@@ -1005,7 +1139,9 @@ pub enum Material {
 
 /// A `[keys]` line (DESIGN 7.6): a string adds beside the command's default keys,
 /// an array replaces them, and `[]` unbinds the command.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
+#[derive(
+    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type, schemars::JsonSchema,
+)]
 #[serde(untagged)]
 pub enum KeyBinding {
     Add(String),

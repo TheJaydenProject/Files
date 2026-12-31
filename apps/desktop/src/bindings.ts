@@ -66,6 +66,18 @@ export const commands = {
 	 * command could deadlock.
 	 */
 	windowNewWithTab: (request: WindowNewRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("window_new_with_tab", { request }, options)),
+	/**
+	 * This window's page hears the exit questions now (it says so once its listeners are in
+	 * place): a close held before then runs again, and asks with what is busy now, or
+	 * closes the window when nothing is any more.
+	 */
+	windowListening: (options?: InvokeOptions) => __TAURI_INVOKE<void>("window_listening", undefined, options),
+	/**
+	 * This window's page stopped hearing the exit questions (it unmounted, or crashed into
+	 * its fallback): its closes wait for it to listen again, and a second close closes it
+	 * (review B-15).
+	 */
+	windowStoppedListening: (options?: InvokeOptions) => __TAURI_INVOKE<void>("window_stopped_listening", undefined, options),
 	drivesList: (options?: InvokeOptions) => typedError<DriveDto[], IpcError_Serialize>(__TAURI_INVOKE("drives_list", undefined, options)),
 	/** The folder's subfolders, hidden and system ones as `[folders]` says, like the panes. */
 	treeChildren: (request: TreeChildrenRequest, options?: InvokeOptions) => typedError<string[], IpcError_Serialize>(__TAURI_INVOKE("tree_children", { request }, options)),
@@ -232,7 +244,7 @@ export const commands = {
 	 * The sets a finished Find duplicates job found, biggest first, once: None when that
 	 * job didn't finish or they were taken.
 	 */
-	duplicatesFound: (request: JobRequest, options?: InvokeOptions) => __TAURI_INVOKE<DuplicateSet[] | null>("duplicates_found", { request }, options),
+	duplicatesFound: (request: JobRequest, options?: InvokeOptions) => __TAURI_INVOKE<DuplicatesFound | null>("duplicates_found", { request }, options),
 	/** Opens `path` for this window's preview: a URL good only in this window. */
 	previewOpen: (request: PreviewOpenRequest, options?: InvokeOptions) => typedError<PreviewFile, IpcError_Serialize>(__TAURI_INVOKE("preview_open", { request }, options)),
 	/**
@@ -442,6 +454,28 @@ export const commands = {
 	editorLineAtByte: (request: EditorByteRequest, options?: InvokeOptions) => typedError<number, IpcError_Serialize>(__TAURI_INVOKE("editor_line_at_byte", { request }, options)),
 	/** The editor window says whether a tab holds unsaved changes. */
 	editorMarkUnsaved: (request: EditorUnsavedRequest, options?: InvokeOptions) => __TAURI_INVOKE<void>("editor_mark_unsaved", { request }, options),
+	/** The editor's page heard it was asked to close, and asks the person. */
+	editorCloseHeard: (options?: InvokeOptions) => __TAURI_INVOKE<void>("editor_close_heard", undefined, options),
+	/**
+	 * The editor window sends what changed in its unsaved tabs (nothing left once
+	 * everything is saved), so a Windows restart that won't wait still leaves a copy
+	 * (DESIGN 10).
+	 */
+	editorKeepUnsaved: (request: KeepUnsavedRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<void>("editor_keep_unsaved", { request }, options),
+	/**
+	 * What earlier session ends and crashed editor windows' closes kept of the editor's
+	 * unsaved text and nobody has answered for yet: given to one window only, the one in
+	 * front when the first window asked.
+	 */
+	recoveryWaiting: (options?: InvokeOptions) => __TAURI_INVOKE<KeptCopy_Serialize[]>("recovery_waiting", undefined, options),
+	/**
+	 * Opens kept copies in the editor as unsaved changes to their own files (Ctrl+S saves
+	 * the file, never the copy), and stops offering the rounds put back whole; the copies
+	 * stay on disk.
+	 */
+	recoveryOpen: (copies: KeptCopy_Deserialize[], options?: InvokeOptions) => __TAURI_INVOKE<RecoveryOpened>("recovery_open", { copies }, options),
+	/** Leaves kept copies where they are and stops offering them. */
+	recoveryLeave: (copies: KeptCopy_Deserialize[], options?: InvokeOptions) => __TAURI_INVOKE<void>("recovery_leave", { copies }, options),
 	/** Reads the vimrc `[editor] vimrc` names; None when it names none. */
 	editorVimrc: (options?: InvokeOptions) => typedError<VimrcText | null, IpcError_Serialize>(__TAURI_INVOKE("editor_vimrc", undefined, options)),
 	/**
@@ -770,7 +804,7 @@ export const events = {
 	capturesChanged: makeEvent<CapturesChanged, CapturesChanged>("captures-changed"),
 	dragOverWindow: makeEvent<DragOverWindow, DragOverWindow>("drag-over-window"),
 	editorCloseAsked: makeEvent<EditorCloseAsked, EditorCloseAsked>("editor-close-asked"),
-	editorOpenFiles: makeEvent<EditorOpenFiles, EditorOpenFiles>("editor-open-files"),
+	editorOpenFiles: makeEvent<EditorOpenFiles_Serialize, EditorOpenFiles_Deserialize>("editor-open-files"),
 	exitDuringRecording: makeEvent<ExitDuringRecording, ExitDuringRecording>("exit-during-recording"),
 	gitChanged: makeEvent<GitChanged, GitChanged>("git-changed"),
 	helperRestarted: makeEvent<HelperRestarted, HelperRestarted>("helper-restarted"),
@@ -1099,15 +1133,15 @@ export type BookToken_Serialize = {
 };
 
 /**
- *  `[books]`: the books folder and server, and Part II's reading settings (DESIGN 8.2,
- *  FR-13). The reader keeps each number in its range and step and each choice among its
+ *  `[books]`: the books folder and server, and the reading settings (DESIGN 8.2, FR-13,
+ *  Part II "Books reading settings"). The reader keeps each number in its range and step and each choice among its
  *  own (the catalog in apps/desktop's books settings-model.ts); unknown keys are kept.
  */
 export type BooksConfig = BooksConfig_Serialize | BooksConfig_Deserialize;
 
 /**
- *  `[books]`: the books folder and server, and Part II's reading settings (DESIGN 8.2,
- *  FR-13). The reader keeps each number in its range and step and each choice among its
+ *  `[books]`: the books folder and server, and the reading settings (DESIGN 8.2, FR-13,
+ *  Part II "Books reading settings"). The reader keeps each number in its range and step and each choice among its
  *  own (the catalog in apps/desktop's books settings-model.ts); unknown keys are kept.
  */
 export type BooksConfig_Deserialize = {
@@ -1121,15 +1155,19 @@ export type BooksConfig_Deserialize = {
 	mono?: string,
 	/**  Text size, 50 to 300 %. */
 	size?: number,
+	/**  Text weight, 100 to 900; 400 is regular. */
 	weight?: number,
 	/**  The smallest text, in pixels; 0 is none. */
 	min_size?: number,
+	/**  Line height, as a multiple of the text size. */
 	line_height?: number | null,
 	/**  Space between paragraphs, in em. */
 	paragraph?: number | null,
 	/**  First-line indent, in em. */
 	indent?: number | null,
+	/**  Word spacing, in em. */
 	word_spacing?: number | null,
+	/**  Letter spacing, in em. */
 	letter_spacing?: number | null,
 	/**  Top and bottom margins, in pixels. */
 	margin?: number,
@@ -1139,24 +1177,31 @@ export type BooksConfig_Deserialize = {
 	measure?: number,
 	/**  `book`, `justify` or `left`. */
 	align?: string,
+	/**  Hyphenate words at the ends of lines. */
 	hyphenate?: boolean,
+	/**  The chapter's title above the page. */
 	chapter_title?: boolean,
+	/**  Where you are in the chapter, below the page. */
 	page_progress?: boolean,
+	/**  A line along the bottom showing how far through the book you are. */
 	progress_line?: boolean,
 	/**  `files`, `light`, `sepia`, `dark` or `custom` ("Your own"). */
 	theme?: string,
+	/**  Your own theme's text colour, as `#rrggbb`. */
 	text_color?: string,
+	/**  Your own theme's page colour, as `#rrggbb`. */
 	page_color?: string,
 	/**  `keep`, `fit` or `replace`. */
 	book_colors?: string,
+	/**  Pictures shown inverted, for a dark theme. */
 	invert_pictures?: boolean,
 	/**  `keep` or `override`. */
 	styles?: string,
 };
 
 /**
- *  `[books]`: the books folder and server, and Part II's reading settings (DESIGN 8.2,
- *  FR-13). The reader keeps each number in its range and step and each choice among its
+ *  `[books]`: the books folder and server, and the reading settings (DESIGN 8.2, FR-13,
+ *  Part II "Books reading settings"). The reader keeps each number in its range and step and each choice among its
  *  own (the catalog in apps/desktop's books settings-model.ts); unknown keys are kept.
  */
 export type BooksConfig_Serialize = {
@@ -1170,15 +1215,19 @@ export type BooksConfig_Serialize = {
 	mono: string,
 	/**  Text size, 50 to 300 %. */
 	size: number,
+	/**  Text weight, 100 to 900; 400 is regular. */
 	weight: number,
 	/**  The smallest text, in pixels; 0 is none. */
 	min_size: number,
+	/**  Line height, as a multiple of the text size. */
 	line_height: number | null,
 	/**  Space between paragraphs, in em. */
 	paragraph: number | null,
 	/**  First-line indent, in em. */
 	indent: number | null,
+	/**  Word spacing, in em. */
 	word_spacing: number | null,
+	/**  Letter spacing, in em. */
 	letter_spacing: number | null,
 	/**  Top and bottom margins, in pixels. */
 	margin: number,
@@ -1188,16 +1237,23 @@ export type BooksConfig_Serialize = {
 	measure: number,
 	/**  `book`, `justify` or `left`. */
 	align: string,
+	/**  Hyphenate words at the ends of lines. */
 	hyphenate: boolean,
+	/**  The chapter's title above the page. */
 	chapter_title: boolean,
+	/**  Where you are in the chapter, below the page. */
 	page_progress: boolean,
+	/**  A line along the bottom showing how far through the book you are. */
 	progress_line: boolean,
 	/**  `files`, `light`, `sepia`, `dark` or `custom` ("Your own"). */
 	theme: string,
+	/**  Your own theme's text colour, as `#rrggbb`. */
 	text_color: string,
+	/**  Your own theme's page colour, as `#rrggbb`. */
 	page_color: string,
 	/**  `keep`, `fit` or `replace`. */
 	book_colors: string,
+	/**  Pictures shown inverted, for a dark theme. */
 	invert_pictures: boolean,
 	/**  `keep` or `override`. */
 	styles: string,
@@ -1740,13 +1796,15 @@ export type Config_Serialize = {
 
 /**
  *  A `[[connection]]` entry as written (DESIGN 8.2): a remote place kept by name. Nothing
- *  is judged here; files-net's rules leave out an entry or option that breaks them.
+ *  is judged as it's read; an entry or option that breaks the rules is left out when
+ *  Files connects.
  */
 export type ConnectionConfig = ConnectionConfig_Serialize | ConnectionConfig_Deserialize;
 
 /**
  *  A `[[connection]]` entry as written (DESIGN 8.2): a remote place kept by name. Nothing
- *  is judged here; files-net's rules leave out an entry or option that breaks them.
+ *  is judged as it's read; an entry or option that breaks the rules is left out when
+ *  Files connects.
  */
 export type ConnectionConfig_Deserialize = {
 	id?: string,
@@ -1762,7 +1820,8 @@ export type ConnectionConfig_Deserialize = {
 
 /**
  *  A `[[connection]]` entry as written (DESIGN 8.2): a remote place kept by name. Nothing
- *  is judged here; files-net's rules leave out an entry or option that breaks them.
+ *  is judged as it's read; an entry or option that breaks the rules is left out when
+ *  Files connects.
  */
 export type ConnectionConfig_Serialize = {
 	id: string,
@@ -1815,6 +1874,10 @@ export type ContextMenuConfig = ContextMenuConfig_Serialize | ContextMenuConfig_
 export type ContextMenuConfig_Deserialize = {
 	/**  A pinned entry slower than this is reported, not silently dropped. */
 	timeout_ms?: number,
+	/**
+	 *  Windows menu entries pinned into Files' row menu, each by its verb and the title it
+	 *  shows; "Add from the system's menu..." adds them.
+	 */
 	pinned?: PinnedEntry[],
 };
 
@@ -1822,6 +1885,10 @@ export type ContextMenuConfig_Deserialize = {
 export type ContextMenuConfig_Serialize = {
 	/**  A pinned entry slower than this is reported, not silently dropped. */
 	timeout_ms: number,
+	/**
+	 *  Windows menu entries pinned into Files' row menu, each by its verb and the title it
+	 *  shows; "Add from the system's menu..." adds them.
+	 */
 	pinned: PinnedEntry[],
 };
 
@@ -1848,6 +1915,10 @@ export type CopyingConfig = CopyingConfig_Serialize | CopyingConfig_Deserialize;
  *  targets"), `make` ("Make links") or `skip`; another value reads as `ask` where used.
  */
 export type CopyingConfig_Deserialize = {
+	/**
+	 *  Links when copying between places: `ask`, `copy` (copy what they lead to), `make`
+	 *  (make links) or `skip`.
+	 */
 	links?: string,
 };
 
@@ -1856,6 +1927,10 @@ export type CopyingConfig_Deserialize = {
  *  targets"), `make` ("Make links") or `skip`; another value reads as `ask` where used.
  */
 export type CopyingConfig_Serialize = {
+	/**
+	 *  Links when copying between places: `ask`, `copy` (copy what they lead to), `make`
+	 *  (make links) or `skip`.
+	 */
 	links: string,
 };
 
@@ -2027,6 +2102,15 @@ export type DuplicateSet = {
 	paths: string[],
 };
 
+/**  What Find duplicates found: the sets, and the files only in the cloud it left out. */
+export type DuplicatesFound = {
+	sets: DuplicateSet[],
+	/**  Never read, since reading them would download them. */
+	cloudOnly: number,
+	/**  Folders only in the cloud, never looked in. */
+	cloudFolders: number,
+};
+
 export type DuplicatesRequest = {
 	folder: string,
 };
@@ -2061,11 +2145,15 @@ export type EditorConfig_Deserialize = {
 	shiftwidth?: number,
 	/**  A tab's width (`tabstop`/`ts`), 1 to 16. */
 	tabstop?: number,
+	/**  Spaces a Tab inserts in vim (`softtabstop`); 0 uses `tabstop`. */
 	softtabstop?: number,
 	/**  Find a file's indent when it opens. */
 	detect_indent?: boolean,
+	/**  Line numbers. */
 	number?: boolean,
+	/**  Line numbers counted from the cursor's line. */
 	relativenumber?: boolean,
+	/**  The cursor's line is marked. */
 	cursorline?: boolean,
 	/**  Wrap lines (`Alt+Z`). */
 	wrap?: boolean,
@@ -2073,8 +2161,11 @@ export type EditorConfig_Deserialize = {
 	wrap_prose?: boolean,
 	/**  Show tabs and trailing spaces, drawn as `listchars` says. */
 	list?: boolean,
+	/**  How tabs and trailing spaces show (`listchars`). */
 	listchars?: string,
+	/**  Search ignores upper and lower case. */
 	ignorecase?: boolean,
+	/**  Search heeds case when what you search for has capitals. */
 	smartcase?: boolean,
 	/**  The minimap (`Alt+M`). */
 	minimap?: boolean,
@@ -2082,6 +2173,7 @@ export type EditorConfig_Deserialize = {
 	pictures?: boolean,
 	/**  Text size in px, 8 to 32 (`Ctrl+=`, `Ctrl+-`, `Ctrl+0`). */
 	text_size?: number,
+	/**  The editor's font: `system`, or a font's name. */
 	font?: string,
 	/**  Vim keys. */
 	vim?: boolean,
@@ -2093,7 +2185,9 @@ export type EditorConfig_Deserialize = {
 	enter?: boolean,
 	/**  Files up to this many MB (8 to 1024) are edited; bigger ones open read-only. */
 	bound?: number,
+	/**  Spaces and tabs at the ends of lines go as a file is saved. */
 	trim_on_save?: boolean,
+	/**  A saved file ends with a line break. */
 	final_newline?: boolean,
 	/**  A new file's line ends: `LF` or `CRLF`. */
 	new_eol?: string,
@@ -2107,7 +2201,9 @@ export type EditorConfig_Deserialize = {
 	bytesoffset?: string,
 	/**  The side column: `ascii`, `latin1`, `utf8`, `utf16le` or `utf16be`. */
 	bytestext?: string,
+	/**  The byte view writes hex in capitals. */
 	bytesupper?: boolean,
+	/**  The byte view colours bytes by kind. */
 	bytescolours?: boolean,
 	/**  `;`-separated `.desc` files the inspector decodes protobuf with. */
 	protobuf_descriptors?: string,
@@ -2124,11 +2220,15 @@ export type EditorConfig_Serialize = {
 	shiftwidth: number,
 	/**  A tab's width (`tabstop`/`ts`), 1 to 16. */
 	tabstop: number,
+	/**  Spaces a Tab inserts in vim (`softtabstop`); 0 uses `tabstop`. */
 	softtabstop: number,
 	/**  Find a file's indent when it opens. */
 	detect_indent: boolean,
+	/**  Line numbers. */
 	number: boolean,
+	/**  Line numbers counted from the cursor's line. */
 	relativenumber: boolean,
+	/**  The cursor's line is marked. */
 	cursorline: boolean,
 	/**  Wrap lines (`Alt+Z`). */
 	wrap: boolean,
@@ -2136,8 +2236,11 @@ export type EditorConfig_Serialize = {
 	wrap_prose: boolean,
 	/**  Show tabs and trailing spaces, drawn as `listchars` says. */
 	list: boolean,
+	/**  How tabs and trailing spaces show (`listchars`). */
 	listchars: string,
+	/**  Search ignores upper and lower case. */
 	ignorecase: boolean,
+	/**  Search heeds case when what you search for has capitals. */
 	smartcase: boolean,
 	/**  The minimap (`Alt+M`). */
 	minimap: boolean,
@@ -2145,6 +2248,7 @@ export type EditorConfig_Serialize = {
 	pictures: boolean,
 	/**  Text size in px, 8 to 32 (`Ctrl+=`, `Ctrl+-`, `Ctrl+0`). */
 	text_size: number,
+	/**  The editor's font: `system`, or a font's name. */
 	font: string,
 	/**  Vim keys. */
 	vim: boolean,
@@ -2156,7 +2260,9 @@ export type EditorConfig_Serialize = {
 	enter: boolean,
 	/**  Files up to this many MB (8 to 1024) are edited; bigger ones open read-only. */
 	bound: number,
+	/**  Spaces and tabs at the ends of lines go as a file is saved. */
 	trim_on_save: boolean,
+	/**  A saved file ends with a line break. */
 	final_newline: boolean,
 	/**  A new file's line ends: `LF` or `CRLF`. */
 	new_eol: string,
@@ -2170,7 +2276,9 @@ export type EditorConfig_Serialize = {
 	bytesoffset: string,
 	/**  The side column: `ascii`, `latin1`, `utf8`, `utf16le` or `utf16be`. */
 	bytestext: string,
+	/**  The byte view writes hex in capitals. */
 	bytesupper: boolean,
+	/**  The byte view colours bytes by kind. */
 	bytescolours: boolean,
 	/**  `;`-separated `.desc` files the inspector decodes protobuf with. */
 	protobuf_descriptors: string,
@@ -2189,9 +2297,19 @@ export type EditorLinesRequest = {
 	count: number,
 };
 
-/**  Sent to the editor window when files are opened while it's open. */
-export type EditorOpenFiles = {
+/**  Sent to the editor window when files or kept copies are opened while it's open. */
+export type EditorOpenFiles = EditorOpenFiles_Serialize | EditorOpenFiles_Deserialize;
+
+/**  Sent to the editor window when files or kept copies are opened while it's open. */
+export type EditorOpenFiles_Deserialize = {
 	paths: string[],
+	restores: RestoredText_Deserialize[],
+};
+
+/**  Sent to the editor window when files or kept copies are opened while it's open. */
+export type EditorOpenFiles_Serialize = {
+	paths: string[],
+	restores: RestoredText_Serialize[],
 };
 
 export type EditorOpenRequest = EditorOpenRequest_Serialize | EditorOpenRequest_Deserialize;
@@ -2252,19 +2370,30 @@ export type EditorSaveRequest_Serialize = {
 	replace: boolean,
 };
 
-/**  What the editor window starts with: the tabs saved last time and files waiting for it. */
+/**
+ *  What the editor window starts with: the tabs saved last time, and the files and kept
+ *  copies waiting for it.
+ */
 export type EditorSession = EditorSession_Serialize | EditorSession_Deserialize;
 
-/**  What the editor window starts with: the tabs saved last time and files waiting for it. */
+/**
+ *  What the editor window starts with: the tabs saved last time, and the files and kept
+ *  copies waiting for it.
+ */
 export type EditorSession_Deserialize = {
 	saved: EditorState_Deserialize,
 	open: string[],
+	restores: RestoredText_Deserialize[],
 };
 
-/**  What the editor window starts with: the tabs saved last time and files waiting for it. */
+/**
+ *  What the editor window starts with: the tabs saved last time, and the files and kept
+ *  copies waiting for it.
+ */
 export type EditorSession_Serialize = {
 	saved: EditorState_Serialize,
 	open: string[],
+	restores: RestoredText_Serialize[],
 };
 
 /**
@@ -2347,6 +2476,7 @@ export type ExplorerConfig = ExplorerConfig_Serialize | ExplorerConfig_Deseriali
 export type ExplorerConfig_Deserialize = {
 	/**  Folders open in Files. */
 	folders?: boolean,
+	/**  What Win+E opens: `explorer` or `files`. */
 	win_e_opens?: WinEOpens,
 	/**  The folder Win+E opens in Files: `home`, or a full path. */
 	win_e_folder?: string,
@@ -2358,6 +2488,7 @@ export type ExplorerConfig_Deserialize = {
 export type ExplorerConfig_Serialize = {
 	/**  Folders open in Files. */
 	folders: boolean,
+	/**  What Win+E opens: `explorer` or `files`. */
 	win_e_opens: WinEOpens,
 	/**  The folder Win+E opens in Files: `home`, or a full path. */
 	win_e_folder: string,
@@ -2520,6 +2651,7 @@ export type FoldersConfig_Deserialize = {
 	other_pane?: boolean,
 	/**  1024 (KB of 1,024 bytes) or 1000 (kB of 1,000). */
 	sizes?: number,
+	/**  Dates: `relative` (Today, Yesterday, a weekday, then the date) or `date`. */
 	dates?: DateStyle,
 	/**  A double click on empty space goes up a folder. */
 	up_on_double_click?: boolean,
@@ -2538,6 +2670,7 @@ export type FoldersConfig_Serialize = {
 	other_pane: boolean,
 	/**  1024 (KB of 1,024 bytes) or 1000 (kB of 1,000). */
 	sizes: number,
+	/**  Dates: `relative` (Today, Yesterday, a weekday, then the date) or `date`. */
 	dates: DateStyle,
 	/**  A double click on empty space goes up a folder. */
 	up_on_double_click: boolean,
@@ -2957,6 +3090,86 @@ export type JsonNodeRequest = {
 export type JsonPicture = {
 	picture: FoundPicture,
 	label: string,
+};
+
+export type KeepUnsavedRequest = KeepUnsavedRequest_Serialize | KeepUnsavedRequest_Deserialize;
+
+export type KeepUnsavedRequest_Deserialize = {
+	/**  The tabs whose text changed since the window last sent it. */
+	changed: KeptTab_Deserialize[],
+	/**  Every tab still unsaved; the others are dropped. */
+	unsaved: number[],
+};
+
+export type KeepUnsavedRequest_Serialize = {
+	/**  The tabs whose text changed since the window last sent it. */
+	changed: KeptTab_Serialize[],
+	/**  Every tab still unsaved; the others are dropped. */
+	unsaved: number[],
+};
+
+/**  A copy kept at a session's end, as a later start offers it. */
+export type KeptCopy = KeptCopy_Serialize | KeptCopy_Deserialize;
+
+/**  A copy kept at a session's end, as a later start offers it. */
+export type KeptCopy_Deserialize = {
+	/**  The copy's own file. */
+	copy: string,
+	/**  The file whose text it is; None for a new text. */
+	original?: string | null,
+	/**  The tab's name: "notes.md", "New text". */
+	name: string,
+	/**  How the original is written, as the tab knew it when the copy was kept. */
+	encoding: string,
+	bom: boolean,
+	eol: Eol,
+	/**
+	 *  The file as the tab last read or saved it: a save of the restored tab asks first
+	 *  when the file changed since (review W4).
+	 */
+	stamp?: FileStamp | null,
+	/**  When its round was kept ("2026-12-31 18-02-11"), filled as it's offered. */
+	keptAt?: string,
+	/**  Its copy is gone (a removal cut short), filled as it's offered. */
+	isGone?: boolean,
+};
+
+/**  A copy kept at a session's end, as a later start offers it. */
+export type KeptCopy_Serialize = {
+	/**  The copy's own file. */
+	copy: string,
+	/**  The file whose text it is; None for a new text. */
+	original: string | null,
+	/**  The tab's name: "notes.md", "New text". */
+	name: string,
+	/**  How the original is written, as the tab knew it when the copy was kept. */
+	encoding: string,
+	bom: boolean,
+	eol: Eol,
+	/**
+	 *  The file as the tab last read or saved it: a save of the restored tab asks first
+	 *  when the file changed since (review W4).
+	 */
+	stamp: FileStamp | null,
+	/**  When its round was kept ("2026-12-31 18-02-11"), filled as it's offered. */
+	keptAt: string,
+	/**  Its copy is gone (a removal cut short), filled as it's offered. */
+	isGone: boolean,
+};
+
+/**  An unsaved tab's text, by the tab's id in the editor window. */
+export type KeptTab = KeptTab_Serialize | KeptTab_Deserialize;
+
+/**  An unsaved tab's text, by the tab's id in the editor window. */
+export type KeptTab_Deserialize = {
+	id: number,
+	text: UnsavedText_Deserialize,
+};
+
+/**  An unsaved tab's text, by the tab's id in the editor window. */
+export type KeptTab_Serialize = {
+	id: number,
+	text: UnsavedText_Serialize,
 };
 
 /**
@@ -3403,17 +3616,32 @@ export type LiveConnectionDto = {
 	sinceMs: number,
 };
 
+/**  `[look]`: how Files looks. */
 export type LookConfig = LookConfig_Serialize | LookConfig_Deserialize;
 
+/**  `[look]`: how Files looks. */
 export type LookConfig_Deserialize = {
+	/**  `dark`, `light`, or `system` to follow Windows' own apps. */
 	theme?: Theme,
+	/**
+	 *  How big everything shows; 1.0 is as Windows scales it (`Ctrl+Shift+=`,
+	 *  `Ctrl+Shift+-`, `Ctrl+Shift+0`).
+	 */
 	scale?: number | null,
+	/**  The window's material: `mica`, `mica-alt`, `acrylic`, `blur` or `none`. */
 	material?: Material,
 };
 
+/**  `[look]`: how Files looks. */
 export type LookConfig_Serialize = {
+	/**  `dark`, `light`, or `system` to follow Windows' own apps. */
 	theme: Theme,
+	/**
+	 *  How big everything shows; 1.0 is as Windows scales it (`Ctrl+Shift+=`,
+	 *  `Ctrl+Shift+-`, `Ctrl+Shift+0`).
+	 */
 	scale: number | null,
+	/**  The window's material: `mica`, `mica-alt`, `acrylic`, `blur` or `none`. */
 	material: Material,
 };
 
@@ -3951,6 +4179,7 @@ export type PastedPicturesConfig = PastedPicturesConfig_Serialize | PastedPictur
 
 /**  `[pasted_pictures]`: a picture pasted into a folder becomes a file (DESIGN 8.2). */
 export type PastedPicturesConfig_Deserialize = {
+	/**  What a pasted picture is written as: `png` or `jpg`. */
 	format?: PictureType,
 	/**  Its name before the extension; %Y %y %m %d %H %M %S are the date and time. */
 	name?: string,
@@ -3958,6 +4187,7 @@ export type PastedPicturesConfig_Deserialize = {
 
 /**  `[pasted_pictures]`: a picture pasted into a folder becomes a file (DESIGN 8.2). */
 export type PastedPicturesConfig_Serialize = {
+	/**  What a pasted picture is written as: `png` or `jpg`. */
 	format: PictureType,
 	/**  Its name before the extension; %Y %y %m %d %H %M %S are the date and time. */
 	name: string,
@@ -4255,6 +4485,11 @@ export type RecordingInfo = {
 	filmstrip: FilmFrame[],
 };
 
+/**  What Open couldn't put back, each named, to show in a note. */
+export type RecoveryOpened = {
+	problems: string[],
+};
+
 /**  A rectangle in the view's pixels. */
 export type Rect = {
 	x: number | null,
@@ -4323,6 +4558,44 @@ export type RenameSourcesRequest_Deserialize = {
 
 export type RenameSourcesRequest_Serialize = {
 	items: Items_Serialize,
+};
+
+/**
+ *  A kept copy put back in the editor: as unsaved changes to its file, written the way
+ *  it was, or as a new text when the file is gone.
+ */
+export type RestoredText = RestoredText_Serialize | RestoredText_Deserialize;
+
+/**
+ *  A kept copy put back in the editor: as unsaved changes to its file, written the way
+ *  it was, or as a new text when the file is gone.
+ */
+export type RestoredText_Deserialize = {
+	/**  The original file, when it's still there; None opens a new text. */
+	path?: string | null,
+	name: string,
+	text: string,
+	encoding: string,
+	bom: boolean,
+	eol: Eol,
+	/**  The file as the tab knew it when the copy was kept, which a save checks against. */
+	stamp?: FileStamp | null,
+};
+
+/**
+ *  A kept copy put back in the editor: as unsaved changes to its file, written the way
+ *  it was, or as a new text when the file is gone.
+ */
+export type RestoredText_Serialize = {
+	/**  The original file, when it's still there; None opens a new text. */
+	path: string | null,
+	name: string,
+	text: string,
+	encoding: string,
+	bom: boolean,
+	eol: Eol,
+	/**  The file as the tab knew it when the copy was kept, which a save checks against. */
+	stamp: FileStamp | null,
 };
 
 /**
@@ -5035,6 +5308,10 @@ export type TerminalConfig = TerminalConfig_Serialize | TerminalConfig_Deseriali
 
 /**  `[terminal]`: the embedded terminal (DESIGN 8.2, 7.8). */
 export type TerminalConfig_Deserialize = {
+	/**
+	 *  The shell a new terminal runs: `auto` (the first found of pwsh, powershell and
+	 *  cmd), `pwsh`, `powershell` or `cmd`.
+	 */
 	shell?: TerminalShell,
 	/**  The shell's full path when it isn't on PATH; empty means "From PATH". */
 	program?: string,
@@ -5048,6 +5325,10 @@ export type TerminalConfig_Deserialize = {
 
 /**  `[terminal]`: the embedded terminal (DESIGN 8.2, 7.8). */
 export type TerminalConfig_Serialize = {
+	/**
+	 *  The shell a new terminal runs: `auto` (the first found of pwsh, powershell and
+	 *  cmd), `pwsh`, `powershell` or `cmd`.
+	 */
 	shell: TerminalShell,
 	/**  The shell's full path when it isn't on PATH; empty means "From PATH". */
 	program: string,
@@ -5178,13 +5459,16 @@ export type TreeChildrenRequest = {
 	path: string,
 };
 
+/**  `[tree]`: the folder tree beside the panes. */
 export type TreeConfig = TreeConfig_Serialize | TreeConfig_Deserialize;
 
+/**  `[tree]`: the folder tree beside the panes. */
 export type TreeConfig_Deserialize = {
 	/**  The folder tree opens to the active pane's folder as it changes. */
 	follow?: boolean,
 };
 
+/**  `[tree]`: the folder tree beside the panes. */
 export type TreeConfig_Serialize = {
 	/**  The folder tree opens to the active pane's folder as it changes. */
 	follow: boolean,
@@ -5236,6 +5520,40 @@ export type UndoRequest = {
 	onlyRename: boolean,
 };
 
+/**
+ *  A tab's text that isn't saved: its file (None for a new text), its name, its text,
+ *  how its file is written, and the file as the tab last read or saved it.
+ */
+export type UnsavedText = UnsavedText_Serialize | UnsavedText_Deserialize;
+
+/**
+ *  A tab's text that isn't saved: its file (None for a new text), its name, its text,
+ *  how its file is written, and the file as the tab last read or saved it.
+ */
+export type UnsavedText_Deserialize = {
+	path?: string | null,
+	name: string,
+	text: string,
+	encoding: string,
+	bom: boolean,
+	eol: Eol,
+	stamp?: FileStamp | null,
+};
+
+/**
+ *  A tab's text that isn't saved: its file (None for a new text), its name, its text,
+ *  how its file is written, and the file as the tab last read or saved it.
+ */
+export type UnsavedText_Serialize = {
+	path: string | null,
+	name: string,
+	text: string,
+	encoding: string,
+	bom: boolean,
+	eol: Eol,
+	stamp: FileStamp | null,
+};
+
 /**  How often Files looks for a new version. */
 export type UpdateCheck = "daily" | "weekly" | "off";
 
@@ -5255,6 +5573,7 @@ export type UpdatesConfig = UpdatesConfig_Serialize | UpdatesConfig_Deserialize;
  *  into the app, never set here.
  */
 export type UpdatesConfig_Deserialize = {
+	/**  How often Files looks for a new version: `daily`, `weekly` or `off`. */
 	check?: UpdateCheck,
 	/**  Empty: the official latest.json on GitHub Releases. Set only for testing. */
 	feed?: string,
@@ -5265,6 +5584,7 @@ export type UpdatesConfig_Deserialize = {
  *  into the app, never set here.
  */
 export type UpdatesConfig_Serialize = {
+	/**  How often Files looks for a new version: `daily`, `weekly` or `off`. */
 	check: UpdateCheck,
 	/**  Empty: the official latest.json on GitHub Releases. Set only for testing. */
 	feed: string,
@@ -5387,6 +5707,7 @@ export type ViewerConfig = ViewerConfig_Serialize | ViewerConfig_Deserialize;
 export type ViewerConfig_Deserialize = {
 	/**  The thumbnail strip's pictures, in pixels. */
 	strip_size?: number,
+	/**  Rows of pictures in the thumbnail strip. */
 	strip_rows?: number,
 	/**  A new picture keeps the zoom and position (`K`), until toggled. */
 	keep_zoom?: boolean,
@@ -5404,6 +5725,7 @@ export type ViewerConfig_Deserialize = {
 	ink_color?: string,
 	/**  Ink's line width, in points. */
 	ink_width?: number | null,
+	/**  How a book flows: `paginated`, or `scrolled` as one long page (`S`). */
 	book_flow?: BookFlow,
 	/**  Columns of a paginated book: 1 or 2. */
 	book_columns?: number,
@@ -5413,6 +5735,7 @@ export type ViewerConfig_Deserialize = {
 export type ViewerConfig_Serialize = {
 	/**  The thumbnail strip's pictures, in pixels. */
 	strip_size: number,
+	/**  Rows of pictures in the thumbnail strip. */
 	strip_rows: number,
 	/**  A new picture keeps the zoom and position (`K`), until toggled. */
 	keep_zoom: boolean,
@@ -5430,6 +5753,7 @@ export type ViewerConfig_Serialize = {
 	ink_color: string,
 	/**  Ink's line width, in points. */
 	ink_width: number | null,
+	/**  How a book flows: `paginated`, or `scrolled` as one long page (`S`). */
 	book_flow: BookFlow,
 	/**  Columns of a paginated book: 1 or 2. */
 	book_columns: number,
@@ -5511,6 +5835,7 @@ export type WindowConfig_Deserialize = {
 	favourites?: boolean,
 	/**  The File buttons: Copy, Move, Rename, New Folder, Delete, Properties. */
 	buttons?: boolean,
+	/**  Closing the last window leaves Files running in the tray. */
 	close_to_tray?: boolean,
 	/**  How long a notice stays, 0.5 to 30 seconds. */
 	notice_seconds?: number | null,
@@ -5522,6 +5847,7 @@ export type WindowConfig_Serialize = {
 	favourites: boolean,
 	/**  The File buttons: Copy, Move, Rename, New Folder, Delete, Properties. */
 	buttons: boolean,
+	/**  Closing the last window leaves Files running in the tray. */
 	close_to_tray: boolean,
 	/**  How long a notice stays, 0.5 to 30 seconds. */
 	notice_seconds: number | null,

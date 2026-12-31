@@ -30,4 +30,10 @@ grep-regex = "0.1"
 grep-searcher = "0.1"
 
 [dev-dependencies]
+# The checksum benchmark (DESIGN 16), as files-vfs measures listing.
+criterion = "0.8.2"
 tempfile.workspace = true
+
+[[bench]]
+name = "hashing"
+harness = false

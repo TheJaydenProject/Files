@@ -20,6 +20,10 @@ export interface ExitAskSource {
   listenQuit(heard: (busy: QuitAsked) => void): Promise<() => void>;
   listenRecording(heard: () => void): Promise<() => void>;
   listenStaleCopy(heard: (message: string) => void): Promise<() => void>;
+  /** Every listener is in place: Rust asks now a close held before then. */
+  listening(): void;
+  /** The page no longer listens (it unmounts): Rust holds no close for it (B-15). */
+  stopped(): void;
 }
 
 /** Shows each exit question the window hears; the function returned stops listening. */
@@ -32,7 +36,9 @@ export function listenToExitAsks(
     source.listenRecording(() => show({ kind: "recording" })),
     source.listenStaleCopy((message) => show({ kind: "staleCopy", message })),
   ];
+  void Promise.all(listening).then(() => source.listening());
   return () => {
+    source.stopped();
     for (const stop of listening) void stop.then((f) => f());
   };
 }
@@ -47,6 +53,8 @@ function thisWindow(): ExitAskSource {
       events.exitDuringRecording(here).listen(() => heard()),
     listenStaleCopy: (heard) =>
       events.staleCopy(here).listen((e) => heard(e.payload.message)),
+    listening: () => void commands.windowListening(),
+    stopped: () => void commands.windowStoppedListening(),
   };
 }
 

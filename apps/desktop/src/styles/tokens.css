@@ -1,6 +1,7 @@
 /* Design tokens. Dark is the default theme (DESIGN 8.2); the window's start-up script
    (src-tauri/src/window.rs, which also copies --bg) and app.tsx set data-theme.
-   Text colours meet 4.5:1 and control borders 3:1 against the surfaces they sit on. */
+   Text colours meet 4.5:1 and control borders 3:1 against the surfaces they sit on;
+   scripts/check-contrast.py checks every pair in both themes, in CI. */
 :root {
   color-scheme: dark;
   --bg: #1c1c1c;
@@ -10,13 +11,17 @@
   /* The inactive pane's warm tint; --muted keeps 5.9:1 on it. */
   --surface-inactive: #2a2622;
   --fg: #e8e8e8;
-  --muted: #a0a0a0;
+  /* 4.5:1 even on --surface-hover (scripts/check-contrast.py checks every pair). */
+  --muted: #a3a3a3;
   --border: #3c3c3c;
   --control-border: #8a8a8a;
   --accent: #4cc2ff;
-  --cursor-row: #1f6f3a;
+  /* 3:1 against the list and white text 4.6:1 on it: a narrow band of greens. */
+  --cursor-row: #2a8547;
   --cursor-row-fg: #ffffff;
-  --cursor-row-key-border: rgb(255 255 255 / 55%);
+  --cursor-row-key-border: rgb(255 255 255 / 85%);
+  /* The cursor's ring among chosen rows, whose fill differs from its own by hue alone. */
+  --cursor-ring: #ffffff;
   /* Chosen rows: 3.3:1 against the list, white text 4.6:1; the cursor's outline 8.5:1. */
   --selected-row: #4078b0;
   --selected-row-fg: #ffffff;
@@ -51,7 +56,8 @@
   --accent: #005fb8;
   --cursor-row: #237a43;
   --cursor-row-fg: #ffffff;
-  --cursor-row-key-border: rgb(255 255 255 / 60%);
+  --cursor-row-key-border: rgb(255 255 255 / 65%);
+  --cursor-ring: #ffffff;
   --selected-row: #2d6cb5;
   --selected-row-fg: #ffffff;
   --cursor-outline: #237a43;

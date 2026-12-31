@@ -137,7 +137,8 @@ impl FrameComposer {
         })
     }
 
-    /// `part` of `texture` scaled into the whole of `out`, by the video processor.
+    /// `part` of `texture` scaled into the whole of `out`, by the video processor, or by
+    /// the CPU on a device that has none (WARP: no graphics card, some virtual machines).
     fn scale(
         &mut self,
         gpu: &Gpu,
@@ -146,30 +147,6 @@ impl FrameComposer {
         part: Rect,
         out: &ID3D11Texture2D,
     ) -> io::Result<()> {
-        let video: ID3D11VideoDevice = gpu.d3d.device.cast()?;
-        let context: ID3D11VideoContext = gpu.d3d.context.cast()?;
-        if self.fitter.as_ref().is_none_or(|f| f.input != size) {
-            self.fitter = Some(fitter(&video, size, self.output)?);
-        }
-        let Some(fitter) = self.fitter.as_ref() else {
-            return Err(io::Error::other("no video processor"));
-        };
-        let input_desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
-            FourCC: 0,
-            ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
-            Anonymous: D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0 {
-                Texture2D: D3D11_TEX2D_VPIV {
-                    MipSlice: 0,
-                    ArraySlice: 0,
-                },
-            },
-        };
-        let output_desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
-            ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
-            Anonymous: D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0 {
-                Texture2D: D3D11_TEX2D_VPOV { MipSlice: 0 },
-            },
-        };
         let source = RECT {
             left: part.left.max(0),
             top: part.top.max(0),
@@ -192,6 +169,52 @@ impl FrameComposer {
             top,
             right: left + width as i32,
             bottom: top + height as i32,
+        };
+        let Ok(video) = gpu.d3d.device.cast::<ID3D11VideoDevice>() else {
+            let (_, _, pixels) = gpu.d3d.read_bgra(texture, size.0, size.1)?;
+            let frame = scale_bgra(
+                &pixels,
+                size,
+                rect_of(&source),
+                self.output,
+                rect_of(&target),
+            );
+            // SAFETY: `out` is a default-usage BGRA texture of this device, `output` big,
+            // and `frame` holds exactly its rows, `output.0 * 4` bytes each.
+            unsafe {
+                gpu.d3d.context.UpdateSubresource(
+                    out,
+                    0,
+                    None,
+                    frame.as_ptr().cast(),
+                    self.output.0 * 4,
+                    0,
+                );
+            }
+            return Ok(());
+        };
+        let context: ID3D11VideoContext = gpu.d3d.context.cast()?;
+        if self.fitter.as_ref().is_none_or(|f| f.input != size) {
+            self.fitter = Some(fitter(&video, size, self.output)?);
+        }
+        let Some(fitter) = self.fitter.as_ref() else {
+            return Err(io::Error::other("no video processor"));
+        };
+        let input_desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
+            FourCC: 0,
+            ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
+            Anonymous: D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0 {
+                Texture2D: D3D11_TEX2D_VPIV {
+                    MipSlice: 0,
+                    ArraySlice: 0,
+                },
+            },
+        };
+        let output_desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
+            ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
+            Anonymous: D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0 {
+                Texture2D: D3D11_TEX2D_VPOV { MipSlice: 0 },
+            },
         };
         let whole = RECT {
             left: 0,
@@ -267,6 +290,16 @@ impl FrameComposer {
     }
 }
 
+/// A Win32 rectangle as Files' own.
+fn rect_of(r: &RECT) -> Rect {
+    Rect {
+        left: r.left,
+        top: r.top,
+        right: r.right,
+        bottom: r.bottom,
+    }
+}
+
 /// The size a `part` takes in a frame of `output`: as it is when it fits (never scaled
 /// up), else scaled down to fit with its shape kept. Within two pixels of the frame it
 /// fills it: that is whole-pixel rounding, not a different shape.
@@ -285,6 +318,66 @@ fn picture_size(part: (u32, u32), output: (u32, u32)) -> (u32, u32) {
     } else {
         (w as u32, h as u32)
     }
+}
+
+/// `part` of a `size` BGRA picture scaled into `target` of an `output` frame, black around
+/// it, on the CPU: each pixel of the target is the average of the part's pixels it covers
+/// (never scaled up, as the video processor is never asked to).
+//
+// SIMPLIFICATION: whole source pixels per output pixel, read on one thread; ceiling: a
+// 4K frame takes tens of milliseconds, so a PC without a graphics card records large
+// scaled regions at a lower frame rate; the upgrade path is a pixel shader on WARP.
+fn scale_bgra(
+    pixels: &[u8],
+    size: (u32, u32),
+    part: Rect,
+    output: (u32, u32),
+    target: Rect,
+) -> Vec<u8> {
+    let (out_w, out_h) = (output.0 as usize, output.1 as usize);
+    let mut frame: Vec<u8> = [0, 0, 0, 255].repeat(out_w * out_h);
+    let (src_w, src_h) = (size.0 as usize, size.1 as usize);
+    let part_left = part.left.clamp(0, size.0 as i32) as usize;
+    let part_top = part.top.clamp(0, size.1 as i32) as usize;
+    let part_w = (part.right.clamp(0, size.0 as i32) as usize).saturating_sub(part_left);
+    let part_h = (part.bottom.clamp(0, size.1 as i32) as usize).saturating_sub(part_top);
+    let target_left = target.left.clamp(0, output.0 as i32) as usize;
+    let target_top = target.top.clamp(0, output.1 as i32) as usize;
+    let target_w = (target.right.clamp(0, output.0 as i32) as usize).saturating_sub(target_left);
+    let target_h = (target.bottom.clamp(0, output.1 as i32) as usize).saturating_sub(target_top);
+    if part_w == 0 || part_h == 0 || target_w == 0 || target_h == 0 {
+        return frame;
+    }
+    // The source pixels [from, to) one output pixel covers, along one side.
+    let span = |at: usize, out: usize, src: usize, start: usize| {
+        let from = start + at * src / out;
+        let to = (start + (at + 1) * src / out)
+            .max(from + 1)
+            .min(start + src);
+        (from, to)
+    };
+    for y in 0..target_h {
+        let (y0, y1) = span(y, target_h, part_h, part_top);
+        for x in 0..target_w {
+            let (x0, x1) = span(x, target_w, part_w, part_left);
+            let mut sum = [0u64; 3];
+            for sy in y0..y1.min(src_h) {
+                let row = sy * src_w * 4;
+                for sx in x0..x1.min(src_w) {
+                    let at = row + sx * 4;
+                    for (c, total) in sum.iter_mut().enumerate() {
+                        *total += u64::from(pixels.get(at + c).copied().unwrap_or(0));
+                    }
+                }
+            }
+            let count = ((y1 - y0) * (x1 - x0)).max(1) as u64;
+            let at = ((target_top + y) * out_w + target_left + x) * 4;
+            for c in 0..3 {
+                frame[at + c] = (sum[c] / count) as u8;
+            }
+        }
+    }
+    frame
 }
 
 /// A video processor for `input`-sized textures into `output`-sized ones.
@@ -344,17 +437,9 @@ mod tests {
     const RED: [u8; 3] = [0, 0, 255];
     const BLUE: [u8; 3] = [255, 0, 0];
 
-    /// Scaling, padding and fitting need the device's video processor. WARP, the software
-    /// renderer a PC without a graphics card gets, has none, and neither has the display
-    /// adapter of GitHub's runners, so tests of those paths skip there, as the encoder tests
-    /// skip without an H.264 encoder. `FILES_TEST_SOFTWARE_GPU=1` runs them on WARP here.
-    fn can_scale(gpu: &Gpu) -> bool {
-        let can = gpu.d3d.device.cast::<ID3D11VideoDevice>().is_ok();
-        if !can {
-            eprintln!("skipped: this graphics device has no video processor");
-        }
-        can
-    }
+    // Scaling, padding and fitting use the device's video processor where it has one, and
+    // the CPU where it hasn't (WARP, and the display adapter of GitHub's runners), so these
+    // tests run everywhere; without_a_video_processor... runs the CPU's way on any PC.
 
     #[test]
     fn two_monitors_side_by_side_make_one_frame() {
@@ -376,9 +461,6 @@ mod tests {
     #[test]
     fn a_big_canvas_is_scaled_down_to_the_recording() {
         let gpu = Gpu::new().unwrap();
-        if !can_scale(&gpu) {
-            return;
-        }
         let left = solid(&gpu, 64, 32, RED);
         let right = solid(&gpu, 64, 32, BLUE);
         let mut composer = FrameComposer::new(&gpu, (128, 32), (64, 16)).unwrap();
@@ -396,9 +478,6 @@ mod tests {
         // 640 x 20 recorded in the encoder's 640 x 48: the picture keeps its 20 rows, in
         // the middle, with black above and below, never stretched (A-M4).
         let gpu = Gpu::new().unwrap();
-        if !can_scale(&gpu) {
-            return;
-        }
         let strip = solid(&gpu, 640, 20, RED);
         let mut composer = FrameComposer::new(&gpu, (640, 20), (640, 48)).unwrap();
         composer.place(&gpu, &strip, rect(0, 0, 640, 20), (0, 0));
@@ -419,9 +498,6 @@ mod tests {
             return;
         }
         let gpu = Gpu::new().unwrap();
-        if !can_scale(&gpu) {
-            return;
-        }
         let left = solid(&gpu, 1920, 1080, RED);
         let right = solid(&gpu, 2560, 1440, BLUE);
         let mut composer = FrameComposer::new(&gpu, (4480, 1440), (4096, 1316)).unwrap();
@@ -446,11 +522,66 @@ mod tests {
     }
 
     #[test]
+    fn without_a_video_processor_frames_are_scaled_padded_and_fitted_on_the_cpu() {
+        // Follow-up 7: WARP (a PC without a graphics card, some virtual machines) has no
+        // video processor, and every recording that needed one failed there.
+        let gpu = Gpu::software().unwrap();
+        assert!(
+            gpu.d3d.device.cast::<ID3D11VideoDevice>().is_err(),
+            "WARP has no video processor"
+        );
+        // Scaled down: two 64 x 32 monitors into 64 x 16.
+        let left = solid(&gpu, 64, 32, RED);
+        let right = solid(&gpu, 64, 32, BLUE);
+        let mut composer = FrameComposer::new(&gpu, (128, 32), (64, 16)).unwrap();
+        composer.place(&gpu, &left, rect(0, 0, 64, 32), (0, 0));
+        composer.place(&gpu, &right, rect(0, 0, 64, 32), (64, 0));
+        let frame = gpu.download(&composer.frame(&gpu).unwrap()).unwrap();
+        assert_eq!((frame.width, frame.height), (64, 16));
+        assert_eq!(pixel(&frame, 4, 8), RED);
+        assert_eq!(pixel(&frame, 60, 8), BLUE);
+        // Padded: a 640 x 20 strip in 640 x 48 keeps its rows, black above and below.
+        let strip = solid(&gpu, 640, 20, RED);
+        let mut composer = FrameComposer::new(&gpu, (640, 20), (640, 48)).unwrap();
+        composer.place(&gpu, &strip, rect(0, 0, 640, 20), (0, 0));
+        let frame = gpu.download(&composer.frame(&gpu).unwrap()).unwrap();
+        assert_eq!(pixel(&frame, 320, 24), RED);
+        assert_eq!(pixel(&frame, 320, 2), [0, 0, 0]);
+        assert_eq!(pixel(&frame, 320, 46), [0, 0, 0]);
+        // Fitted: a followed window that grew to 200 x 100, into its first 100 x 50.
+        let grown = solid(&gpu, 200, 100, BLUE);
+        let mut composer = FrameComposer::new(&gpu, (100, 50), (100, 50)).unwrap();
+        let frame = gpu
+            .download(&composer.fit(&gpu, &grown, rect(0, 0, 200, 100)).unwrap())
+            .unwrap();
+        assert_eq!((frame.width, frame.height), (100, 50));
+        assert_eq!(pixel(&frame, 50, 25), BLUE);
+    }
+
+    #[test]
+    fn a_picture_scaled_on_the_cpu_averages_what_it_covers() {
+        // 4 x 2 pixels, red then blue, halved: each output pixel is its 2 x 2 block.
+        let mut pixels = Vec::new();
+        for _ in 0..2 {
+            for x in 0..4 {
+                pixels.extend(if x < 2 {
+                    [0, 0, 255, 255]
+                } else {
+                    [255, 0, 0, 255]
+                });
+            }
+        }
+        let out = scale_bgra(&pixels, (4, 2), rect(0, 0, 4, 2), (2, 1), rect(0, 0, 2, 1));
+        assert_eq!(out, [0, 0, 255, 255, 255, 0, 0, 255]);
+        // Outside the target, black: a 1 x 1 picture in the middle of 3 x 1.
+        let one = [9, 8, 7, 255];
+        let out = scale_bgra(&one, (1, 1), rect(0, 0, 1, 1), (3, 1), rect(1, 0, 2, 1));
+        assert_eq!(out, [0, 0, 0, 255, 9, 8, 7, 255, 0, 0, 0, 255]);
+    }
+
+    #[test]
     fn a_window_that_grew_is_fitted_to_its_first_size() {
         let gpu = Gpu::new().unwrap();
-        if !can_scale(&gpu) {
-            return;
-        }
         let grown = solid(&gpu, 200, 100, BLUE);
         let mut composer = FrameComposer::new(&gpu, (100, 50), (100, 50)).unwrap();
         let frame = composer.fit(&gpu, &grown, rect(0, 0, 200, 100)).unwrap();

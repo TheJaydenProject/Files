@@ -19,6 +19,8 @@ import { jobEndText } from "./ops-model";
 let jobs: ReadonlyMap<JobId, JobProgress> = new Map();
 /** What each job does, for its card and its note: Copy, Move, Delete, Paste, Undo. */
 const words = new Map<JobId, string>();
+/** The jobs already running when this window opened or reloaded: not news here. */
+const runningAtOpen = new Set<JobId>();
 const listeners = new Set<() => void>();
 let isListening = false;
 
@@ -32,8 +34,9 @@ function subscribe(listener: () => void): () => void {
   if (!isListening) {
     isListening = true;
     void events.jobChanged.listen((e) => hear(e.payload.job));
-    // The jobs already running when this window opened or reloaded.
     void commands.jobsRunning().then((running) => {
+      // All marked before any is heard: the status line reads them as they arrive.
+      for (const job of running) runningAtOpen.add(job.progress.job);
       for (const job of running) hear(job);
     });
   }
@@ -139,6 +142,16 @@ export function wordOf(job: JobId): string {
   return words.get(job) ?? "Job";
 }
 
+/** What the job does, once that's known: its start may answer after its first progress. */
+export function knownWordOf(job: JobId): string | undefined {
+  return words.get(job);
+}
+
+/** Whether the job was already running when this window opened. */
+export function wasRunningAtOpen(job: JobId): boolean {
+  return runningAtOpen.has(job);
+}
+
 /** The jobs not yet ended: the ones with a card. */
 export function activeJobs(): JobProgress[] {
   return [...jobs.values()].filter((p) => jobEndText(p, "") === null);
@@ -159,7 +172,8 @@ export function cancelJob(job: JobId): void {
 }
 
 export function useJobs(): ReadonlyMap<JobId, JobProgress> {
-  return useSyncExternalStore(subscribe, snapshot);
+  // The same snapshot when rendered to markup (the accessibility test), with no jobs.
+  return useSyncExternalStore(subscribe, snapshot, snapshot);
 }
 
 /**

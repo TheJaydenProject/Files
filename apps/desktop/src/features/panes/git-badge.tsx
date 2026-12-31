@@ -19,16 +19,32 @@ export function gitLook(state: GitBadge): { mark: string; words: string } {
 
 /**
  * A git state's badge: `small` over a list's icon, `big` (a circle) over tiles and large
- * icons, `cell` in the Git column (the letter; clean as an outline).
+ * icons, `cell` in the Git column (the letter; clean as an outline). `isHidden`: its
+ * words are read elsewhere (after the row's name), so screen readers skip the badge.
  */
 export function GitMark({
   state,
   look,
+  isHidden,
 }: {
   state: GitBadge;
   look: "small" | "big" | "cell";
+  isHidden?: boolean;
 }) {
   const { mark, words } = LOOKS[state];
+  const shown = look === "cell" && state === "clean" ? null : mark;
+  if (isHidden === true) {
+    return (
+      <span
+        className={`git-mark git-mark-${look}`}
+        data-git={state}
+        aria-hidden="true"
+        title={words}
+      >
+        {shown}
+      </span>
+    );
+  }
   return (
     <span
       className={`git-mark git-mark-${look}`}
@@ -37,7 +53,7 @@ export function GitMark({
       aria-label={words}
       title={words}
     >
-      {look === "cell" && state === "clean" ? null : mark}
+      {shown}
     </span>
   );
 }

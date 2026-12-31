@@ -6,6 +6,7 @@ import type {
   FinishedJob_Serialize as FinishedJob,
   Held,
   ItemInfo_Serialize as ItemInfo,
+  JobId,
   JobProgress_Serialize as JobProgress,
   PropertiesDto_Serialize as PropertiesDto,
   Question_Serialize as Question,
@@ -304,6 +305,44 @@ export function jobCard(p: JobProgress): {
   };
 }
 
+/** What the status line has said of job starts, and which jobs it has heard of. */
+export interface StartNews {
+  heard: ReadonlySet<JobId>;
+  text: string;
+  /** Counts what was said: a second "Copy started" is news too (review B-5). */
+  count: number;
+}
+
+/**
+ * What a screen reader hears as jobs start (Narrator checklist item 4): the `active` jobs
+ * not heard of yet, by what each does. A job running when the window opened is heard of
+ * without a word, and one whose word isn't known yet (its first progress came before its
+ * start answered) waits until it is. Their ends speak through the notes, which are a live
+ * region of their own.
+ */
+export function heardStarts(
+  news: StartNews,
+  active: readonly JobId[],
+  wordOf: (job: JobId) => string | undefined,
+  wasRunning: (job: JobId) => boolean,
+): StartNews {
+  const heard = new Set<JobId>();
+  const started: string[] = [];
+  for (const job of active) {
+    const word = wordOf(job);
+    if (news.heard.has(job) || wasRunning(job)) heard.add(job);
+    else if (word !== undefined) {
+      heard.add(job);
+      started.push(word);
+    }
+  }
+  if (started.length === 0) return { ...news, heard };
+  const last = started.pop();
+  const words =
+    started.length === 0 ? `${last}` : `${started.join(", ")} and ${last}`;
+  return { heard, text: `${words} started`, count: news.count + 1 };
+}
+
 /** What a job's note says once it ends; null while it runs. */
 export function jobEndText(p: JobProgress, word: string): string | null {
   if (p.state === "done") {
@@ -334,6 +373,11 @@ const DONE_VERBS: Record<string, string> = {
   sync: "Synced",
   extract: "Extracted",
   compress: "Compressed into",
+  rename: "Renamed",
+  "new folder": "Made the folder",
+  "new file": "Made the file",
+  "paste picture": "Pasted the picture as",
+  "make shortcuts": "Made the shortcut",
 };
 
 /**
@@ -341,7 +385,10 @@ const DONE_VERBS: Record<string, string> = {
  * then "N items" with the done and skipped counts, "failed: …" or "cancelled job".
  */
 export function finishedRow(job: FinishedJob): { what: string; how: string } {
-  const what = `${DONE_VERBS[job.kind] ?? job.kind} ${job.summary}`;
+  const verb =
+    DONE_VERBS[job.kind] ??
+    `${job.kind.charAt(0).toUpperCase()}${job.kind.slice(1)}`;
+  const what = `${verb} ${job.summary}`;
   if (job.state === "cancelled") return { what, how: "cancelled job" };
   if (job.state === "failed") {
     return { what, how: `${items(job.items)} · failed: ${job.failed ?? ""}` };

@@ -80,7 +80,12 @@ export function notesNow(): readonly Note[] {
 }
 
 export function useNotes(): readonly Note[] {
-  return useSyncExternalStore(subscribe, () => notes);
+  // The same snapshot when rendered to markup (the accessibility test).
+  return useSyncExternalStore(
+    subscribe,
+    () => notes,
+    () => notes,
+  );
 }
 
 export function usePoppedNote(): Note | null {

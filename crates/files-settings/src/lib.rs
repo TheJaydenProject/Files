@@ -4,6 +4,7 @@
 mod config;
 mod paths;
 mod reading;
+mod schema;
 mod settings;
 mod state;
 mod store;
@@ -21,6 +22,7 @@ pub use config::{
 };
 pub use paths::{APP_ID, DataDir};
 pub use reading::{BookPos, PdfPos, PdfZoom, READING_KEPT, ReadingStore, ZoomWord, save_reading};
+pub use schema::{SCHEMA_URL, config_schema};
 pub use settings::{Settings, SettingsEvent};
 pub use state::{
     CapturesState, EditorState, EditorTab, Flags, FrameState, LinkPeerState, LinkState,

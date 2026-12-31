@@ -165,6 +165,15 @@ impl TomlStore {
         self.problem(why)
     }
 
+    /// Puts `line`, a comment, first in the file.
+    pub(crate) fn put_first(&mut self, line: &str) -> Result<(), SettingsProblem> {
+        let text = format!("{line}\n{}", self.text());
+        self.doc = text
+            .parse::<DocumentMut>()
+            .map_err(|e| self.problem(e.message().trim().to_owned()))?;
+        Ok(())
+    }
+
     pub fn set(&mut self, dotted_key: &str, value: Item) -> Result<(), SettingsProblem> {
         let parts = self.parse_key(dotted_key)?;
         let Some((last, parents)) = parts.split_last() else {

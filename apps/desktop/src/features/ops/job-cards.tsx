@@ -1,10 +1,23 @@
+import { useEffect, useState } from "react";
 import {
   commands,
   type JobId,
   type JobProgress_Serialize as JobProgress,
 } from "../../bindings";
-import { cancelJob, useJobs, wordOf } from "./jobs";
-import { jobCard, jobCardButtons, jobEndText } from "./ops-model";
+import {
+  cancelJob,
+  knownWordOf,
+  useJobs,
+  wasRunningAtOpen,
+  wordOf,
+} from "./jobs";
+import {
+  heardStarts,
+  jobCard,
+  jobCardButtons,
+  jobEndText,
+  type StartNews,
+} from "./ops-model";
 import "./ops.css";
 
 const BUTTON_LABELS = {
@@ -22,23 +35,47 @@ function press(button: keyof typeof BUTTON_LABELS, job: JobId): void {
 /**
  * The live job cards (DESIGN Part II `ops.details`), one for each job not yet ended:
  * where it is, how far, the item it's on, the items it lists, Go on for a job paused
- * (a full disk) and Cancel job.
+ * (a full disk) and Cancel job. A screen reader hears each job start here; its end
+ * speaks through the notes.
  */
 export function JobCards() {
   const jobs = useJobs();
   const active = [...jobs.values()].filter((p) => jobEndText(p, "") === null);
-  if (active.length === 0) return null;
+  const [news, setNews] = useState<StartNews>({
+    heard: new Set(),
+    text: "",
+    count: 0,
+  });
+  // Each active job and whether its word is known yet: a word arriving is a change too.
+  const known = active
+    .map((p) => `${p.job}:${knownWordOf(p.job) === undefined ? 0 : 1}`)
+    .join(" ");
+  useEffect(() => {
+    const now =
+      known === "" ? [] : known.split(" ").map((j) => Number(j.split(":")[0]));
+    setNews((before) =>
+      heardStarts(before, now, knownWordOf, wasRunningAtOpen),
+    );
+  }, [known]);
   return (
-    <section className="job-cards" aria-label="Jobs">
-      {active.map((progress) => (
-        <JobCard
-          key={progress.job}
-          progress={progress}
-          // A prop, not read inside: the compiler keeps a card while its props stay.
-          word={wordOf(progress.job)}
-        />
-      ))}
-    </section>
+    <>
+      <p className="name-map-hidden" role="status">
+        {/* A new node for each start, so the same words again are read again. */}
+        {news.text !== "" && <span key={news.count}>{news.text}</span>}
+      </p>
+      {active.length > 0 && (
+        <section className="job-cards" aria-label="Jobs">
+          {active.map((progress) => (
+            <JobCard
+              key={progress.job}
+              progress={progress}
+              // A prop, not read inside: the compiler keeps a card while its props stay.
+              word={wordOf(progress.job)}
+            />
+          ))}
+        </section>
+      )}
+    </>
   );
 }
 

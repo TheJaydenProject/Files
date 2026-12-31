@@ -103,6 +103,28 @@ pub struct WindowNewRequest {
 /// Where the pointer sits in a torn-off window: over its titlebar, near the left.
 const GRAB: (i32, i32) = (120, 16);
 
+/// Where a new window opens: under the pointer where a tab was `dropped` (physical
+/// pixels), `size` big; else down and right of the window that asked, on its monitor,
+/// as the tray's New window cascades from the front one; None when that window can't
+/// say where it is (minimized), and Windows places it.
+pub fn new_window_place(
+    dropped: Option<(i32, i32)>,
+    size: (u32, u32),
+    asking: Option<&WindowGeometry>,
+) -> Option<WindowGeometry> {
+    match dropped {
+        Some((x, y)) => Some(WindowGeometry {
+            x: x - GRAB.0,
+            y: y - GRAB.1,
+            w: size.0,
+            h: size.1,
+            monitor: String::new(),
+            maximized: false,
+        }),
+        None => asking.map(crate::window::cascade_from),
+    }
+}
+
 /// Opens a new window with one window tab: a tab torn off its strip, or "Open the tab
 /// in a new window" (DESIGN B-13). Async: building a window from the main thread's own
 /// command could deadlock.
@@ -114,14 +136,12 @@ pub fn window_new_with_tab(
     request: WindowNewRequest,
 ) -> Result<(), IpcError> {
     let size = window.inner_size().map_err(failed)?;
-    let place = request.x.zip(request.y).map(|(x, y)| WindowGeometry {
-        x: x - GRAB.0,
-        y: y - GRAB.1,
-        w: size.width,
-        h: size.height,
-        monitor: String::new(),
-        maximized: false,
-    });
+    let asking = crate::window::geometry_of(&window);
+    let place = new_window_place(
+        request.x.zip(request.y),
+        (size.width, size.height),
+        asking.as_ref(),
+    );
     let layout = WindowLayoutDto {
         tabs: vec![request.layout],
         active: 0,
@@ -269,5 +289,42 @@ mod tests {
         let r = physical(css, sink_scale(1.5, 1.25));
         assert_eq!((r.left, r.top, r.right, r.bottom), (1875, 0, 1961, 75));
         assert_eq!(sink_scale(1.0, f64::NAN), 1.0, "a broken scale is no zoom");
+    }
+
+    #[test]
+    fn a_new_window_cascades_from_the_window_that_asked() {
+        // On the second monitor, above the primary one, as the owner's checks run.
+        let asking = WindowGeometry {
+            x: 160,
+            y: -1040,
+            w: 1400,
+            h: 900,
+            monitor: r"\\.\DISPLAY2".into(),
+            maximized: false,
+        };
+        // The menu's New window: down and right of the window that asked, on its monitor
+        // (follow-up 5: it opened where Windows put it, the primary monitor).
+        let place = new_window_place(None, (1400, 900), Some(&asking)).unwrap();
+        assert_eq!((place.x, place.y), (192, -1008));
+        assert_eq!(place.monitor, asking.monitor);
+        assert!(!place.maximized);
+        // A maximized window's cascade opens restored, beside it.
+        let maximized = WindowGeometry {
+            maximized: true,
+            ..asking.clone()
+        };
+        assert!(
+            !new_window_place(None, (1400, 900), Some(&maximized))
+                .unwrap()
+                .maximized
+        );
+        // A tab torn off and dropped opens under the pointer, as before.
+        let dropped = new_window_place(Some((900, -500)), (1200, 800), Some(&asking)).unwrap();
+        assert_eq!(
+            (dropped.x, dropped.y, dropped.w, dropped.h),
+            (780, -516, 1200, 800)
+        );
+        // A window that can't say where it is (minimized): Windows places the new one.
+        assert_eq!(new_window_place(None, (1400, 900), None), None);
     }
 }

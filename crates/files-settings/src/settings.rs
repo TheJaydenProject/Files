@@ -5,6 +5,7 @@ use toml_edit::Item;
 
 use crate::config::{Config, ConnectionConfig, Favourite, KeyBinding};
 use crate::paths::DataDir;
+use crate::schema::SCHEMA_URL;
 use crate::store::{EditError, SettingsProblem, TomlStore, read_text};
 
 /// What a reload of `config.toml` found.
@@ -235,7 +236,13 @@ impl Settings {
         let mut inner = self.lock();
         let ((config, notes), text) = TomlStore::edit(&path, |store| {
             store.typed::<Config>()?;
+            // A file Files starts names its schema first, so an editor that reads TOML
+            // schemas completes setting names; a file the person wrote is left as it is.
+            let is_new = store.text().trim().is_empty();
             change(store)?;
+            if is_new {
+                store.put_first(&format!("#:schema {SCHEMA_URL}"))?;
+            }
             store.typed_with_notes::<Config>()
         })?;
         let config = Arc::new(config);

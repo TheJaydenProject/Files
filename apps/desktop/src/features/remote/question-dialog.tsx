@@ -31,7 +31,7 @@ function clockMs(): number {
   return performance.now();
 }
 
-function QuestionAsk({ ask }: { ask: NetAsk }) {
+export function QuestionAsk({ ask }: { ask: NetAsk }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const firstRef = useRef<HTMLInputElement & HTMLButtonElement>(null);
   const { question } = ask;

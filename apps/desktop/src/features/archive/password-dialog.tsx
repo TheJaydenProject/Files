@@ -27,7 +27,13 @@ export function PasswordDialog() {
   );
 }
 
-function PasswordAsk({ file, wasWrong }: { file: string; wasWrong: boolean }) {
+export function PasswordAsk({
+  file,
+  wasWrong,
+}: {
+  file: string;
+  wasWrong: boolean;
+}) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const [text, setText] = useState("");

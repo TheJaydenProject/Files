@@ -39,4 +39,8 @@
     background: Highlight;
     border-color: Highlight;
   }
+
+  .search-option[aria-pressed="true"] *:not(input) {
+    color: HighlightText;
+  }
 }

@@ -867,3 +867,56 @@
 .editor-setting input[type="checkbox"] {
   accent-color: var(--accent);
 }
+
+/* Windows' High Contrast (forced colours) drops backgrounds: chosen rows, the cursors and
+   the text's selection take the system's highlight. */
+@media (forced-colors: active) {
+  .editor-folder-row[aria-selected="true"],
+  .editor-finder-row[aria-selected="true"],
+  .editor-tree-row[aria-selected="true"],
+  .editor-tree-row[data-cursor="true"],
+  .editor-byte[data-cursor="true"],
+  .editor-byte[data-selected="true"],
+  .editor-chip[aria-pressed="true"] {
+    forced-color-adjust: none;
+    color: HighlightText;
+    background: Highlight;
+  }
+
+  /* Folder marks, previews and the tree's parts read on the highlight too (B-2). */
+  .editor-folder-row[aria-selected="true"] *:not(input),
+  .editor-finder-row[aria-selected="true"] *:not(input),
+  .editor-tree-row[aria-selected="true"] *:not(input),
+  .editor-tree-row[data-cursor="true"] *:not(input),
+  .editor-byte[data-cursor="true"] *:not(input),
+  .editor-byte[data-selected="true"] *:not(input),
+  .editor-chip[aria-pressed="true"] *:not(input),
+  .editor-finder-row[aria-selected="true"] .editor-search-preview,
+  .editor-tree-row[data-cursor="true"] span,
+  .editor-tree-row[aria-selected="true"] span {
+    color: HighlightText;
+  }
+
+  /* The JSON tree's cursor and the byte view's, told apart from the chosen ones. */
+  .editor-tree-row[data-cursor="true"],
+  .editor-byte[data-cursor="true"] {
+    outline: 2px solid HighlightText;
+    outline-offset: -3px;
+  }
+
+  /* The tab shown: its accent line is a box-shadow, which forced colours drop. */
+  .editor-tab[data-active="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+
+  .editor-chip[aria-pressed="true"] {
+    border-color: Highlight;
+  }
+
+  .editor-host .cm-selectionBackground,
+  .editor-host .cm-focused .cm-selectionBackground {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+}

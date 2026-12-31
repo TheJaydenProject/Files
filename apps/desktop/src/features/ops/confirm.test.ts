@@ -2,6 +2,8 @@ import { beforeEach, expect, test } from "bun:test";
 import { closeOverlay, getOverlay, setOverlay } from "../../overlay";
 import {
   answerConfirmation,
+  answerOther,
+  askInTurn,
   askToConfirm,
   firstAnswer,
   mayConfirm,
@@ -58,6 +60,52 @@ test("another overlay opening answers no", async () => {
   setOverlay("palette");
   expect(await answer).toBe(false);
   expect(pendingConfirmation()).toBeNull();
+});
+
+test("a question asked in turn waits while the window is busy and is never answered for the person", async () => {
+  // Review B-1: the partials dialog, the crash-report question or the palette used to
+  // answer the start-up recovery question no before anyone saw it.
+  const recovery = {
+    message:
+      "Windows ended your last session while Files' editor held unsaved text.",
+    detail: "",
+    confirm: "Open in the editor",
+    other: "Leave them there",
+    cancel: "Not now",
+  };
+  setOverlay("partials");
+  const answer = askInTurn(recovery);
+  expect(pendingConfirmation()).toBeNull();
+  expect(getOverlay()).toBe("partials");
+  // The partials dialog closes: the question shows.
+  closeOverlay("partials");
+  expect(pendingConfirmation()).toEqual(recovery);
+  expect(getOverlay()).toBe("confirm");
+  // The crash-report question takes the window, and gives it back once answered.
+  const crash = askToConfirm(question);
+  expect(pendingConfirmation()).toEqual(question);
+  answerConfirmation(false);
+  expect(await crash).toBe(false);
+  expect(pendingConfirmation()).toEqual(recovery);
+  // The palette opens over it and closes again.
+  setOverlay("palette");
+  expect(pendingConfirmation()).toBeNull();
+  closeOverlay("palette");
+  expect(pendingConfirmation()).toEqual(recovery);
+  // Only the person answers it, with any of its three buttons.
+  answerOther();
+  expect(await answer).toBe("other");
+  expect(pendingConfirmation()).toBeNull();
+  expect(getOverlay()).toBeNull();
+});
+
+test("Esc answers a question asked in turn no, and Enter yes", async () => {
+  const no = askInTurn(question);
+  answerConfirmation(false);
+  expect(await no).toBe("no");
+  const yes = askInTurn(question);
+  answerConfirmation(true);
+  expect(await yes).toBe("yes");
 });
 
 test("a dialog closing late leaves the question that took its place", async () => {

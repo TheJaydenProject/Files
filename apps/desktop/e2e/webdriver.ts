@@ -82,6 +82,19 @@ export class Session {
     await this.command("POST", "/timeouts", { script: ms });
   }
 
+  /** The window the session drives, and every window the app has open. */
+  async windowHandle(): Promise<string> {
+    return (await this.command("GET", "/window")) as string;
+  }
+
+  async windowHandles(): Promise<string[]> {
+    return (await this.command("GET", "/window/handles")) as string[];
+  }
+
+  async switchToWindow(handle: string): Promise<void> {
+    await this.command("POST", "/window", { handle });
+  }
+
   async end(): Promise<void> {
     await call(this.base, "DELETE", `/session/${this.id}`);
   }

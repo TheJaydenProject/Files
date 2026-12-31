@@ -70,6 +70,10 @@ pub struct OpRecord {
     pub summary: String,
 }
 
+/// The newest finished jobs the Finished jobs dialog lists; older ones are kept only
+/// while they hold a step that can still be undone.
+pub const FINISHED_KEPT: u32 = 200;
+
 pub struct Journal {
     db: Mutex<Connection>,
     /// The steps whose undo runs now. Kept in memory only: no undo outlives the run.
@@ -81,6 +85,12 @@ impl Journal {
         let db = Connection::open(path).map_err(db_error)?;
         // WAL lets the Finished jobs dialog read while a job writes (DESIGN 8.5).
         db.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))
+            .map_err(db_error)?;
+        // The data folder stays under 5 MB (NFR-16): the WAL is checkpointed at about a
+        // megabyte and cut back to one, instead of keeping its high-water mark.
+        db.query_row("PRAGMA journal_size_limit = 1048576", [], |_| Ok(()))
+            .map_err(db_error)?;
+        db.query_row("PRAGMA wal_autocheckpoint = 256", [], |_| Ok(()))
             .map_err(db_error)?;
         Self::with(db)
     }
@@ -294,7 +304,8 @@ impl Journal {
     }
 
     /// Forgets undo steps older than `keep_days`, then all but the newest `max_ops`
-    /// (DESIGN 8.2: `undo.keep_days`, `undo.max_ops`).
+    /// (DESIGN 8.2: `undo.keep_days`, `undo.max_ops`), and the finished jobs beyond
+    /// `FINISHED_KEPT` that hold no step left.
     pub fn prune(&self, keep_days: u32, max_ops: u32, now_ms: i64) -> Result<(), IpcError> {
         let db = self.lock();
         let cutoff = now_ms - i64::from(keep_days) * DAY_MS;
@@ -305,6 +316,25 @@ impl Journal {
             params![max_ops],
         )
         .map_err(db_error)?;
+        // Jobs Finished jobs no longer lists, with nothing left to undo: the data folder
+        // stays under 5 MB (NFR-16).
+        db.execute(
+            "DELETE FROM ops WHERE id NOT IN (SELECT op_id FROM undo)
+             AND id NOT IN (SELECT id FROM ops ORDER BY finished_at DESC, id DESC LIMIT ?1)",
+            params![FINISHED_KEPT],
+        )
+        .map_err(db_error)?;
+        // SQLite keeps a file at its largest size; once a quarter of it is free, it gives
+        // the space back.
+        let free: i64 = db
+            .query_row("PRAGMA freelist_count", [], |r| r.get(0))
+            .map_err(db_error)?;
+        let pages: i64 = db
+            .query_row("PRAGMA page_count", [], |r| r.get(0))
+            .map_err(db_error)?;
+        if free * 4 > pages {
+            db.execute_batch("VACUUM").map_err(db_error)?;
+        }
         Ok(())
     }
 }

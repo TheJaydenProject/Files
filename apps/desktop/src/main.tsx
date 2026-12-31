@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import { App } from "./app";
 import { commands } from "./bindings";
 import { registerAllCommands } from "./commands/register-all";
+import { CrashBoundary } from "./components/crash-boundary";
 import { archiveControls } from "./features/archive/archive-actions";
 import { binControls } from "./features/bin/bin-actions";
 import { bookControls } from "./features/books/active-book";
@@ -225,10 +226,23 @@ function windowFor(label: string) {
 
 const label = getCurrentWindow().label;
 if (windowKind(label) === "editor") onExitQuestionStay(markUnsavedAgain);
+const asksExitQuestions = asksWithExitQuestions(label);
 createRoot(root).render(
   <StrictMode>
-    {windowFor(label)}
+    {/* A crash leaves the window closable: a pane window's page asked the exit
+        questions itself, so its fallback asks them instead (review B-15). */}
+    <CrashBoundary
+      fallback={asksExitQuestions ? null : <ExitQuestions />}
+      // The editor's close keeps what its crashed page can't save (review W2).
+      note={
+        windowKind(label) === "editor"
+          ? "Closing it keeps a copy of its unsaved text, which Files offers the next time it starts."
+          : undefined
+      }
+    >
+      {windowFor(label)}
+    </CrashBoundary>
     {/* Left as the last window, or in front as Files exits, it asks Rust's questions. */}
-    {asksWithExitQuestions(label) && <ExitQuestions />}
+    {asksExitQuestions && <ExitQuestions />}
   </StrictMode>,
 );

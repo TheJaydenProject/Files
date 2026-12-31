@@ -12,7 +12,10 @@ files-core.workspace = true
 files-win.workspace = true
 indexmap.workspace = true
 notify.workspace = true
+# The JSON Schema of config.toml (DESIGN B-5), from Config itself.
+schemars = { version = "1.2", features = ["indexmap2"] }
 serde.workspace = true
+serde_json.workspace = true
 # Finds the keys a hand-edited file has that Files doesn't know.
 serde_ignored.workspace = true
 # indexmap2: [keys] stays an ordered map in the generated bindings.

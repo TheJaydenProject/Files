@@ -81,6 +81,8 @@ export function FileFinder(props: {
       className="editor-finder"
       role="dialog"
       aria-label="Find a file by name"
+      // A box over the text: its keys are its own, chords too, until Esc (dialog-keys).
+      data-keeps-keys
     >
       <input
         // biome-ignore lint/a11y/noAutofocus: Ctrl+Shift+N opens the box to type in.

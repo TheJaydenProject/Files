@@ -228,10 +228,13 @@
   color: var(--selected-row-fg);
 }
 
-/* The cursor's row: filled while it is selected, outlined while it isn't. */
+/* The cursor's row: filled while it is selected, outlined while it isn't. Among chosen
+   rows its fill differs by hue alone, so a ring inside it marks it too (review B-16). */
 .pane-row[data-cursor="true"][aria-selected="true"] {
   background: var(--cursor-row);
   color: var(--cursor-row-fg);
+  outline: 1px solid var(--cursor-ring);
+  outline-offset: -3px;
 }
 
 .pane-row[data-cursor="true"][aria-selected="false"] {
@@ -488,6 +491,8 @@
 .pane-tile[data-cursor="true"][aria-selected="true"] {
   background: var(--cursor-row);
   color: var(--cursor-row-fg);
+  outline: 1px solid var(--cursor-ring);
+  outline-offset: -3px;
 }
 
 .pane-tile[data-cursor="true"][aria-selected="false"] {
@@ -585,5 +590,53 @@
 @media (prefers-reduced-motion: reduce) {
   .pane-picture-thumb {
     transition: none;
+  }
+}
+
+/* Windows' High Contrast (forced colours) drops backgrounds and box-shadows: chosen rows
+   take the system's highlight, the cursor an outline, a drop target a dashed one. */
+@media (forced-colors: active) {
+  .pane-row[aria-selected="true"],
+  .pane-tile[aria-selected="true"] {
+    forced-color-adjust: none;
+    color: HighlightText;
+    background: Highlight;
+  }
+
+  /* Muted columns and git's colours read on the highlight too; F2's box keeps the
+     system's field colours (forced-color-adjust is inherited, review B-2). */
+  .pane-row[aria-selected="true"] *:not(input),
+  .pane-tile[aria-selected="true"] *:not(input),
+  .pane-row[data-cursor="true"][aria-selected="true"] *:not(input),
+  .pane-tile[data-cursor="true"][aria-selected="true"] *:not(input),
+  .pane-row[aria-selected="true"] .pane-type,
+  .pane-row[aria-selected="true"] .pane-date,
+  .pane-tile[aria-selected="true"] .pane-tile-detail {
+    color: HighlightText;
+  }
+
+  .pane-rename-input {
+    forced-color-adjust: auto;
+  }
+
+  .pane-row[data-cursor="true"][aria-selected="true"],
+  .pane-tile[data-cursor="true"][aria-selected="true"] {
+    forced-color-adjust: none;
+    color: HighlightText;
+    background: Highlight;
+    outline: 2px solid HighlightText;
+    outline-offset: -4px;
+  }
+
+  .pane-row[data-cursor="true"][aria-selected="false"],
+  .pane-tile[data-cursor="true"][aria-selected="false"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+
+  .pane .pane-row[data-drop-target="true"],
+  .pane .pane-tile[data-drop-target="true"] {
+    outline: 2px dashed Highlight;
+    outline-offset: -2px;
   }
 }

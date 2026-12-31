@@ -41,6 +41,7 @@ mod record_bar;
 mod region_overlay;
 mod registry;
 mod seek;
+mod session_end;
 mod shared_memory;
 mod shell;
 mod shell_icon;
@@ -130,6 +131,7 @@ pub use registry::{
     hkcu_key_exists, hkcu_key_written, hkcu_set,
 };
 pub use seek::{disk_of, seek_penalty};
+pub use session_end::{SessionEnd, watch_session_end};
 pub use shared_memory::SharedMemory;
 pub use shell::{open_with, pictures_folder, shell_open, show_properties};
 pub use shell_icon::{ComApartment, ShellIcon, pump_messages, shell_icon_png, shell_type_name};

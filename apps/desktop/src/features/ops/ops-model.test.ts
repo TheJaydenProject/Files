@@ -16,6 +16,7 @@ import {
   deleteQuestion,
   describeSide,
   finishedRow,
+  heardStarts,
   heldAnswer,
   heldTitle,
   jobCard,
@@ -369,6 +370,60 @@ test("a finished job's note says how it went", () => {
   expect(jobEndText(progress({ state: "running" }), "Copy")).toBeNull();
 });
 
+test("a screen reader hears each job start (Narrator checklist 4)", () => {
+  const words = new Map([
+    [1, "Copy"],
+    [2, "Delete"],
+  ]);
+  const word = (job: number) => words.get(job);
+  const never = () => false;
+  const quiet = { heard: new Set<number>(), text: "", count: 0 };
+  const one = heardStarts(quiet, [1], word, never);
+  expect([one.text, one.count]).toEqual(["Copy started", 1]);
+  const both = heardStarts(quiet, [1, 2], word, never);
+  expect(both.text).toBe("Copy and Delete started");
+  // Only the ones it hasn't heard of yet; nothing new says nothing new.
+  expect(heardStarts(one, [1, 2], word, never).text).toBe("Delete started");
+  expect(heardStarts(both, [1, 2], word, never).count).toBe(both.count);
+});
+
+test("a second job of the same kind is news too", () => {
+  // Review B-5: the second copy set the same "Copy started", React kept the text as it
+  // was, and Narrator heard nothing.
+  const words = new Map([
+    [1, "Copy"],
+    [2, "Copy"],
+  ]);
+  const word = (job: number) => words.get(job);
+  const never = () => false;
+  const first = heardStarts(
+    { heard: new Set(), text: "", count: 0 },
+    [1],
+    word,
+    never,
+  );
+  const ended = heardStarts(first, [], word, never);
+  const second = heardStarts(ended, [2], word, never);
+  expect(second.text).toBe("Copy started");
+  expect(second.count).toBe(first.count + 1);
+});
+
+test("jobs running when the window opened aren't news, and a job is named once its word is known", () => {
+  const words = new Map<number, string>();
+  const word = (job: number) => words.get(job);
+  const quiet = { heard: new Set<number>(), text: "", count: 0 };
+  // A job another window started before this one opened.
+  const opened = heardStarts(quiet, [7], word, (job) => job === 7);
+  expect([opened.text, opened.count]).toEqual(["", 0]);
+  // This window's copy: its first progress came before its start answered with the
+  // word. It waits, rather than being called "Job".
+  const early = heardStarts(opened, [7, 8], word, (job) => job === 7);
+  expect(early.count).toBe(0);
+  words.set(8, "Copy");
+  const named = heardStarts(early, [7, 8], word, (job) => job === 7);
+  expect([named.text, named.count]).toEqual(["Copy started", 1]);
+});
+
 test("a finished job also names what it passed over, when it says", () => {
   const noted = progress({
     state: "done",
@@ -383,6 +438,35 @@ test("a finished job also names what it passed over, when it says", () => {
   expect(jobEndText(noted, "Rename")).toBe(
     "Rename finished: 2 items done, 1 skipped. “a.txt” kept its name. “a.txt” is open in Excel (PID 4120).",
   );
+});
+
+test("every kind Finished jobs lists reads with a verb of its own", () => {
+  const job = {
+    id: 1,
+    kind: "rename",
+    state: "done",
+    finishedMs: 0,
+    items: 3,
+    done: 3,
+    skipped: 0,
+    failed: null,
+    summary: "“a.txt” and 2 more",
+  };
+  const what = (kind: string, summary: string) =>
+    finishedRow({ ...job, kind, summary }).what;
+  expect(what("rename", "“a.txt” and 2 more")).toBe(
+    "Renamed “a.txt” and 2 more",
+  );
+  expect(what("new folder", "“Photos”")).toBe("Made the folder “Photos”");
+  expect(what("new file", "“notes.txt”")).toBe("Made the file “notes.txt”");
+  expect(what("paste picture", "“Picture 1.png”")).toBe(
+    "Pasted the picture as “Picture 1.png”",
+  );
+  expect(what("make shortcuts", "“a.txt - Shortcut.lnk”")).toBe(
+    "Made the shortcut “a.txt - Shortcut.lnk”",
+  );
+  // A kind this version doesn't know still starts the row with a capital.
+  expect(what("trim", "“clip.mp4”")).toBe("Trim “clip.mp4”");
 });
 
 test("Finished jobs rows name what was done and how it went", () => {

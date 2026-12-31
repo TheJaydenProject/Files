@@ -30,6 +30,10 @@ impl HashStore {
         }
         let conn = rusqlite::Connection::open(file)?;
         conn.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))?;
+        // In the data folder, which stays under 5 MB (NFR-16): the WAL is checkpointed at
+        // about a megabyte and cut back to one.
+        conn.query_row("PRAGMA journal_size_limit = 1048576", [], |_| Ok(()))?;
+        conn.query_row("PRAGMA wal_autocheckpoint = 256", [], |_| Ok(()))?;
         conn.execute_batch(
             "PRAGMA synchronous = NORMAL;
              CREATE TABLE IF NOT EXISTS hashes (

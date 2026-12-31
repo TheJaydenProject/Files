@@ -226,15 +226,21 @@ pub fn asking_window(app: &tauri::AppHandle) -> Option<tauri::WebviewWindow> {
 /// Where a new window opens: down and right of the front window, on its monitor, as
 /// Explorer cascades its windows; None when no window is open.
 pub fn cascaded_place(app: &tauri::AppHandle) -> Option<WindowGeometry> {
-    const STEP: i32 = 32;
     let front = front_window(app)?;
     let now = geometry_of(&front.as_ref().window())?;
-    Some(WindowGeometry {
+    Some(cascade_from(&now))
+}
+
+/// A new window's place beside a window at `now`: down and right of it, on its monitor,
+/// restored even when that one is maximized.
+pub fn cascade_from(now: &WindowGeometry) -> WindowGeometry {
+    const STEP: i32 = 32;
+    WindowGeometry {
         x: now.x + STEP,
         y: now.y + STEP,
         maximized: false,
-        ..now
-    })
+        ..now.clone()
+    }
 }
 
 fn apply_look(window: &tauri::WebviewWindow, look: &LookConfig) {

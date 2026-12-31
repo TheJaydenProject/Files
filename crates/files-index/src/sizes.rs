@@ -1,6 +1,9 @@
 //! Folder sizes (DESIGN FR-8): a walk with honest caps. Folders deeper than `depth` aren't
 //! read, the walk stops after `entries`, and junctions and symbolic links are followed
-//! once each, by (volume, file id), so a loop never hangs or counts twice.
+//! once each, by (volume, file id), so a loop never hangs or counts twice. OneDrive's
+//! placeholders are walked from their listings, so nothing is downloaded: a file only in
+//! the cloud counts at its listed size, and a folder whose listing is only in the cloud
+//! isn't read; both are counted and told.
 
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
@@ -11,11 +14,46 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::UNIX_EPOCH;
 
 use files_win::RawEntry;
-
-/// FILE_ATTRIBUTE_REPARSE_POINT: a junction or symbolic link.
-const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-
 use serde::Serialize;
+
+/// What a walk does with a listed entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// A junction or symbolic link: followed by what it leads to, once.
+    Link,
+    /// A folder walked from its own listing (a cloud placeholder's too).
+    Folder,
+    /// A folder whose listing is only in the cloud: reading it would fetch it.
+    CloudFolder,
+    File,
+    /// A file whose data is only in the cloud: its size is listed, its bytes aren't here.
+    CloudFile,
+}
+
+/// FILE_ATTRIBUTE_RECALL_ON_OPEN: a folder whose listing isn't on this PC yet (or a file
+/// that isn't); opening it fetches it.
+const RECALL_ON_OPEN: u32 = 0x4_0000;
+/// FILE_ATTRIBUTE_OFFLINE, RECALL_ON_OPEN and RECALL_ON_DATA_ACCESS: a file whose data
+/// isn't on this PC until something reads it.
+const DATA_AWAY: u32 = 0x1000 | RECALL_ON_OPEN | 0x40_0000;
+
+/// How a walk takes `entry`, from its listing alone. A cloud placeholder (OneDrive's) is a
+/// reparse point that names nothing else, so it is the folder or file itself.
+pub(crate) fn kind_of(entry: &RawEntry) -> Kind {
+    if entry.is_link() {
+        Kind::Link
+    } else if entry.is_dir() {
+        if entry.attributes & RECALL_ON_OPEN != 0 {
+            Kind::CloudFolder
+        } else {
+            Kind::Folder
+        }
+    } else if entry.attributes & DATA_AWAY != 0 {
+        Kind::CloudFile
+    } else {
+        Kind::File
+    }
+}
 
 /// Where a walk stops (DESIGN: 16 levels, 100,000 entries; `[sizes]` may change them).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,6 +97,14 @@ pub struct SizeResult {
     /// Folders that couldn't be read, and the first one's reason.
     pub unreadable: u32,
     pub first_error: Option<String>,
+    /// Files whose data is only in the cloud (OneDrive and the like): counted at their
+    /// full size, as Explorer's Size does, and never downloaded.
+    #[specta(type = u32)]
+    pub cloud_files: u64,
+    #[specta(type = u32)]
+    pub cloud_bytes: u64,
+    /// Folders whose listing is only in the cloud: not read, so not counted inside.
+    pub cloud_folders: u32,
 }
 
 /// The size of everything under `root`, within `caps`.
@@ -150,7 +196,23 @@ pub(crate) fn walk(
             entries += 1;
             let name = OsString::from_wide(&entry.name);
             let path = folder.join(&name);
-            let is_link = entry.attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+            let kind = kind_of(&entry);
+            if kind == Kind::CloudFolder {
+                // Reading it would fetch its listing from the cloud: counted, not read.
+                result.folders += 1;
+                result.cloud_folders += 1;
+                let what = Seen {
+                    bytes: 0,
+                    modified_ms: unix_ms(entry.modified),
+                };
+                visitor.folder(id, &name, what);
+                continue;
+            }
+            if kind == Kind::CloudFile {
+                result.cloud_files += 1;
+                result.cloud_bytes += entry.size;
+            }
+            let is_link = kind == Kind::Link;
             // A junction or symbolic link: what it leads to, known by its own id.
             let (is_dir, bytes, modified_ms, identity) = if is_link {
                 let Ok(meta) = std::fs::metadata(&path) else {
@@ -281,6 +343,59 @@ mod tests {
         let counted = walk_size(&walked, Caps::default(), &AtomicBool::new(false));
         assert_eq!(counted.bytes, 110, "inside.bin once, and x.bin");
         assert_eq!(counted.files, 2);
+    }
+
+    fn raw(attributes: u32, reparse_tag: u32) -> RawEntry {
+        RawEntry {
+            name: Vec::new(),
+            attributes,
+            size: 5,
+            created: 0,
+            modified: 0,
+            accessed: 0,
+            file_id: 1,
+            reparse_tag,
+        }
+    }
+
+    #[test]
+    fn cloud_placeholders_are_walked_from_the_listing_and_links_followed() {
+        const DIR: u32 = 0x10;
+        const REPARSE: u32 = 0x400;
+        // IO_REPARSE_TAG_CLOUD_3, OneDrive's; a junction's and a symbolic link's tags.
+        const CLOUD: u32 = 0x9000_301A;
+        const JUNCTION: u32 = 0xA000_0003;
+        const SYMLINK: u32 = 0xA000_000C;
+        const RECALL_ON_OPEN: u32 = 0x4_0000;
+        const RECALL_ON_DATA_ACCESS: u32 = 0x40_0000;
+        const OFFLINE: u32 = 0x1000;
+        assert_eq!(kind_of(&raw(DIR | REPARSE, CLOUD)), Kind::Folder);
+        assert_eq!(kind_of(&raw(DIR | REPARSE, JUNCTION)), Kind::Link);
+        assert_eq!(kind_of(&raw(REPARSE, SYMLINK)), Kind::Link);
+        assert_eq!(
+            kind_of(&raw(DIR | REPARSE | RECALL_ON_OPEN, CLOUD)),
+            Kind::CloudFolder
+        );
+        assert_eq!(
+            kind_of(&raw(REPARSE | RECALL_ON_DATA_ACCESS, CLOUD)),
+            Kind::CloudFile
+        );
+        assert_eq!(kind_of(&raw(OFFLINE, 0)), Kind::CloudFile);
+        assert_eq!(kind_of(&raw(0x20, 0)), Kind::File);
+        assert_eq!(kind_of(&raw(DIR, 0)), Kind::Folder);
+    }
+
+    #[test]
+    fn files_only_in_the_cloud_count_at_full_size_and_are_told() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path().join("here.bin"), 100);
+        let away = dir.path().join("away.bin");
+        write(away.clone(), 50);
+        // OFFLINE: data not on this PC, the one such attribute a test may set.
+        files_win::set_attributes(&away, 0x1000).unwrap();
+        let counted = walk_size(dir.path(), Caps::default(), &AtomicBool::new(false));
+        assert_eq!((counted.bytes, counted.files), (150, 2));
+        assert_eq!((counted.cloud_files, counted.cloud_bytes), (1, 50));
     }
 
     #[test]

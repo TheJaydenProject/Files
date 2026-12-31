@@ -263,3 +263,17 @@
   max-width: 100%;
   max-height: 100%;
 }
+
+/* Windows' High Contrast (forced colours) replaces the accent colour: the page shown in
+   the contents takes the system's highlight. */
+@media (forced-colors: active) {
+  .pdf-contents-title[aria-current="page"] {
+    forced-color-adjust: none;
+    color: HighlightText;
+    background: Highlight;
+  }
+
+  .pdf-contents-title[aria-current="page"] *:not(input) {
+    color: HighlightText;
+  }
+}

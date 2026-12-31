@@ -2,7 +2,7 @@
 //! line ends it came with; a file bigger than `[editor] bound` opens read-only, its lines
 //! read through a line index.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,6 +18,7 @@ use tauri_specta::Event;
 
 use crate::AppState;
 use crate::commands::ops::{ItemsRequest, full_path, resolve};
+use crate::recovery::{KeptCopy, UnsavedText};
 
 /// The editor window's label: there is one, holding every file as a tab.
 pub const EDITOR: &str = "editor";
@@ -26,12 +27,25 @@ pub const EDITOR: &str = "editor";
 /// tab holds unsaved changes (closing the window then asks first).
 #[derive(Default)]
 pub struct Editors {
-    pending: Mutex<Vec<String>>,
+    pending: Mutex<Opening>,
     /// The editor window listens for files now (it asked for its session).
     listening: AtomicBool,
     indexes: IndexCache<LineIndex>,
     unsaved: AtomicBool,
+    /// Each unsaved tab's text as the window last sent it, by tab, kept as copies if
+    /// Windows ends the session anyway (DESIGN 10).
+    texts: Mutex<BTreeMap<u32, UnsavedText>>,
     json: Mutex<JsonTrees>,
+    /// The window's closes asked of its page.
+    pub closes: EditorCloses,
+}
+
+/// What the editor window is to open: files, and kept copies to put back as unsaved
+/// changes to their files.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct Opening {
+    paths: Vec<String>,
+    restores: Vec<RestoredText>,
 }
 
 impl Editors {
@@ -40,19 +54,35 @@ impl Editors {
         self.unsaved.load(Ordering::SeqCst)
     }
 
-    /// Files to open: back to send to the window when it listens; else kept for it.
-    fn deliver(&self, paths: Vec<String>) -> Option<Vec<String>> {
-        // Under the lock listen() takes: no file slips between kept and sent.
+    /// The unsaved tabs' text, as the window last sent each.
+    pub(crate) fn unsaved_texts(&self) -> Vec<UnsavedText> {
+        lock(&self.texts).values().cloned().collect()
+    }
+
+    /// The tabs whose text changed since the window last sent it, and which tabs are
+    /// still unsaved: a tab no longer unsaved is dropped.
+    fn keep_tabs(&self, request: KeepUnsavedRequest) {
+        let mut texts = lock(&self.texts);
+        for tab in request.changed {
+            texts.insert(tab.id, tab.text);
+        }
+        texts.retain(|id, _| request.unsaved.contains(id));
+    }
+
+    /// What to open: back to send to the window when it listens; else kept for it.
+    fn deliver(&self, opening: Opening) -> Option<Opening> {
+        // Under the lock listen() takes: nothing slips between kept and sent.
         let mut pending = lock(&self.pending);
         if self.listening.load(Ordering::SeqCst) {
-            return Some(paths);
+            return Some(opening);
         }
-        pending.extend(paths);
+        pending.paths.extend(opening.paths);
+        pending.restores.extend(opening.restores);
         None
     }
 
-    /// The window listens from now on: the files kept for it.
-    fn listen(&self) -> Vec<String> {
+    /// The window listens from now on: what was kept for it.
+    fn listen(&self) -> Opening {
         let mut pending = lock(&self.pending);
         self.listening.store(true, Ordering::SeqCst);
         std::mem::take(&mut *pending)
@@ -71,6 +101,8 @@ impl Editors {
         lock(&self.json).0.clear();
         self.stop_listening();
         self.unsaved.store(false, Ordering::SeqCst);
+        lock(&self.texts).clear();
+        self.closes.reset();
     }
 }
 
@@ -146,53 +178,375 @@ pub fn editor_mark_unsaved(state: tauri::State<'_, AppState>, request: EditorUns
         .store(request.unsaved, Ordering::SeqCst);
 }
 
-/// True when the editor window must not close yet: it holds unsaved changes, and has
-/// been asked to let the person decide.
-pub fn ask_before_closing(app: &tauri::AppHandle) -> bool {
-    if !app.state::<AppState>().editors.holds_window() {
-        return false;
+/// An unsaved tab's text, by the tab's id in the editor window.
+#[derive(Debug, Deserialize, specta::Type)]
+pub struct KeptTab {
+    pub id: u32,
+    pub text: UnsavedText,
+}
+
+#[derive(Debug, Deserialize, specta::Type)]
+pub struct KeepUnsavedRequest {
+    /// The tabs whose text changed since the window last sent it.
+    pub changed: Vec<KeptTab>,
+    /// Every tab still unsaved; the others are dropped.
+    pub unsaved: Vec<u32>,
+}
+
+/// The editor window sends what changed in its unsaved tabs (nothing left once
+/// everything is saved), so a Windows restart that won't wait still leaves a copy
+/// (DESIGN 10).
+#[tauri::command(async)]
+pub fn editor_keep_unsaved(state: tauri::State<'_, AppState>, request: KeepUnsavedRequest) {
+    state.editors.keep_tabs(request);
+}
+
+/// What earlier session ends and crashed editor windows' closes kept of the editor's
+/// unsaved text and nobody has answered for yet: given to one window only, the one in
+/// front when the first window asked.
+#[tauri::command(async)]
+pub fn recovery_waiting(app: tauri::AppHandle, window: tauri::Window) -> Vec<KeptCopy> {
+    let state = app.state::<AppState>();
+    let is_chosen = state.recovery.offers_in(window.label(), || {
+        let windows = app.webview_windows();
+        asking_pane_window(
+            windows
+                .iter()
+                .map(|(label, w)| (label.as_str(), w.is_focused().unwrap_or(false))),
+        )
+    });
+    if !is_chosen {
+        return Vec::new();
     }
+    state.recovery.waiting()
+}
+
+/// The window a start-up question goes to, among those that ask them (main and the pane
+/// windows; a viewer or the editor in front doesn't count).
+fn asking_pane_window<'a>(windows: impl IntoIterator<Item = (&'a str, bool)>) -> Option<String> {
+    crate::window::asking_label(
+        windows
+            .into_iter()
+            .filter(|(l, _)| *l == "main" || l.starts_with("files-")),
+    )
+}
+
+/// A kept copy put back in the editor: as unsaved changes to its file, written the way
+/// it was, or as a new text when the file is gone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, specta::Type)]
+pub struct RestoredText {
+    /// The original file, when it's still there; None opens a new text.
+    pub path: Option<String>,
+    pub name: String,
+    pub text: String,
+    pub encoding: String,
+    pub bom: bool,
+    pub eol: Eol,
+    /// The file as the tab knew it when the copy was kept, which a save checks against.
+    pub stamp: Option<FileStamp>,
+}
+
+/// What Open puts back, what it couldn't (each named), and the copies whose rounds are
+/// answered: every round whose copies were all put back, or are gone.
+#[derive(Debug, Default)]
+struct PutBack {
+    restores: Vec<RestoredText>,
+    problems: Vec<String>,
+    answered: Vec<KeptCopy>,
+}
+
+/// What Open puts back for `copies`: each copy's text, read only from the recovery folder
+/// and only while it's still offered (a second answer restores nothing). The newest copy
+/// of each file binds to that file while it exists, with the stamp it was kept with
+/// (review W3, W4); older copies of it open as new texts named with when they were kept.
+/// A copy that won't read is named and its round stays offered (W5); one that's gone is
+/// named (W7).
+fn put_back(recovery: &crate::recovery::Recovery, copies: &[KeptCopy]) -> PutBack {
+    let offered: Vec<&KeptCopy> = copies
+        .iter()
+        .filter(|c| recovery.is_waiting(Path::new(&c.copy)))
+        .collect();
+    let round = |kept: &KeptCopy| recovery.round_of(Path::new(&kept.copy));
+    let when = |kept: &KeptCopy| {
+        round(kept)
+            .and_then(|f| f.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .unwrap_or_default()
+    };
+    // Each file's newest round (case aside, as Windows compares paths).
+    let mut newest: HashMap<String, String> = HashMap::new();
+    for kept in &offered {
+        if let Some(original) = &kept.original {
+            let at = when(kept);
+            let seen = newest.entry(original.to_lowercase()).or_default();
+            if at > *seen {
+                *seen = at;
+            }
+        }
+    }
+    let mut put = PutBack::default();
+    let mut unfinished = std::collections::HashSet::new();
+    for kept in &offered {
+        let copy = Path::new(&kept.copy);
+        let what = format!(
+            "{} ({})",
+            kept.name,
+            kept.original.as_deref().unwrap_or("a new text")
+        );
+        if !copy.exists() {
+            put.problems.push(format!(
+                "The copy of {what} is gone, so Files couldn't put it back."
+            ));
+            continue;
+        }
+        let text = match std::fs::read_to_string(copy) {
+            Ok(text) => text,
+            Err(e) => {
+                put.problems.push(format!(
+                    "Files couldn't put back {what} from {}: {e}. It's offered again at the next start.",
+                    copy.display()
+                ));
+                if let Some(folder) = round(kept) {
+                    unfinished.insert(folder);
+                }
+                continue;
+            }
+        };
+        let at = when(kept);
+        let is_newest = kept
+            .original
+            .as_ref()
+            .is_none_or(|o| newest.get(&o.to_lowercase()) == Some(&at));
+        let name = if kept.name.is_empty() {
+            copy.file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+        } else {
+            kept.name.clone()
+        };
+        let (path, name, stamp) = if is_newest {
+            let path = kept.original.clone().filter(|p| Path::new(p).is_file());
+            (path, name, kept.stamp.clone())
+        } else {
+            (None, format!("{name} (kept {})", shown_time(&at)), None)
+        };
+        put.restores.push(RestoredText {
+            path,
+            name,
+            text,
+            encoding: kept.encoding.clone(),
+            bom: kept.bom,
+            eol: kept.eol,
+            stamp,
+        });
+    }
+    put.answered = offered
+        .into_iter()
+        .filter(|kept| round(kept).is_none_or(|f| !unfinished.contains(&f)))
+        .cloned()
+        .collect();
+    put
+}
+
+/// A round's time as people read it: "2026-12-31 18-02-11" is "2026-12-31 18:02".
+fn shown_time(kept_at: &str) -> String {
+    let Some((date, time)) = kept_at.split_once(' ') else {
+        return kept_at.to_owned();
+    };
+    let mut parts = time.split('-');
+    match (parts.next(), parts.next()) {
+        (Some(hours), Some(minutes)) => format!("{date} {hours}:{minutes}"),
+        _ => kept_at.to_owned(),
+    }
+}
+
+/// What Open couldn't put back, each named, to show in a note.
+#[derive(Debug, Clone, Serialize, specta::Type)]
+pub struct RecoveryOpened {
+    pub problems: Vec<String>,
+}
+
+/// Opens kept copies in the editor as unsaved changes to their own files (Ctrl+S saves
+/// the file, never the copy), and stops offering the rounds put back whole; the copies
+/// stay on disk.
+#[tauri::command(async)]
+pub fn recovery_open(app: tauri::AppHandle, copies: Vec<KeptCopy>) -> RecoveryOpened {
+    let state = app.state::<AppState>();
+    let put = put_back(&state.recovery, &copies);
+    let mut problems = put.problems;
+    if !put.restores.is_empty() {
+        let opening = Opening {
+            paths: Vec::new(),
+            restores: put.restores,
+        };
+        if !open_in_editor_with(&app, opening) {
+            problems.push(
+                "The editor window didn't open, so Files offers the copies again at the next start."
+                    .to_owned(),
+            );
+            return RecoveryOpened { problems };
+        }
+    }
+    state.recovery.answered(&put.answered);
+    RecoveryOpened { problems }
+}
+
+/// Leaves kept copies where they are and stops offering them.
+#[tauri::command(async)]
+pub fn recovery_leave(state: tauri::State<'_, AppState>, copies: Vec<KeptCopy>) {
+    state.recovery.answered(&copies);
+}
+
+/// What a close request does to the editor window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditorCloseStep {
+    Close,
+    /// Its page is asked, this ask's number.
+    Ask(u64),
+}
+
+#[derive(Debug, Default)]
+struct CloseState {
+    next: u64,
+    /// The ask the page hasn't said it heard yet.
+    unheard: Option<u64>,
+    /// The page never heard an ask: the next close goes through.
+    is_let_go: bool,
+}
+
+/// The editor window's closes while it holds unsaved changes (review W2): its page is
+/// asked, and a page that never says it heard (crashed, or stuck) lets the window go after
+/// the wait, its unsaved text kept for the next start, as the PDF reader's does.
+#[derive(Default)]
+pub struct EditorCloses(Mutex<CloseState>);
+
+impl EditorCloses {
+    /// A close of the editor window: it closes, or its page is asked.
+    pub fn on_close_requested(&self, holds_unsaved: bool) -> EditorCloseStep {
+        let mut state = lock(&self.0);
+        if !holds_unsaved || state.is_let_go {
+            state.is_let_go = false;
+            state.unheard = None;
+            return EditorCloseStep::Close;
+        }
+        state.next += 1;
+        state.unheard = Some(state.next);
+        EditorCloseStep::Ask(state.next)
+    }
+
+    /// The page heard the ask: the person answers it.
+    pub fn heard(&self) {
+        lock(&self.0).unheard = None;
+    }
+
+    /// The wait for `ask` ended: true when the page never heard it, so the window goes.
+    pub fn expired(&self, ask: u64) -> bool {
+        let mut state = lock(&self.0);
+        if state.unheard != Some(ask) {
+            return false;
+        }
+        state.unheard = None;
+        state.is_let_go = true;
+        true
+    }
+
+    /// The window is gone: a new one starts afresh.
+    fn reset(&self) {
+        *lock(&self.0) = CloseState::default();
+    }
+}
+
+/// True when the editor window must not close yet: it holds unsaved changes, and its page
+/// has been asked to let the person decide.
+pub fn ask_before_closing(app: &tauri::AppHandle) -> bool {
+    let state = app.state::<AppState>();
+    let holds_unsaved = state.editors.holds_window();
+    let EditorCloseStep::Ask(ask) = state.editors.closes.on_close_requested(holds_unsaved) else {
+        return false;
+    };
     let asked = EditorCloseAsked { asked: true };
     if let Err(e) = asked.emit_to(app, EventTarget::webview_window(EDITOR)) {
         // Unasked, it closes: a window that can't be closed is worse than lost changes.
         tracing::warn!(error = %e, "the editor wasn't asked about its unsaved changes");
         return false;
     }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(crate::commands::readers::CLOSE_WAIT);
+        let state = app.state::<AppState>();
+        if !state.editors.closes.expired(ask) {
+            return;
+        }
+        // A page that can't answer can't save: its text is kept, and offered at the next
+        // start, before the window goes.
+        if let Err(e) = state.recovery.keep_apart(&state.editors.unsaved_texts()) {
+            tracing::warn!(error = %e, "the unsaved text of an editor that didn't answer wasn't all kept");
+        }
+        if let Some(window) = app.get_webview_window(EDITOR)
+            && let Err(e) = window.close()
+        {
+            tracing::warn!(error = %e, "an editor that didn't answer wasn't closed");
+        }
+    });
     true
+}
+
+/// The editor's page heard it was asked to close, and asks the person.
+#[tauri::command]
+pub fn editor_close_heard(state: tauri::State<'_, AppState>) {
+    state.editors.closes.heard();
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Sent to the editor window when files are opened while it's open.
+/// Sent to the editor window when files or kept copies are opened while it's open.
 #[derive(Debug, Clone, Serialize, specta::Type, tauri_specta::Event)]
 pub struct EditorOpenFiles {
     pub paths: Vec<String>,
+    pub restores: Vec<RestoredText>,
 }
 
 /// Opens `paths` as tabs: in the editor window when it's open (brought forward), else in
 /// a new one beside the window in front.
 pub fn open_in_editor(app: &tauri::AppHandle, paths: Vec<String>) {
+    open_in_editor_with(
+        app,
+        Opening {
+            paths,
+            restores: Vec::new(),
+        },
+    );
+}
+
+/// Opens files and kept copies in the editor window, as `open_in_editor` does; false when
+/// the window couldn't be built (what it was to show is dropped with it).
+fn open_in_editor_with(app: &tauri::AppHandle, opening: Opening) -> bool {
     let state = app.state::<AppState>();
     if let Some(window) = app.get_webview_window(EDITOR) {
         // A window still loading takes the files with its session (final review M6).
-        if let Some(paths) = state.editors.deliver(paths) {
-            let event = EditorOpenFiles { paths };
+        if let Some(Opening { paths, restores }) = state.editors.deliver(opening) {
+            let event = EditorOpenFiles { paths, restores };
             if let Err(e) = event.emit_to(app, EventTarget::webview_window(EDITOR)) {
                 tracing::warn!(error = %e, "the editor wasn't told of the files to open");
             }
         }
         let _ = window.unminimize();
         let _ = window.set_focus();
-        return;
+        return true;
     }
-    lock(&state.editors.pending).extend(paths);
+    {
+        let mut pending = lock(&state.editors.pending);
+        pending.paths.extend(opening.paths);
+        pending.restores.extend(opening.restores);
+    }
     let place = crate::window::front_window(app).and_then(|w| crate::commands::viewer::near(&w));
     let look = state.settings.config().look.clone();
     if let Err(e) = crate::window::build_window(app, EDITOR, &look, place.as_ref()) {
         tracing::warn!(error = %e, "the editor window didn't open");
+        *lock(&state.editors.pending) = Opening::default();
+        return false;
     }
+    true
 }
 
 /// Opens what is chosen in a pane in Files' editor (F3, "Open in text editor"); folders
@@ -219,11 +573,13 @@ pub fn editor_show(
     Ok(())
 }
 
-/// What the editor window starts with: the tabs saved last time and files waiting for it.
+/// What the editor window starts with: the tabs saved last time, and the files and kept
+/// copies waiting for it.
 #[derive(Debug, Clone, Serialize, specta::Type)]
 pub struct EditorSession {
     pub saved: EditorState,
     pub open: Vec<String>,
+    pub restores: Vec<RestoredText>,
 }
 
 /// The window asks once it listens for files: what it starts with, and from now on
@@ -231,8 +587,12 @@ pub struct EditorSession {
 #[tauri::command(async)]
 pub fn editor_session(state: tauri::State<'_, AppState>) -> EditorSession {
     let saved = files_settings::State::load(state.settings.dir()).0.editor;
-    let open = state.editors.listen();
-    EditorSession { saved, open }
+    let Opening { paths, restores } = state.editors.listen();
+    EditorSession {
+        saved,
+        open: paths,
+        restores,
+    }
 }
 
 /// Keeps the editor's tabs and folder pane for next launch.
@@ -1043,25 +1403,272 @@ mod tests {
         assert_eq!(*again, 8);
     }
 
+    fn paths(names: &[&str]) -> Opening {
+        Opening {
+            paths: names.iter().map(|&n| n.to_owned()).collect(),
+            restores: Vec::new(),
+        }
+    }
+
+    fn restored(text: &str) -> RestoredText {
+        RestoredText {
+            path: None,
+            name: "New text".to_owned(),
+            text: text.to_owned(),
+            encoding: "UTF-8".to_owned(),
+            bom: false,
+            eol: Eol::Lf,
+            stamp: None,
+        }
+    }
+
     #[test]
     fn files_opened_while_the_editor_loads_wait_for_it() {
         let editors = Editors::default();
-        lock(&editors.pending).push("first.txt".into());
+        lock(&editors.pending).paths.push("first.txt".into());
         assert_eq!(
-            editors.deliver(vec!["a.txt".into()]),
+            editors.deliver(paths(&["a.txt"])),
             None,
             "kept for the window"
         );
-        assert_eq!(editors.listen(), ["first.txt", "a.txt"]);
+        // Kept copies to put back wait with the files.
+        let copy = Opening {
+            paths: Vec::new(),
+            restores: vec![restored("kept")],
+        };
+        assert_eq!(editors.deliver(copy), None);
+        let waiting = editors.listen();
+        assert_eq!(waiting.paths, ["first.txt", "a.txt"]);
+        assert_eq!(waiting.restores, [restored("kept")]);
         assert_eq!(
-            editors.deliver(vec!["b.txt".into()]),
-            Some(vec!["b.txt".to_owned()]),
+            editors.deliver(paths(&["b.txt"])),
+            Some(paths(&["b.txt"])),
             "the window listens: sent"
         );
         // The window closed: the next files wait for the next window.
         editors.stop_listening();
-        assert_eq!(editors.deliver(vec!["c.txt".into()]), None);
-        assert_eq!(editors.listen(), ["c.txt"]);
+        assert_eq!(editors.deliver(paths(&["c.txt"])), None);
+        assert_eq!(editors.listen(), paths(&["c.txt"]));
+    }
+
+    fn unsaved(name: &str, text: &str) -> UnsavedText {
+        UnsavedText {
+            path: Some(format!(r"C:\work\{name}")),
+            name: name.to_owned(),
+            text: text.to_owned(),
+            encoding: "UTF-8".to_owned(),
+            bom: false,
+            eol: Eol::Lf,
+            stamp: None,
+        }
+    }
+
+    #[test]
+    fn the_editor_sends_only_the_tabs_that_changed() {
+        let editors = Editors::default();
+        editors.keep_tabs(KeepUnsavedRequest {
+            changed: vec![
+                KeptTab {
+                    id: 1,
+                    text: unsaved("a.txt", "a1"),
+                },
+                KeptTab {
+                    id: 2,
+                    text: unsaved("b.txt", "b1"),
+                },
+            ],
+            unsaved: vec![1, 2],
+        });
+        // Only b changed since: a stays as it was sent.
+        editors.keep_tabs(KeepUnsavedRequest {
+            changed: vec![KeptTab {
+                id: 2,
+                text: unsaved("b.txt", "b2"),
+            }],
+            unsaved: vec![1, 2],
+        });
+        let texts: Vec<String> = editors
+            .unsaved_texts()
+            .into_iter()
+            .map(|t| t.text)
+            .collect();
+        assert_eq!(texts, ["a1", "b2"]);
+        // a was saved: it's no longer kept.
+        editors.keep_tabs(KeepUnsavedRequest {
+            changed: Vec::new(),
+            unsaved: vec![2],
+        });
+        assert_eq!(editors.unsaved_texts(), [unsaved("b.txt", "b2")]);
+    }
+
+    /// A round kept at `when`, holding `copies` (name, original, text; a None text leaves
+    /// the copy out, as a removal cut short does, and "<dir>" makes it unreadable).
+    fn round(data: &Path, when: &str, copies: &[(&str, Option<&str>, Option<&str>)]) {
+        let folder = data.join("recovery").join(when);
+        std::fs::create_dir_all(&folder).unwrap();
+        let listed: Vec<KeptCopy> = copies
+            .iter()
+            .map(|(name, original, body)| {
+                let copy = folder.join(name);
+                match body {
+                    Some("<dir>") => std::fs::create_dir(&copy).unwrap(),
+                    Some(text) => std::fs::write(&copy, text).unwrap(),
+                    None => {}
+                }
+                KeptCopy {
+                    copy: copy.display().to_string(),
+                    original: original.map(str::to_owned),
+                    name: (*name).to_owned(),
+                    encoding: "UTF-8".to_owned(),
+                    bom: false,
+                    eol: Eol::Lf,
+                    stamp: None,
+                    kept_at: String::new(),
+                    is_gone: false,
+                }
+            })
+            .collect();
+        std::fs::write(
+            folder.join("copies.json"),
+            serde_json::to_vec(&listed).unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn the_newest_copy_of_a_file_takes_its_tab_and_older_ones_open_as_dated_new_texts() {
+        // Review W3: Not now, more edits, another forced restart: the older text bound to
+        // the file and the newer one opened untitled, so Ctrl+S wrote the older text.
+        let data = tempfile::tempdir().unwrap();
+        let files = tempfile::tempdir().unwrap();
+        let notes = files.path().join("notes.txt");
+        std::fs::write(&notes, "on disk").unwrap();
+        let original = notes.display().to_string();
+        round(
+            data.path(),
+            "2026-12-30 09-00-00",
+            &[("notes.txt", Some(&original), Some("older"))],
+        );
+        round(
+            data.path(),
+            "2026-12-31 18-02-11",
+            &[("notes.txt", Some(&original), Some("newer"))],
+        );
+        let recovery = crate::recovery::Recovery::new(data.path());
+        let put = put_back(&recovery, &recovery.waiting());
+        let shown: Vec<(Option<&str>, &str, &str)> = put
+            .restores
+            .iter()
+            .map(|r| (r.path.as_deref(), r.name.as_str(), r.text.as_str()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (None, "notes.txt (kept 2026-12-30 09:00)", "older"),
+                (Some(original.as_str()), "notes.txt", "newer"),
+            ]
+        );
+    }
+
+    #[test]
+    fn copies_that_cant_be_put_back_stay_offered_and_are_named() {
+        // Review W5: a copy that didn't read still had its list removed, silently. W7: a
+        // copy that's gone is named, and doesn't hold the rest back.
+        let data = tempfile::tempdir().unwrap();
+        round(
+            data.path(),
+            "2026-12-29 08-00-00",
+            &[("broken.txt", None, Some("<dir>"))],
+        );
+        round(
+            data.path(),
+            "2026-12-30 09-00-00",
+            &[("gone.txt", None, None), ("fine.txt", None, Some("fine"))],
+        );
+        let recovery = crate::recovery::Recovery::new(data.path());
+        let offered = recovery.waiting();
+        let put = put_back(&recovery, &offered);
+        assert_eq!(put.restores.len(), 1, "{:?}", put.restores);
+        assert_eq!(put.restores[0].text, "fine");
+        assert_eq!(put.problems.len(), 2, "{:?}", put.problems);
+        assert!(put.problems[0].contains("broken.txt"), "{:?}", put.problems);
+        assert!(
+            put.problems[0].contains("offered again"),
+            "{:?}",
+            put.problems
+        );
+        assert!(put.problems[1].contains("gone.txt"), "{:?}", put.problems);
+        // Only the round whose copies were all dealt with is answered.
+        recovery.answered(&put.answered);
+        let still: Vec<String> = crate::recovery::Recovery::new(data.path())
+            .waiting()
+            .iter()
+            .map(|c| c.name.clone())
+            .collect();
+        assert_eq!(still, ["broken.txt"]);
+    }
+
+    #[test]
+    fn kept_copies_are_offered_in_the_window_in_front_only() {
+        // The focused pane window asks; a focused viewer or editor doesn't count.
+        let open = [("main", false), ("files-2", true), ("editor", false)];
+        assert_eq!(asking_pane_window(open).as_deref(), Some("files-2"));
+        let viewer_focused = [("main", false), ("files-2", false), ("viewer", true)];
+        assert_eq!(asking_pane_window(viewer_focused).as_deref(), Some("main"));
+        // Review B-1: files-2's page asks first, with main in front; the focus then moves
+        // to files-2 before main's page asks. Main was chosen, and stays chosen.
+        let data = tempfile::tempdir().unwrap();
+        let recovery = crate::recovery::Recovery::new(data.path());
+        assert!(!recovery.offers_in("files-2", || asking_pane_window(viewer_focused)));
+        assert!(recovery.offers_in("main", || asking_pane_window(open)));
+        assert!(!recovery.offers_in("files-2", || asking_pane_window(open)));
+    }
+
+    #[test]
+    fn a_kept_copy_goes_back_to_its_file_or_to_a_new_text_when_the_file_is_gone() {
+        let data = tempfile::tempdir().unwrap();
+        let originals = tempfile::tempdir().unwrap();
+        let here = originals.path().join("notes.txt");
+        std::fs::write(&here, "old text").unwrap();
+        let gone = originals.path().join("gone.txt").display().to_string();
+        let recovery = crate::recovery::Recovery::new(data.path());
+        let text = |path: Option<String>, name: &str, body: &str| UnsavedText {
+            path,
+            name: name.to_owned(),
+            text: body.to_owned(),
+            encoding: "windows-1252".to_owned(),
+            bom: false,
+            eol: Eol::CrLf,
+            stamp: None,
+        };
+        recovery
+            .keep(&[
+                text(Some(here.display().to_string()), "notes.txt", "new text"),
+                text(Some(gone), "gone.txt", "orphan"),
+            ])
+            .unwrap();
+        let later = crate::recovery::Recovery::new(data.path());
+        let mut copies = later.waiting();
+        // A path from outside the recovery folder is never read.
+        copies.push(KeptCopy {
+            copy: here.display().to_string(),
+            ..copies[0].clone()
+        });
+        let restores = put_back(&later, &copies).restores;
+        assert_eq!(restores.len(), 2, "{restores:?}");
+        assert_eq!(restores[0].path.as_deref(), Some(here.to_str().unwrap()));
+        assert_eq!(restores[0].text, "new text");
+        assert_eq!(
+            (restores[0].encoding.as_str(), restores[0].eol),
+            ("windows-1252", Eol::CrLf)
+        );
+        // The original is gone: a new text, which asks where on its first save.
+        assert_eq!(restores[1].path, None);
+        assert_eq!(restores[1].name, "gone.txt");
+        assert_eq!(restores[1].text, "orphan");
+        // Answered once (another window answered first): nothing is put back twice.
+        later.answered(&copies);
+        assert_eq!(put_back(&later, &copies).restores, []);
     }
 
     #[test]
@@ -1075,6 +1682,32 @@ mod tests {
             )
         );
         assert_eq!(archive_copy_note(Path::new(r"\\?\C:\work\notes.txt")), None);
+    }
+
+    #[test]
+    fn a_close_the_editors_page_never_hears_lets_the_window_go_keeping_its_text() {
+        // Review W2: a crashed editor page with unsaved changes left every X and Alt+F4
+        // asking nobody, and the window couldn't be closed.
+        let closes = EditorCloses::default();
+        assert_eq!(closes.on_close_requested(false), EditorCloseStep::Close);
+        let EditorCloseStep::Ask(first) = closes.on_close_requested(true) else {
+            panic!("an unsaved editor asks first");
+        };
+        // Nobody heard it: the wait ends, the text is kept, and the close goes through.
+        assert!(closes.expired(first), "an unheard ask lets the window go");
+        assert_eq!(closes.on_close_requested(true), EditorCloseStep::Close);
+        // A page that hears the ask keeps its window until the person answers.
+        let EditorCloseStep::Ask(second) = closes.on_close_requested(true) else {
+            panic!("asked again");
+        };
+        closes.heard();
+        assert!(!closes.expired(second));
+        // An older wait ending never closes a later ask's window.
+        let EditorCloseStep::Ask(third) = closes.on_close_requested(true) else {
+            panic!("asked again");
+        };
+        assert!(!closes.expired(second));
+        assert!(closes.expired(third));
     }
 
     #[test]

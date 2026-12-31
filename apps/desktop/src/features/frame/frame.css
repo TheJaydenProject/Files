@@ -53,6 +53,14 @@
   background: var(--surface-hover);
 }
 
+/* High Contrast drops the fill: the focused splitter takes the system's highlight. */
+@media (forced-colors: active) {
+  .frame-splitter:focus-visible {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+}
+
 .tab-strip {
   display: flex;
   align-items: center;

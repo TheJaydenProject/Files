@@ -262,6 +262,8 @@ enum Refused {
     NewKey(Box<PublicKey>, crate::Fingerprint),
     /// Another key than the one recorded: blocked.
     Changed(crate::Fingerprint, crate::Fingerprint),
+    /// A key known_hosts marks revoked: blocked, with no old key to forget.
+    Revoked(crate::Fingerprint),
     Failed(IpcError),
 }
 
@@ -322,6 +324,7 @@ async fn handshake(target: &Target, ctx: &SshContext) -> Result<client::Handle<C
     result.map_err(|failed| match lock(&seen).take() {
         Some((key, HostKeyCheck::New(print))) => Refused::NewKey(Box::new(key), print),
         Some((_, HostKeyCheck::Changed { old, new })) => Refused::Changed(old, new),
+        Some((_, HostKeyCheck::Revoked(key))) => Refused::Revoked(key),
         _ => Refused::Failed(failed),
     })
 }
@@ -360,6 +363,17 @@ fn changed(target: &Target, old: &crate::Fingerprint, new: &crate::Fingerprint) 
     )
     // Two lines the window reads to show both keys beside Forget the old key.
     .with_detail(format!("Old key: {old}\nNew key: {new}"))
+}
+
+/// Forgetting can't help here: the mark is in a known_hosts file Files only reads.
+fn revoked(label: &str, key: &crate::Fingerprint) -> IpcError {
+    IpcError::new(
+        ErrorCode::AccessDenied,
+        format!(
+            "The host key of {label} is marked revoked in known_hosts, so Files didn't connect."
+        ),
+    )
+    .with_detail(format!("Revoked key: {key}"))
 }
 
 fn cancelled(target: &Target) -> IpcError {
@@ -401,10 +415,12 @@ pub async fn connect(
                     return Err(changed(&target, &crate::fingerprint(&key), &print));
                 }
                 Err(Refused::Changed(old, new)) => return Err(changed(&target, &old, &new)),
+                Err(Refused::Revoked(key)) => return Err(revoked(&target.label(), &key)),
                 Err(Refused::Failed(e)) => return Err(e),
             }
         }
         Err(Refused::Changed(old, new)) => return Err(changed(&target, &old, &new)),
+        Err(Refused::Revoked(key)) => return Err(revoked(&target.label(), &key)),
         Err(Refused::Failed(e)) => return Err(e),
     };
     // The password is kept under the connection's own name for the server, with the user
@@ -669,4 +685,25 @@ async fn by_prompts(
         }
     }
     Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_revoked_key_is_refused_in_its_own_words_without_keys_to_forget() {
+        let key = crate::Fingerprint("ssh-ed25519 SHA256:abc".to_owned());
+        let refused = revoked("box.lan", &key);
+        assert_eq!(refused.code, ErrorCode::AccessDenied);
+        assert_eq!(
+            refused.message,
+            "The host key of box.lan is marked revoked in known_hosts, so Files didn't connect."
+        );
+        // No "Old key:" and "New key:" lines: the window offers no Forget the old key.
+        assert_eq!(
+            refused.detail.as_deref(),
+            Some("Revoked key: ssh-ed25519 SHA256:abc")
+        );
+    }
 }

@@ -52,6 +52,7 @@ import { GifDialog } from "./features/capture/gif-dialog";
 import { TrimDialog } from "./features/capture/trim-dialog";
 import { CompareOverlay } from "./features/compare/compare-view";
 import { DiagnosticsPage } from "./features/diagnostics/diagnostics-page";
+import { recoveryQuestion } from "./features/editor/recovery";
 import { Frame } from "./features/frame/frame";
 import { tabTitle } from "./features/frame/tabs-model";
 import { Titlebar } from "./features/frame/titlebar";
@@ -65,7 +66,7 @@ import { ConsentDialog } from "./features/link/consent-dialog";
 import { notify, setNoticeSeconds } from "./features/notifications/notes";
 import { NotesList, PoppedNote } from "./features/notifications/notes-view";
 import { JobQuestion } from "./features/ops/clash-dialog";
-import { askToConfirm } from "./features/ops/confirm";
+import { askInTurn, askToConfirm } from "./features/ops/confirm";
 import { ConfirmDialog } from "./features/ops/confirm-dialog";
 import { FinishedJobsDialog } from "./features/ops/finished-jobs";
 import { HeldDialog } from "./features/ops/held-dialog";
@@ -442,6 +443,10 @@ export function App() {
     const recordingAsked = events.exitDuringRecording(here).listen(() => {
       setOverlay("exitAsk");
     });
+    // With these in place, Rust asks now a close it held before this page listened.
+    void Promise.all([asked, stale, recordingAsked]).then(
+      () => void commands.windowListening(),
+    );
     // Closing this window would end programs in its terminals: Close anyway or Cancel.
     const closeAsked = events.windowCloseAsked(here).listen((e) => {
       void askToConfirm(closeWindowQuestion(e.payload.programs)).then(
@@ -470,6 +475,21 @@ export function App() {
     requestAnimationFrame(() =>
       requestAnimationFrame(() => void commands.diagnosticsWindowPainted()),
     );
+    // DESIGN 10: Windows ended a session while the editor held unsaved text. Rust gives
+    // the copies to the window in front; the question waits behind any other question
+    // or dialog (review B-1), and until it's answered it's asked at every start.
+    // An effect already cleaned up (React's development double mount) asks nothing: the
+    // queue would otherwise hold the question twice.
+    let isCurrent = true;
+    void commands.recoveryWaiting().then(async (copies) => {
+      if (!isCurrent || copies.length === 0) return;
+      const answer = await askInTurn(recoveryQuestion(copies));
+      if (answer === "yes") {
+        // A copy that couldn't be put back is named, and offered again (review W5).
+        const opened = await commands.recoveryOpen(copies);
+        if (opened.problems.length > 0) notify(opened.problems.join(" "));
+      } else if (answer === "other") void commands.recoveryLeave(copies);
+    });
     // B-22: a crash report Files hasn't asked about yet.
     void commands.diagnosticsCrashedLastTime().then((report) => {
       if (report === null) return;
@@ -488,6 +508,9 @@ export function App() {
       });
     });
     return () => {
+      isCurrent = false;
+      // Unmounting (or crashing into the fallback): Rust holds no close for this page.
+      void commands.windowStoppedListening();
       void asked.then((stop) => stop());
       void stale.then((stop) => stop());
       void restarted.then((stop) => stop());

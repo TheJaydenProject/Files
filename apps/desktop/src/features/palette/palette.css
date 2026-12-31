@@ -115,4 +115,13 @@
     background: Highlight;
     color: HighlightText;
   }
+
+  /* Its key, lit letters and reason read on the highlight too (review B-2). */
+  .palette-row[aria-selected="true"] *:not(input),
+  .palette-row[aria-selected="true"] .palette-why,
+  .palette-row[aria-selected="true"] .palette-lit,
+  .palette-row[aria-selected="true"] kbd {
+    color: HighlightText;
+    border-color: HighlightText;
+  }
 }

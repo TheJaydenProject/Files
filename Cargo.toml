@@ -44,3 +44,9 @@ tempfile = "3.27"
 windows = "0.101"
 # windows' #[implement] macro names this crate in the code it writes.
 windows-core = "0.101"
+
+[profile.release]
+# NFR-6 keeps files.exe within 45 MB: optimising across crates as one unit drops the
+# code no caller reaches (49.3 MB without), and the release build takes longer for it.
+lto = true
+codegen-units = 1

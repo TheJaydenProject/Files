@@ -428,14 +428,27 @@ pub struct DuplicateSet {
     pub paths: Vec<String>,
 }
 
+/// What Find duplicates found: the sets, and the files only in the cloud it left out.
+#[derive(Debug, Clone, PartialEq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct DuplicatesFound {
+    pub sets: Vec<DuplicateSet>,
+    /// Never read, since reading them would download them.
+    #[specta(type = u32)]
+    pub cloud_only: u64,
+    /// Folders only in the cloud, never looked in.
+    #[specta(type = u32)]
+    pub cloud_folders: u64,
+}
+
 /// Find duplicates' answers, by job, until the window that asked takes them.
 #[derive(Default)]
-pub struct FoundDuplicates(Arc<Mutex<HashMap<JobId, Vec<DuplicateSet>>>>);
+pub struct FoundDuplicates(Arc<Mutex<HashMap<JobId, DuplicatesFound>>>);
 
 /// Looks under one folder, its subfolders included, for files with the same content.
 struct DuplicatesJob {
     root: PathBuf,
-    found: Arc<Mutex<HashMap<JobId, Vec<DuplicateSet>>>>,
+    found: Arc<Mutex<HashMap<JobId, DuplicatesFound>>>,
 }
 
 impl JobWork for DuplicatesJob {
@@ -459,10 +472,15 @@ impl JobWork for DuplicatesJob {
                 paths: set.paths.iter().map(|p| p.display().to_string()).collect(),
             })
             .collect();
+        let found = DuplicatesFound {
+            sets,
+            cloud_only: last.cloud_only,
+            cloud_folders: last.cloud_folders,
+        };
         self.found
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(ctx.id(), sets);
+            .insert(ctx.id(), found);
         Ok(JobSummary {
             items_done: last.files_seen,
             items_skipped: 0,
@@ -513,7 +531,7 @@ pub fn duplicates_find(
 pub fn duplicates_found(
     state: tauri::State<'_, AppState>,
     request: JobRequest,
-) -> Option<Vec<DuplicateSet>> {
+) -> Option<DuplicatesFound> {
     state
         .duplicates
         .0
@@ -783,7 +801,8 @@ mod tests {
             found: Arc::clone(&found),
         });
         assert_eq!(ended.state, JobState::Done);
-        let sets = found.lock().unwrap().remove(&ended.job).expect("kept");
+        let kept = found.lock().unwrap().remove(&ended.job).expect("kept");
+        let sets = kept.sets;
         assert_eq!(sets.len(), 1);
         assert_eq!(sets[0].size, 10);
         let names: Vec<String> = sets[0]
@@ -792,5 +811,23 @@ mod tests {
             .map(|p| name_of(Path::new(p)))
             .collect();
         assert_eq!(names, ["one.bin", "two.bin"]);
+        assert_eq!(kept.cloud_only, 0);
+    }
+
+    #[test]
+    fn duplicates_tell_the_window_what_was_only_in_the_cloud() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("one.bin"), b"twin bytes").unwrap();
+        let away = dir.path().join("away.bin");
+        std::fs::write(&away, b"twin bytes").unwrap();
+        // OFFLINE: data not on this PC; reading it would download it.
+        files_win::set_attributes(&away, 0x1000).unwrap();
+        let found = Arc::new(Mutex::new(HashMap::new()));
+        let ended = run_job(DuplicatesJob {
+            root: dir.path().to_path_buf(),
+            found: Arc::clone(&found),
+        });
+        let kept = found.lock().unwrap().remove(&ended.job).expect("kept");
+        assert_eq!((kept.sets.len(), kept.cloud_only), (0, 1));
     }
 }

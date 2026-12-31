@@ -1,0 +1,10 @@
+{
+  "mean_ns": {
+    "hashing/all_six_16mib": 67554272,
+    "hashing/blake3_16mib": 4734465,
+    "hashing/sha256_16mib": 8321509,
+    "listing/read_and_sort_100k": 75216018,
+    "listing/sort_by_size_and_back_100k": 33057556,
+    "listing/sort_keys_100k": 39813926
+  }
+}
