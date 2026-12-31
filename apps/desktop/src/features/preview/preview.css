@@ -78,6 +78,14 @@
   object-fit: contain;
 }
 
+/* Video and sound (B-27): the player fits the panel, its controls along the bottom. */
+.preview-media {
+  display: block;
+  width: 100%;
+  max-height: 100%;
+  margin: auto;
+}
+
 /* Windows' High Contrast (forced colours) drops backgrounds: the splitter under the
    pointer or the focus takes the system's highlight. */
 @media (forced-colors: active) {

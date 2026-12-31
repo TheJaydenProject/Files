@@ -7,6 +7,8 @@ import {
   useState,
 } from "react";
 import { commands } from "../../bindings";
+import { activePane } from "../panes/active-pane";
+import { MediaPreview } from "./media-preview";
 import {
   decodeText,
   previewKind,
@@ -37,7 +39,8 @@ export interface PreviewTarget {
 type Shown =
   | { kind: "message"; text: string }
   | { kind: "text"; text: string; note: string | null }
-  | { kind: "picture"; url: string; isPdf: boolean };
+  | { kind: "picture"; url: string; isPdf: boolean }
+  | { kind: "media"; media: "video" | "audio"; url: string; name: string };
 
 /**
  * Opens a file for the panel and reads what it shows: a picture's URL (a PDF's is its
@@ -45,7 +48,8 @@ type Shown =
  */
 async function load(
   path: string,
-  kind: "text" | "picture" | "pdf",
+  name: string,
+  kind: "text" | "picture" | "pdf" | "video" | "audio",
 ): Promise<Shown> {
   const opened =
     kind === "pdf"
@@ -55,6 +59,9 @@ async function load(
     return { kind: "message", text: opened.error.message };
   }
   const { url, size } = opened.data;
+  if (kind === "video" || kind === "audio") {
+    return { kind: "media", media: kind, url, name };
+  }
   if (kind !== "text") return { kind: "picture", url, isPdf: kind === "pdf" };
   try {
     const answer = await fetch(url, {
@@ -126,7 +133,7 @@ export function PreviewPanel({
     }
     let isCurrent = true;
     const timer = setTimeout(() => {
-      void load(path, kind).then((next) => {
+      void load(path, name, kind).then((next) => {
         if (isCurrent) setShown(next);
       });
     }, SETTLE_MS);
@@ -219,6 +226,15 @@ export function PreviewPanel({
                 {shown.text}
               </pre>
             </>
+          )}
+          {shown.kind === "media" && (
+            <MediaPreview
+              key={shown.url}
+              kind={shown.media}
+              name={shown.name}
+              url={shown.url}
+              onOpenInApp={() => activePane()?.open()}
+            />
           )}
           {shown.kind === "picture" && (
             <img

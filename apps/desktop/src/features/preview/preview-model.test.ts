@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   decodeText,
+  mediaProblem,
   nextZoom,
   previewKind,
   TEXT_LIMIT,
@@ -48,6 +49,35 @@ test("text and pictures preview; other kinds say why not", () => {
 
 test("a PDF previews as its first page", () => {
   expect(previewKind("manual.PDF", 40 * MB)).toBe("pdf");
+});
+
+/** A WebView2 that plays what Chromium plays: MP4 (H.264, AAC), WebM, MP3, WAV, FLAC. */
+const chromium = (mime: string) =>
+  ["video/mp4", "video/webm", "audio/mpeg", "audio/wav", "audio/flac"].includes(
+    mime,
+  )
+    ? "maybe"
+    : "";
+
+test("mp4 and mp3 play (B-27)", () => {
+  expect(previewKind("recording.mp4", 900 * MB)).toBe("video");
+  expect(previewKind("song.MP3", 8 * MB)).toBe("audio");
+  expect(previewKind("voice.m4a", MB)).toBe("audio");
+  expect(previewKind("clip.webm", MB)).toBe("video");
+  // Whatever the size: the player reads parts as it plays.
+  expect(previewKind("film.mp4", 40_000 * MB)).toBe("video");
+  expect(mediaProblem("recording.mp4", chromium)).toBeNull();
+  expect(mediaProblem("song.mp3", chromium)).toBeNull();
+});
+
+test("an unsupported codec explains", () => {
+  expect(previewKind("film.mkv", MB)).toBe("video");
+  expect(mediaProblem("film.mkv", chromium)).toBe(
+    "WebView2 can't play .mkv files.",
+  );
+  expect(mediaProblem("talk.wma", chromium)).toBe(
+    "WebView2 can't play .wma files.",
+  );
 });
 
 test("a big text file shows its first 1 MB, and says so", () => {

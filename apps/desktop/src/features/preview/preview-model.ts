@@ -22,7 +22,31 @@ const PICTURES = new Set(
   "png jpg jpeg jfif gif webp bmp ico svg avif".split(" "),
 );
 
-export type PreviewKind = "text" | "picture" | "pdf" | { unsupported: string };
+/** Video and sound by extension, as the protocol types them (B-27). */
+const VIDEO = new Set("mp4 m4v webm ogv mov mkv avi wmv".split(" "));
+const AUDIO = new Set("mp3 m4a aac wav ogg oga opus flac weba wma".split(" "));
+
+/** The type each plays as, for canPlayType; a kind with none here can't play. */
+const MEDIA_TYPES: Readonly<Record<string, string>> = {
+  mp4: "video/mp4",
+  m4v: "video/mp4",
+  webm: "video/webm",
+  ogv: "video/ogg",
+  mov: "video/quicktime",
+  mkv: "video/x-matroska",
+  mp3: "audio/mpeg",
+  m4a: "audio/mp4",
+  aac: "audio/aac",
+  wav: "audio/wav",
+  ogg: "audio/ogg",
+  oga: "audio/ogg",
+  opus: "audio/ogg",
+  flac: "audio/flac",
+  weba: "audio/webm",
+};
+
+export type PreviewKind =
+  "text" | "picture" | "pdf" | "video" | "audio" | { unsupported: string };
 
 /**
  * Why a picture's URL didn't show: Rust's own reason when its answer gives one (a PDF
@@ -68,7 +92,25 @@ export function previewKind(name: string, sizeBytes: number): PreviewKind {
   }
   // Its first page, drawn by Windows: only that page is read, whatever the size.
   if (extension === "pdf") return "pdf";
+  // Played as it's read, a part at a time, whatever the size (B-27).
+  if (VIDEO.has(extension)) return "video";
+  if (AUDIO.has(extension)) return "audio";
   return { unsupported: `No preview for .${extension} files yet.` };
+}
+
+/**
+ * Why the WebView can't play `name`; null when it can. `canPlayType` is
+ * HTMLMediaElement's: "" for no, "maybe" or "probably" for yes. A kind with no type the
+ * WebView knows (.wma) can't play.
+ */
+export function mediaProblem(
+  name: string,
+  canPlayType: (mime: string) => string,
+): string | null {
+  const extension = extensionOf(name);
+  const mime = MEDIA_TYPES[extension];
+  if (mime !== undefined && canPlayType(mime) !== "") return null;
+  return `WebView2 can't play .${extension} files.`;
 }
 
 /** Said under a text file bigger than what the panel reads. */

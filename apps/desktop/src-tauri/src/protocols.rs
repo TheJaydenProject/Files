@@ -636,6 +636,19 @@ fn mime_of(path: &Path) -> &'static str {
         "ico" => "image/x-icon",
         "svg" => "image/svg+xml",
         "avif" => "image/avif",
+        // Video and sound the preview plays (B-27): the media pipeline goes by the type.
+        "mp4" | "m4v" => "video/mp4",
+        "webm" => "video/webm",
+        "ogv" => "video/ogg",
+        "mov" => "video/quicktime",
+        "mkv" => "video/x-matroska",
+        "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
+        "aac" => "audio/aac",
+        "wav" => "audio/wav",
+        "ogg" | "oga" | "opus" => "audio/ogg",
+        "flac" => "audio/flac",
+        "weba" => "audio/webm",
         _ => "application/octet-stream",
     }
 }
@@ -703,6 +716,37 @@ pub(crate) mod tests {
     use files_shell::StaPool;
 
     use super::*;
+
+    #[test]
+    fn seeking_uses_range_requests() {
+        // B-27: a <video> seeks by asking for a part; it gets that part, typed as video.
+        let dir = tempfile::tempdir().unwrap();
+        let clip = dir.path().join("clip.mp4");
+        let bytes: Vec<u8> = (0..=255u8).cycle().take(64 * 1024).collect();
+        std::fs::write(&clip, &bytes).unwrap();
+        let part = file_response(&clip, Some("bytes=1000-1999"));
+        assert_eq!(part.status(), 206);
+        assert_eq!(part.headers()["content-type"], "video/mp4");
+        assert_eq!(part.headers()["accept-ranges"], "bytes");
+        assert_eq!(part.headers()["content-range"], "bytes 1000-1999/65536");
+        assert_eq!(part.body().as_slice(), &bytes[1000..2000]);
+        // The first ask is open-ended; the answer says how long the file is.
+        let first = file_response(&clip, Some("bytes=0-"));
+        assert_eq!(first.status(), 206);
+        assert_eq!(first.headers()["content-range"], "bytes 0-65535/65536");
+        // Sound and other kinds the WebView plays are typed too.
+        for (name, mime) in [
+            ("a.mp3", "audio/mpeg"),
+            ("a.m4a", "audio/mp4"),
+            ("a.wav", "audio/wav"),
+            ("a.ogg", "audio/ogg"),
+            ("a.flac", "audio/flac"),
+            ("a.webm", "video/webm"),
+            ("a.MP4", "video/mp4"),
+        ] {
+            assert_eq!(mime_of(Path::new(name)), mime, "{name}");
+        }
+    }
 
     #[test]
     fn an_icon_url_answers_with_a_png_that_may_be_kept() {
