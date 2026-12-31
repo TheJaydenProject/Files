@@ -49,16 +49,30 @@ pub fn utc_offset_minutes() -> i32 {
 /// How many minutes the local time was, or will be, ahead of UTC at `ms` milliseconds
 /// since 1970 (UTC), by this PC's time zone and that year's summer-time rules: a file
 /// saved in summer reads its summer hour in winter too. The offset now when Windows can't
-/// say. Remembered by day, as a folder grouped by date asks about each of its files.
+/// say. Remembered by day, as a folder grouped by date asks about each of its files; the
+/// days are forgotten when the zone's offset now changes (read at most once a second), so
+/// a zone changed while Files runs shows in the next listing read (review A-M9).
 //
-// SIMPLIFICATION: days are remembered for the thread's life, so a time zone changed while
-// Files runs shows in dates already seen only after a restart; the upgrade path is
-// clearing the days on WM_TIMECHANGE.
+// SIMPLIFICATION: a change between two zones with the same offset now but different
+// summer-time rules isn't seen until Files restarts, and a listing already shown keeps its
+// date groups until it is read again (F5); the upgrade path is clearing the days and
+// regrouping open listings on WM_TIMECHANGE.
 pub fn utc_offset_minutes_at(ms: i64) -> i32 {
     thread_local! {
         static DAYS: std::cell::RefCell<DayCache> = std::cell::RefCell::new(DayCache::default());
     }
-    DAYS.with(|days| days.borrow_mut().offset(ms, offset_from_windows))
+    DAYS.with(|days| {
+        let mut days = days.borrow_mut();
+        let now = std::time::Instant::now();
+        let is_due = days
+            .zone_read
+            .is_none_or(|read| now.duration_since(read) >= std::time::Duration::from_secs(1));
+        if is_due {
+            days.zone_read = Some(now);
+            days.follow_zone(utc_offset_minutes());
+        }
+        days.offset(ms, offset_from_windows)
+    })
 }
 
 const DAY_MS: i64 = 86_400_000;
@@ -69,11 +83,26 @@ const DAY_MS: i64 = 86_400_000;
 struct DayCache {
     /// The day's offset, or None for a day whose clocks change.
     days: std::collections::HashMap<i64, Option<i32>>,
+    /// The zone's offset now when the days were remembered.
+    zone: Option<i32>,
+    /// When the offset now was last read.
+    zone_read: Option<std::time::Instant>,
 }
 
 impl DayCache {
     /// About 22 years of days, then they're forgotten and looked up again.
     const KEPT: usize = 8192;
+
+    /// The zone's offset now: one other than the days were remembered under means the
+    /// zone (or the clock's season) changed, and the days are looked up again.
+    fn follow_zone(&mut self, offset_now: i32) {
+        if self.zone != Some(offset_now) {
+            if self.zone.is_some() {
+                self.days.clear();
+            }
+            self.zone = Some(offset_now);
+        }
+    }
 
     fn offset(&mut self, ms: i64, lookup: impl Fn(i64) -> i32) -> i32 {
         let day = ms.div_euclid(DAY_MS);
@@ -197,6 +226,22 @@ mod tests {
             assert_eq!(days.offset(ms, lookup), europe(ms), "{ms}");
         }
         assert_eq!(asked.get(), 2 + 2 + 96);
+    }
+
+    #[test]
+    fn a_time_zone_changed_while_files_runs_takes_effect() {
+        // Review A-M9: days were remembered for the thread's life, so a zone changed while
+        // Files ran never showed in dates already seen.
+        let july = 1_782_864_000_000;
+        let mut days = DayCache::default();
+        days.follow_zone(120);
+        assert_eq!(days.offset(july, |_| 120), 120);
+        // Another zone: its offset now differs, and the days remembered go.
+        days.follow_zone(-300);
+        assert_eq!(days.offset(july, |_| -240), -240);
+        // The same zone again forgets nothing.
+        days.follow_zone(-300);
+        assert_eq!(days.offset(july, |_| 0), -240);
     }
 
     #[test]
