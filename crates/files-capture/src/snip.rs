@@ -63,6 +63,7 @@ pub fn take_still(request: &CaptureRequest, folder: &Path) -> Result<Option<Capt
         kind: request.kind,
         bytes,
         region: region.map(|r| [r.x, r.y, r.width, r.height]),
+        screens: crate::overlay::screens_now(),
         // Saved either way; the note says when the clipboard refused it.
         note: clipboard
             .err()

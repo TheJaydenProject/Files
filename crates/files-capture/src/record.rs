@@ -494,6 +494,7 @@ pub fn record(
             RecordTarget::Region(r) => Some([r.x, r.y, r.width, r.height]),
             RecordTarget::Window { .. } => None,
         },
+        screens: crate::overlay::screens_now(),
         note,
     }))
 }

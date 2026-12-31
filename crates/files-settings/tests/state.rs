@@ -245,6 +245,7 @@ fn the_last_region_is_kept_as_part_two_spells_it() {
     let captures = CapturesState {
         last: vec![-1920, 40, 640, 480],
         last_layout: "b3f1c0de".to_owned(),
+        under: vec![[-1920, 0, 1920, 1080]],
     };
     save_captures(&dir, &captures).unwrap();
     let text = std::fs::read_to_string(dir.state()).unwrap();

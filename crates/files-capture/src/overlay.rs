@@ -65,13 +65,28 @@ pub fn layout_key(monitors: &[[i32; 4]]) -> String {
     format!("{hash:016x}")
 }
 
-/// Whether `region` lies wholly on one of `monitors` (B-35). Counted in 64 bits.
-pub fn wholly_on_a_monitor(region: [i32; 4], monitors: &[[i32; 4]]) -> bool {
+/// The monitors now (`[x, y, width, height]` each), as a capture keeps them with its region
+/// (13A fix X25); none when Windows can't say.
+pub fn screens_now() -> Vec<[i32; 4]> {
+    files_win::monitors()
+        .unwrap_or_default()
+        .iter()
+        .map(|m| [m.rect.left, m.rect.top, m.rect.width(), m.rect.height()])
+        .collect()
+}
+
+/// The monitors among `monitors` that `region` overlaps, in their order. Counted in 64
+/// bits.
+pub fn monitors_under(region: [i32; 4], monitors: &[[i32; 4]]) -> Vec<[i32; 4]> {
     let [x, y, width, height] = region.map(i64::from);
-    monitors.iter().any(|m| {
-        let [mx, my, mw, mh] = m.map(i64::from);
-        x >= mx && y >= my && x + width <= mx + mw && y + height <= my + mh
-    })
+    monitors
+        .iter()
+        .filter(|m| {
+            let [mx, my, mw, mh] = m.map(i64::from);
+            x < mx + mw && mx < x + width && y < my + mh && my < y + height
+        })
+        .copied()
+        .collect()
 }
 
 /// A region (`[x, y, width, height]`: `[captures] last`, or one main sends) as the

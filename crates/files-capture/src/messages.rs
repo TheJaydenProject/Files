@@ -127,6 +127,10 @@ pub struct CaptureDone {
     /// The region taken, which main keeps as `[captures] last`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub region: Option<[i32; 4]>,
+    /// The monitors when it was taken (`[x, y, width, height]` each), which main keeps
+    /// with the region (13A fix X25); main may hear of the capture much later.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub screens: Vec<[i32; 4]>,
     /// What the note says besides where it went ("scaled down to fit 4096 pixels").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,

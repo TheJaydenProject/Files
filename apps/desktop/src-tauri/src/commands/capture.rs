@@ -294,15 +294,7 @@ pub fn capture_ended(app: &tauri::AppHandle, event: &CaptureEvent) {
     if let CaptureEvent::Done(done) = event
         && let Some(region) = done.region
     {
-        let screens: Vec<[i32; 4]> = files_win::monitors()
-            .unwrap_or_default()
-            .iter()
-            .map(|m| [m.rect.left, m.rect.top, m.rect.width(), m.rect.height()])
-            .collect();
-        let kept = files_settings::CapturesState {
-            last: region.to_vec(),
-            last_layout: files_capture::layout_key(&screens),
-        };
+        let kept = kept_captures(region, &screens_when_taken(done));
         if let Err(e) = files_settings::save_captures(state.settings.dir(), &kept) {
             tracing::warn!(error = %e, "the last region wasn't kept");
         }
@@ -970,6 +962,29 @@ fn name_and_place(done: &files_capture::CaptureDone, root: &Path) -> (String, St
     (name, place)
 }
 
+/// The monitors when `done` was taken, as the helper saw them then (13A fix X25: main
+/// may hear of a capture long after, Files having been closed); a helper that didn't
+/// send them gives way to the monitors now.
+fn screens_when_taken(done: &files_capture::CaptureDone) -> Vec<[i32; 4]> {
+    if !done.screens.is_empty() {
+        return done.screens.clone();
+    }
+    files_win::monitors()
+        .unwrap_or_default()
+        .iter()
+        .map(|m| [m.rect.left, m.rect.top, m.rect.width(), m.rect.height()])
+        .collect()
+}
+
+/// What state.toml keeps of a region taken on `screens` (the monitors when it was taken).
+pub fn kept_captures(region: [i32; 4], screens: &[[i32; 4]]) -> files_settings::CapturesState {
+    files_settings::CapturesState {
+        last: region.to_vec(),
+        last_layout: files_capture::layout_key(screens),
+        under: files_capture::monitors_under(region, screens),
+    }
+}
+
 /// The region "Capture the last region again" takes: state.toml's `[captures] last`,
 /// clipped to the `screens` there are now (`[x, y, width, height]` each). A hand-edited
 /// or stale one can't ask for a huge picture, nor record nothing off every screen (B-2).
@@ -986,11 +1001,15 @@ pub fn last_region(
             ));
         }
     };
-    // The monitors changed since it was grabbed (one unplugged, one moved): a region not
-    // wholly on a monitor now would capture something else, or nothing (B-35).
+    // The monitors changed since it was grabbed (B-35): it is taken at once only while
+    // every monitor it lay on is still there as it was, so it shows what it showed then;
+    // one unplugged or moved asks, even when the region now lands on another (13A fix
+    // X25). A state.toml from before the monitors under it were kept asks too.
     let is_same_layout = captures.last_layout.is_empty()
         || captures.last_layout == files_capture::layout_key(screens);
-    if !is_same_layout && !files_capture::wholly_on_a_monitor(region, screens) {
+    let are_its_screens_there =
+        !captures.under.is_empty() && captures.under.iter().all(|m| screens.contains(m));
+    if !is_same_layout && !are_its_screens_there {
         return Ok(LastRegion::OffScreen);
     }
     files_capture::region_on_screen(region, screens)
@@ -1068,10 +1087,35 @@ mod tests {
     const SCREENS: [[i32; 4]; 2] = [[0, 0, 2560, 1440], [-1920, 200, 1920, 1080]];
 
     fn kept_on(region: [i32; 4], screens: &[[i32; 4]]) -> files_settings::CapturesState {
-        files_settings::CapturesState {
-            last: region.to_vec(),
-            last_layout: files_capture::layout_key(screens),
-        }
+        kept_captures(region, screens)
+    }
+
+    #[test]
+    fn a_region_on_screens_still_there_is_taken_however_others_changed() {
+        // 13A fix X25 (review B-M3): across both screens, then a third plugged in: the
+        // screens under it are as they were, so it is taken at once.
+        let kept = kept_on([-320, 300, 640, 480], &SCREENS);
+        assert_eq!(kept.under, vec![SCREENS[0], SCREENS[1]]);
+        let three = [SCREENS[0], SCREENS[1], [2560, 0, 1920, 1080]];
+        assert_eq!(
+            last_region(&kept, &three).unwrap(),
+            LastRegion::Capture([-320, 300, 640, 480])
+        );
+    }
+
+    #[test]
+    fn a_region_whose_screen_moved_or_went_asks_even_if_it_lands_on_another() {
+        // 13A fix X25: the left screen unplugged and another put where it was, a little
+        // higher: the region lies wholly on the new one, which isn't what it showed.
+        let kept = kept_on([-1920, 240, 640, 480], &SCREENS);
+        let moved = [SCREENS[0], [-1920, 0, 1920, 1080]];
+        assert_eq!(last_region(&kept, &moved).unwrap(), LastRegion::OffScreen);
+        // A state.toml from before the screens under it were kept asks too.
+        let old = files_settings::CapturesState {
+            under: Vec::new(),
+            ..kept
+        };
+        assert_eq!(last_region(&old, &moved).unwrap(), LastRegion::OffScreen);
     }
 
     #[test]
@@ -1124,6 +1168,7 @@ mod tests {
         let kept = files_settings::CapturesState {
             last: vec![-1920, 240, 640, 480],
             last_layout: String::new(),
+            under: Vec::new(),
         };
         assert_eq!(
             last_region(&kept, &SCREENS).unwrap(),
@@ -1139,6 +1184,7 @@ mod tests {
             let bad = files_settings::CapturesState {
                 last: bad,
                 last_layout: String::new(),
+                under: Vec::new(),
             };
             assert!(last_region(&bad, &SCREENS).is_err(), "{:?}", bad.last);
         }
@@ -1151,6 +1197,7 @@ mod tests {
         let huge = files_settings::CapturesState {
             last: vec![0, 0, 192_000, 108_000],
             last_layout: files_capture::layout_key(&SCREENS),
+            under: vec![SCREENS[0]],
         };
         assert_eq!(
             last_region(&huge, &SCREENS).unwrap(),
@@ -1159,6 +1206,7 @@ mod tests {
         let gone = files_settings::CapturesState {
             last: vec![5_000, 5_000, 640, 480],
             last_layout: files_capture::layout_key(&SCREENS),
+            under: vec![SCREENS[0]],
         };
         assert_eq!(
             last_region(&gone, &SCREENS).unwrap_err().message,
@@ -1355,6 +1403,7 @@ mod tests {
                 kind: CaptureKind::Screen,
                 bytes: 1,
                 region: None,
+                screens: Vec::new(),
                 note: note.map(str::to_owned),
             })
         };
@@ -1393,6 +1442,7 @@ mod tests {
                 kind: CaptureKind::Mp4,
                 bytes: 1,
                 region: None,
+                screens: Vec::new(),
                 note: note.map(str::to_owned),
             });
             recording_note_of(&event, root, copy)
@@ -1417,6 +1467,7 @@ mod tests {
             kind: CaptureKind::Gif,
             bytes: 9 * 1024 * 1024,
             region: None,
+            screens: Vec::new(),
             note: Some("It is 9.0 MB; \"As MP4 instead\" swaps it for a smaller MP4.".into()),
         });
         assert_eq!(

@@ -223,6 +223,10 @@ pub struct CapturesState {
     /// The monitor layout `last` was grabbed on, as files-capture's `layout_key` writes
     /// it (B-35); empty in a state.toml from before it was kept.
     pub last_layout: String,
+    /// The monitors `last` lay on when it was grabbed (`[x, y, width, height]` each): it
+    /// is taken again at once only while they are all still there as they were (13A fix
+    /// X25); empty in a state.toml from before they were kept.
+    pub under: Vec<[i32; 4]>,
 }
 
 /// `[editor]` in state.toml: whether the folder pane shows, its width, and the tabs that
