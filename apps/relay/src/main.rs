@@ -53,7 +53,7 @@ fn config_of(args: &Args) -> Result<RelayConfig, String> {
     Ok(RelayConfig {
         allowed,
         tls,
-        tap: None,
+        ..RelayConfig::default()
     })
 }
 

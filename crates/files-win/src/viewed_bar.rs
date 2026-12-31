@@ -1,7 +1,9 @@
 //! The "being viewed" banner (DESIGN 11: "a visible 'being viewed' banner while a session
 //! runs"): a small bar at the top of the primary monitor naming the PC that views this one,
-//! with Disconnect. It stays on top and out of the picture the viewer gets
-//! (WDA_EXCLUDEFROMCAPTURE). It only shows during a real Link session, so no test runs it.
+//! with Disconnect. It stays on top (raised again above the blanking windows) and out of
+//! the picture the viewer gets (WDA_EXCLUDEFROMCAPTURE). Other programs can't close it:
+//! only Files takes it down. It shows only during a real Link session; its test makes one
+//! hidden and off every monitor.
 
 use std::ffi::c_void;
 use std::io;
@@ -15,15 +17,20 @@ use windows::Win32::System::SystemServices::SS_CENTERIMAGE;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::{
     BS_PUSHBUTTON, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_USERDATA,
-    GetMessageW, GetWindowLongPtrW, HMENU, MSG, MoveWindow, PostMessageW, PostQuitMessage,
-    RegisterClassExW, SW_SHOWNOACTIVATE, SendMessageW, SetWindowDisplayAffinity, SetWindowLongPtrW,
-    ShowWindow, TranslateMessage, WDA_EXCLUDEFROMCAPTURE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND,
+    GetMessageW, GetWindowLongPtrW, HMENU, HWND_TOPMOST, MSG, MoveWindow, PostMessageW,
+    PostQuitMessage, RegisterClassExW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SendMessageW, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    TranslateMessage, WDA_EXCLUDEFROMCAPTURE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_COMMAND,
     WM_DESTROY, WM_SETFONT, WNDCLASSEXW, WS_BORDER, WS_CHILD, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
     WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
 };
 use windows::core::{HSTRING, w};
 
 const DISCONNECT_ID: i32 = 1;
+/// Files' own word to take the banner down; WM_CLOSE from anyone else is ignored.
+const TAKE_DOWN: u32 = WM_APP + 1;
+/// Back on top of every topmost window (the blanking windows come later).
+const RAISE: u32 = WM_APP + 2;
 /// Sizes at 96 DPI.
 const LABEL_WIDTH: i32 = 300;
 const BUTTON_WIDTH: i32 = 110;
@@ -41,12 +48,21 @@ pub struct ViewedBar {
 impl ViewedBar {
     /// Shows "`text`" with a Disconnect button that calls `on_disconnect`.
     pub fn show(text: &str, on_disconnect: impl Fn() + Send + 'static) -> io::Result<ViewedBar> {
+        ViewedBar::make(text, Box::new(on_disconnect), true)
+    }
+
+    /// The banner made but never shown, off every monitor: for its test.
+    #[cfg(test)]
+    fn hidden(text: &str) -> io::Result<ViewedBar> {
+        ViewedBar::make(text, Box::new(|| {}), false)
+    }
+
+    fn make(text: &str, on_disconnect: OnDisconnect, shown: bool) -> io::Result<ViewedBar> {
         let (ready, hear_ready) = mpsc::channel::<io::Result<isize>>();
         let text = text.to_owned();
-        let on_disconnect: OnDisconnect = Box::new(on_disconnect);
         let thread = thread::Builder::new()
             .name("viewed-bar".into())
-            .spawn(move || run_bar(&text, on_disconnect, &ready))?;
+            .spawn(move || run_bar(&text, on_disconnect, shown, &ready))?;
         match hear_ready.recv() {
             Ok(Ok(window)) => Ok(ViewedBar {
                 window,
@@ -59,6 +75,20 @@ impl ViewedBar {
             Err(_) => Err(io::Error::other("the banner's thread ended")),
         }
     }
+
+    /// Puts the banner back on top of every topmost window: after the blanking windows
+    /// show, so the person at this PC still sees who views it and Disconnect.
+    pub fn raise(&self) {
+        // SAFETY: posting to a window that's gone fails harmlessly.
+        unsafe {
+            let _ = PostMessageW(
+                Some(HWND(self.window as *mut c_void)),
+                RAISE,
+                WPARAM(0),
+                LPARAM(0),
+            );
+        }
+    }
 }
 
 impl Drop for ViewedBar {
@@ -67,7 +97,7 @@ impl Drop for ViewedBar {
         unsafe {
             let _ = PostMessageW(
                 Some(HWND(self.window as *mut c_void)),
-                WM_CLOSE,
+                TAKE_DOWN,
                 WPARAM(0),
                 LPARAM(0),
             );
@@ -78,8 +108,13 @@ impl Drop for ViewedBar {
     }
 }
 
-/// The banner's thread: makes the window and runs its messages until it closes.
-fn run_bar(text: &str, on_disconnect: OnDisconnect, ready: &mpsc::Sender<io::Result<isize>>) {
+/// The banner's thread: makes the window and runs its messages until Files takes it down.
+fn run_bar(
+    text: &str,
+    on_disconnect: OnDisconnect,
+    shown: bool,
+    ready: &mpsc::Sender<io::Result<isize>>,
+) {
     let class = w!("FilesViewedBar");
     // SAFETY (whole block): a window class and windows of this thread's own;
     // GWLP_USERDATA holds the boxed callback from creation until WM_DESTROY frees it.
@@ -172,10 +207,16 @@ fn run_bar(text: &str, on_disconnect: OnDisconnect, ready: &mpsc::Sender<io::Res
             .into_iter()
             .find(|m| m.primary)
             .map(|m| m.rect);
-        let (left, top) =
-            primary.map_or((0, 0), |r| (r.left + (r.width() - width).max(0) / 2, r.top));
+        let (left, top) = if shown {
+            primary.map_or((0, 0), |r| (r.left + (r.width() - width).max(0) / 2, r.top))
+        } else {
+            // Off every monitor, and never shown.
+            (-32_000, -32_000)
+        };
         let _ = MoveWindow(hwnd, left, top, width, height, true);
-        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        if shown {
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        }
         let _ = ready.send(Ok(hwnd.0 as isize));
         let mut message = MSG::default();
         while GetMessageW(&raw mut message, None, 0, 0).as_bool() {
@@ -202,8 +243,22 @@ unsafe extern "system" fn bar_procedure(
                 }
                 LRESULT(0)
             }
-            WM_CLOSE => {
+            // From another program, or Alt+F4: the banner stays while the session runs.
+            WM_CLOSE => LRESULT(0),
+            TAKE_DOWN => {
                 let _ = DestroyWindow(hwnd);
+                LRESULT(0)
+            }
+            RAISE => {
+                let _ = SetWindowPos(
+                    hwnd,
+                    Some(HWND_TOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
                 LRESULT(0)
             }
             WM_DESTROY => {
@@ -216,5 +271,37 @@ unsafe extern "system" fn bar_procedure(
             }
             _ => DefWindowProcW(hwnd, message, wparam, lparam),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use windows::Win32::UI::WindowsAndMessaging::{IsWindow, IsWindowVisible};
+
+    use super::*;
+
+    #[test]
+    fn the_banner_ignores_close_from_other_programs() {
+        // Made hidden and off every monitor: nothing shows on the owner's screens.
+        let bar = ViewedBar::hidden("laptop is viewing this PC").unwrap();
+        let hwnd = HWND(bar.window as *mut c_void);
+        // SAFETY: plain calls on a window this test made; SendMessageW waits for the bar's
+        // thread to handle it.
+        let (after_close, visible) = unsafe {
+            // What another program (or Alt+F4) sends: ignored.
+            SendMessageW(hwnd, WM_CLOSE, None, None);
+            (
+                IsWindow(Some(hwnd)).as_bool(),
+                IsWindowVisible(hwnd).as_bool(),
+            )
+        };
+        assert!(after_close, "the banner stays while the session runs");
+        assert!(!visible);
+        drop(bar);
+        // SAFETY: a plain check of a window handle.
+        assert!(
+            !unsafe { IsWindow(Some(hwnd)) }.as_bool(),
+            "Files takes it down"
+        );
     }
 }

@@ -1,5 +1,12 @@
 import { expect, test } from "bun:test";
-import { base64ToBytes, codecOf, nalTypes } from "./decoder";
+import {
+  base64ToBytes,
+  codecOf,
+  fitsCanvas,
+  keepsUnit,
+  MOST_WAITING,
+  nalTypes,
+} from "./decoder";
 
 const bytes = (...values: number[]) => new Uint8Array(values);
 
@@ -35,6 +42,27 @@ test("the codec string comes from the SPS: profile, constraints, level", () => {
   expect(codecOf(au)).toBe("avc1.4d4028");
   // No SPS in it: no codec to configure yet.
   expect(codecOf(bytes(0, 0, 0, 1, 0x41, 1))).toBeNull();
+});
+
+test("a picture larger than 8K isn't painted (K12)", () => {
+  expect(fitsCanvas(1920, 1080)).toBe(true);
+  expect(fitsCanvas(7680, 4320)).toBe(true);
+  expect(fitsCanvas(7681, 4320)).toBe(false);
+  expect(fitsCanvas(64, 100_000)).toBe(false);
+});
+
+test("with too many units waiting for the decoder, video waits for the next key frame (K12)", () => {
+  const calm = { keep: true, isDropping: false };
+  expect(keepsUnit(2, false, false)).toEqual(calm);
+  expect(keepsUnit(MOST_WAITING + 1, false, false)).toEqual({
+    keep: false,
+    isDropping: true,
+  });
+  // Even a key frame waits while the decoder is that far behind.
+  expect(keepsUnit(MOST_WAITING + 1, true, true).keep).toBe(false);
+  // Caught up, a delta frame still waits: it needs the frames dropped.
+  expect(keepsUnit(0, false, true)).toEqual({ keep: false, isDropping: true });
+  expect(keepsUnit(0, true, true)).toEqual(calm);
 });
 
 test("base64 turns back into the access unit's bytes", () => {

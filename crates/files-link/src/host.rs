@@ -6,23 +6,25 @@
 //! touches the real desktop comes through `HostDesk`, so tests run whole sessions with
 //! fakes.
 
+use std::collections::HashMap;
 use std::io;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
-use tokio::time::MissedTickBehavior;
+use tokio::time::{MissedTickBehavior, timeout};
 
 use crate::LinkError;
-use crate::codec::{Message, Screen, Stats};
+use crate::codec::{InputEvent, Message, MouseButton, Screen, Stats};
 use crate::identity::{Identity, fingerprint_of};
 use crate::input::{ComboGuard, InputSink};
 use crate::noise::{NoiseSession, handshake_responder};
 use crate::peers::{Allowed, Peer};
-use crate::relay_client::{RelayHost, RelayStatus};
+use crate::relay_client::{RelayHost, RelayPace, RelayStatus};
+use crate::text::clean_name;
 use crate::transport::{Frames, LanListener, TlsConfig};
 use crate::video::BitrateControl;
 
@@ -37,12 +39,18 @@ pub const VIEW_ONLY: &str =
     "View only: this PC doesn't let viewers drive it (Take over is off in its Settings, Link).";
 /// What the viewer is told when take over is turned on during the session.
 pub const TAKE_OVER: &str = "This PC lets you drive it now.";
+/// Why a session ends when the viewer stops reading or stops answering stats (DESIGN 10).
+pub const STOPPED_ANSWERING: &str = "The viewer stopped answering, so the session ended.";
 const GONE: &str = "The viewer went away.";
-/// A name longer than this is cut; a clipboard text longer than this is ignored.
-const LONGEST_NAME: usize = 64;
+/// A clipboard text longer than this is ignored.
 const LONGEST_CLIPBOARD: usize = 1024 * 1024;
 /// A viewer that hasn't said hello by then is let go.
 const HELLO_WITHIN: Duration = Duration::from_secs(10);
+/// The most a hello may take before its sender is allowed in.
+const HELLO_MOST: usize = 4 * 1024;
+/// Connections not yet allowed (shaking hands, saying hello, or being asked about) that a
+/// host keeps at once; more meanwhile are closed at once.
+const MOST_WAITING: usize = 8;
 /// How long `Host::stop` lets sessions say goodbye.
 const GOODBYE_WITHIN: Duration = Duration::from_secs(2);
 
@@ -141,6 +149,12 @@ pub struct Pace {
     pub stats: Duration,
     /// The consent question waits this long, then counts as Deny.
     pub consent: Duration,
+    /// A message not out to the network within this ends the session.
+    pub send_within: Duration,
+    /// The viewer answers each stats at once: none for this long ends the session.
+    pub answer_within: Duration,
+    /// A PC refused (Deny, or no answer) isn't asked about again for this long.
+    pub refuse_for: Duration,
 }
 
 impl Default for Pace {
@@ -149,14 +163,20 @@ impl Default for Pace {
             frame: Duration::from_millis(33),
             stats: Duration::from_secs(1),
             consent: Duration::from_secs(60),
+            send_within: Duration::from_secs(5),
+            answer_within: Duration::from_secs(10),
+            refuse_for: Duration::from_secs(180),
         }
     }
 }
 
-/// Asks the person at this PC the consent question; the answer comes on the receiver.
+/// Asks the person at this PC the consent question; the answer comes on the receiver. The
+/// host drops the receiver when it stops waiting (the viewer left), so the app can take
+/// the question down.
 pub type AskConsent = Arc<dyn Fn(ConsentRequest) -> oneshot::Receiver<ConsentAnswer> + Send + Sync>;
-/// Hears each session's events.
-pub type HostEvents = Arc<dyn Fn(HostEvent) + Send + Sync>;
+/// Hears each session's events. Refusing `Started` (the being-viewed banner couldn't
+/// show) ends that session before anything streams, with the reason given.
+pub type HostEvents = Arc<dyn Fn(HostEvent) -> Result<(), String> + Send + Sync>;
 
 /// Everything a session needs from the app.
 #[derive(Clone)]
@@ -173,12 +193,18 @@ fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
     value.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The sessions of one host: one at a time (its question included), and a way to end
+/// The session under way, if any, and the key of the PC it serves.
+type Held = Option<(u64, [u8; 32])>;
+
+/// The sessions of one host: one at a time (its question included) with the PC it
+/// serves, a few connections not yet allowed, the PCs refused lately, and a way to end
 /// them all.
 #[derive(Clone)]
 pub struct Sessions {
-    held: Arc<Mutex<Option<u64>>>,
+    held: Arc<Mutex<Held>>,
     ended: Arc<watch::Sender<u64>>,
+    waiting: Arc<AtomicUsize>,
+    refused: Arc<Mutex<HashMap<[u8; 32], Instant>>>,
 }
 
 impl Default for Sessions {
@@ -186,25 +212,68 @@ impl Default for Sessions {
         Sessions {
             held: Arc::new(Mutex::new(None)),
             ended: Arc::new(watch::Sender::new(0)),
+            waiting: Arc::new(AtomicUsize::new(0)),
+            refused: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+}
+
+/// A place among the connections not yet allowed; it frees itself when dropped.
+struct WaitingSlot(Arc<AtomicUsize>);
+
+impl Drop for WaitingSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// The one session's place; it frees itself when dropped, however the session ends.
+struct HeldSlot {
+    sessions: Sessions,
+    session: u64,
+}
+
+impl Drop for HeldSlot {
+    fn drop(&mut self) {
+        let mut held = lock(&self.sessions.held);
+        if held.is_some_and(|(session, _)| session == self.session) {
+            *held = None;
         }
     }
 }
 
 impl Sessions {
-    fn take(&self, session: u64) -> bool {
+    fn take(&self, session: u64, peer: [u8; 32]) -> Option<HeldSlot> {
         let mut held = lock(&self.held);
         if held.is_some() {
-            return false;
+            return None;
         }
-        *held = Some(session);
-        true
+        *held = Some((session, peer));
+        Some(HeldSlot {
+            sessions: self.clone(),
+            session,
+        })
     }
 
-    fn free(&self, session: u64) {
-        let mut held = lock(&self.held);
-        if *held == Some(session) {
-            *held = None;
-        }
+    /// A place among the connections not yet allowed; None when all are taken.
+    fn waiting_slot(&self) -> Option<WaitingSlot> {
+        self.waiting
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |now| {
+                (now < MOST_WAITING).then_some(now + 1)
+            })
+            .ok()
+            .map(|_| WaitingSlot(Arc::clone(&self.waiting)))
+    }
+
+    /// Whether `peer` was refused less than `within` ago.
+    fn refused_lately(&self, peer: &[u8; 32], within: Duration) -> bool {
+        let mut refused = lock(&self.refused);
+        refused.retain(|_, at| at.elapsed() < within);
+        refused.contains_key(peer)
+    }
+
+    fn refuse(&self, peer: [u8; 32]) {
+        lock(&self.refused).insert(peer, Instant::now());
     }
 
     /// Whether a session (or its question) is under way.
@@ -215,6 +284,14 @@ impl Sessions {
     /// Ends every session now: each says goodbye to its viewer.
     pub fn end_all(&self) {
         self.ended.send_modify(|n| *n = n.wrapping_add(1));
+    }
+
+    /// Ends the session under way when it is `peer`'s (a PC just forgotten).
+    pub fn end_peer(&self, peer: &[u8; 32]) {
+        let serving = lock(&self.held).is_some_and(|(_, held)| held == *peer);
+        if serving {
+            self.end_all();
+        }
     }
 }
 
@@ -231,19 +308,12 @@ fn now_ms() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
-/// A name another PC gave, made safe to show: no control characters, at most 64 of them.
-fn clean_name(name: &str) -> String {
-    let cleaned: String = name
-        .chars()
-        .filter(|c| !c.is_control())
-        .take(LONGEST_NAME)
-        .collect();
-    let cleaned = cleaned.trim();
-    if cleaned.is_empty() {
-        "A PC with no name".to_owned()
-    } else {
-        cleaned.to_owned()
-    }
+/// Says goodbye with `reason`, giving the network at most `within`.
+async fn bye(session: &mut NoiseSession, reason: &str, within: Duration) {
+    let goodbye = Message::Bye {
+        reason: reason.to_owned(),
+    };
+    let _ = timeout(within, session.send(&goodbye)).await;
 }
 
 /// Serves one viewer's connection to its end.
@@ -254,84 +324,162 @@ pub async fn serve_session(
     id: u64,
     sessions: Sessions,
 ) {
+    // A few connections not yet allowed at once: the rest close before anything else.
+    let Some(waiting) = sessions.waiting_slot() else {
+        return;
+    };
     let mut ended = sessions.ended.subscribe();
     let Ok(mut session) = handshake_responder(frames, &me).await else {
         return;
     };
-    let name = match tokio::time::timeout(HELLO_WITHIN, session.recv()).await {
+    let name = match timeout(HELLO_WITHIN, session.recv_within(HELLO_MOST)).await {
         Ok(Ok(Message::Hello { name, .. })) => clean_name(&name),
         _ => {
             session.close();
             return;
         }
     };
-    if !sessions.take(id) {
-        let _ = session
-            .send(&Message::Bye {
-                reason: BUSY.into(),
-            })
-            .await;
+    let Some(_held) = sessions.take(id, session.remote_public_key()) else {
+        bye(&mut session, BUSY, context.pace.send_within).await;
         session.close();
         return;
-    }
-    run(&mut session, &name, &context, id, &mut ended).await;
+    };
+    run(
+        &mut session,
+        &name,
+        &context,
+        id,
+        &mut ended,
+        &sessions,
+        waiting,
+    )
+    .await;
     session.close();
-    sessions.free(id);
 }
 
-/// The consent question (unless the viewer is pinned), then the stream.
+/// What became of the consent question.
+enum Asked {
+    Answer(ConsentAnswer),
+    /// No answer in time, or the question went away.
+    Unanswered,
+    /// The host stopped serving, or Disconnect.
+    Ended,
+    /// The viewer left meanwhile: the question is withdrawn.
+    ViewerLeft,
+}
+
+/// Asks the person at this PC about the viewer, reading the viewer meanwhile: what it
+/// sends before it is allowed in is dropped, and its leaving withdraws the question (the
+/// answer's channel is dropped with this future).
+async fn ask(
+    session: &mut NoiseSession,
+    request: ConsentRequest,
+    within: Duration,
+    ended: &mut watch::Receiver<u64>,
+    context: &HostContext,
+) -> Asked {
+    let answer = timeout(within, (context.ask)(request));
+    tokio::pin!(answer);
+    loop {
+        tokio::select! {
+            answer = &mut answer => {
+                return match answer {
+                    Ok(Ok(answer)) => Asked::Answer(answer),
+                    _ => Asked::Unanswered,
+                };
+            }
+            () = told_to_end(ended) => return Asked::Ended,
+            message = session.recv() => match message {
+                Ok(Message::Bye { .. }) | Err(_) => return Asked::ViewerLeft,
+                Ok(_) => {}
+            },
+        }
+    }
+}
+
+/// Tells the app a session ended however it ends: a normal return, an abort (`Host::stop`
+/// running out of time) or a panic. Without it, the banner, the black screens and the
+/// ignored input would outlive the session.
+struct EndedGuard {
+    events: HostEvents,
+    session: u64,
+    reason: Option<String>,
+}
+
+impl Drop for EndedGuard {
+    fn drop(&mut self) {
+        let reason = self.reason.take().unwrap_or_else(|| ENDED.to_owned());
+        let _ = (self.events)(HostEvent::Ended {
+            session: self.session,
+            reason,
+        });
+    }
+}
+
+/// The consent question (unless the viewer is pinned, or was refused lately), then the
+/// stream.
 async fn run(
     session: &mut NoiseSession,
     name: &str,
     context: &HostContext,
     id: u64,
     ended: &mut watch::Receiver<u64>,
+    sessions: &Sessions,
+    waiting: WaitingSlot,
 ) {
     let viewer = session.remote_public_key();
     let fingerprint = fingerprint_of(&viewer);
+    let within = context.pace.send_within;
     if context.peers.allows(&viewer) {
         context.peers.seen(&viewer);
+    } else if sessions.refused_lately(&viewer, context.pace.refuse_for) {
+        // Refused a moment ago: not asked again yet, so a PC can't keep pulling Files to
+        // the front with the question.
+        bye(session, DENIED, within).await;
+        return;
     } else {
-        let asked = (context.ask)(ConsentRequest {
+        let request = ConsentRequest {
             name: name.to_owned(),
             fingerprint: fingerprint.clone(),
             public_key: viewer,
-        });
-        let answer = tokio::select! {
-            answer = tokio::time::timeout(context.pace.consent, asked) => match answer {
-                Ok(Ok(answer)) => answer,
-                // Not answered in time, or the question went away: no.
-                _ => ConsentAnswer::Deny,
-            },
-            () = told_to_end(ended) => ConsentAnswer::Deny,
         };
-        match answer {
-            ConsentAnswer::Deny => {
-                let _ = session
-                    .send(&Message::Bye {
-                        reason: DENIED.into(),
-                    })
-                    .await;
-                return;
-            }
-            ConsentAnswer::Always => {
+        match ask(session, request, context.pace.consent, ended, context).await {
+            Asked::Answer(ConsentAnswer::Once) => {}
+            Asked::Answer(ConsentAnswer::Always) => {
                 context
                     .peers
                     .pin(Peer::new(viewer, name, Allowed::Always, Some(now_ms())));
             }
-            ConsentAnswer::Once => {}
+            Asked::Answer(ConsentAnswer::Deny) | Asked::Unanswered => {
+                sessions.refuse(viewer);
+                bye(session, DENIED, within).await;
+                return;
+            }
+            Asked::Ended => {
+                bye(session, ENDED, within).await;
+                return;
+            }
+            Asked::ViewerLeft => return,
         }
     }
-    (context.events)(HostEvent::Started {
+    // Allowed: no longer one of the connections waiting.
+    drop(waiting);
+    let started = (context.events)(HostEvent::Started {
         session: id,
         name: name.to_owned(),
         fingerprint,
     });
-    let reason = stream(session, context, id, ended).await;
-    (context.events)(HostEvent::Ended {
+    let mut ending = EndedGuard {
+        events: Arc::clone(&context.events),
         session: id,
-        reason,
-    });
+        reason: None,
+    };
+    if let Err(reason) = started {
+        bye(session, &reason, within).await;
+        ending.reason = Some(reason);
+        return;
+    }
+    ending.reason = Some(stream(session, context, id, ended).await);
 }
 
 /// What the encoder thread is asked for.
@@ -390,54 +538,172 @@ impl Encoder {
     }
 }
 
-/// The stream: video out, input in, stats both ways, until either side ends it. Its end
-/// in words.
+/// The input that drives this PC, remembering what it holds down, so a session that ends
+/// mid-press (the viewer gone, take over turned off, an abort) never leaves a key or a
+/// button down here.
+struct HeldInput {
+    sink: Box<dyn InputSink>,
+    keys: Vec<(u16, bool)>,
+    buttons: Vec<MouseButton>,
+    at: (u16, u16),
+}
+
+impl HeldInput {
+    fn new(sink: Box<dyn InputSink>) -> HeldInput {
+        HeldInput {
+            sink,
+            keys: Vec::new(),
+            buttons: Vec::new(),
+            at: (0, 0),
+        }
+    }
+
+    fn apply(&mut self, event: &InputEvent) -> io::Result<()> {
+        match *event {
+            InputEvent::Key {
+                scan,
+                extended,
+                down,
+            } => {
+                let key = (scan, extended);
+                self.keys.retain(|held| *held != key);
+                if down {
+                    self.keys.push(key);
+                }
+            }
+            InputEvent::Mouse { x, y, button, down } => {
+                self.at = (x, y);
+                if let Some(button) = button {
+                    self.buttons.retain(|held| *held != button);
+                    if down {
+                        self.buttons.push(button);
+                    }
+                }
+            }
+            InputEvent::Wheel { .. } => {}
+        }
+        self.sink.apply(event)
+    }
+
+    /// Lets go of every key, then every button, still held.
+    fn release_all(&mut self) {
+        for (scan, extended) in std::mem::take(&mut self.keys).into_iter().rev() {
+            let _ = self.sink.apply(&InputEvent::Key {
+                scan,
+                extended,
+                down: false,
+            });
+        }
+        let (x, y) = self.at;
+        for button in std::mem::take(&mut self.buttons) {
+            let _ = self.sink.apply(&InputEvent::Mouse {
+                x,
+                y,
+                button: Some(button),
+                down: false,
+            });
+        }
+    }
+}
+
+impl Drop for HeldInput {
+    fn drop(&mut self) {
+        self.release_all();
+    }
+}
+
+/// Why the stream stopped sending.
+enum Stop {
+    Gone,
+    TooSlow,
+    Told,
+}
+
+impl Stop {
+    fn reason(&self) -> String {
+        match self {
+            Stop::Gone => GONE,
+            Stop::TooSlow => STOPPED_ANSWERING,
+            Stop::Told => ENDED,
+        }
+        .to_owned()
+    }
+}
+
+/// Sends `message` unless the network takes longer than `within`, or the session is told
+/// to end meanwhile. After a stop the session may be halfway through a message, so it
+/// closes and says nothing more.
+async fn deliver(
+    session: &mut NoiseSession,
+    message: &Message,
+    within: Duration,
+    ended: &mut watch::Receiver<u64>,
+) -> Result<(), Stop> {
+    tokio::select! {
+        sent = timeout(within, session.send(message)) => match sent {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(_)) => Err(Stop::Gone),
+            Err(_) => Err(Stop::TooSlow),
+        },
+        () = told_to_end(ended) => Err(Stop::Told),
+    }
+}
+
+/// The stream: video out, input in, stats both ways, until either side ends it, the
+/// viewer stops reading or answering, or the session is told to end. Its end in words.
 async fn stream(
     session: &mut NoiseSession,
     context: &HostContext,
     id: u64,
     ended: &mut watch::Receiver<u64>,
 ) -> String {
-    let (mut encoder, screen, mut input) = match Encoder::start(Arc::clone(&context.desk)).await {
+    let pace = context.pace;
+    let within = pace.send_within;
+    let started = tokio::select! {
+        started = Encoder::start(Arc::clone(&context.desk)) => started,
+        () = told_to_end(ended) => {
+            bye(session, ENDED, within).await;
+            return ENDED.into();
+        }
+    };
+    let (mut encoder, screen, input) = match started {
         Ok(started) => started,
         Err(e) => {
             let reason = format!("This PC couldn't show its screen: {e}");
-            let _ = session
-                .send(&Message::Bye {
-                    reason: reason.clone(),
-                })
-                .await;
+            bye(session, &reason, within).await;
             return reason;
         }
     };
+    let mut input = HeldInput::new(input);
+    macro_rules! say {
+        ($message:expr) => {
+            if let Err(stop) = deliver(session, &$message, within, ended).await {
+                session.close();
+                return stop.reason();
+            }
+        };
+    }
     let mut settings = context.settings.clone();
     let (host_name, mut take_over, mut blank) = {
         let now = settings.borrow_and_update();
         (now.name.clone(), now.take_over, now.blank)
     };
-    let hello = Message::Hello {
+    say!(Message::Hello {
         name: host_name,
         screens: vec![screen],
-    };
-    if session.send(&hello).await.is_err() {
-        return GONE.into();
+    });
+    say!(Message::Access { take_over });
+    if !take_over {
+        say!(Message::Notice {
+            text: VIEW_ONLY.into(),
+        });
     }
-    if !take_over
-        && session
-            .send(&Message::Notice {
-                text: VIEW_ONLY.into(),
-            })
-            .await
-            .is_err()
-    {
-        return GONE.into();
+    if blank {
+        say!(Message::Blank { on: true });
     }
-    if blank && session.send(&Message::Blank { on: true }).await.is_err() {
-        return GONE.into();
-    }
-    let mut frame_tick = tokio::time::interval(context.pace.frame);
+    let mut frame_tick = tokio::time::interval(pace.frame);
     frame_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    let stats_every = context.pace.stats;
+    let stats_every = pace.stats;
     let mut stats_tick =
         tokio::time::interval_at(tokio::time::Instant::now() + stats_every, stats_every);
     // The first frame is a key frame.
@@ -446,6 +712,10 @@ async fn stream(
     let mut bitrate = BitrateControl::default();
     let mut new_bitrate = None;
     let mut stats_sent: Option<Instant> = None;
+    let mut last_answer = Instant::now();
+    // Input counts only once the viewer has answered a stats message: what it sent before
+    // (while its owner was asked, say) is dropped, never queued for the moment of Allow.
+    let mut armed = false;
     let mut last = Stats::default();
     let (mut frames, mut bytes) = (0u32, 0u64);
     loop {
@@ -457,20 +727,17 @@ async fn stream(
                         frames += 1;
                         bytes += unit.au.len() as u64;
                         last.encode_ms = unit.encode_ms;
-                        let video = Message::Video {
+                        say!(Message::Video {
                             screen: 0,
                             ts: unit.ts_us,
                             keyframe: unit.keyframe,
                             au: unit.au,
-                        };
-                        if session.send(&video).await.is_err() {
-                            return GONE.into();
-                        }
+                        });
                     }
                     Some(Ok(None)) => {}
                     Some(Err(e)) => {
                         let reason = format!("This PC's screen stopped: {e}");
-                        let _ = session.send(&Message::Bye { reason: reason.clone() }).await;
+                        bye(session, &reason, within).await;
                         return reason;
                     }
                     None => return "This PC's screen stopped.".into(),
@@ -483,13 +750,15 @@ async fn stream(
                 }
             }
             _ = stats_tick.tick() => {
+                if last_answer.elapsed() > pace.answer_within {
+                    session.close();
+                    return STOPPED_ANSWERING.into();
+                }
                 let seconds = stats_every.as_secs_f32().max(0.001);
                 last.fps = (frames as f32 / seconds).round() as u32;
                 last.kbps = (bytes as f32 * 8.0 / 1000.0 / seconds).round() as u32;
                 (frames, bytes) = (0, 0);
-                if session.send(&Message::Stats(last)).await.is_err() {
-                    return GONE.into();
-                }
+                say!(Message::Stats(last));
                 stats_sent = Some(Instant::now());
             }
             changed = settings.changed() => {
@@ -500,26 +769,26 @@ async fn stream(
                     };
                     if now_takes_over != take_over {
                         take_over = now_takes_over;
-                        let text = if take_over { TAKE_OVER } else { VIEW_ONLY };
-                        if session.send(&Message::Notice { text: text.into() }).await.is_err() {
-                            return GONE.into();
+                        if !take_over {
+                            input.release_all();
                         }
+                        say!(Message::Access { take_over });
+                        let text = if take_over { TAKE_OVER } else { VIEW_ONLY };
+                        say!(Message::Notice { text: text.into() });
                     }
                     if now_blank != blank {
                         blank = now_blank;
-                        if session.send(&Message::Blank { on: blank }).await.is_err() {
-                            return GONE.into();
-                        }
+                        say!(Message::Blank { on: blank });
                     }
                 }
             }
             () = told_to_end(ended) => {
-                let _ = session.send(&Message::Bye { reason: ENDED.into() }).await;
+                bye(session, ENDED, within).await;
                 return ENDED.into();
             }
             message = session.recv() => match message {
                 Ok(Message::Input(event)) => {
-                    if !take_over {
+                    if !armed || !take_over {
                         continue;
                     }
                     match guard.check(&event) {
@@ -528,31 +797,28 @@ async fn stream(
                             // viewer's to see on screen, not a reason to end.
                             let _ = input.apply(&event);
                         }
-                        Err(reason) => {
-                            let notice = Message::Notice { text: reason.into() };
-                            if session.send(&notice).await.is_err() {
-                                return GONE.into();
-                            }
-                        }
+                        Err(reason) => say!(Message::Notice { text: reason.into() }),
                     }
                 }
                 Ok(Message::Clipboard { text }) => {
-                    if take_over && text.len() <= LONGEST_CLIPBOARD {
+                    if armed && take_over && text.len() <= LONGEST_CLIPBOARD {
                         let _ = context.desk.set_clipboard(&text);
                     }
                 }
                 Ok(Message::Stats(theirs)) => {
+                    last_answer = Instant::now();
                     if let Some(sent) = stats_sent.take() {
+                        armed = true;
                         last.rtt_ms = u32::try_from(sent.elapsed().as_millis()).unwrap_or(u32::MAX);
                         if let Some(bps) = bitrate.on_round_trip(last.rtt_ms, Instant::now()) {
                             new_bitrate = Some(bps);
                         }
                     }
                     let both = Stats { decode_ms: theirs.decode_ms, ..last };
-                    (context.events)(HostEvent::Stats { session: id, stats: both });
+                    let _ = (context.events)(HostEvent::Stats { session: id, stats: both });
                 }
                 Ok(Message::Bye { .. }) => return "The viewer ended the session.".into(),
-                // Hello again, video, blank: not the viewer's to send.
+                // Hello again, video, blank, access: not the viewer's to send.
                 Ok(_) => {}
                 Err(LinkError::Closed) => return GONE.into(),
                 Err(e) => return e.to_string(),
@@ -568,6 +834,8 @@ pub struct HostConfig {
     pub lan: Option<SocketAddr>,
     /// The relay to wait at, and its TLS settings (None: Windows' own check).
     pub relay: Option<(String, Option<TlsConfig>)>,
+    /// How the host notices a silent relay, and waits after another socket took its place.
+    pub relay_pace: RelayPace,
 }
 
 /// Server mode: viewers on the LAN and through the relay, one session at a time.
@@ -615,7 +883,7 @@ impl Host {
         }
         let (mut relay_status, mut relay_online) = (None, None);
         if let Some((url, tls)) = config.relay {
-            let mut relay = RelayHost::start(url, Arc::clone(&me), tls);
+            let mut relay = RelayHost::start_with(url, Arc::clone(&me), tls, config.relay_pace);
             relay_status = Some(relay.watch_status());
             relay_online = Some(relay.watch_online());
             let (me, context, sessions, next_id) = (
@@ -685,14 +953,26 @@ impl Host {
         self.sessions.end_all();
     }
 
-    /// Stops serving: running sessions say goodbye and end, then nothing more is taken.
-    pub async fn stop(self) {
+    /// Ends the session under way when it is `peer`'s: a PC just forgotten in Settings.
+    pub fn end_peer(&self, peer: &[u8; 32]) {
+        self.sessions.end_peer(peer);
+    }
+
+    /// Stops serving: running sessions say goodbye and end, then the listeners close. Once
+    /// it returns the LAN port is free again, so a host started next can take it.
+    pub async fn stop(mut self) {
         self.sessions.end_all();
         let until = Instant::now() + GOODBYE_WITHIN;
         while self.sessions.is_busy() && Instant::now() < until {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        drop(self);
+        let tasks = std::mem::take(&mut self.tasks);
+        for task in &tasks {
+            task.abort();
+        }
+        for task in tasks {
+            let _ = task.await;
+        }
     }
 }
 
@@ -710,7 +990,7 @@ mod tests {
     use std::time::Instant;
 
     use super::*;
-    use crate::{InputEvent, Peers, handshake_initiator};
+    use crate::{InputEvent, MouseButton, Peers, handshake_initiator};
 
     /// The PCs allowed, in memory.
     #[derive(Default)]
@@ -785,6 +1065,8 @@ mod tests {
         book: Arc<Book>,
         desk: TestDesk,
         asked: Arc<Mutex<Vec<ConsentRequest>>>,
+        /// The questions not answered at once (`answer` None), to answer later.
+        waiting: Arc<Mutex<Vec<oneshot::Sender<ConsentAnswer>>>>,
         events: Arc<Mutex<Vec<HostEvent>>>,
         settings: watch::Sender<HostSettings>,
     }
@@ -801,7 +1083,8 @@ mod tests {
             blank: false,
         });
         let (recorded, heard) = (Arc::clone(&asked), Arc::clone(&events));
-        let unanswered = Arc::new(Mutex::new(Vec::new()));
+        let waiting = Arc::new(Mutex::new(Vec::new()));
+        let unanswered = Arc::clone(&waiting);
         let context = HostContext {
             peers: Arc::clone(&book) as Arc<dyn PeerBook>,
             ask: Arc::new(move |request| {
@@ -816,18 +1099,25 @@ mod tests {
                 rx
             }),
             settings,
-            events: Arc::new(move |event| heard.lock().unwrap().push(event)),
+            events: Arc::new(move |event| {
+                heard.lock().unwrap().push(event);
+                Ok(())
+            }),
             desk: Arc::new(desk.clone()),
             pace: Pace {
                 frame: Duration::from_millis(20),
                 stats: Duration::from_millis(150),
                 consent: Duration::from_millis(300),
+                send_within: Duration::from_secs(5),
+                answer_within: Duration::from_secs(10),
+                refuse_for: Duration::from_secs(60),
             },
         };
         let probe = Probe {
             book,
             desk,
             asked,
+            waiting,
             events,
             settings: settings_tx,
         };
@@ -840,15 +1130,19 @@ mod tests {
         who: &Identity,
         name: &str,
     ) -> (NoiseSession, tokio::task::JoinHandle<()>) {
+        viewer_with(context, who, name, Sessions::default()).await
+    }
+
+    /// `viewer`, served as one of `sessions` (one host's).
+    async fn viewer_with(
+        context: &HostContext,
+        who: &Identity,
+        name: &str,
+        sessions: Sessions,
+    ) -> (NoiseSession, tokio::task::JoinHandle<()>) {
         let host = Arc::new(Identity::from_seed([50; 32]));
         let (near, far) = Frames::memory_pair();
-        let serving = tokio::spawn(serve_session(
-            far,
-            host,
-            context.clone(),
-            1,
-            Sessions::default(),
-        ));
+        let serving = tokio::spawn(serve_session(far, host, context.clone(), 1, sessions));
         let mut session = handshake_initiator(near, who).await.unwrap();
         let hello = Message::Hello {
             name: name.into(),
@@ -858,11 +1152,402 @@ mod tests {
         (session, serving)
     }
 
-    /// The next message that isn't video or stats.
+    /// Answers the host's first stats, as a real viewer does at once: from then on the
+    /// host takes its input.
+    async fn arm(session: &mut NoiseSession) {
+        loop {
+            if let Message::Stats(_) = session.recv().await.unwrap() {
+                session
+                    .send(&Message::Stats(Stats::default()))
+                    .await
+                    .unwrap();
+                return;
+            }
+        }
+    }
+
+    fn mouse(x: u16, y: u16, button: Option<MouseButton>, down: bool) -> Message {
+        Message::Input(InputEvent::Mouse { x, y, button, down })
+    }
+
+    #[tokio::test]
+    async fn a_host_restarts_on_its_port_at_once() {
+        // As the reconciler does when the relay changes: stop, then the same port again.
+        let (context, _probe) = context(Some(ConsentAnswer::Once), true);
+        let me = Arc::new(Identity::from_seed([62; 32]));
+        let config = |lan| HostConfig {
+            lan: Some(lan),
+            relay: None,
+            relay_pace: RelayPace::default(),
+        };
+        let first = Host::start(
+            Arc::clone(&me),
+            config("127.0.0.1:0".parse().unwrap()),
+            context.clone(),
+        )
+        .await
+        .unwrap();
+        let address = first.lan_address().unwrap();
+        first.stop().await;
+        let second = Host::start(me, config(address), context).await;
+        assert!(second.is_ok(), "{:?}", second.err());
+    }
+
+    #[tokio::test]
+    async fn input_sent_before_consent_is_dropped() {
+        // A viewer can't queue keystrokes and a clipboard for the moment Allow is clicked.
+        let (mut context, probe) = context(None, true);
+        context.pace.consent = Duration::from_secs(10);
+        let laptop = Identity::from_seed([63; 32]);
+        let (mut session, _serving) = viewer(&context, &laptop, "laptop").await;
+        session.send(&key(0x1E, false, true)).await.unwrap();
+        session
+            .send(&Message::Clipboard {
+                text: "early".into(),
+            })
+            .await
+            .unwrap();
+        until("the owner is asked", || {
+            !probe.waiting.lock().unwrap().is_empty()
+        })
+        .await;
+        let answer = probe.waiting.lock().unwrap().remove(0);
+        answer.send(ConsentAnswer::Once).unwrap();
+        assert!(matches!(session.recv().await, Ok(Message::Hello { .. })));
+        arm(&mut session).await;
+        session.send(&key(0x30, false, true)).await.unwrap();
+        until("the key after arming reached Windows", || {
+            !probe.desk.input.lock().unwrap().is_empty()
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(
+            probe.desk.input.lock().unwrap().clone(),
+            [InputEvent::Key {
+                scan: 0x30,
+                extended: false,
+                down: true
+            }],
+            "the key sent before Allow never reached Windows"
+        );
+        assert!(probe.desk.clipboard.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_hello_over_four_kib_is_refused_before_anyone_is_asked() {
+        let (context, probe) = context(Some(ConsentAnswer::Once), true);
+        let laptop = Identity::from_seed([64; 32]);
+        let (mut session, serving) = viewer(&context, &laptop, &"x".repeat(10_000)).await;
+        assert!(session.recv().await.is_err(), "the host hung up");
+        serving.await.unwrap();
+        assert!(probe.asked.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_ninth_viewer_still_to_say_hello_is_turned_away() {
+        // On the LAN (127.0.0.1 port 0): eight connections not yet allowed are all the
+        // host keeps; the next is closed before anything else.
+        let (context, probe) = context(None, true);
+        let host = Host::start(
+            Arc::new(Identity::from_seed([65; 32])),
+            HostConfig {
+                lan: Some("127.0.0.1:0".parse().unwrap()),
+                relay: None,
+                relay_pace: RelayPace::default(),
+            },
+            context,
+        )
+        .await
+        .unwrap();
+        let address = host.lan_address().unwrap().to_string();
+        let mut quiet = Vec::new();
+        for seed in 0..8u8 {
+            let me = Identity::from_seed([100 + seed; 32]);
+            let frames = crate::dial_lan(&address).await.unwrap();
+            quiet.push(handshake_initiator(frames, &me).await.unwrap());
+        }
+        let me = Identity::from_seed([66; 32]);
+        let frames = crate::dial_lan(&address).await.unwrap();
+        let ninth = tokio::time::timeout(Duration::from_secs(3), async {
+            let mut session = handshake_initiator(frames, &me).await?;
+            let hello = Message::Hello {
+                name: "ninth".into(),
+                screens: vec![],
+            };
+            session.send(&hello).await?;
+            session.recv().await
+        })
+        .await;
+        assert!(matches!(ninth, Ok(Err(_))), "{ninth:?}");
+        assert!(probe.asked.lock().unwrap().is_empty(), "nobody was asked");
+        drop(quiet);
+    }
+
+    #[tokio::test]
+    async fn keys_and_buttons_held_at_the_end_are_let_go() {
+        let (context, probe) = context(Some(ConsentAnswer::Once), true);
+        let laptop = Identity::from_seed([67; 32]);
+        let (mut session, serving) = viewer(&context, &laptop, "laptop").await;
+        assert!(matches!(session.recv().await, Ok(Message::Hello { .. })));
+        arm(&mut session).await;
+        session.send(&key(0x1D, false, true)).await.unwrap();
+        session
+            .send(&mouse(100, 200, Some(MouseButton::Left), true))
+            .await
+            .unwrap();
+        until("Ctrl and the button reached Windows", || {
+            probe.desk.input.lock().unwrap().len() == 2
+        })
+        .await;
+        // The viewer goes mid-drag with Ctrl held.
+        drop(session);
+        serving.await.unwrap();
+        let applied = probe.desk.input.lock().unwrap().clone();
+        assert_eq!(
+            applied[2..],
+            [
+                InputEvent::Key {
+                    scan: 0x1D,
+                    extended: false,
+                    down: false
+                },
+                InputEvent::Mouse {
+                    x: 100,
+                    y: 200,
+                    button: Some(MouseButton::Left),
+                    down: false
+                },
+            ],
+            "{applied:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn turning_take_over_off_lets_go_of_held_keys() {
+        let (context, probe) = context(Some(ConsentAnswer::Once), true);
+        let laptop = Identity::from_seed([68; 32]);
+        let (mut session, _serving) = viewer(&context, &laptop, "laptop").await;
+        assert!(matches!(session.recv().await, Ok(Message::Hello { .. })));
+        arm(&mut session).await;
+        session.send(&key(0x2A, false, true)).await.unwrap();
+        until("Shift reached Windows", || {
+            probe.desk.input.lock().unwrap().len() == 1
+        })
+        .await;
+        probe.settings.send_modify(|s| s.take_over = false);
+        until("Shift was let go", || {
+            probe.desk.input.lock().unwrap().len() == 2
+        })
+        .await;
+        assert_eq!(
+            probe.desk.input.lock().unwrap()[1],
+            InputEvent::Key {
+                scan: 0x2A,
+                extended: false,
+                down: false
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn a_question_is_withdrawn_when_the_viewer_leaves() {
+        let (mut context, probe) = context(None, true);
+        context.pace.consent = Duration::from_secs(30);
+        let laptop = Identity::from_seed([69; 32]);
+        let (session, serving) = viewer(&context, &laptop, "laptop").await;
+        until("the owner is asked", || {
+            !probe.waiting.lock().unwrap().is_empty()
+        })
+        .await;
+        drop(session);
+        // The host stops waiting at once and lets go of the question, so the window that
+        // shows it can take it down.
+        tokio::time::timeout(Duration::from_secs(2), serving)
+            .await
+            .expect("the host stopped waiting for the answer")
+            .unwrap();
+        assert!(probe.waiting.lock().unwrap()[0].is_closed());
+        assert!(
+            !probe
+                .events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, HostEvent::Started { .. }))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_denied_pc_is_not_asked_again_for_a_while() {
+        let (context, probe) = context(Some(ConsentAnswer::Deny), true);
+        let sessions = Sessions::default();
+        let laptop = Identity::from_seed([70; 32]);
+        for _ in 0..2 {
+            let (mut session, serving) =
+                viewer_with(&context, &laptop, "laptop", sessions.clone()).await;
+            assert_eq!(
+                session.recv().await.unwrap(),
+                Message::Bye {
+                    reason: DENIED.into()
+                }
+            );
+            serving.await.unwrap();
+        }
+        assert_eq!(
+            probe.asked.lock().unwrap().len(),
+            1,
+            "the second time it is refused without a question"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_aborted_session_still_says_it_ended() {
+        // As Host::stop does when a session doesn't say goodbye in time.
+        let (context, probe) = context(Some(ConsentAnswer::Once), true);
+        let laptop = Identity::from_seed([71; 32]);
+        let (mut session, serving) = viewer(&context, &laptop, "laptop").await;
+        assert!(matches!(session.recv().await, Ok(Message::Hello { .. })));
+        serving.abort();
+        let _ = serving.await;
+        until("Ended was heard", || {
+            probe
+                .events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, HostEvent::Ended { .. }))
+        })
+        .await;
+    }
+
+    /// The reason the session ended, once it has: Ended's.
+    async fn ended_reason(probe: &Probe, within: Duration) -> String {
+        let deadline = Instant::now() + within;
+        loop {
+            let reason = probe.events.lock().unwrap().iter().find_map(|e| match e {
+                HostEvent::Ended { reason, .. } => Some(reason.clone()),
+                _ => None,
+            });
+            if let Some(reason) = reason {
+                return reason;
+            }
+            assert!(Instant::now() < deadline, "the session never ended");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_viewer_that_stops_reading_is_let_go_within_the_deadline() {
+        // The viewer's lid closed: its connection stays up but nothing is read, so the
+        // host's frames back up. The session ends, and with it banner, blank and block.
+        let (mut context, probe) = context(Some(ConsentAnswer::Once), true);
+        context.pace.send_within = Duration::from_millis(500);
+        let laptop = Identity::from_seed([73; 32]);
+        let (mut session, _serving) = viewer(&context, &laptop, "laptop").await;
+        assert!(matches!(session.recv().await, Ok(Message::Hello { .. })));
+        assert_eq!(
+            ended_reason(&probe, Duration::from_secs(6)).await,
+            STOPPED_ANSWERING
+        );
+        drop(session);
+    }
+
+    #[tokio::test]
+    async fn a_viewer_that_stops_answering_stats_is_let_go() {
+        // It reads, so nothing backs up, but it never answers: it is gone all the same.
+        let (mut context, probe) = context(Some(ConsentAnswer::Once), true);
+        context.pace.answer_within = Duration::from_millis(600);
+        let laptop = Identity::from_seed([74; 32]);
+        let (mut session, _serving) = viewer(&context, &laptop, "laptop").await;
+        let reading = tokio::spawn(async move { while session.recv().await.is_ok() {} });
+        assert_eq!(
+            ended_reason(&probe, Duration::from_secs(3)).await,
+            STOPPED_ANSWERING
+        );
+        reading.abort();
+    }
+
+    #[tokio::test]
+    async fn a_session_whose_banner_cant_show_is_refused() {
+        // The person at this PC must see who views it: no banner, no session.
+        let (mut context, probe) = context(Some(ConsentAnswer::Once), true);
+        let heard = Arc::clone(&probe.events);
+        context.events = Arc::new(move |event| {
+            let refused = matches!(event, HostEvent::Started { .. });
+            heard.lock().unwrap().push(event);
+            if refused {
+                Err("This PC couldn't show that it is being viewed.".into())
+            } else {
+                Ok(())
+            }
+        });
+        let laptop = Identity::from_seed([75; 32]);
+        let (mut session, serving) = viewer(&context, &laptop, "laptop").await;
+        assert_eq!(
+            session.recv().await.unwrap(),
+            Message::Bye {
+                reason: "This PC couldn't show that it is being viewed.".into()
+            },
+            "nothing streamed"
+        );
+        serving.await.unwrap();
+        assert!(
+            probe
+                .events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, HostEvent::Ended { .. })),
+            "the app hears the end"
+        );
+    }
+
+    #[tokio::test]
+    async fn forgetting_the_viewing_pc_ends_its_session() {
+        let (context, _probe) = context(Some(ConsentAnswer::Once), true);
+        let sessions = Sessions::default();
+        let laptop = Identity::from_seed([76; 32]);
+        let (mut session, serving) =
+            viewer_with(&context, &laptop, "laptop", sessions.clone()).await;
+        assert!(matches!(session.recv().await, Ok(Message::Hello { .. })));
+        // Another PC forgotten: this session goes on.
+        sessions.end_peer(&Identity::from_seed([77; 32]).public_key());
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(sessions.is_busy());
+        sessions.end_peer(&laptop.public_key());
+        assert_eq!(
+            next_word(&mut session).await.unwrap(),
+            Message::Bye {
+                reason: ENDED.into()
+            }
+        );
+        serving.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn disconnect_ends_a_blocked_session() {
+        let (context, _probe) = context(Some(ConsentAnswer::Once), true);
+        let sessions = Sessions::default();
+        let laptop = Identity::from_seed([72; 32]);
+        let (mut session, serving) =
+            viewer_with(&context, &laptop, "laptop", sessions.clone()).await;
+        assert!(matches!(session.recv().await, Ok(Message::Hello { .. })));
+        // The viewer stops reading but stays connected: the host's frames back up until it
+        // waits on the network.
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        sessions.end_all();
+        tokio::time::timeout(Duration::from_secs(2), serving)
+            .await
+            .expect("Disconnect ended it")
+            .unwrap();
+        drop(session);
+    }
+
+    /// The next message that isn't video, stats or access.
     async fn next_word(session: &mut NoiseSession) -> Result<Message, LinkError> {
         loop {
             match session.recv().await {
-                Ok(Message::Video { .. } | Message::Stats(_)) => {}
+                Ok(Message::Video { .. } | Message::Stats(_) | Message::Access { .. }) => {}
                 other => return other,
             }
         }
@@ -969,6 +1654,7 @@ mod tests {
         let laptop = Identity::from_seed([53; 32]);
         let (mut session, _serving) = viewer(&context, &laptop, "laptop").await;
         assert!(matches!(session.recv().await, Ok(Message::Hello { .. })));
+        arm(&mut session).await;
         // Win+L: Win goes through, L is refused and the viewer hears why.
         session.send(&key(0x5B, true, true)).await.unwrap();
         session.send(&key(0x26, false, true)).await.unwrap();
@@ -1047,6 +1733,7 @@ mod tests {
                 text: VIEW_ONLY.into()
             }
         );
+        arm(&mut session).await;
         session.send(&key(0x1E, false, true)).await.unwrap();
         session
             .send(&Message::Clipboard {
@@ -1089,11 +1776,19 @@ mod tests {
         let applied = probe.desk.input.lock().unwrap().clone();
         assert_eq!(
             applied,
-            [InputEvent::Key {
-                scan: 0x30,
-                extended: false,
-                down: true
-            }],
+            [
+                InputEvent::Key {
+                    scan: 0x30,
+                    extended: false,
+                    down: true
+                },
+                // Still held when the viewer left: let go.
+                InputEvent::Key {
+                    scan: 0x30,
+                    extended: false,
+                    down: false
+                }
+            ],
             "only what came after take over was turned on"
         );
         assert!(probe.desk.clipboard.lock().unwrap().is_empty());
@@ -1152,6 +1847,7 @@ mod tests {
             HostConfig {
                 lan: Some("127.0.0.1:0".parse().unwrap()),
                 relay: None,
+                relay_pace: RelayPace::default(),
             },
             context,
         )

@@ -14,6 +14,7 @@ mod crash;
 mod cred;
 mod d3d;
 mod delete;
+mod desktop_switch;
 mod dir;
 mod dll;
 mod dragdrop;
@@ -77,6 +78,7 @@ pub use copy::{CopyControl, copy_file, move_path, move_replacing};
 pub use crash::write_minidumps_to;
 pub use cred::{cred_delete, cred_read, cred_write};
 pub use delete::{delete_permanently, delete_permanently_with};
+pub use desktop_switch::DesktopSwitchWatch;
 pub use dir::{
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_SYSTEM, RawEntry,
     read_dir_batches, stat_entry,

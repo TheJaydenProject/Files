@@ -40,10 +40,37 @@ export function base64ToBytes(text: string): Uint8Array {
   return bytes;
 }
 
+/** The largest picture painted: 8K. A host claiming more gets no canvas that size. */
+const MOST_PIXELS = { width: 7680, height: 4320 };
+
+/** Whether a picture `width` by `height` is painted. */
+export function fitsCanvas(width: number, height: number): boolean {
+  return width <= MOST_PIXELS.width && height <= MOST_PIXELS.height;
+}
+
+/** Units waiting for the decoder before video waits for the next key frame. */
+export const MOST_WAITING = 30;
+
+/**
+ * Whether the next unit goes to the decoder, given how many wait there and whether video
+ * is already waiting for a key frame: a decoder that far behind drops units, rather than
+ * hold more and more of them, until it catches up and a key frame comes (K12).
+ */
+export function keepsUnit(
+  waiting: number,
+  keyframe: boolean,
+  isDropping: boolean,
+): { keep: boolean; isDropping: boolean } {
+  if (waiting > MOST_WAITING) return { keep: false, isDropping: true };
+  if (isDropping && !keyframe) return { keep: false, isDropping: true };
+  return { keep: true, isDropping: false };
+}
+
 /** Decodes the host's stream into `canvas`. Until a key frame comes (and with it the
  * SPS that names the codec), access units wait for nothing: they are dropped. */
 export class StreamDecoder {
   private decoder: VideoDecoder | null = null;
+  private isDropping = false;
   /** When each frame went to the decoder, by its timestamp. */
   private readonly sent = new Map<number, number>();
   private shown = 0;
@@ -75,6 +102,13 @@ export class StreamDecoder {
       });
       this.decoder.configure({ codec, optimizeForLatency: true });
     }
+    const next = keepsUnit(
+      this.decoder.decodeQueueSize,
+      keyframe,
+      this.isDropping,
+    );
+    this.isDropping = next.isDropping;
+    if (!next.keep) return;
     if (this.sent.size > 120) this.sent.clear();
     this.sent.set(ts, performance.now());
     this.decoder.decode(
@@ -88,6 +122,13 @@ export class StreamDecoder {
 
   private paint(frame: VideoFrame): void {
     const { displayWidth: width, displayHeight: height } = frame;
+    if (!fitsCanvas(width, height)) {
+      frame.close();
+      this.onTrouble(
+        `The other PC's picture is ${width} by ${height}: larger than Files shows.`,
+      );
+      return;
+    }
     if (this.canvas.width !== width || this.canvas.height !== height) {
       this.canvas.width = width;
       this.canvas.height = height;

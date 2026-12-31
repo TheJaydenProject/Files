@@ -118,6 +118,15 @@ export function LinkSection({
                 <span className="settings-path">{identity.id}</span>, and the
                 first time it asks, this PC shows its fingerprint to compare.
               </p>
+              {status != null && (
+                // With the id in front, the other PC checks this one's key even when
+                // it finds it by name: no other PC on the network can stand in (K1).
+                <p className="settings-help settings-help-tight">
+                  Another PC on your network opens this one as{" "}
+                  <span className="settings-path">{`${identity.id}@${status.name}`}</span>
+                  .
+                </p>
+              )}
               <p className="settings-path">{identity.keyPath}</p>
             </>
           )}
@@ -139,7 +148,8 @@ export function LinkSection({
             <ul className="settings-list">
               {allowed.map((peer) => (
                 <li key={peer.id}>
-                  <span>{peer.name}</span>{" "}
+                  {/* The name that PC gave itself, set apart (K12). */}
+                  <bdi>{peer.name}</bdi>{" "}
                   <span className="settings-path">
                     {groupedFingerprint(peer.fingerprint)}
                   </span>{" "}
@@ -166,7 +176,7 @@ export function LinkSection({
         <SwitchRow
           settingKey="blank.while_viewing"
           label="Blank while someone is viewing"
-          help="This PC's screens go black while another PC views it; the viewer still sees the desktop. Needs Windows 10 2004 or later."
+          help="This PC's screens go black while another PC views it; the viewer still sees the desktop. Ctrl+Alt+Del, then Cancel, gives this PC back its screen and keyboard for the rest of the session. Needs Windows 10 2004 or later."
           isOn={config.blank.while_viewing}
           save={save}
           saveError={saveError}
@@ -176,7 +186,7 @@ export function LinkSection({
         <SwitchRow
           settingKey="blank.ignore_input"
           label="Also ignore this PC's keyboard and mouse"
-          help="While blanked, only the viewer drives this PC. Ctrl+Alt+Del on this PC's keyboard still works."
+          help="While blanked, only the viewer drives this PC. Ctrl+Alt+Del on this PC's keyboard still works, and gives it back."
           isOn={config.blank.ignore_input}
           save={save}
           saveError={saveError}

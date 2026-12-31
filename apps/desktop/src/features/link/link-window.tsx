@@ -10,11 +10,14 @@ import { createDispatcher } from "../../commands/dispatcher";
 import { buildKeymap } from "../../commands/keymap";
 import { getCommand, listCommands, titleOf } from "../../commands/registry";
 import { Titlebar } from "../frame/titlebar";
+import { mayAnswer } from "../ops/ops-model";
 import { setActiveLink } from "./active-link";
 import { COMBOS, comboEvents, REFUSED_COMBOS, REFUSED_REASON } from "./combos";
 import { base64ToBytes, StreamDecoder } from "./decoder";
 import { groupedFingerprint } from "./fingerprint";
-import type { LinkControls } from "./link-commands";
+import { buttonId, type InputItem, InputQueue, takeUps } from "./input-queue";
+import { type LinkControls, toolbarPressed } from "./link-commands";
+import { blankNotice, checkedWords, linkTitle } from "./link-model";
 import {
   fitRect,
   mouseButton,
@@ -38,37 +41,52 @@ function runCommand(id: string): void {
 
 /** Where the session stands. */
 type Status =
-  | { kind: "connecting"; target: string }
+  | { kind: "connecting" }
   | {
       kind: "connected";
       name: string;
       fingerprint: string;
-      checked: boolean;
+      byId: boolean;
       width: number;
       height: number;
     }
+  /** A first open of this address: the key found there, to accept or not. */
+  | { kind: "newHost"; fingerprint: string }
+  /** The PC at this address holds another key than the one accepted before. */
+  | { kind: "keyChanged"; pinned: string; fingerprint: string }
   | { kind: "ended"; reason: string };
 
-/** One session per window: connected once, whatever the window's React does. */
+/** One session at a time per window, whatever the window's React does. */
 let listener: ((event: LinkEvent) => void) | null = null;
 const waiting: LinkEvent[] = [];
 let isConnected = false;
+/** Which session the events heard belong to: an earlier one's are let go. */
+let generation = 0;
 
 function deliver(event: LinkEvent): void {
   if (listener !== null) listener(event);
   else if (waiting.length < 300) waiting.push(event);
 }
 
-function connectOnce(): void {
-  if (isConnected) return;
-  isConnected = true;
+/** Opens this window's PC, again after its key was accepted or forgotten. */
+function connect(): void {
+  generation += 1;
+  const mine = generation;
   const channel = new Channel<LinkEvent>();
-  channel.onmessage = deliver;
+  channel.onmessage = (event) => {
+    if (mine === generation) deliver(event);
+  };
   void commands.linkConnect(channel).then((result) => {
-    if (result.status === "error") {
+    if (result.status === "error" && mine === generation) {
       deliver({ kind: "ended", reason: result.error.message });
     }
   });
+}
+
+function connectOnce(): void {
+  if (isConnected) return;
+  isConnected = true;
+  connect();
 }
 
 function listen(next: ((event: LinkEvent) => void) | null): void {
@@ -76,39 +94,177 @@ function listen(next: ((event: LinkEvent) => void) | null): void {
   if (next !== null) for (const event of waiting.splice(0)) next(event);
 }
 
-function sendInput(events: InputEventDto[]): void {
-  if (events.length > 0) void commands.linkInput({ events });
+async function sendItem(item: InputItem): Promise<void> {
+  const result =
+    item.kind === "paste"
+      ? await commands.linkPaste({ events: item.events })
+      : await commands.linkInput({ events: item.events });
+  if (result.status === "error") throw new Error(result.error.message);
 }
 
-/** The newest pointer move not sent yet: moves go at most once a frame. */
-let pendingMove: { x: number; y: number } | null = null;
+/** The keyboard and mouse for the other PC, in order, a key let go never lost (K5). */
+const queue = new InputQueue(sendItem);
 
-function queueMove(at: { x: number; y: number }): void {
-  if (pendingMove === null) {
-    requestAnimationFrame(() => {
-      const move = pendingMove;
-      pendingMove = null;
-      if (move !== null) {
-        sendInput([{ kind: "mouse", ...move, button: null, down: false }]);
-      }
-    });
-  }
-  pendingMove = at;
+/** The monotonic clock, read in effects and handlers only, never while rendering. */
+function clockMs(): number {
+  return performance.now();
+}
+
+/** How long a cover has been up when the person presses one of its buttons. */
+function useShownAt() {
+  const shownAt = useRef(Number.POSITIVE_INFINITY);
+  useEffect(() => {
+    shownAt.current = clockMs();
+  }, []);
+  return shownAt;
+}
+
+/**
+ * A first open of an address (K1): the fingerprint of the key the PC there holds, to
+ * compare with Settings, Link on that PC. Files said nothing to it, and says nothing to
+ * a PC there with another key once this one is accepted. Cancel has the focus.
+ */
+function FirstOpen({
+  target,
+  fingerprint,
+  onOpen,
+}: {
+  target: string;
+  fingerprint: string;
+  onOpen(): void;
+}) {
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  const shownAt = useShownAt();
+  const [isAnswered, setIsAnswered] = useState(false);
+  useEffect(() => cancelRef.current?.focus(), []);
+  const open = () => {
+    const press = {
+      isRepeat: false,
+      shownMs: clockMs() - shownAt.current,
+      isAnswered,
+    };
+    if (!mayAnswer(press)) return;
+    setIsAnswered(true);
+    onOpen();
+  };
+  return (
+    <div className="link-cover" role="alertdialog" aria-labelledby="link-first">
+      <p id="link-first">
+        Files hasn't opened <bdi>{target}</bdi> from this PC before, and has
+        said nothing to it yet.
+      </p>
+      <p className="link-cover-small">The PC there holds this key:</p>
+      <p className="link-print">{groupedFingerprint(fingerprint)}</p>
+      <p className="link-cover-small">
+        Compare it with Settings, Link on that PC. Open accepts it: after that,
+        Files says nothing to a PC at this address that holds another key.
+      </p>
+      <div className="link-cover-buttons">
+        <button
+          ref={cancelRef}
+          type="button"
+          className="link-tool"
+          onClick={() => void commands.windowClose()}
+        >
+          Cancel
+        </button>
+        <button
+          type="button"
+          className="link-tool"
+          disabled={isAnswered}
+          onClick={open}
+        >
+          Open
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The PC at an address holds another key than the one accepted before (K1): blocked,
+ * both fingerprints shown, and a deliberate Forget the old key, after which opening it
+ * again shows the new key to accept, as a first open does. Close has the focus.
+ */
+function KeyChanged({
+  target,
+  pinned,
+  fingerprint,
+  onForget,
+}: {
+  target: string;
+  pinned: string;
+  fingerprint: string;
+  onForget(): void;
+}) {
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const shownAt = useShownAt();
+  const [isAnswered, setIsAnswered] = useState(false);
+  useEffect(() => closeRef.current?.focus(), []);
+  const forget = () => {
+    const press = {
+      isRepeat: false,
+      shownMs: clockMs() - shownAt.current,
+      isAnswered,
+    };
+    if (!mayAnswer(press)) return;
+    setIsAnswered(true);
+    onForget();
+  };
+  return (
+    <div
+      className="link-cover"
+      role="alertdialog"
+      aria-labelledby="link-changed"
+    >
+      <p id="link-changed">
+        The PC at <bdi>{target}</bdi> holds a different key from the one you
+        accepted before, so Files said nothing to it.
+      </p>
+      <p className="link-cover-small">Key accepted before</p>
+      <p className="link-print">{groupedFingerprint(pinned)}</p>
+      <p className="link-cover-small">Key it holds now</p>
+      <p className="link-print">{groupedFingerprint(fingerprint)}</p>
+      <p className="link-cover-small">
+        Forget the old key only if you know Files was set up again on that PC
+        (its link.key replaced); then Files shows the new key to accept before
+        it opens.
+      </p>
+      <div className="link-cover-buttons">
+        <button
+          ref={closeRef}
+          type="button"
+          className="link-tool"
+          onClick={() => void commands.windowClose()}
+        >
+          Close
+        </button>
+        <button
+          type="button"
+          className="link-tool"
+          disabled={isAnswered}
+          onClick={forget}
+        >
+          Forget the old key
+        </button>
+      </div>
+    </div>
+  );
 }
 
 /**
  * The Link window (DESIGN Part II "Link window"): another PC's screen, decoded as it
  * comes; this window's keyboard and mouse drive it when its owner allows. F11 is full
  * screen, Ctrl+Shift+D the delay details; every other key goes to the other PC, and the
- * pill sends the combos this PC's own Windows would take.
+ * pill sends the combos this PC's own Windows would take. A PC opened by address shows
+ * its key first, and a changed one is blocked (K1).
  */
 export function LinkWindow() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const held = useRef(new Map<string, InputEventDto>());
-  const [status, setStatus] = useState<Status>({
-    kind: "connecting",
-    target: "",
-  });
+  const [status, setStatus] = useState<Status>({ kind: "connecting" });
+  // The PC as it was opened, which the title shows: never the name it gives itself.
+  const [target, setTarget] = useState("");
   const [notice, setNotice] = useState<string | null>(null);
   const [hostStats, setHostStats] = useState<HostStats | null>(null);
   const [viewerStats, setViewerStats] = useState<ViewerStats>({
@@ -126,12 +282,8 @@ export function LinkWindow() {
     void commands.settingsGet().then((result) => {
       if (result.status === "ok") setSettings(result.data);
     });
-    void commands.linkTarget().then((target) => {
-      if (target !== null) {
-        setStatus((now) =>
-          now.kind === "connecting" ? { kind: "connecting", target } : now,
-        );
-      }
+    void commands.linkTarget().then((opened) => {
+      if (opened !== null) setTarget((now) => (now === "" ? opened : now));
     });
   }, []);
 
@@ -145,16 +297,27 @@ export function LinkWindow() {
     listen((event) => {
       switch (event.kind) {
         case "connecting":
-          setStatus({ kind: "connecting", target: event.target });
+          setTarget(event.target);
+          setStatus({ kind: "connecting" });
           break;
         case "connected":
           setStatus({
             kind: "connected",
             name: event.name,
             fingerprint: event.fingerprint,
-            checked: event.checked,
+            byId: event.byId,
             width: event.width,
             height: event.height,
+          });
+          break;
+        case "newHost":
+          setStatus({ kind: "newHost", fingerprint: event.fingerprint });
+          break;
+        case "keyChanged":
+          setStatus({
+            kind: "keyChanged",
+            pinned: event.pinned,
+            fingerprint: event.fingerprint,
           });
           break;
         case "video":
@@ -172,14 +335,15 @@ export function LinkWindow() {
           });
           break;
         case "blank":
-          setNotice(
-            event.on
-              ? "That PC's screen is blanked: only you see it."
-              : "That PC's screen shows again.",
-          );
+          setNotice(blankNotice(event.on));
           break;
         case "ended":
-          setStatus({ kind: "ended", reason: event.reason });
+          // A key to accept, or a changed one, stays up: the session ended for it.
+          setStatus((now) =>
+            now.kind === "newHost" || now.kind === "keyChanged"
+              ? now
+              : { kind: "ended", reason: event.reason },
+          );
           decoder.close();
           break;
       }
@@ -243,24 +407,21 @@ export function LinkWindow() {
       held.current.set(e.code, { kind: "key", ...key, down: false });
       // Ctrl+V: this PC's clipboard text goes there first, then the keys.
       if (e.code === "KeyV" && e.ctrlKey && !e.repeat) {
-        void commands.linkPaste().then(() => sendInput([press]));
+        queue.paste([press]);
         return;
       }
-      sendInput([press]);
+      queue.push([press]);
     };
     const onKeyUp = (e: KeyboardEvent) => {
       const key = scanCodeOf(e.code);
       if (key === null) return;
       e.preventDefault();
       held.current.delete(e.code);
-      sendInput([{ kind: "key", ...key, down: false }]);
+      queue.push([{ kind: "key", ...key, down: false }]);
     };
-    // Keys held as this window loses the keyboard (Alt+Tab here) are let go there.
-    const onBlur = () => {
-      const ups = [...held.current.values()];
-      held.current.clear();
-      sendInput(ups);
-    };
+    // Keys and buttons held as this window loses the keyboard (Alt+Tab here) are let
+    // go there.
+    const onBlur = () => queue.push(takeUps(held.current, false));
     window.addEventListener("keydown", onKeyDown);
     window.addEventListener("keyup", onKeyUp);
     window.addEventListener("blur", onBlur);
@@ -278,7 +439,7 @@ export function LinkWindow() {
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       const wheel = wheelDelta(e);
-      if (wheel !== null) sendInput([{ kind: "wheel", ...wheel }]);
+      if (wheel !== null) queue.push([{ kind: "wheel", ...wheel }]);
     };
     canvas.addEventListener("wheel", onWheel, { passive: false });
     return () => canvas.removeEventListener("wheel", onWheel);
@@ -292,12 +453,24 @@ export function LinkWindow() {
     return toRemote({ x: e.clientX, y: e.clientY }, rect);
   };
 
-  const title =
-    status.kind === "connected"
-      ? `${status.name} (Link)`
-      : status.kind === "connecting" && status.target !== ""
-        ? `${status.target} (Link)`
-        : "Link";
+  const trust = async () => {
+    const result = await commands.linkTrustHost();
+    if (result.status === "error") {
+      setStatus({ kind: "ended", reason: result.error.message });
+      return;
+    }
+    connect();
+  };
+  const forgetOldKey = async () => {
+    const result = await commands.linkForgetHost();
+    if (result.status === "error") {
+      setStatus({ kind: "ended", reason: result.error.message });
+      return;
+    }
+    connect();
+  };
+
+  const view = { fits, isFullScreen, showsDetails };
   const toolbar = listCommands()
     .filter((c) => c.areas.includes("link") && c.bar !== undefined)
     .sort((a, b) => (a.bar ?? 0) - (b.bar ?? 0));
@@ -305,14 +478,14 @@ export function LinkWindow() {
   return (
     <div className="link-window">
       {!isFullScreen && (
-        <Titlebar title={title} showsMenu={false}>
+        <Titlebar title={linkTitle(target)} showsMenu={false}>
           <div className="link-toolbar" role="toolbar" aria-label="Link">
             {toolbar.map((command) => (
               <button
                 key={command.id}
                 type="button"
                 className="link-tool"
-                aria-pressed={command.lit?.(CTX) === true}
+                aria-pressed={toolbarPressed(command.id, view)}
                 onClick={() => runCommand(command.id)}
               >
                 {titleOf(command, CTX)}
@@ -333,7 +506,7 @@ export function LinkWindow() {
               key={combo.label}
               type="button"
               className="link-combo"
-              onClick={() => sendInput(comboEvents(combo))}
+              onClick={() => queue.push(comboEvents(combo))}
             >
               {combo.label}
             </button>
@@ -354,7 +527,8 @@ export function LinkWindow() {
           }
           onPointerMove={(e) => {
             if (!isLive) return;
-            queueMove(pointerAt(e));
+            const at = pointerAt(e);
+            queue.move(at.x, at.y);
           }}
           onPointerDown={(e) => {
             const button = mouseButton(e.button);
@@ -362,24 +536,50 @@ export function LinkWindow() {
             if (!isLive || button === null) return;
             e.preventDefault();
             e.currentTarget.setPointerCapture(e.pointerId);
-            sendInput([{ kind: "mouse", ...at, button, down: true }]);
+            held.current.set(buttonId(button), {
+              kind: "mouse",
+              ...at,
+              button,
+              down: false,
+            });
+            queue.push([{ kind: "mouse", ...at, button, down: true }]);
           }}
           onPointerUp={(e) => {
             const button = mouseButton(e.button);
             const at = pointerAt(e);
             if (!isLive || button === null) return;
             e.preventDefault();
-            sendInput([{ kind: "mouse", ...at, button, down: false }]);
+            held.current.delete(buttonId(button));
+            queue.push([{ kind: "mouse", ...at, button, down: false }]);
           }}
+          // The pointer went elsewhere with a button down: it is let go there too.
+          onLostPointerCapture={() => queue.push(takeUps(held.current, true))}
           onContextMenu={(e) => e.preventDefault()}
         />
         {status.kind === "connecting" && (
           <div className="link-cover" role="status">
-            <p>Opening {status.target || "the other PC"}…</p>
+            <p>
+              Opening <bdi>{target || "the other PC"}</bdi>…
+            </p>
             <p className="link-cover-small">
               That PC's owner may be asked first.
             </p>
           </div>
+        )}
+        {status.kind === "newHost" && (
+          <FirstOpen
+            target={target}
+            fingerprint={status.fingerprint}
+            onOpen={() => void trust()}
+          />
+        )}
+        {status.kind === "keyChanged" && (
+          <KeyChanged
+            target={target}
+            pinned={status.pinned}
+            fingerprint={status.fingerprint}
+            onForget={() => void forgetOldKey()}
+          />
         )}
         {status.kind === "ended" && (
           <div className="link-cover" role="alert">
@@ -402,13 +602,11 @@ export function LinkWindow() {
           <div className="link-details">
             {status.kind === "connected" && (
               <p className="link-who">
-                {status.name}{" "}
+                <bdi>{status.name}</bdi>{" "}
                 <span className="link-print">
                   {groupedFingerprint(status.fingerprint)}
                 </span>
-                {status.checked
-                  ? " (its key gave the id you opened)"
-                  : " (opened by address: compare this with Settings, Link on that PC)"}
+                {` (${checkedWords(status.byId)})`}
               </p>
             )}
             <StatsPanel host={hostStats} viewer={viewerStats} />

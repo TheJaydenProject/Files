@@ -96,3 +96,40 @@ test("Settings, Link says why the key couldn't be read", () => {
   const html = render(null, "link.key is damaged");
   expect(html).toContain("link.key is damaged");
 });
+
+test("Settings, Link tells how to open this PC by name with its key checked (K1)", () => {
+  const html = renderToStaticMarkup(
+    <LinkSection
+      config={CONFIG}
+      isShown={() => true}
+      save={() => {}}
+      saveError={null}
+      identity={IDENTITY}
+      identityProblem={null}
+      peers={[]}
+      onForget={() => {}}
+      status={{
+        serving: true,
+        problem: null,
+        name: "STUDY-PC",
+        port: 47770,
+        relay: null,
+        online: [],
+        viewedBy: null,
+      }}
+    />,
+  );
+  expect(html).toContain(
+    'Another PC on your network opens this one as <span class="settings-path">abcdefghijklmnop@STUDY-PC</span>',
+  );
+});
+
+test("Settings, Link says Ctrl+Alt+Del gives this PC back (K3)", () => {
+  expect(render(IDENTITY, null)).toContain(
+    "Ctrl+Alt+Del, then Cancel, gives this PC back its screen and keyboard for the rest of the session.",
+  );
+});
+
+test("Settings, Link sets each allowed PC's own name apart (K12)", () => {
+  expect(render(IDENTITY, null, [OFFICE])).toContain("<bdi>office-pc</bdi>");
+});

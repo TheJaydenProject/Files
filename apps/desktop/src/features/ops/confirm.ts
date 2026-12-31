@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { getOverlay, setOverlay, subscribeOverlay } from "../../overlay";
+import { mayAnswer } from "./ops-model";
 
 /** A yes-or-no question before an operation (DESIGN Part II `ops.confirm`). */
 export interface Confirmation {
@@ -11,6 +12,27 @@ export interface Confirmation {
   cancel?: string;
   /** A problem to read, with its one button, not a question. */
   isNotice?: boolean;
+  /** Raised by something outside Files (a web page's link): the focus starts on Cancel,
+   * and yes takes no press made too soon, held down or twice. */
+  guarded?: boolean;
+}
+
+/** A press on a question's yes button: a held key's repeat, how long the question had
+ * been up, and whether it was answered already. */
+export interface Press {
+  isRepeat: boolean;
+  shownMs: number;
+  isAnswered: boolean;
+}
+
+/** Whether a press on yes counts: always, unless the question is guarded. */
+export function mayConfirm(question: Confirmation, press: Press): boolean {
+  return question.guarded !== true || mayAnswer(press);
+}
+
+/** Whether the focus starts on Cancel, so a stray Enter says no. */
+export function focusesCancel(question: Confirmation): boolean {
+  return question.guarded === true;
 }
 
 let pending: { question: Confirmation; answer(yes: boolean): void } | null =

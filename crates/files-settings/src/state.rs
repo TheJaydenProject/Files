@@ -35,6 +35,10 @@ pub struct State {
     /// `[link]`: the PCs allowed to see and drive this one (DESIGN 8.3).
     #[specta(skip)]
     pub link: LinkState,
+    /// `[link_hosts]`: the Link key each PC opened by address held the first time, which
+    /// its owner accepted, by `host:port`; a later open must find the same key.
+    #[specta(skip)]
+    pub link_hosts: std::collections::BTreeMap<String, String>,
 }
 
 /// `[link]` in state.toml: `[[link.peer]]` (DESIGN 8.3).
@@ -156,6 +160,7 @@ impl Default for State {
             ssh_keys: std::collections::BTreeMap::new(),
             editor: EditorState::default(),
             link: LinkState::default(),
+            link_hosts: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -194,6 +199,7 @@ impl State {
             ssh_keys: section(&table, "ssh_keys", &mut bad),
             editor: section(&table, "editor", &mut bad),
             link: section(&table, "link", &mut bad),
+            link_hosts: section(&table, "link_hosts", &mut bad),
         };
         let problem = (!bad.is_empty()).then(|| {
             SettingsProblem::whole_file(
@@ -431,6 +437,26 @@ pub fn update_ssh_key(dir: &DataDir, name: &str, value: Option<&str>) -> Result<
         }
     }
     save_ssh_keys(dir, &keys)
+}
+
+/// Sets (or, with None, removes) the key accepted for one `[link_hosts]` address, reading
+/// the table as it is now, so a hand edit made while Files runs is kept.
+pub fn update_link_host(dir: &DataDir, address: &str, key: Option<&str>) -> Result<(), EditError> {
+    #[derive(Serialize)]
+    struct Hosts<'a> {
+        link_hosts: &'a std::collections::BTreeMap<String, String>,
+    }
+    let (state, _) = State::load(dir);
+    let mut hosts = state.link_hosts;
+    match key {
+        Some(key) => {
+            hosts.insert(address.to_owned(), key.to_owned());
+        }
+        None => {
+            hosts.remove(address);
+        }
+    }
+    save_keys(dir, &Hosts { link_hosts: &hosts }, &["link_hosts"])
 }
 
 /// Saves `[flags]` and keeps the rest of `state.toml`.

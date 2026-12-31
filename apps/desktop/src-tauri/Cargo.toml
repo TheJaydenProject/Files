@@ -52,8 +52,9 @@ tracing-appender = "0.2.6"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "local-time"] }
 tauri-plugin-updater = "2"
 regex = "1"
-# Link's host: its consent answers and settings travel on tokio channels.
-tokio = { version = "1.55", features = ["sync"] }
+# Link's host: its consent answers and settings travel on tokio channels (select! waits
+# on an answer or the host's giving up).
+tokio = { version = "1.55", features = ["sync", "macros"] }
 
 [dev-dependencies]
 minisign = "0.7"

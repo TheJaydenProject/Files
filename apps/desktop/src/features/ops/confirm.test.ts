@@ -3,6 +3,8 @@ import { getOverlay, setOverlay } from "../../overlay";
 import {
   answerConfirmation,
   askToConfirm,
+  focusesCancel,
+  mayConfirm,
   pendingConfirmation,
 } from "./confirm";
 
@@ -28,6 +30,13 @@ test("Esc or Cancel answers no", async () => {
   const answer = askToConfirm(question);
   answerConfirmation(false);
   expect(await answer).toBe(false);
+});
+
+test("a question Files raises itself starts on its yes button and takes a press at once", () => {
+  expect(focusesCancel(question)).toBe(false);
+  expect(
+    mayConfirm(question, { isRepeat: false, shownMs: 0, isAnswered: false }),
+  ).toBe(true);
 });
 
 test("another overlay opening answers no", async () => {

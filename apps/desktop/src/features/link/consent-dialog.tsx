@@ -6,9 +6,9 @@ import { groupedFingerprint } from "./fingerprint";
 import "../palette/palette.css";
 import "../remote/remote.css";
 
-/** The consent question as DESIGN 7.9 words it. */
-export function consentQuestion(name: string, fingerprint: string): string {
-  return `${name} (${groupedFingerprint(fingerprint)}) wants to see and drive this PC.`;
+/** The consent question, as DESIGN 7.9 words it, after the other PC's name. */
+function afterName(fingerprint: string): string {
+  return ` (${groupedFingerprint(fingerprint)}) wants to see and drive this PC.`;
 }
 
 type Choice = "once" | "always" | "deny";
@@ -26,7 +26,10 @@ export function ConsentQuestion({
   return (
     <>
       <p id="consent-title" className="question-title">
-        {consentQuestion(question.name, question.fingerprint)}
+        {/* The other PC chose its name: set apart, its own right-to-left marks can't
+            turn the rest of the question around (K12). */}
+        <bdi>{question.name}</bdi>
+        {afterName(question.fingerprint)}
       </p>
       <p id="consent-detail" className="palette-empty">
         Compare the fingerprint with Settings, Link on that PC first. Always
@@ -69,9 +72,12 @@ export function ConsentDialog() {
   useEffect(() => {
     const refresh = () => void commands.linkConsentPending().then(setQuestions);
     refresh();
-    const unlisten = events.linkConsentAsked.listen(refresh);
+    const asked = events.linkConsentAsked.listen(refresh);
+    // The PC asking left: its question goes from every window (K14).
+    const withdrawn = events.linkConsentWithdrawn.listen(refresh);
     return () => {
-      void unlisten.then((stop) => stop());
+      void asked.then((stop) => stop());
+      void withdrawn.then((stop) => stop());
     };
   }, []);
   const question = questions[0];

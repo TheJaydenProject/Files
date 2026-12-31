@@ -16,7 +16,7 @@ use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
 use crate::LinkError;
-use crate::identity::{Identity, encode_public_key};
+use crate::identity::{Identity, encode_public_key, is_link_id};
 use crate::transport::{Frames, Socket, TlsConfig, connect};
 
 /// What a PC signs, before the challenge's nonce, to register.
@@ -25,19 +25,77 @@ const REGISTER_CONTEXT: &[u8] = b"files-relay register v1\n";
 const DIAL_WITHIN: Duration = Duration::from_secs(15);
 /// A host that lost the relay tries again after 1 s, then 2, 4 and so on up to this.
 const RETRY_MOST: Duration = Duration::from_secs(30);
+/// "Online at the relay" lists at most this many PCs.
+const MOST_ONLINE: usize = 64;
 
 /// One message between the relay and a PC (apps/relay protocol.rs has the same).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Control {
-    Challenge { nonce: String },
-    Register { pubkey: String, sig: String },
-    Registered { id: String },
-    Refused { reason: String },
-    Online { ids: Vec<String> },
-    Connect { to: String },
-    Paired { with: String },
-    Unknown { to: String },
+    Challenge {
+        nonce: String,
+    },
+    /// `wait`: this socket waits to be reached (a host); a PC dialling another says false,
+    /// so its own host's waiting socket keeps its place.
+    Register {
+        pubkey: String,
+        sig: String,
+        wait: bool,
+    },
+    Registered {
+        id: String,
+    },
+    Refused {
+        reason: String,
+    },
+    Online {
+        ids: Vec<String>,
+    },
+    Connect {
+        to: String,
+    },
+    Paired {
+        with: String,
+    },
+    Unknown {
+        to: String,
+    },
+}
+
+/// The relay's list of PCs online, as the tray may show it: Link ids only (an address
+/// could make the tray dial anywhere), not this PC's own, each once, at most 64.
+pub fn clean_online(ids: Vec<String>, me: &str) -> Vec<String> {
+    let mut kept: Vec<String> = Vec::new();
+    for id in ids {
+        if is_link_id(&id) && id != me && !kept.contains(&id) {
+            kept.push(id);
+        }
+        if kept.len() == MOST_ONLINE {
+            break;
+        }
+    }
+    kept
+}
+
+/// How a host keeps its place at the relay.
+#[derive(Debug, Clone, Copy)]
+pub struct RelayPace {
+    /// A waiting socket that hears nothing for this long (the relay pings every 30 s) is
+    /// taken for lost, as after a router's restart, and made again.
+    pub idle: Duration,
+    /// After another socket of this PC took its place ("this PC registered again"), the
+    /// host waits this long before registering again, so two PCs with one key don't
+    /// push each other out in a loop.
+    pub evicted: Duration,
+}
+
+impl Default for RelayPace {
+    fn default() -> Self {
+        RelayPace {
+            idle: Duration::from_secs(75),
+            evicted: Duration::from_secs(30),
+        }
+    }
 }
 
 async fn send(socket: &mut Socket, control: &Control) -> Result<(), LinkError> {
@@ -64,8 +122,9 @@ async fn read(socket: &mut Socket) -> Result<Control, LinkError> {
     }
 }
 
-/// Answers the relay's challenge with `me`'s key: the id the relay knows `me` by.
-async fn register(socket: &mut Socket, me: &Identity) -> Result<String, LinkError> {
+/// Answers the relay's challenge with `me`'s key: the id the relay knows `me` by. `wait`:
+/// the socket waits there to be reached.
+async fn register(socket: &mut Socket, me: &Identity, wait: bool) -> Result<String, LinkError> {
     let Control::Challenge { nonce } = read(socket).await? else {
         return Err(LinkError::Protocol("the relay sent no challenge".into()));
     };
@@ -77,6 +136,7 @@ async fn register(socket: &mut Socket, me: &Identity) -> Result<String, LinkErro
     let register = Control::Register {
         pubkey: encode_public_key(&me.public_key()),
         sig: BASE64.encode(&me.sign(&signed)),
+        wait,
     };
     send(socket, &register).await?;
     match read(socket).await? {
@@ -110,7 +170,8 @@ async fn dial(
     let mut socket = connect(relay, tls)
         .await
         .map_err(|_| LinkError::RelayUnreachable)?;
-    register(&mut socket, me).await?;
+    // Not waiting there: this PC's own host keeps its place while it views another.
+    register(&mut socket, me, false).await?;
     send(&mut socket, &Control::Connect { to: to.to_owned() }).await?;
     loop {
         match read(&mut socket).await? {
@@ -152,9 +213,29 @@ impl RelayStatus {
     }
 }
 
+/// What a waiting socket heard.
+enum Heard {
+    Control(Control),
+    /// A ping or pong: the relay is still there.
+    Alive,
+    /// Silent for too long, closed, or something unreadable: the relay is lost.
+    Lost,
+}
+
+/// The waiting socket's next sign of life, at most `idle` away.
+async fn listen(socket: &mut Socket, idle: Duration) -> Heard {
+    match timeout(idle, socket.next()).await {
+        Ok(Some(Ok(WsMessage::Text(text)))) => serde_json::from_str(&text)
+            .map(Heard::Control)
+            .unwrap_or(Heard::Lost),
+        Ok(Some(Ok(WsMessage::Ping(_) | WsMessage::Pong(_)))) => Heard::Alive,
+        _ => Heard::Lost,
+    }
+}
+
 /// A host's place at the relay: one registered socket waiting to be reached, made again
 /// at once after each viewer pairs with it, and again (after 1, 2, 4 … 30 s) whenever
-/// the relay is lost. Dropping it leaves the relay.
+/// the relay is lost, closed or silent. Dropping it leaves the relay.
 pub struct RelayHost {
     status: watch::Receiver<RelayStatus>,
     online: watch::Receiver<Vec<String>>,
@@ -165,6 +246,16 @@ pub struct RelayHost {
 impl RelayHost {
     /// Registers `me` at `relay` and keeps it there.
     pub fn start(relay: String, me: Arc<Identity>, tls: Option<TlsConfig>) -> RelayHost {
+        RelayHost::start_with(relay, me, tls, RelayPace::default())
+    }
+
+    /// `start`, noticing silence and waiting after an eviction as `pace` says.
+    pub fn start_with(
+        relay: String,
+        me: Arc<Identity>,
+        tls: Option<TlsConfig>,
+        pace: RelayPace,
+    ) -> RelayHost {
         let (status_tx, status) = watch::channel(RelayStatus::Connecting);
         let (online_tx, online) = watch::channel(Vec::new());
         let (incoming_tx, incoming) = mpsc::channel(4);
@@ -172,7 +263,7 @@ impl RelayHost {
             let mut wait = Duration::from_secs(1);
             loop {
                 let reached = match connect(&relay, tls.clone()).await {
-                    Ok(mut socket) => match register(&mut socket, &me).await {
+                    Ok(mut socket) => match register(&mut socket, &me, true).await {
                         Ok(id) => Ok((socket, id)),
                         Err(LinkError::RelayRefused(reason)) => Err(RelayStatus::Refused(reason)),
                         Err(_) => Err(RelayStatus::Unreachable),
@@ -190,25 +281,29 @@ impl RelayHost {
                     }
                 };
                 wait = Duration::from_secs(1);
-                status_tx.send_replace(RelayStatus::Online { id });
+                status_tx.send_replace(RelayStatus::Online { id: id.clone() });
                 loop {
-                    match read(&mut socket).await {
-                        Ok(Control::Online { ids }) => {
-                            online_tx.send_replace(ids);
+                    match listen(&mut socket, pace.idle).await {
+                        Heard::Control(Control::Online { ids }) => {
+                            online_tx.send_replace(clean_online(ids, &id));
                         }
-                        Ok(Control::Paired { with }) => {
+                        Heard::Control(Control::Paired { with }) => {
                             // A viewer: its frames go to the host, and a new socket waits.
                             let _ = incoming_tx
                                 .send((with, Frames::from_websocket(socket)))
                                 .await;
                             break;
                         }
-                        Ok(Control::Refused { reason }) => {
+                        Heard::Control(Control::Refused { reason }) => {
+                            // Another socket of this PC took the place: wait before
+                            // taking it back.
                             status_tx.send_replace(RelayStatus::Refused(reason));
+                            online_tx.send_replace(Vec::new());
+                            tokio::time::sleep(pace.evicted).await;
                             break;
                         }
-                        Ok(_) => {}
-                        Err(_) => {
+                        Heard::Control(_) | Heard::Alive => {}
+                        Heard::Lost => {
                             status_tx.send_replace(RelayStatus::Unreachable);
                             online_tx.send_replace(Vec::new());
                             tokio::time::sleep(wait).await;
@@ -254,5 +349,31 @@ impl RelayHost {
 impl Drop for RelayHost {
     fn drop(&mut self) {
         self.task.abort();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_online_list_keeps_ids_only() {
+        // A relay's list goes into the tray's Connect to: an address there would make the
+        // tray dial it with no id to check the answer against.
+        let me = "abcdefghijklmnop".to_owned();
+        let ids = vec![
+            "qrstuvwxyz234567".to_owned(),
+            "203.0.113.5:47770".to_owned(),
+            me.clone(),
+            "QRSTUVWXYZ234567".to_owned(),
+            "qrstuvwxyz234567".to_owned(),
+            "office-pc".to_owned(),
+        ];
+        assert_eq!(clean_online(ids, &me), ["qrstuvwxyz234567"]);
+        let base32: Vec<char> = "abcdefghijklmnopqrstuvwxyz234567".chars().collect();
+        let many: Vec<String> = (0..100usize)
+            .map(|n| format!("bbbbbbbbbbbbbb{}{}", base32[n / 32], base32[n % 32]))
+            .collect();
+        assert_eq!(clean_online(many, &me).len(), MOST_ONLINE);
     }
 }

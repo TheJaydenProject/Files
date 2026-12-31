@@ -209,6 +209,9 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::commands::link::link_input,
             crate::commands::link::link_paste,
             crate::commands::link::link_decoded,
+            crate::commands::link::link_trust_host,
+            crate::commands::link::link_forget_host,
+            crate::commands::link::link_demo_host,
             crate::updates::update_restart,
             crate::diagnostics::diagnostics_info,
             crate::diagnostics::diagnostics_copy,
@@ -266,6 +269,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             crate::commands::net::NetQuestionClosed,
             crate::commands::net::NetNote,
             crate::commands::link::LinkConsentAsked,
+            crate::commands::link::LinkConsentWithdrawn,
             crate::commands::link::LinkChanged
         ])
         // Part II's column table, so the UI's headers and menus and Rust's cells share it.

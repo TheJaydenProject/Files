@@ -85,6 +85,11 @@ pub enum Message {
     Blank {
         on: bool,
     },
+    /// Host to viewer: whether the viewer may drive this PC now (`link.take_over`); the
+    /// viewer sends its clipboard only while it may.
+    Access {
+        take_over: bool,
+    },
     Stats(Stats),
     /// Something the viewer is told: why a key was refused, or that it only views.
     Notice {
@@ -128,13 +133,25 @@ impl Decoder {
 
     /// The next whole message, if it has come. A length over 16 MiB is refused as soon as
     /// it is read, before anything waits for the rest.
+    #[cfg(test)]
     pub fn next(&mut self) -> Result<Option<Message>, LinkError> {
+        self.next_within(MAX_MESSAGE)
+    }
+
+    /// `next`, refusing a message longer than `most` bytes as soon as its length is read
+    /// (a hello before its sender is allowed in).
+    pub fn next_within(&mut self, most: usize) -> Result<Option<Message>, LinkError> {
         let Some(head) = self.buffer.first_chunk::<4>() else {
             return Ok(None);
         };
         let length = u32::from_be_bytes(*head) as usize;
         if length > MAX_MESSAGE {
             return Err(too_large(length));
+        }
+        if length > most {
+            return Err(LinkError::Protocol(format!(
+                "a message of {length} bytes is longer than {most} allowed here"
+            )));
         }
         let Some(body) = self.buffer.get(4..4 + length) else {
             return Ok(None);
@@ -191,6 +208,7 @@ pub(crate) mod tests {
                 text: "naïve ✓ text".into(),
             },
             Message::Blank { on: true },
+            Message::Access { take_over: true },
             Message::Stats(Stats {
                 rtt_ms: 12,
                 fps: 30,

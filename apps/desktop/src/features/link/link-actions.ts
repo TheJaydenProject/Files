@@ -9,12 +9,14 @@ export interface LinkActions {
   openSettings(): void;
 }
 
-/** What Files asks before a link turns server mode on (DESIGN B-11). */
+/** What Files asks before a link turns server mode on (DESIGN B-11). Any web page can
+ * open the link, so the question is guarded: Cancel has the focus (K4). */
 export const SERVE_ON_QUESTION: Confirmation = {
   message: "Turn on Link server mode?",
   detail:
     "A link asked Files to. Other PCs could then ask to see and drive this PC, and Files asks you about each one you haven't allowed always.",
   confirm: "Turn on",
+  guarded: true,
 };
 
 /**

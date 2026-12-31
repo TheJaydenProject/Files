@@ -17,7 +17,14 @@ pub enum Control {
     /// Relay: sign this (base64) to register.
     Challenge { nonce: String },
     /// PC: my Ed25519 public key, and its signature over the context and the nonce.
-    Register { pubkey: String, sig: String },
+    /// `wait`: this socket waits to be reached (a host); a PC that only dials another says
+    /// false, so its own host's waiting socket keeps its place.
+    Register {
+        pubkey: String,
+        sig: String,
+        #[serde(default = "waits")]
+        wait: bool,
+    },
     /// Relay: you are reachable as this id.
     Registered { id: String },
     /// Relay: no, and why; the relay hangs up.
@@ -30,6 +37,11 @@ pub enum Control {
     Paired { with: String },
     /// Relay: that id isn't waiting here.
     Unknown { to: String },
+}
+
+/// A registration says nothing of waiting: it waits, as before `wait` existed.
+fn waits() -> bool {
+    true
 }
 
 /// A public key's fingerprint: the first 20 bytes of its SHA-256, in base32.

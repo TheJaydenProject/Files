@@ -98,12 +98,41 @@ pub struct Questions {
 }
 
 impl Questions {
-    /// Puts a question; its answer comes on the receiver.
-    pub fn ask(&self, request: ConsentRequest) -> (u64, oneshot::Receiver<ConsentAnswer>) {
+    /// Puts a question. The host hears its answer on the receiver; the future returned
+    /// carries the answer there, and when the host stops waiting first (the viewer left),
+    /// takes the question down and ends with its id, for the windows to close it.
+    pub fn ask(
+        self: &Arc<Self>,
+        request: ConsentRequest,
+    ) -> (
+        u64,
+        oneshot::Receiver<ConsentAnswer>,
+        impl std::future::Future<Output = Option<u64>> + Send + 'static,
+    ) {
         let id = self.next.fetch_add(1, Ordering::SeqCst) + 1;
-        let (answer, answered) = oneshot::channel();
-        lock(&self.waiting).insert(id, (request, answer));
-        (id, answered)
+        let (mut to_host, answer) = oneshot::channel();
+        let (from_window, answered) = oneshot::channel();
+        lock(&self.waiting).insert(id, (request, from_window));
+        let questions = Arc::clone(self);
+        let forward = async move {
+            let heard = tokio::select! {
+                heard = answered => Some(heard),
+                () = to_host.closed() => None,
+            };
+            match heard {
+                Some(Ok(given)) => {
+                    let _ = to_host.send(given);
+                    None
+                }
+                // Taken down without an answer: nothing to tell.
+                Some(Err(_)) => None,
+                None => {
+                    lock(&questions.waiting).remove(&id);
+                    Some(id)
+                }
+            }
+        };
+        (id, answer, forward)
     }
 
     /// The questions still waiting (one the other PC stopped waiting for goes).
@@ -133,18 +162,30 @@ impl Questions {
     }
 }
 
+/// Puts `value` in `slot`; what was there goes after the lock is let go. A banner's drop
+/// waits for its thread, whose Disconnect takes the host's lock, so it never runs under
+/// another lock (K17). Locks are taken in one order: host, viewed, blanked.
+fn put<T>(slot: &Mutex<Option<T>>, value: Option<T>) {
+    let old = std::mem::replace(&mut *lock(slot), value);
+    drop(old);
+}
+
 /// Who views this PC now, and the banner that says so.
 struct Viewed {
     session: u64,
     name: String,
-    _banner: Option<files_win::ViewedBar>,
+    banner: files_win::ViewedBar,
+    /// Ctrl+Alt+Del gave this PC back: nothing blanks it for the rest of the session.
+    handed_back: bool,
 }
 
-/// This PC blanked while a session runs (DESIGN 7.9): the black windows, and the hooks
-/// that ignore its own keyboard and mouse when Settings asks for that too.
+/// This PC blanked while a session runs (DESIGN 7.9): the black windows, the hooks that
+/// ignore its own keyboard and mouse when Settings asks for that too, and the watch that
+/// takes both down at Ctrl+Alt+Del.
 struct Blanked {
     _screens: files_win::BlankScreens,
     input: Option<files_win::InputBlock>,
+    switch: Option<files_win::DesktopSwitchWatch>,
 }
 
 /// Link's state in main.
@@ -160,6 +201,11 @@ pub struct LinkService {
     own_id: Arc<Mutex<String>>,
     /// The Link windows open, each viewing another PC.
     windows: ViewerWindows,
+    /// The app, for what Windows reports on threads of its own (Ctrl+Alt+Del).
+    app: std::sync::OnceLock<tauri::AppHandle>,
+    /// Debug builds: the host `link_demo_host` started on 127.0.0.1.
+    #[cfg(debug_assertions)]
+    demo_host: Mutex<Option<demo::DemoHost>>,
 }
 
 impl Default for LinkService {
@@ -178,6 +224,9 @@ impl Default for LinkService {
             blanked: Arc::default(),
             own_id: Arc::default(),
             windows: ViewerWindows::default(),
+            app: std::sync::OnceLock::new(),
+            #[cfg(debug_assertions)]
+            demo_host: Mutex::new(None),
         }
     }
 }
@@ -185,6 +234,12 @@ impl Default for LinkService {
 /// A consent question is waiting: the window in front shows it (`link_consent_pending`).
 #[derive(Debug, Clone, Serialize, specta::Type, tauri_specta::Event)]
 pub struct LinkConsentAsked;
+
+/// The PC asking question `id` stopped waiting (it left): every window closes it.
+#[derive(Debug, Clone, Serialize, specta::Type, tauri_specta::Event)]
+pub struct LinkConsentWithdrawn {
+    pub id: u32,
+}
 
 /// Server mode, the relay or who views this PC changed: Settings reads `link_status`.
 #[derive(Debug, Clone, Serialize, specta::Type, tauri_specta::Event)]
@@ -217,7 +272,12 @@ pub fn tray_state(
                 id: c.host,
             })
             .collect(),
-        online: online.iter().filter(|id| *id != own_id).cloned().collect(),
+        // Ids only: the tray opens what it lists, and an address there would be dialled.
+        online: online
+            .iter()
+            .filter(|id| *id != own_id && files_link::is_link_id(id))
+            .cloned()
+            .collect(),
         blank: config.blank.while_viewing,
         awake_hours: config.awake.hours,
         awake_with_server: config.awake.with_server,
@@ -238,66 +298,107 @@ pub fn push_tray(state: &AppState) {
     }
 }
 
-/// `[blank]` as sessions carry it out on this Windows.
-fn blank_plan_of(config: &Config) -> files_link::BlankPlan {
-    files_link::blank_plan(
-        config.blank.while_viewing,
-        config.blank.ignore_input,
-        files_win::can_blank(),
-    )
+/// Watches for Ctrl+Alt+Del while this PC is blanked: the first desktop switch gives it
+/// back (K3). None when Windows won't say, and then its own input is never ignored.
+fn watch_desktop_switch(state: &AppState) -> Option<files_win::DesktopSwitchWatch> {
+    let app = state.link.app.get()?.clone();
+    files_win::DesktopSwitchWatch::start(move || hand_back(&app))
+        .map_err(|e| tracing::warn!(error = %e, "Ctrl+Alt+Del wouldn't give this PC back"))
+        .ok()
+}
+
+/// Ctrl+Alt+Del (or anything else that switched desktops): the black windows and the
+/// input block come down for the rest of this session.
+fn hand_back(app: &tauri::AppHandle) {
+    let app = app.clone();
+    // Off the watch's own thread: taking the windows down waits for their threads.
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        if let Some(viewed) = lock(&state.link.viewed).as_mut() {
+            viewed.handed_back = true;
+        }
+        sync_blank(&state);
+        tell_windows(&app);
+    });
 }
 
 /// Blanks this PC, and ignores its own keyboard and mouse, while a session runs and the
-/// settings say so; lets go otherwise. Someone views this PC only in a real session
-/// (`on_host_event`), so no test shows a blanking window or installs the hooks.
+/// settings say so, until Ctrl+Alt+Del gives it back; lets go otherwise. Someone views
+/// this PC only in a real session (`on_host_event`), so no test shows a blanking window,
+/// installs the hooks or watches the desktop.
 fn sync_blank(state: &AppState) {
-    let plan = blank_plan_of(&state.settings.config());
-    let is_viewed = lock(&state.link.viewed).is_some();
-    let mut blanked = lock(&state.link.blanked);
-    if !(is_viewed && plan.blank) {
-        *blanked = None;
-        return;
-    }
-    if blanked.is_none() {
-        match files_win::BlankScreens::show() {
-            Ok(screens) => {
-                *blanked = Some(Blanked {
-                    _screens: screens,
-                    input: None,
-                });
-            }
-            Err(e) => {
-                tracing::warn!(error = %e, "this PC's screens weren't blanked");
-                return;
+    let config = state.settings.config();
+    let handed_back = lock(&state.link.viewed).as_ref().map(|v| v.handed_back);
+    let plan = files_link::blank_plan(
+        config.blank.while_viewing,
+        config.blank.ignore_input,
+        files_win::can_blank(),
+        handed_back.unwrap_or(false),
+    );
+    let wanted = handed_back.is_some() && plan.blank;
+    let mut shown = false;
+    let gone = {
+        let mut blanked = lock(&state.link.blanked);
+        if wanted && blanked.is_none() {
+            match files_win::BlankScreens::show() {
+                Ok(screens) => {
+                    *blanked = Some(Blanked {
+                        _screens: screens,
+                        input: None,
+                        switch: watch_desktop_switch(state),
+                    });
+                    shown = true;
+                }
+                Err(e) => tracing::warn!(error = %e, "this PC's screens weren't blanked"),
             }
         }
-    }
-    if let Some(now) = blanked.as_mut() {
-        if !plan.ignore_input {
-            now.input = None;
-        } else if now.input.is_none() {
-            now.input = files_win::InputBlock::install()
-                .map_err(|e| tracing::warn!(error = %e, "this PC's own input isn't ignored"))
-                .ok();
+        match blanked.as_mut() {
+            Some(now) if wanted => {
+                // Ignored only while Ctrl+Alt+Del can still give it back.
+                if !plan.ignore_input || now.switch.is_none() {
+                    now.input = None;
+                } else if now.input.is_none() {
+                    now.input = files_win::InputBlock::install()
+                        .map_err(
+                            |e| tracing::warn!(error = %e, "this PC's own input isn't ignored"),
+                        )
+                        .ok();
+                }
+                None
+            }
+            _ => blanked.take(),
+        }
+    };
+    // Their threads end before this returns: never under a lock.
+    drop(gone);
+    if shown {
+        // The banner back above the black windows, with its Disconnect (K6).
+        if let Some(viewed) = lock(&state.link.viewed).as_ref() {
+            viewed.banner.raise();
         }
     }
+    push_host_settings(state);
 }
 
-/// The host's settings and server mode as config.toml says now; the reconciler started
-/// by `start` does the rest. Blanking and the tray follow at once.
-pub fn apply_settings(state: &AppState) {
-    let config = state.settings.config();
+/// What the host lets a viewer do, as config.toml says now; the viewer hears "blanked"
+/// only while the black windows are up (K6).
+fn push_host_settings(state: &AppState) {
     let next = HostSettings {
         name: computer_name(),
-        take_over: config.link.take_over,
-        blank: blank_plan_of(&config).blank,
+        take_over: state.settings.config().link.take_over,
+        blank: lock(&state.link.blanked).is_some(),
     };
     state.link.settings.send_if_modified(|now| {
         let changed = *now != next;
         *now = next.clone();
         changed
     });
-    let wanted = serve_wanted(&config);
+}
+
+/// The host's settings and server mode as config.toml says now; the reconciler started
+/// by `start` does the rest. Blanking and the tray follow at once.
+pub fn apply_settings(state: &AppState) {
+    let wanted = serve_wanted(&state.settings.config());
     state.link.desired.send_if_modified(|now| {
         let changed = *now != wanted;
         now.clone_from(&wanted);
@@ -326,6 +427,7 @@ fn tell_of_changes<T: Send + Sync + 'static>(
 /// Keeps the host as server mode says, one change after another, for as long as Files
 /// runs.
 pub fn start(app: &tauri::AppHandle) {
+    let _ = app.state::<AppState>().link.app.set(app.clone());
     let mut desired = app.state::<AppState>().link.desired.subscribe();
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -346,6 +448,9 @@ async fn reconcile(app: &tauri::AppHandle, wanted: Option<Serve>) {
     if let Some(host) = running {
         host.stop().await;
     }
+    // However its sessions ended, nothing stays blanked or says it is viewed (K2).
+    put(&state.link.viewed, None);
+    sync_blank(&state);
     *lock(&state.link.problem) = None;
     if let Some(wanted) = wanted {
         let started = match files_link::Identity::load_or_create(&state.settings.dir().link_key()) {
@@ -354,6 +459,7 @@ async fn reconcile(app: &tauri::AppHandle, wanted: Option<Serve>) {
                 let config = HostConfig {
                     lan: Some(wanted.lan),
                     relay: wanted.relay.map(|relay| (relay, None)),
+                    relay_pace: files_link::RelayPace::default(),
                 };
                 Host::start(Arc::new(identity), config, host_context(app, &state))
                     .await
@@ -398,7 +504,18 @@ fn host_context(app: &tauri::AppHandle, state: &AppState) -> HostContext {
 /// Puts the consent question in a Files window brought to the front.
 fn ask_owner(app: &tauri::AppHandle, request: ConsentRequest) -> oneshot::Receiver<ConsentAnswer> {
     let state = app.state::<AppState>();
-    let (_, answer) = state.link.questions.ask(request);
+    let (_, answer, forward) = state.link.questions.ask(request);
+    let hearing = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Some(id) = forward.await {
+            let withdrawn = LinkConsentWithdrawn {
+                id: u32::try_from(id).unwrap_or(u32::MAX),
+            };
+            if let Err(e) = withdrawn.emit(&hearing) {
+                tracing::warn!(error = %e, "the windows weren't told a question went");
+            }
+        }
+    });
     crate::window::show_files(app);
     if let Err(e) = LinkConsentAsked.emit(app) {
         tracing::warn!(error = %e, "the windows weren't told of a consent question");
@@ -406,41 +523,56 @@ fn ask_owner(app: &tauri::AppHandle, request: ConsentRequest) -> oneshot::Receiv
     answer
 }
 
-/// A session began or ended: the banner shows or goes, and the windows hear.
-fn on_host_event(app: &tauri::AppHandle, event: HostEvent) {
+/// A session began or ended: the banner shows or goes, and the windows hear. A session
+/// whose banner can't show is refused: the person here always sees who views this PC.
+fn on_host_event(app: &tauri::AppHandle, event: HostEvent) -> Result<(), String> {
     let state = app.state::<AppState>();
     match event {
         HostEvent::Started { session, name, .. } => {
             let host = Arc::clone(&state.link.host);
-            let banner =
-                files_win::ViewedBar::show(&format!("{name} is viewing this PC"), move || {
+            let banner = files_win::ViewedBar::show(
+                &format!("{name} is viewing this PC"),
+                move || {
                     if let Some(host) = lock(&host).as_ref() {
                         host.disconnect();
                     }
-                });
-            if let Err(e) = &banner {
+                },
+            )
+            .map_err(|e| {
                 tracing::warn!(error = %e, "the being-viewed banner didn't show");
-            }
-            *lock(&state.link.viewed) = Some(Viewed {
-                session,
-                name,
-                _banner: banner.ok(),
-            });
+                format!(
+                    "This PC couldn't show that it is being viewed, so it ended the session: {e}"
+                )
+            })?;
+            put(
+                &state.link.viewed,
+                Some(Viewed {
+                    session,
+                    name,
+                    banner,
+                    handed_back: false,
+                }),
+            );
             sync_blank(&state);
             tell_windows(app);
         }
         HostEvent::Ended { session, reason } => {
             tracing::info!(%reason, "a Link session ended");
-            let mut viewed = lock(&state.link.viewed);
-            if viewed.as_ref().is_some_and(|v| v.session == session) {
-                *viewed = None;
-            }
-            drop(viewed);
+            let gone = {
+                let mut viewed = lock(&state.link.viewed);
+                if viewed.as_ref().is_some_and(|v| v.session == session) {
+                    viewed.take()
+                } else {
+                    None
+                }
+            };
+            drop(gone);
             sync_blank(&state);
             tell_windows(app);
         }
         HostEvent::Stats { .. } => {}
     }
+    Ok(())
 }
 
 /// Server mode as Settings, Link shows it.
@@ -464,17 +596,24 @@ pub struct LinkStatusDto {
 
 #[tauri::command(async)]
 pub fn link_status(state: tauri::State<'_, AppState>) -> LinkStatusDto {
-    let host = lock(&state.link.host);
+    // The host's lock is let go before the viewer's is taken (K17).
+    let (serving, relay, online) = {
+        let host = lock(&state.link.host);
+        (
+            host.is_some(),
+            host.as_ref()
+                .and_then(Host::relay_status)
+                .map(|status| status.words()),
+            host.as_ref().map(Host::relay_online).unwrap_or_default(),
+        )
+    };
     LinkStatusDto {
-        serving: host.is_some(),
+        serving,
         problem: lock(&state.link.problem).clone(),
         name: computer_name(),
         port: files_link::LAN_PORT,
-        relay: host
-            .as_ref()
-            .and_then(Host::relay_status)
-            .map(|status| status.words()),
-        online: host.as_ref().map(Host::relay_online).unwrap_or_default(),
+        relay,
+        online,
         viewed_by: lock(&state.link.viewed).as_ref().map(|v| v.name.clone()),
     }
 }
@@ -527,13 +666,29 @@ pub enum LinkEvent {
     Connecting {
         target: String,
     },
-    /// The host said hello; `checked` when its key gave the id dialled.
+    /// The host said hello, its key checked: against the id dialled (`byId`), or against
+    /// the key accepted for its address. Its name is its own words: the window's title
+    /// never shows it.
     Connected {
         name: String,
         fingerprint: String,
+        id: String,
         width: u32,
         height: u32,
-        checked: bool,
+        #[serde(rename = "byId")]
+        by_id: bool,
+    },
+    /// A first open of this address: the key the PC there holds, for the person here to
+    /// accept (`link_trust_host`) or not. Nothing was said to it.
+    NewHost {
+        fingerprint: String,
+        id: String,
+    },
+    /// The PC at this address holds another key than the one accepted before: both
+    /// fingerprints. Nothing was said to it.
+    KeyChanged {
+        pinned: String,
+        fingerprint: String,
     },
     /// One access unit, in base64, at `ts` microseconds. (Typed as the number it is in
     /// JavaScript, which holds it whole; f64 would let it be null.)
@@ -570,14 +725,27 @@ pub fn link_event(event: files_link::ViewerEvent) -> LinkEvent {
         files_link::ViewerEvent::Connected {
             name,
             fingerprint,
+            id,
             screen,
-            checked,
+            by_id,
         } => LinkEvent::Connected {
             name,
             fingerprint,
+            id,
             width: screen.map_or(0, |s| s.width),
             height: screen.map_or(0, |s| s.height),
-            checked,
+            by_id,
+        },
+        files_link::ViewerEvent::NewHost {
+            fingerprint, id, ..
+        } => LinkEvent::NewHost { fingerprint, id },
+        files_link::ViewerEvent::KeyChanged {
+            pinned,
+            fingerprint,
+            ..
+        } => LinkEvent::KeyChanged {
+            pinned,
+            fingerprint,
         },
         files_link::ViewerEvent::Video { ts, keyframe, au } => LinkEvent::Video {
             ts,
@@ -655,15 +823,73 @@ pub fn input_of(event: InputEventDto) -> files_link::InputEvent {
     }
 }
 
+/// The key accepted the first time `target`'s address was opened from this PC, as
+/// state.toml's `[link_hosts]` says now (read fresh, so a hand edit counts).
+pub fn pinned_key(dir: &DataDir, target: &files_link::Target) -> Option<[u8; 32]> {
+    let address = target.pin_name()?;
+    State::load(dir)
+        .0
+        .link_hosts
+        .get(&address)
+        .and_then(|key| files_link::decode_public_key(key))
+}
+
+/// Accepts `key` as the one the PC at `target`'s address holds (opened as `typed`): later
+/// opens of the address must find it, and each saved Link PC opened as `typed` is saved as
+/// `id@typed`, so its key is checked by id. What to open now comes back.
+pub fn trust_host(
+    dir: &DataDir,
+    settings: &files_settings::Settings,
+    typed: &str,
+    target: &files_link::Target,
+    key: &[u8; 32],
+) -> Result<String, IpcError> {
+    let address = target.pin_name().ok_or_else(|| {
+        IpcError::new(
+            ErrorCode::Invalid,
+            "A PC opened by its id is checked by its id: there's no key to accept.",
+        )
+    })?;
+    files_settings::update_link_host(dir, &address, Some(&files_link::encode_public_key(key)))
+        .map_err(crate::commands::settings::to_ipc_error)?;
+    let opened_as = format!("{}@{typed}", files_link::id_of(key));
+    let config = settings.config();
+    for saved in config
+        .connections
+        .iter()
+        .filter(|c| c.kind == "link" && c.host.trim() == typed)
+    {
+        settings
+            .save_connection(&files_settings::ConnectionConfig {
+                host: opened_as.clone(),
+                ..saved.clone()
+            })
+            .map_err(crate::commands::settings::to_ipc_error)?;
+    }
+    Ok(opened_as)
+}
+
+/// Forgets the key accepted for `target`'s address ("Forget the old key"): the next open
+/// shows the key found there, to accept or not, as a first open does.
+pub fn forget_host(dir: &DataDir, target: &files_link::Target) -> Result<(), IpcError> {
+    let Some(address) = target.pin_name() else {
+        return Ok(());
+    };
+    files_settings::update_link_host(dir, &address, None)
+        .map_err(crate::commands::settings::to_ipc_error)
+}
+
 /// `target` as the Id box takes it, or why not, before any window opens.
 pub fn checked_target(target: &str) -> Result<files_link::Target, IpcError> {
     files_link::parse_target(target).map_err(|e| IpcError::new(ErrorCode::Invalid, e.to_string()))
 }
 
-/// A Link window: the PC it opens, and where its keyboard and mouse go once connected.
+/// A Link window: the PC it opens, where its keyboard and mouse go once connected, and
+/// the key its PC offered on a first open (or a changed one), to accept or not.
 struct ViewerSlot {
     target: String,
     commands: Option<tokio::sync::mpsc::Sender<files_link::ViewerCommand>>,
+    offered: Arc<Mutex<Option<[u8; 32]>>>,
 }
 
 /// The Link windows open now, by label.
@@ -674,22 +900,31 @@ pub struct ViewerWindows {
 }
 
 impl ViewerWindows {
-    fn command(&self, label: &str, command: files_link::ViewerCommand) {
-        let sender = lock(&self.slots)
+    /// Where window `label`'s session takes its commands, while it runs.
+    fn sender(&self, label: &str) -> Option<tokio::sync::mpsc::Sender<files_link::ViewerCommand>> {
+        lock(&self.slots)
             .get(label)
-            .and_then(|slot| slot.commands.clone());
-        if let Some(sender) = sender {
-            // A full queue drops the event: the session is far behind anyway.
-            let _ = sender.try_send(command);
-        }
+            .and_then(|slot| slot.commands.clone())
+    }
+}
+
+/// The demo target, in debug builds only (K21).
+fn is_demo(target: &str) -> bool {
+    #[cfg(debug_assertions)]
+    {
+        target == demo::TARGET
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        let _ = target;
+        false
     }
 }
 
 /// Opens a Link window for `target` (an id, id@address or an address).
 pub fn open_link_window(app: &tauri::AppHandle, target: &str) -> Result<(), IpcError> {
     let target = target.trim();
-    let is_demo = cfg!(debug_assertions) && target == demo::TARGET;
-    if !is_demo {
+    if !is_demo(target) {
         checked_target(target)?;
     }
     let state = app.state::<AppState>();
@@ -702,6 +937,7 @@ pub fn open_link_window(app: &tauri::AppHandle, target: &str) -> Result<(), IpcE
         ViewerSlot {
             target: target.to_owned(),
             commands: None,
+            offered: Arc::default(),
         },
     );
     let look = state.settings.config().look.clone();
@@ -753,13 +989,13 @@ pub fn link_connect(
 ) -> Result<(), IpcError> {
     let label = window.label().to_owned();
     let (commands_tx, commands) = tokio::sync::mpsc::channel(256);
-    let target_text = {
+    let (target_text, offered) = {
         let mut slots = lock(&state.link.windows.slots);
         let slot = slots
             .get_mut(&label)
             .ok_or_else(|| IpcError::new(ErrorCode::NotFound, "This window has no PC to open."))?;
         slot.commands = Some(commands_tx);
-        slot.target.clone()
+        (slot.target.clone(), Arc::clone(&slot.offered))
     };
     let identity = files_link::Identity::load_or_create(&state.settings.dir().link_key())?;
     let relay = Some(state.settings.config().link.relay.clone()).filter(|r| !r.is_empty());
@@ -768,10 +1004,16 @@ pub fn link_connect(
         target: target_text.clone(),
     });
     let events = channel.clone();
-    let on_event = move |event| {
+    let on_event = move |event: files_link::ViewerEvent| {
+        if let files_link::ViewerEvent::NewHost { public_key, .. }
+        | files_link::ViewerEvent::KeyChanged { public_key, .. } = &event
+        {
+            *lock(&offered) = Some(*public_key);
+        }
         let _ = events.send(link_event(event));
     };
-    if cfg!(debug_assertions) && target_text == demo::TARGET {
+    #[cfg(debug_assertions)]
+    if is_demo(&target_text) {
         let app = window.app_handle().clone();
         let ask: files_link::AskConsent = Arc::new(move |request| ask_owner(&app, request));
         tauri::async_runtime::spawn(async move {
@@ -781,26 +1023,63 @@ pub fn link_connect(
         return Ok(());
     }
     let target = checked_target(&target_text)?;
+    // Opened by address: the key accepted for it before, if any (K1).
+    let check = target.check(pinned_key(state.settings.dir(), &target));
+    let setup = files_link::ViewerSetup::new(&name, check);
     tauri::async_runtime::spawn(async move {
         let relay = relay.as_deref().map(|url| (url, None));
-        let reason = match files_link::dial_target(&target, &identity, relay.clone()).await {
-            Err(e) => e.to_string(),
-            Ok(frames) => {
-                let ended = files_link::run_viewer(
-                    frames,
-                    &identity,
-                    &name,
-                    target.expected_id(),
-                    on_event,
-                    commands,
-                )
+        let ended =
+            files_link::view_target(&target, relay.clone(), &identity, setup, on_event, commands)
                 .await;
-                files_link::explain_end(ended, &target, relay).await
-            }
-        };
+        let reason = files_link::explain_end(ended, &target, relay).await;
         let _ = channel.send(LinkEvent::Ended { reason });
     });
     Ok(())
+}
+
+/// Accepts the key this window's PC offered (a first open, or a changed key the person
+/// here chose to accept after forgetting the old one): kept for its address, a saved PC
+/// opened that way is saved as id@address, and the window opens it again as that.
+#[tauri::command(async)]
+pub fn link_trust_host(
+    window: tauri::Window,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), IpcError> {
+    let (typed, offered) = {
+        let slots = lock(&state.link.windows.slots);
+        let slot = slots
+            .get(window.label())
+            .ok_or_else(|| IpcError::new(ErrorCode::NotFound, "This window has no PC to open."))?;
+        (slot.target.clone(), *lock(&slot.offered))
+    };
+    let key = offered.ok_or_else(|| {
+        IpcError::new(
+            ErrorCode::NotFound,
+            "That PC offered no key to accept: open it again.",
+        )
+    })?;
+    let target = checked_target(&typed)?;
+    let opened_as = trust_host(state.settings.dir(), &state.settings, &typed, &target, &key)?;
+    if let Some(slot) = lock(&state.link.windows.slots).get_mut(window.label()) {
+        slot.target = opened_as;
+        *lock(&slot.offered) = None;
+    }
+    push_tray(&state);
+    Ok(())
+}
+
+/// Forgets the key accepted for this window's address ("Forget the old key"); opening it
+/// again then shows the key found there, to accept or not.
+#[tauri::command(async)]
+pub fn link_forget_host(
+    window: tauri::Window,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), IpcError> {
+    let typed = lock(&state.link.windows.slots)
+        .get(window.label())
+        .map(|slot| slot.target.clone())
+        .ok_or_else(|| IpcError::new(ErrorCode::NotFound, "This window has no PC to open."))?;
+    forget_host(state.settings.dir(), &checked_target(&typed)?)
 }
 
 #[derive(Debug, Clone, Deserialize, specta::Type)]
@@ -808,34 +1087,48 @@ pub struct LinkInputRequest {
     pub events: Vec<InputEventDto>,
 }
 
-/// The window's keyboard and mouse, in order, for the remote PC.
+/// The window's keyboard and mouse, in order, for the remote PC. It waits for room in the
+/// session's queue rather than drop anything, and the window sends the next only once it
+/// returns, so a key or button let go always gets there (K5).
 #[tauri::command(async)]
-pub fn link_input(
+pub async fn link_input(
     window: tauri::Window,
     state: tauri::State<'_, AppState>,
     request: LinkInputRequest,
-) {
+) -> Result<(), IpcError> {
     let events = request.events.into_iter().map(input_of).collect();
-    state
-        .link
-        .windows
-        .command(window.label(), files_link::ViewerCommand::Input(events));
+    if let Some(sender) = state.link.windows.sender(window.label()) {
+        // A session that ended takes nothing more.
+        let _ = sender.send(files_link::ViewerCommand::Input(events)).await;
+    }
+    Ok(())
 }
 
-/// Puts this PC's clipboard text on the remote PC's clipboard (it takes it while it lets
-/// the viewer drive), for the window's Ctrl+V that follows.
+/// Ctrl+V: this PC's clipboard text, then the window's keys, in that order. The session
+/// sends the text only to a checked host that lets the viewer drive (K1, K15).
 #[tauri::command(async)]
-pub fn link_paste(window: tauri::Window, state: tauri::State<'_, AppState>) {
+pub async fn link_paste(
+    window: tauri::Window,
+    state: tauri::State<'_, AppState>,
+    request: LinkInputRequest,
+) -> Result<(), IpcError> {
+    let Some(sender) = state.link.windows.sender(window.label()) else {
+        return Ok(());
+    };
     let text = files_win::clipboard_get(files_win::ClipFormat::Text)
         .ok()
         .flatten()
         .map(|bytes| crate::commands::editor::clip_to_text(&bytes));
     if let Some(text) = text.filter(|t| !t.is_empty()) {
-        state
-            .link
-            .windows
-            .command(window.label(), files_link::ViewerCommand::Clipboard(text));
+        let _ = sender
+            .send(files_link::ViewerCommand::Clipboard(text))
+            .await;
     }
+    let events: Vec<_> = request.events.into_iter().map(input_of).collect();
+    if !events.is_empty() {
+        let _ = sender.send(files_link::ViewerCommand::Input(events)).await;
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Deserialize, specta::Type)]
@@ -852,13 +1145,33 @@ pub fn link_decoded(
     state: tauri::State<'_, AppState>,
     request: LinkDecodedRequest,
 ) {
-    state.link.windows.command(
-        window.label(),
-        files_link::ViewerCommand::Decoded {
+    if let Some(sender) = state.link.windows.sender(window.label()) {
+        // The next numbers come in a second: these may go when the queue is full.
+        let _ = sender.try_send(files_link::ViewerCommand::Decoded {
             decode_ms: request.decode_ms,
             fps: request.fps,
-        },
-    );
+        });
+    }
+}
+
+/// Debug builds: a host in this process on 127.0.0.1 (port 0) that streams the demo
+/// pattern, drives nothing and asks the person here about each viewer, so an in-app check
+/// can open a PC by address; its address comes back. A second call stops the first. No
+/// banner shows and nothing blanks. Release builds refuse.
+#[tauri::command(async)]
+pub async fn link_demo_host(app: tauri::AppHandle) -> Result<String, IpcError> {
+    #[cfg(debug_assertions)]
+    {
+        demo::start_host(&app).await
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        let _ = app;
+        Err(IpcError::new(
+            ErrorCode::Unsupported,
+            "Only debug builds have the demo host.",
+        ))
+    }
 }
 
 /// A Link window opened with the target "demo" in a debug build streams a synthetic
@@ -866,18 +1179,72 @@ pub fn link_decoded(
 /// the window's decoder) runs with no network, no screen captured and no input sent
 /// anywhere, so an in-app check can see it work. Its host asks the person here first, as
 /// a real host asks about a stranger, so the consent question shows with this fake PC.
-/// Release builds have no such target.
+/// `link_demo_host` serves the same picture on 127.0.0.1, to open by address. Release
+/// builds have none of it (K21).
+#[cfg(debug_assertions)]
 mod demo {
     use std::io;
+    use std::net::SocketAddr;
     use std::sync::Arc;
 
+    use files_core::{ErrorCode, IpcError};
     use files_link::{
-        AskConsent, EncodedUnit, Frames, HostContext, HostDesk, HostSettings, Identity, InputEvent,
-        InputSink, Pace, Peer, PeerBook, Screen, ScreenSource, Sessions,
+        AskConsent, EncodedUnit, Frames, Host, HostConfig, HostContext, HostDesk, HostSettings,
+        Identity, InputEvent, InputSink, Pace, Peer, PeerBook, RelayPace, Screen, ScreenSource,
+        Sessions,
     };
+    use tauri::Manager;
     use tokio::sync::{mpsc, watch};
 
+    use crate::AppState;
+
     pub const TARGET: &str = "demo";
+
+    /// The demo host and the settings it reads, kept while it serves.
+    pub struct DemoHost {
+        host: Host,
+        _settings: watch::Sender<HostSettings>,
+    }
+
+    /// Starts the demo host on 127.0.0.1, port 0, with a new key each time; its address
+    /// comes back. The one started before stops first.
+    pub async fn start_host(app: &tauri::AppHandle) -> Result<String, IpcError> {
+        let state = app.state::<AppState>();
+        let running = super::lock(&state.link.demo_host).take();
+        if let Some(running) = running {
+            running.host.stop().await;
+        }
+        let identity = Arc::new(Identity::generate()?);
+        let (sender, settings) = watch::channel(HostSettings {
+            name: "Files demo host".into(),
+            take_over: false,
+            blank: false,
+        });
+        let asking = app.clone();
+        let context = HostContext {
+            peers: Arc::new(KnowsNobody),
+            ask: Arc::new(move |request| super::ask_owner(&asking, request)),
+            settings,
+            // No banner and nothing blanked: the session is a fake on this very PC.
+            events: Arc::new(|_| Ok(())),
+            desk: Arc::new(PatternDesk),
+            pace: Pace::default(),
+        };
+        let config = HostConfig {
+            lan: Some(SocketAddr::from(([127, 0, 0, 1], 0))),
+            relay: None,
+            relay_pace: RelayPace::default(),
+        };
+        let host = Host::start(identity, config, context).await?;
+        let address = host
+            .lan_address()
+            .ok_or_else(|| IpcError::new(ErrorCode::Internal, "The demo host has no address."))?;
+        *super::lock(&state.link.demo_host) = Some(DemoHost {
+            host,
+            _settings: sender,
+        });
+        Ok(address.to_string())
+    }
     const SIZE: (u32, u32) = (640, 360);
 
     /// Knows no PC, so the demo viewer is asked about; Always pins nothing (state.toml
@@ -981,10 +1348,12 @@ mod demo {
             peers: Arc::new(KnowsNobody),
             ask,
             settings,
-            events: Arc::new(|_| {}),
+            events: Arc::new(|_| Ok(())),
             desk: Arc::new(PatternDesk),
             pace: Pace::default(),
         };
+        // The host is this process's own: its key is checked against its id.
+        let setup = files_link::ViewerSetup::new(&name, files_link::HostCheck::Id(host.id()));
         tokio::spawn(files_link::serve_session(
             far,
             host,
@@ -992,7 +1361,7 @@ mod demo {
             1,
             Sessions::default(),
         ));
-        files_link::run_viewer(near, &me, &name, None, on_event, commands).await
+        files_link::run_viewer(near, &me, setup, on_event, commands).await
     }
 }
 
@@ -1090,7 +1459,16 @@ pub fn link_peer_forget(
     request: LinkPeerRequest,
 ) -> Result<Vec<LinkPeerDto>, IpcError> {
     let dir = state.settings.dir();
+    let key = read_peers(dir)
+        .list()
+        .iter()
+        .find(|peer| peer.id == request.id)
+        .map(|peer| peer.public_key);
     forget_peer(dir, &request.id).map_err(crate::commands::settings::to_ipc_error)?;
+    // Its session, if it views this PC now, ends with it (K22).
+    if let (Some(key), Some(host)) = (key, lock(&state.link.host).as_ref()) {
+        host.end_peer(&key);
+    }
     Ok(peer_rows(&read_peers(dir)))
 }
 
@@ -1151,15 +1529,17 @@ mod tests {
         config.awake.hours = 5;
         config.awake.with_server = true;
         config.connections = vec![
-            connection("c1", "link", "Study", "abcd2345efgh6789"),
+            connection("c1", "link", "Study", "abcd2345efgh6723"),
             connection("c2", "ssh", "Build server", "build.example.com"),
         ];
         let online = [
-            "abcd2345efgh6789".to_owned(),
-            "mine2345efgh6789".to_owned(),
-            "zzzz2345efgh6789".to_owned(),
+            "abcd2345efgh6723".to_owned(),
+            "mine2345efgh6723".to_owned(),
+            "zzzz2345efgh6723".to_owned(),
+            // Not an id: the tray would dial it as an address (K13).
+            "192.168.1.20:47770".to_owned(),
         ];
-        let tray = tray_state(&config, Some("laptop".into()), &online, "mine2345efgh6789");
+        let tray = tray_state(&config, Some("laptop".into()), &online, "mine2345efgh6723");
         assert_eq!(
             tray,
             files_capture::LinkTray {
@@ -1168,10 +1548,10 @@ mod tests {
                 // Link PCs only.
                 remotes: vec![files_capture::RemotePc {
                     name: "Study".into(),
-                    id: "abcd2345efgh6789".into(),
+                    id: "abcd2345efgh6723".into(),
                 }],
                 // This PC waits at the relay too, but isn't one to connect to.
-                online: vec!["abcd2345efgh6789".into(), "zzzz2345efgh6789".into()],
+                online: vec!["abcd2345efgh6723".into(), "zzzz2345efgh6723".into()],
                 blank: true,
                 awake_hours: 5,
                 awake_with_server: true,
@@ -1310,17 +1690,27 @@ mod tests {
         let connected = link_event(files_link::ViewerEvent::Connected {
             name: "office-pc".into(),
             fingerprint: "F".repeat(32),
+            id: "f".repeat(16),
             screen: Some(files_link::Screen {
                 width: 1920,
                 height: 1080,
             }),
-            checked: true,
+            by_id: true,
         });
         let json = serde_json::to_value(&connected).unwrap();
         assert_eq!(
-            (json["width"].as_u64(), json["checked"].as_bool()),
+            (json["width"].as_u64(), json["byId"].as_bool()),
             (Some(1920), Some(true))
         );
+        let changed = link_event(files_link::ViewerEvent::KeyChanged {
+            pinned: "P".repeat(32),
+            fingerprint: "N".repeat(32),
+            public_key: [9; 32],
+        });
+        let json = serde_json::to_value(&changed).unwrap();
+        assert_eq!(json["kind"], "keyChanged");
+        assert_eq!(json["pinned"], "P".repeat(32), "both fingerprints go");
+        assert_eq!(json["fingerprint"], "N".repeat(32));
     }
 
     #[test]
@@ -1363,11 +1753,12 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_consent_answer_reaches_the_session_that_asked() {
-        let questions = Questions::default();
-        let (id, mut answer) = questions.ask(request("laptop"));
-        let (other, _other_answer) = questions.ask(request("tablet"));
+    #[tokio::test]
+    async fn a_consent_answer_reaches_the_session_that_asked() {
+        let questions = Arc::new(Questions::default());
+        let (id, answer, forward) = questions.ask(request("laptop"));
+        let (other, _other_answer, _other_forward) = questions.ask(request("tablet"));
+        let forward = tokio::spawn(forward);
         assert_ne!(id, other);
         let pending = questions.pending();
         assert_eq!(pending.len(), 2);
@@ -1375,7 +1766,8 @@ mod tests {
         questions
             .answer(id, files_link::ConsentAnswer::Always)
             .unwrap();
-        assert_eq!(answer.try_recv(), Ok(files_link::ConsentAnswer::Always));
+        assert_eq!(answer.await, Ok(files_link::ConsentAnswer::Always));
+        assert_eq!(forward.await.unwrap(), None, "answered, not withdrawn");
         assert_eq!(questions.pending().len(), 1);
         assert!(
             questions
@@ -1383,5 +1775,80 @@ mod tests {
                 .is_err(),
             "answered already"
         );
+    }
+
+    #[tokio::test]
+    async fn a_question_the_host_stops_waiting_for_is_withdrawn() {
+        let questions = Arc::new(Questions::default());
+        let (id, answer, forward) = questions.ask(request("laptop"));
+        assert_eq!(questions.pending().len(), 1);
+        // The viewer left while the question was up: the host stops waiting (K14).
+        drop(answer);
+        assert_eq!(forward.await, Some(id), "the windows hear it went");
+        assert!(questions.pending().is_empty());
+        assert!(
+            questions
+                .answer(id, files_link::ConsentAnswer::Once)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn what_a_slot_held_goes_after_its_lock_is_let_go() {
+        // A banner's drop waits for its thread, whose Disconnect takes the host's lock: it
+        // must never run under another lock (K17).
+        struct Probe {
+            slot: Arc<Mutex<Option<Probe>>>,
+            free: Arc<std::sync::atomic::AtomicBool>,
+        }
+        impl Drop for Probe {
+            fn drop(&mut self) {
+                self.free
+                    .store(self.slot.try_lock().is_ok(), Ordering::SeqCst);
+            }
+        }
+        let slot = Arc::new(Mutex::new(None));
+        let free = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        put(
+            &slot,
+            Some(Probe {
+                slot: Arc::clone(&slot),
+                free: Arc::clone(&free),
+            }),
+        );
+        put(&slot, None);
+        assert!(free.load(Ordering::SeqCst), "dropped while still locked");
+    }
+
+    #[test]
+    fn trusting_a_pc_pins_its_key_and_saves_it_as_id_at_address() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = files_settings::DataDir::at(d.path());
+        let settings = files_settings::Settings::load(dir.clone());
+        settings
+            .save_connection(&ConnectionConfig {
+                id: "c1".into(),
+                kind: "link".into(),
+                name: "Office".into(),
+                host: "office-pc".into(),
+                ..ConnectionConfig::default()
+            })
+            .unwrap();
+        let office = files_link::Identity::from_seed([8; 32]);
+        let target = checked_target("office-pc").unwrap();
+        assert_eq!(pinned_key(&dir, &target), None, "never opened");
+        assert!(matches!(
+            target.check(pinned_key(&dir, &target)),
+            files_link::HostCheck::FirstOpen
+        ));
+        let opened_as =
+            trust_host(&dir, &settings, "office-pc", &target, &office.public_key()).unwrap();
+        assert_eq!(opened_as, format!("{}@office-pc", office.id()));
+        // The next open by address checks the key; the saved PC goes by its id now (K1).
+        assert_eq!(pinned_key(&dir, &target), Some(office.public_key()));
+        assert_eq!(settings.config().connections[0].host, opened_as);
+        // "Forget the old key": the next open is a first one again.
+        forget_host(&dir, &target).unwrap();
+        assert_eq!(pinned_key(&dir, &target), None);
     }
 }

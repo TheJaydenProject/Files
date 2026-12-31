@@ -152,6 +152,14 @@ pub fn id_of(public_key: &[u8; 32]) -> String {
     fingerprint_of(public_key)[..ID_CHARS].to_ascii_lowercase()
 }
 
+/// Whether `text` is a Link id as written: 16 of the letters a to z and digits 2 to 7.
+pub fn is_link_id(text: &str) -> bool {
+    text.len() == ID_CHARS
+        && text
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || ('2'..='7').contains(&c))
+}
+
 /// A public key as state.toml writes it: base64.
 pub fn encode_public_key(public_key: &[u8; 32]) -> String {
     BASE64.encode(public_key)

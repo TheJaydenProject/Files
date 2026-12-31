@@ -1,16 +1,23 @@
 //! The relay end to end with Files' own Link client (DESIGN 7.9, Review Focus 1 and 4).
 //! Everything listens on 127.0.0.1 port 0 and dials nothing else.
 
+use std::io;
+use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use files_link::{
-    Identity, LanListener, LinkError, Message, NoiseSession, RelayHost, RelayStatus, dial_lan,
+    ConsentAnswer, EncodedUnit, Host, HostCheck, HostConfig, HostContext, HostDesk, HostSettings,
+    Identity, InputEvent, InputSink, LanListener, LinkError, Message, NoiseSession, Pace, Peer,
+    PeerBook, RelayHost, RelayPace, RelayStatus, Screen, ScreenSource, ViewerSetup, dial_lan,
     dial_relay, handshake_initiator, handshake_responder,
 };
 use files_relay::{RelayConfig, RelayHandle, serve};
 use futures_util::{SinkExt, StreamExt};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{oneshot, watch};
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
 async fn start(config: RelayConfig) -> RelayHandle {
@@ -317,8 +324,7 @@ async fn a_viewer_whose_relay_goes_says_so() {
             files_link::run_viewer(
                 frames.unwrap(),
                 &viewer,
-                "laptop",
-                Some(&host_id),
+                ViewerSetup::new("laptop", HostCheck::Id(host_id)),
                 move |event| {
                     let _ = connected_tx.send(event);
                 },
@@ -329,7 +335,7 @@ async fn a_viewer_whose_relay_goes_says_so() {
     });
     assert!(matches!(
         connected.recv().await,
-        Some(files_link::ViewerEvent::Connected { checked: true, .. })
+        Some(files_link::ViewerEvent::Connected { by_id: true, .. })
     ));
     relay.shutdown().await;
     let ended = viewing.await.unwrap();
@@ -337,6 +343,360 @@ async fn a_viewer_whose_relay_goes_says_so() {
     let said = files_link::explain_end(ended, &target, Some((url.as_str(), None))).await;
     assert_eq!(said, "Link: relay unreachable");
     serving.await.unwrap();
+}
+
+/// A TCP proxy on 127.0.0.1 in front of `to`. Once `stalled`, it holds every connection
+/// open and forwards nothing: a router gone without closing anything.
+struct Proxy {
+    address: SocketAddr,
+    stalled: Arc<AtomicBool>,
+}
+
+async fn pump(
+    mut from: tokio::net::tcp::OwnedReadHalf,
+    mut to: tokio::net::tcp::OwnedWriteHalf,
+    stalled: Arc<AtomicBool>,
+) {
+    let mut buffer = vec![0u8; 16 * 1024];
+    while let Ok(read) = from.read(&mut buffer).await {
+        if read == 0 {
+            break;
+        }
+        if stalled.load(Ordering::SeqCst) {
+            // Bytes in, nothing out, nothing closed.
+            std::future::pending::<()>().await;
+        }
+        if to.write_all(&buffer[..read]).await.is_err() {
+            break;
+        }
+    }
+}
+
+async fn proxy(to: SocketAddr) -> Proxy {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let stalled = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&stalled);
+    tokio::spawn(async move {
+        while let Ok((inbound, _)) = listener.accept().await {
+            let Ok(outbound) = TcpStream::connect(to).await else {
+                continue;
+            };
+            let (in_read, in_write) = inbound.into_split();
+            let (out_read, out_write) = outbound.into_split();
+            tokio::spawn(pump(in_read, out_write, Arc::clone(&flag)));
+            tokio::spawn(pump(out_read, in_write, Arc::clone(&flag)));
+        }
+    });
+    Proxy { address, stalled }
+}
+
+/// A host's PCs and desk for these tests: every PC allowed, a still picture, input that
+/// goes nowhere.
+struct EveryPc;
+
+impl PeerBook for EveryPc {
+    fn allows(&self, _: &[u8; 32]) -> bool {
+        true
+    }
+    fn pin(&self, _: Peer) {}
+    fn seen(&self, _: &[u8; 32]) {}
+}
+
+struct Still;
+
+impl ScreenSource for Still {
+    fn screen(&self) -> Screen {
+        Screen {
+            width: 64,
+            height: 36,
+        }
+    }
+    fn next_unit(&mut self, keyframe: bool) -> io::Result<Option<EncodedUnit>> {
+        Ok(Some(EncodedUnit {
+            au: vec![0, 0, 0, 1, 0x65],
+            keyframe,
+            ts_us: 0,
+            encode_ms: 0.0,
+        }))
+    }
+    fn set_bitrate(&mut self, _: u32) {}
+}
+
+struct Nowhere;
+
+impl InputSink for Nowhere {
+    fn apply(&mut self, _: &InputEvent) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+struct StillDesk;
+
+impl HostDesk for StillDesk {
+    fn open(&self) -> io::Result<(Box<dyn ScreenSource>, Box<dyn InputSink>)> {
+        Ok((Box::new(Still), Box::new(Nowhere)))
+    }
+    fn set_clipboard(&self, _: &str) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn host_context(settings: watch::Receiver<HostSettings>) -> HostContext {
+    HostContext {
+        peers: Arc::new(EveryPc),
+        ask: Arc::new(|_| {
+            let (answer, asked) = oneshot::channel();
+            let _ = answer.send(ConsentAnswer::Deny);
+            asked
+        }),
+        settings,
+        events: Arc::new(|_| Ok(())),
+        desk: Arc::new(StillDesk),
+        pace: Pace::default(),
+    }
+}
+
+#[tokio::test]
+async fn a_relay_gone_silent_is_noticed_and_the_lan_keeps_working() {
+    // Review Focus 4 as it happens: the router between the host and the relay goes, with
+    // no FIN and no RST, while the host serves the LAN and the relay together.
+    let relay = start(RelayConfig {
+        ping_every: Duration::from_millis(200),
+        ..RelayConfig::open()
+    })
+    .await;
+    let between = proxy(relay.local_addr()).await;
+    let (_settings, settings) = watch::channel(HostSettings {
+        name: "office-pc".into(),
+        take_over: false,
+        blank: false,
+    });
+    let host = Host::start(
+        Arc::new(Identity::from_seed([48; 32])),
+        HostConfig {
+            lan: Some("127.0.0.1:0".parse().unwrap()),
+            relay: Some((format!("ws://{}", between.address), None)),
+            relay_pace: RelayPace {
+                idle: Duration::from_millis(800),
+                evicted: Duration::from_secs(30),
+            },
+        },
+        host_context(settings),
+    )
+    .await
+    .unwrap();
+    until("online at the relay", || {
+        matches!(host.relay_status(), Some(RelayStatus::Online { .. }))
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    assert!(
+        matches!(host.relay_status(), Some(RelayStatus::Online { .. })),
+        "the relay's pings keep it online"
+    );
+    between.stalled.store(true, Ordering::SeqCst);
+    until("the host noticed the silence", || {
+        host.relay_status() == Some(RelayStatus::Unreachable)
+    })
+    .await;
+    // The LAN never noticed: a viewer there still opens a session.
+    let viewer = Identity::from_seed([49; 32]);
+    let frames = dial_lan(&host.lan_address().unwrap().to_string())
+        .await
+        .unwrap();
+    let mut session = handshake_initiator(frames, &viewer).await.unwrap();
+    let hello = Message::Hello {
+        name: "laptop".into(),
+        screens: vec![],
+    };
+    session.send(&hello).await.unwrap();
+    assert!(matches!(session.recv().await, Ok(Message::Hello { .. })));
+}
+
+#[tokio::test]
+async fn a_viewer_whose_relay_goes_silent_says_so() {
+    let relay = start(RelayConfig::open()).await;
+    let url = url_of(&relay);
+    let between = proxy(relay.local_addr()).await;
+    let host_identity = Arc::new(Identity::from_seed([55; 32]));
+    let mut host = RelayHost::start(url.clone(), Arc::clone(&host_identity), None);
+    let host_id = online(&host).await;
+    let viewer = Identity::from_seed([56; 32]);
+    let through = format!("ws://{}", between.address);
+    let (frames, incoming) =
+        tokio::join!(dial_relay(&through, &viewer, &host_id, None), host.next());
+    let (_, host_frames) = incoming.unwrap();
+    tokio::spawn({
+        let host_identity = Arc::clone(&host_identity);
+        async move {
+            let mut session = handshake_responder(host_frames, &host_identity)
+                .await
+                .unwrap();
+            session.recv().await.unwrap();
+            let hello = Message::Hello {
+                name: "office-pc".into(),
+                screens: vec![],
+            };
+            session.send(&hello).await.unwrap();
+            loop {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                let stats = Message::Stats(files_link::Stats::default());
+                if session.send(&stats).await.is_err() {
+                    break;
+                }
+            }
+        }
+    });
+    let (_commands, commands) = tokio::sync::mpsc::channel(4);
+    let (connected_tx, mut connected) = tokio::sync::mpsc::unbounded_channel();
+    let viewing = tokio::spawn(async move {
+        let setup = ViewerSetup {
+            quiet: Duration::from_millis(600),
+            ..ViewerSetup::new("laptop", HostCheck::Id(host_id))
+        };
+        files_link::run_viewer(
+            frames.unwrap(),
+            &viewer,
+            setup,
+            move |event| {
+                let _ = connected_tx.send(event);
+            },
+            commands,
+        )
+        .await
+    });
+    assert!(matches!(
+        connected.recv().await,
+        Some(files_link::ViewerEvent::Connected { .. })
+    ));
+    between.stalled.store(true, Ordering::SeqCst);
+    let ended = tokio::time::timeout(Duration::from_secs(5), viewing)
+        .await
+        .expect("the viewer noticed the silence")
+        .unwrap();
+    assert_eq!(ended, files_link::WENT_QUIET);
+}
+
+#[tokio::test]
+async fn a_pc_that_serves_and_views_keeps_its_place_at_the_relay() {
+    let relay = start(RelayConfig::open()).await;
+    let url = url_of(&relay);
+    let office = Arc::new(Identity::from_seed([50; 32]));
+    let laptop = Arc::new(Identity::from_seed([51; 32]));
+    let office_host = RelayHost::start(url.clone(), Arc::clone(&office), None);
+    let mut laptop_host = RelayHost::start(url.clone(), Arc::clone(&laptop), None);
+    online(&office_host).await;
+    let laptop_id = online(&laptop_host).await;
+    // The office views the laptop through the same relay, with its own key.
+    let (frames, incoming) = tokio::join!(
+        dial_relay(&url, &office, &laptop_id, None),
+        laptop_host.next()
+    );
+    frames.unwrap();
+    incoming.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        matches!(office_host.status(), RelayStatus::Online { .. }),
+        "{:?}",
+        office_host.status()
+    );
+    let third = Identity::from_seed([52; 32]);
+    let reached = dial_relay(&url, &third, &office.id(), None).await;
+    assert!(reached.is_ok(), "{reached:?}");
+}
+
+#[tokio::test]
+async fn a_host_whose_place_was_taken_waits_before_coming_back() {
+    // Two PCs sharing one link.key: without a wait they push each other out in a loop.
+    let relay = start(RelayConfig::open()).await;
+    let url = url_of(&relay);
+    let twin = Arc::new(Identity::from_seed([53; 32]));
+    let pace = RelayPace {
+        idle: Duration::from_secs(75),
+        evicted: Duration::from_secs(5),
+    };
+    let first = RelayHost::start_with(url.clone(), Arc::clone(&twin), None, pace);
+    online(&first).await;
+    let second = RelayHost::start_with(url.clone(), Arc::clone(&twin), None, pace);
+    until("the first was pushed out", || {
+        matches!(first.status(), RelayStatus::Refused(_))
+    })
+    .await;
+    online(&second).await;
+    // For a whole second the second keeps its place: the first waits.
+    let watched_until = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < watched_until {
+        assert!(
+            matches!(second.status(), RelayStatus::Online { .. }),
+            "the second lost its place: {:?}",
+            second.status()
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(
+        matches!(first.status(), RelayStatus::Refused(_)),
+        "{:?}",
+        first.status()
+    );
+}
+
+#[tokio::test]
+async fn a_flood_from_one_address_is_cut_off() {
+    let relay = start(RelayConfig {
+        most_per_address: 4,
+        ..RelayConfig::open()
+    })
+    .await;
+    let mut idle = Vec::new();
+    for _ in 0..4 {
+        idle.push(TcpStream::connect(relay.local_addr()).await.unwrap());
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let mut fifth = TcpStream::connect(relay.local_addr()).await.unwrap();
+    let mut byte = [0u8; 1];
+    let read = tokio::time::timeout(Duration::from_secs(2), fifth.read(&mut byte)).await;
+    assert!(
+        matches!(read, Ok(Ok(0)) | Ok(Err(_))),
+        "the fifth was closed at once: {read:?}"
+    );
+    drop(idle);
+}
+
+#[tokio::test]
+async fn one_deadline_covers_the_websocket_and_registering() {
+    let relay = start(RelayConfig {
+        register_within: Duration::from_millis(800),
+        ..RelayConfig::open()
+    })
+    .await;
+    let tcp = TcpStream::connect(relay.local_addr()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let (mut socket, _) = tokio_tungstenite::client_async(url_of(&relay), tcp)
+        .await
+        .unwrap();
+    let challenge = read_json(&mut socket).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let me = Identity::from_seed([54; 32]);
+    let nonce = data_encoding::BASE64
+        .decode(challenge["nonce"].as_str().unwrap().as_bytes())
+        .unwrap();
+    let mut signed = b"files-relay register v1\n".to_vec();
+    signed.extend_from_slice(&nonce);
+    let register = serde_json::json!({
+        "type": "register",
+        "pubkey": files_link::encode_public_key(&me.public_key()),
+        "sig": data_encoding::BASE64.encode(&me.sign(&signed)),
+        "wait": true,
+    });
+    let _ = socket
+        .send(WsMessage::Text(register.to_string().into()))
+        .await;
+    let answer = read_json(&mut socket).await;
+    assert!(
+        !matches!(&answer, Some(a) if a["type"] == "registered"),
+        "800 ms in all, not each: {answer:?}"
+    );
 }
 
 // ring is what Files' TLS uses (see load_tls); rustls marks it deprecated.

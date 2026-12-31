@@ -12,7 +12,7 @@ use futures_util::{SinkExt, StreamExt};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
-use tokio::task::{JoinHandle, JoinSet};
+use tokio::task::JoinSet;
 use tokio::time::timeout;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
@@ -221,66 +221,85 @@ pub async fn dial_lan(address: &str) -> Result<Frames, LinkError> {
     Ok(Frames::from_websocket(socket))
 }
 
+/// WebSocket handshakes a LAN listener runs at once; a connection beyond them is closed.
+const MOST_HANDSHAKES: usize = 16;
+
+/// How long a listener waits after `failures` accept errors in a row (out of sockets,
+/// say): longer each time, at most a second, so it never spins.
+pub(crate) fn accept_backoff(failures: u32) -> Duration {
+    Duration::from_millis((u64::from(failures) * 50).min(1_000))
+}
+
 /// A host's listener for viewers on its LAN. Each connection's WebSocket handshake runs
-/// on its own, so a slow one never holds up the next.
+/// on its own, so a slow one never holds up the next. It owns its socket: dropping it
+/// frees the port at once.
 pub struct LanListener {
-    address: SocketAddr,
-    ready: mpsc::Receiver<(Frames, SocketAddr)>,
-    accepting: JoinHandle<()>,
+    listener: TcpListener,
+    handshakes: JoinSet<Option<(Frames, SocketAddr)>>,
+    failures: u32,
 }
 
 impl LanListener {
+    /// Listens on `address`; a port still held for a moment by a listener just closed is
+    /// tried again for up to 2 s.
     pub async fn bind(address: SocketAddr) -> io::Result<LanListener> {
-        let listener = TcpListener::bind(address).await?;
-        let address = listener.local_addr()?;
-        let (ready_tx, ready) = mpsc::channel(8);
-        let accepting = tokio::spawn(async move {
-            // Dropped, ending every handshake, when this task is.
-            let mut handshakes = JoinSet::new();
-            loop {
-                tokio::select! {
-                    accepted = listener.accept() => {
-                        let Ok((tcp, from)) = accepted else { continue };
-                        let ready_tx = ready_tx.clone();
-                        handshakes.spawn(async move {
+        let mut tries = 0;
+        let listener = loop {
+            match TcpListener::bind(address).await {
+                Ok(listener) => break listener,
+                Err(e) if e.kind() == io::ErrorKind::AddrInUse && tries < 10 => {
+                    tries += 1;
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+                Err(e) => return Err(e),
+            }
+        };
+        Ok(LanListener {
+            listener,
+            handshakes: JoinSet::new(),
+            failures: 0,
+        })
+    }
+
+    pub fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.listener.local_addr()
+    }
+
+    /// The next viewer's frames, and where it came from.
+    pub async fn accept(&mut self) -> io::Result<(Frames, SocketAddr)> {
+        loop {
+            tokio::select! {
+                accepted = self.listener.accept() => match accepted {
+                    Ok((tcp, from)) => {
+                        self.failures = 0;
+                        if self.handshakes.len() >= MOST_HANDSHAKES {
+                            continue;
+                        }
+                        self.handshakes.spawn(async move {
                             let _ = tcp.set_nodelay(true);
                             let socket = timeout(
                                 CONNECT_WITHIN,
                                 tokio_tungstenite::accept_async_with_config(tcp, Some(ws_config())),
                             )
                             .await;
-                            if let Ok(Ok(socket)) = socket {
-                                let _ = ready_tx.send((Frames::from_websocket(socket), from)).await;
+                            match socket {
+                                Ok(Ok(socket)) => Some((Frames::from_websocket(socket), from)),
+                                _ => None,
                             }
                         });
                     }
-                    Some(_) = handshakes.join_next(), if !handshakes.is_empty() => {}
+                    Err(_) => {
+                        self.failures = self.failures.saturating_add(1);
+                        tokio::time::sleep(accept_backoff(self.failures)).await;
+                    }
+                },
+                Some(done) = self.handshakes.join_next(), if !self.handshakes.is_empty() => {
+                    if let Ok(Some(ready)) = done {
+                        return Ok(ready);
+                    }
                 }
             }
-        });
-        Ok(LanListener {
-            address,
-            ready,
-            accepting,
-        })
-    }
-
-    pub fn local_addr(&self) -> io::Result<SocketAddr> {
-        Ok(self.address)
-    }
-
-    /// The next viewer's frames, and where it came from.
-    pub async fn accept(&mut self) -> io::Result<(Frames, SocketAddr)> {
-        self.ready
-            .recv()
-            .await
-            .ok_or_else(|| io::Error::other("the LAN listener stopped"))
-    }
-}
-
-impl Drop for LanListener {
-    fn drop(&mut self) {
-        self.accepting.abort();
+        }
     }
 }
 
@@ -303,5 +322,14 @@ mod tests {
         assert_eq!(lan_url("[fe80::1]").unwrap(), "ws://[fe80::1]:47770");
         assert!(lan_url("").is_err());
         assert!(lan_url("not an address").is_err());
+    }
+
+    #[test]
+    fn accept_errors_back_off_up_to_a_second() {
+        // Out of sockets, accept fails at once each time: the listener waits instead of
+        // spinning.
+        assert_eq!(accept_backoff(1), Duration::from_millis(50));
+        assert_eq!(accept_backoff(4), Duration::from_millis(200));
+        assert_eq!(accept_backoff(1_000), Duration::from_secs(1));
     }
 }

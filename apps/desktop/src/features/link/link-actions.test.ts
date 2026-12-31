@@ -1,6 +1,6 @@
 import { beforeEach, expect, test } from "bun:test";
 import { getCommand, resetRegistryForTests } from "../../commands/registry";
-import type { Confirmation } from "../ops/confirm";
+import { type Confirmation, focusesCancel, mayConfirm } from "../ops/confirm";
 import { registerLinkActions, SERVE_ON_QUESTION } from "./link-actions";
 
 const CTX = { area: "main" as const };
@@ -48,6 +48,20 @@ test("serve_on_link_still_asks: only Turn on turns server mode on", async () => 
   await run("link.serve-on");
   expect(served).toEqual([true]);
   expect(SERVE_ON_QUESTION.confirm).toBe("Turn on");
+});
+
+test("the serve-on question starts on Cancel and takes no press too soon, held or twice", () => {
+  // Any web page can raise it (K4): a stray Enter, or a click meant for the page, says no.
+  expect(focusesCancel(SERVE_ON_QUESTION)).toBe(true);
+  const press = { isRepeat: false, shownMs: 400, isAnswered: false };
+  expect(mayConfirm(SERVE_ON_QUESTION, press)).toBe(true);
+  expect(mayConfirm(SERVE_ON_QUESTION, { ...press, shownMs: 120 })).toBe(false);
+  expect(mayConfirm(SERVE_ON_QUESTION, { ...press, isRepeat: true })).toBe(
+    false,
+  );
+  expect(mayConfirm(SERVE_ON_QUESTION, { ...press, isAnswered: true })).toBe(
+    false,
+  );
 });
 
 test("stopping server mode or a session acts at once, and Link settings opens", async () => {

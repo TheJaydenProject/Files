@@ -3,27 +3,22 @@
 //! then forwarding binary frames to and from the PC it was paired with, untouched.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use data_encoding::BASE64;
 use futures_util::{SinkExt, StreamExt};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, oneshot};
-use tokio::time::timeout;
+use tokio::time::timeout_at;
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
-use crate::Shared;
 use crate::protocol::{Control, check_registration, fingerprint_of, id_of};
 use crate::registry::Pairing;
+use crate::{Shared, Unregistered};
 
-/// A connection that hasn't finished TLS, the WebSocket and registering by then is
-/// dropped.
-const REGISTER_WITHIN: Duration = Duration::from_secs(10);
-/// A waiting socket hears a ping this often, so routers keep it open.
-const PING_EVERY: Duration = Duration::from_secs(30);
 /// Control messages: this many at once, then one a second.
 const CONTROL_BURST: f64 = 10.0;
 const CONTROL_PER_SECOND: f64 = 1.0;
@@ -40,35 +35,42 @@ pub fn ws_config() -> WebSocketConfig {
 
 type Socket<S> = WebSocketStream<S>;
 
-/// Serves one accepted connection to its end.
-pub async fn connection(tcp: TcpStream, shared: Arc<Shared>) {
+/// Serves one accepted connection to its end. TLS, the WebSocket and registering share
+/// one deadline; `place` among the unregistered connections is freed once it registers.
+pub async fn connection(tcp: TcpStream, shared: Arc<Shared>, place: Unregistered) {
     let _ = tcp.set_nodelay(true);
+    let deadline = tokio::time::Instant::now() + shared.config.register_within;
     match shared.config.tls.clone() {
         Some(tls) => {
-            let accepted = timeout(
-                REGISTER_WITHIN,
-                tokio_rustls::TlsAcceptor::from(tls).accept(tcp),
-            )
-            .await;
+            let accepted =
+                timeout_at(deadline, tokio_rustls::TlsAcceptor::from(tls).accept(tcp)).await;
             if let Ok(Ok(stream)) = accepted {
-                serve_socket(stream, shared).await;
+                serve_socket(stream, shared, deadline, place).await;
             }
         }
-        None => serve_socket(tcp, shared).await,
+        None => serve_socket(tcp, shared, deadline, place).await,
     }
 }
 
-async fn serve_socket<S: AsyncRead + AsyncWrite + Unpin + Send>(stream: S, shared: Arc<Shared>) {
-    let accepted = timeout(
-        REGISTER_WITHIN,
+async fn serve_socket<S: AsyncRead + AsyncWrite + Unpin + Send>(
+    stream: S,
+    shared: Arc<Shared>,
+    deadline: tokio::time::Instant,
+    place: Unregistered,
+) {
+    let accepted = timeout_at(
+        deadline,
         tokio_tungstenite::accept_async_with_config(stream, Some(ws_config())),
     )
     .await;
     let Ok(Ok(mut socket)) = accepted else {
         return;
     };
-    match timeout(REGISTER_WITHIN, register(&mut socket, &shared)).await {
-        Ok(Some(id)) => wait_and_pair(socket, id, shared).await,
+    match timeout_at(deadline, register(&mut socket, &shared)).await {
+        Ok(Some((id, waits))) => {
+            drop(place);
+            wait_and_pair(socket, id, waits, shared).await;
+        }
         _ => {
             let _ = socket.close(None).await;
         }
@@ -112,18 +114,18 @@ async fn read_control<S: AsyncRead + AsyncWrite + Unpin>(
 }
 
 /// The challenge and the PC's answer: its id once its key checks out (and the relay
-/// serves it).
+/// serves it), and whether this socket waits to be reached.
 async fn register<S: AsyncRead + AsyncWrite + Unpin>(
     socket: &mut Socket<S>,
     shared: &Shared,
-) -> Option<String> {
+) -> Option<(String, bool)> {
     let mut nonce = [0u8; 32];
     getrandom::fill(&mut nonce).ok()?;
     let challenge = Control::Challenge {
         nonce: BASE64.encode(&nonce),
     };
     send(socket, &challenge).await.ok()?;
-    let Some(Control::Register { pubkey, sig }) = read_control(socket).await else {
+    let Some(Control::Register { pubkey, sig, wait }) = read_control(socket).await else {
         refuse(socket, "register first").await;
         return None;
     };
@@ -144,7 +146,7 @@ async fn register<S: AsyncRead + AsyncWrite + Unpin>(
     send(socket, &Control::Registered { id: id.clone() })
         .await
         .ok()?;
-    Some(id)
+    Some((id, wait))
 }
 
 /// Control messages allowed: a few at once, then one a second.
@@ -175,24 +177,32 @@ impl Bucket {
     }
 }
 
-/// Waits to be reached, telling the PC who is online, until it is paired: by another PC
-/// asking for it, or by asking for one itself.
+/// Waits to be reached (when `waits`), telling the PC who is online, until it is paired:
+/// by another PC asking for it, or by asking for one itself. A socket that only dials
+/// takes no waiting place, so the same PC's host keeps its own.
 async fn wait_and_pair<S: AsyncRead + AsyncWrite + Unpin + Send>(
     mut socket: Socket<S>,
     id: String,
+    waits: bool,
     shared: Arc<Shared>,
 ) {
     let (pair, mut paired_by) = oneshot::channel();
     let (generation, mut online) = {
         let mut registry = shared.registry();
-        (registry.wait(&id, pair), registry.subscribe())
+        (
+            waits.then(|| registry.wait(&id, pair)),
+            registry.subscribe(),
+        )
     };
-    online.mark_changed();
+    if waits {
+        online.mark_changed();
+    }
     let mut bucket = Bucket::new();
-    let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + PING_EVERY, PING_EVERY);
+    let every = shared.config.ping_every;
+    let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
     let paired = loop {
         tokio::select! {
-            pairing = &mut paired_by => match pairing {
+            pairing = &mut paired_by, if waits => match pairing {
                 Ok(pairing) => break Some(pairing),
                 // A newer socket of this PC registered.
                 Err(_) => {
@@ -200,7 +210,7 @@ async fn wait_and_pair<S: AsyncRead + AsyncWrite + Unpin + Send>(
                     break None;
                 }
             },
-            changed = online.changed() => {
+            changed = online.changed(), if waits => {
                 if changed.is_err() {
                     break None;
                 }
@@ -244,7 +254,9 @@ async fn wait_and_pair<S: AsyncRead + AsyncWrite + Unpin + Send>(
             },
         }
     };
-    shared.registry().leave(&id, generation);
+    if let Some(generation) = generation {
+        shared.registry().leave(&id, generation);
+    }
     match paired {
         Some(pairing) => forward(socket, pairing, &shared).await,
         None => {
@@ -319,6 +331,8 @@ async fn forward<S: AsyncRead + AsyncWrite + Unpin + Send>(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
 
     #[test]

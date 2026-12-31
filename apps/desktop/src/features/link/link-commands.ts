@@ -11,6 +11,30 @@ export interface LinkControls {
   fits(): boolean;
 }
 
+/** What the Link window shows now, as its own state has it. */
+export interface LinkView {
+  fits: boolean;
+  isFullScreen: boolean;
+  showsDetails: boolean;
+}
+
+/** Whether toolbar button `id` shows pressed: read from the window's state while it
+ * renders, never from outside it (K16). */
+export function toolbarPressed(id: string, view: LinkView): boolean {
+  switch (id) {
+    case "link.full-screen":
+      return view.isFullScreen;
+    case "link.details":
+      return view.showsDetails;
+    case "link.fit":
+      return view.fits;
+    case "link.real-pixels":
+      return !view.fits;
+    default:
+      return false;
+  }
+}
+
 /**
  * The Link window's commands (DESIGN Part II "Link window"): F11 full screen,
  * Ctrl+Shift+D delay details, and the zoom commands Fit to window and Real pixels. Every

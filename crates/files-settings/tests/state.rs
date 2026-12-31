@@ -181,6 +181,33 @@ fn one_host_key_entry_is_kept_without_writing_back_the_others() {
 }
 
 #[test]
+fn link_host_keys_are_pinned_by_address_and_keep_the_rest() {
+    // The key a PC opened by address held the first time, which later opens must match.
+    let d = tempfile::tempdir().unwrap();
+    let dir = DataDir::at(d.path());
+    files_settings::update_ssh_key(&dir, "srv:22", Some("ssh-ed25519 AAAA")).unwrap();
+    files_settings::update_link_host(&dir, "office-pc:47770", Some("b2ZmaWNl")).unwrap();
+    files_settings::update_link_host(&dir, "10.0.0.2:47770", Some("bGFwdG9w")).unwrap();
+    let text = std::fs::read_to_string(dir.state()).unwrap();
+    assert!(text.contains("[link_hosts]"), "{text}");
+    assert!(
+        text.contains("\"office-pc:47770\" = \"b2ZmaWNl\""),
+        "{text}"
+    );
+    let (state, problem) = State::load(&dir);
+    assert_eq!(problem, None);
+    assert_eq!(state.link_hosts.len(), 2);
+    assert_eq!(state.ssh_keys.len(), 1, "other sections stay");
+    // Forgetting one ("Forget the old key") takes only that one.
+    files_settings::update_link_host(&dir, "office-pc:47770", None).unwrap();
+    let hosts = State::load(&dir).0.link_hosts;
+    assert_eq!(
+        hosts.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["10.0.0.2:47770"]
+    );
+}
+
+#[test]
 fn flags_save_and_keep_the_rest_of_state_toml() {
     let d = tempfile::tempdir().unwrap();
     let dir = DataDir::at(d.path());

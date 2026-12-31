@@ -609,15 +609,37 @@ export const commands = {
 	linkTarget: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("link_target", undefined, options),
 	/** Connects this Link window to its PC; everything it hears comes on `channel`. */
 	linkConnect: (channel: Channel<LinkEvent>, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("link_connect", { channel }, options)),
-	/** The window's keyboard and mouse, in order, for the remote PC. */
-	linkInput: (request: LinkInputRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<void>("link_input", { request }, options),
 	/**
-	 * Puts this PC's clipboard text on the remote PC's clipboard (it takes it while it lets
-	 * the viewer drive), for the window's Ctrl+V that follows.
+	 * The window's keyboard and mouse, in order, for the remote PC. It waits for room in the
+	 * session's queue rather than drop anything, and the window sends the next only once it
+	 * returns, so a key or button let go always gets there (K5).
 	 */
-	linkPaste: (options?: InvokeOptions) => __TAURI_INVOKE<void>("link_paste", undefined, options),
+	linkInput: (request: LinkInputRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("link_input", { request }, options)),
+	/**
+	 * Ctrl+V: this PC's clipboard text, then the window's keys, in that order. The session
+	 * sends the text only to a checked host that lets the viewer drive (K1, K15).
+	 */
+	linkPaste: (request: LinkInputRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("link_paste", { request }, options)),
 	/** The window's decoder numbers, which answer the host's stats. */
 	linkDecoded: (request: LinkDecodedRequest, options?: InvokeOptions) => __TAURI_INVOKE<void>("link_decoded", { request }, options),
+	/**
+	 * Accepts the key this window's PC offered (a first open, or a changed key the person
+	 * here chose to accept after forgetting the old one): kept for its address, a saved PC
+	 * opened that way is saved as id@address, and the window opens it again as that.
+	 */
+	linkTrustHost: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("link_trust_host", undefined, options)),
+	/**
+	 * Forgets the key accepted for this window's address ("Forget the old key"); opening it
+	 * again then shows the key found there, to accept or not.
+	 */
+	linkForgetHost: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("link_forget_host", undefined, options)),
+	/**
+	 * Debug builds: a host in this process on 127.0.0.1 (port 0) that streams the demo
+	 * pattern, drives nothing and asks the person here about each viewer, so an in-app check
+	 * can open a PC by address; its address comes back. A second call stops the first. No
+	 * banner shows and nothing blanks. Release builds refuse.
+	 */
+	linkDemoHost: (options?: InvokeOptions) => typedError<string, IpcError_Serialize>(__TAURI_INVOKE("link_demo_host", undefined, options)),
 	/**
 	 * "Restart to update": installs the waiting update once no job or recording runs; Files
 	 * exits and comes back as the new version. True while it waits for them to finish.
@@ -743,6 +765,7 @@ export const events = {
 	jobChanged: makeEvent<JobChanged_Serialize, JobChanged_Deserialize>("job-changed"),
 	linkChanged: makeEvent<LinkChanged, LinkChanged>("link-changed"),
 	linkConsentAsked: makeEvent<LinkConsentAsked, LinkConsentAsked>("link-consent-asked"),
+	linkConsentWithdrawn: makeEvent<LinkConsentWithdrawn, LinkConsentWithdrawn>("link-consent-withdrawn"),
 	linkWaiting: makeEvent<LinkWaiting, LinkWaiting>("link-waiting"),
 	netNote: makeEvent<NetNote, NetNote>("net-note"),
 	netQuestionClosed: makeEvent<NetQuestionClosed, NetQuestionClosed>("net-question-closed"),
@@ -3024,6 +3047,11 @@ export type LinkConsentAnswerRequest = {
 /**  A consent question is waiting: the window in front shows it (`link_consent_pending`). */
 export type LinkConsentAsked = null;
 
+/**  The PC asking question `id` stopped waiting (it left): every window closes it. */
+export type LinkConsentWithdrawn = {
+	id: number,
+};
+
 export type LinkDecodedRequest = {
 	decodeMs: number | null,
 	fps: number,
@@ -3031,8 +3059,22 @@ export type LinkDecodedRequest = {
 
 /**  What a Link window hears on its channel. */
 export type LinkEvent = { kind: "connecting"; target: string } | 
-/**  The host said hello; `checked` when its key gave the id dialled. */
-{ kind: "connected"; name: string; fingerprint: string; width: number; height: number; checked: boolean } | 
+/**
+ *  The host said hello, its key checked: against the id dialled (`byId`), or against
+ *  the key accepted for its address. Its name is its own words: the window's title
+ *  never shows it.
+ */
+{ kind: "connected"; name: string; fingerprint: string; id: string; width: number; height: number; byId: boolean } | 
+/**
+ *  A first open of this address: the key the PC there holds, for the person here to
+ *  accept (`link_trust_host`) or not. Nothing was said to it.
+ */
+{ kind: "newHost"; fingerprint: string; id: string } | 
+/**
+ *  The PC at this address holds another key than the one accepted before: both
+ *  fingerprints. Nothing was said to it.
+ */
+{ kind: "keyChanged"; pinned: string; fingerprint: string } | 
 /**
  *  One access unit, in base64, at `ts` microseconds. (Typed as the number it is in
  *  JavaScript, which holds it whole; f64 would let it be null.)

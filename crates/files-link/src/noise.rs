@@ -190,11 +190,17 @@ impl NoiseSession {
     /// The next message. A frame that fails Noise's check gives `Tampered` and ends the
     /// session; after that, and once the other side has gone, it gives `Closed`.
     pub async fn recv(&mut self) -> Result<Message, LinkError> {
+        self.recv_within(crate::codec::MAX_MESSAGE).await
+    }
+
+    /// `recv`, ending the session on a message longer than `most` bytes, refused as soon
+    /// as its length arrives (a hello from a PC not yet allowed in).
+    pub async fn recv_within(&mut self, most: usize) -> Result<Message, LinkError> {
         loop {
             if self.closed {
                 return Err(LinkError::Closed);
             }
-            match self.decoder.next() {
+            match self.decoder.next_within(most) {
                 Ok(Some(message)) => return Ok(message),
                 Ok(None) => {}
                 Err(e) => {
