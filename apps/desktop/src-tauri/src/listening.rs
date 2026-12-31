@@ -49,10 +49,17 @@ fn ask(app: &tauri::AppHandle, label: &str, question: &Waiting) {
 /// closes the window when nothing is any more.
 #[tauri::command]
 pub fn window_listening(window: tauri::Window, state: tauri::State<'_, AppState>) {
-    if state.listening.listens(window.label()) == Listened::CloseAgain
-        && let Err(e) = window.close()
-    {
-        tracing::warn!(error = %e, window = window.label(), "a held close didn't run again");
+    on_page_listening(&state.listening, window.label(), || {
+        if let Err(e) = window.close() {
+            tracing::warn!(error = %e, window = window.label(), "a held close didn't run again");
+        }
+    });
+}
+
+/// `label`'s page listens now: a close held for it runs again (`close`), once.
+fn on_page_listening(listening: &Listening, label: &str, close: impl FnOnce()) {
+    if listening.listens(label) == Listened::CloseAgain {
+        close();
     }
 }
 
@@ -159,6 +166,21 @@ mod tests {
         // Once; from now on its closes ask at once.
         assert_eq!(pages.listens("viewer-1"), Listened::Nothing);
         assert_eq!(pages.close_step("viewer-1"), CloseStep::AskNow);
+    }
+
+    #[test]
+    fn a_page_listening_runs_its_held_close_again_once() {
+        // Review W12: the test above stops at Listening; this goes through what
+        // window_listening runs, up to the close itself.
+        let pages = Listening::default();
+        let closes = std::cell::Cell::new(0);
+        on_page_listening(&pages, "main", || closes.set(closes.get() + 1));
+        assert_eq!(closes.get(), 0, "no close was held");
+        assert_eq!(pages.close_step("viewer-1"), CloseStep::AskWhenListening);
+        on_page_listening(&pages, "viewer-1", || closes.set(closes.get() + 1));
+        assert_eq!(closes.get(), 1, "the held close runs again");
+        on_page_listening(&pages, "viewer-1", || closes.set(closes.get() + 1));
+        assert_eq!(closes.get(), 1, "once");
     }
 
     #[test]

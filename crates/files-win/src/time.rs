@@ -62,17 +62,34 @@ pub fn utc_offset_minutes_at(ms: i64) -> i32 {
         static DAYS: std::cell::RefCell<DayCache> = std::cell::RefCell::new(DayCache::default());
     }
     DAYS.with(|days| {
-        let mut days = days.borrow_mut();
-        let now = std::time::Instant::now();
-        let is_due = days
-            .zone_read
-            .is_none_or(|read| now.duration_since(read) >= std::time::Duration::from_secs(1));
-        if is_due {
-            days.zone_read = Some(now);
-            days.follow_zone(utc_offset_minutes());
-        }
-        days.offset(ms, offset_from_windows)
+        offset_through(
+            &mut days.borrow_mut(),
+            ms,
+            std::time::Instant::now(),
+            utc_offset_minutes,
+            offset_from_windows,
+        )
     })
+}
+
+/// `utc_offset_minutes_at` with its clock and Windows' answers given: at most once a
+/// second (`now`), the zone's offset now (`offset_now`) tells the days whether the zone
+/// changed; then the day's offset, looked up with `lookup` when not remembered.
+fn offset_through(
+    days: &mut DayCache,
+    ms: i64,
+    now: std::time::Instant,
+    offset_now: impl FnOnce() -> i32,
+    lookup: impl Fn(i64) -> i32,
+) -> i32 {
+    let is_due = days
+        .zone_read
+        .is_none_or(|read| now.duration_since(read) >= std::time::Duration::from_secs(1));
+    if is_due {
+        days.zone_read = Some(now);
+        days.follow_zone(offset_now());
+    }
+    days.offset(ms, lookup)
 }
 
 const DAY_MS: i64 = 86_400_000;
@@ -242,6 +259,29 @@ mod tests {
         // The same zone again forgets nothing.
         days.follow_zone(-300);
         assert_eq!(days.offset(july, |_| 0), -240);
+    }
+
+    #[test]
+    fn the_offset_at_a_moment_follows_a_zone_changed_while_files_runs() {
+        // Review W12: the zone test above passed even if utc_offset_minutes_at never told
+        // the cache about the zone. This goes through what utc_offset_minutes_at runs.
+        use std::time::{Duration, Instant};
+        let july = 1_782_864_000_000;
+        let mut days = DayCache::default();
+        let start = Instant::now();
+        assert_eq!(offset_through(&mut days, july, start, || 120, |_| 120), 120);
+        // The zone changes. Within the second, the offset now isn't read again.
+        let soon = start + Duration::from_millis(500);
+        assert_eq!(
+            offset_through(&mut days, july, soon, || -300, |_| -240),
+            120
+        );
+        // Past it, the new zone is seen and the day looked up again.
+        let later = start + Duration::from_millis(1500);
+        assert_eq!(
+            offset_through(&mut days, july, later, || -300, |_| -240),
+            -240
+        );
     }
 
     #[test]

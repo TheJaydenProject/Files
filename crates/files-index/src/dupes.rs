@@ -117,6 +117,18 @@ fn files_by_size(
     progress: &mut DupeProgress,
     on_progress: &mut impl FnMut(DupeProgress),
 ) -> HashMap<u64, Vec<PathBuf>> {
+    files_by_size_with(root, cancel, progress, on_progress, &kind_of)
+}
+
+/// `files_by_size`, each entry classed by `classify` (`kind_of`, or a test's stand-in for
+/// attributes only a cloud provider can set).
+fn files_by_size_with(
+    root: &Path,
+    cancel: &AtomicBool,
+    progress: &mut DupeProgress,
+    on_progress: &mut impl FnMut(DupeProgress),
+    classify: &dyn Fn(&files_win::RawEntry) -> Kind,
+) -> HashMap<u64, Vec<PathBuf>> {
     let mut by_size: HashMap<u64, Vec<PathBuf>> = HashMap::new();
     let mut folders = vec![root.to_path_buf()];
     while let Some(folder) = folders.pop() {
@@ -134,7 +146,7 @@ fn files_by_size(
         }
         for entry in listed {
             let path = folder.join(OsString::from_wide(&entry.name));
-            match kind_of(&entry) {
+            match classify(&entry) {
                 Kind::Link => continue,
                 Kind::Folder => {
                     folders.push(path);
@@ -272,6 +284,37 @@ mod tests {
         count_cloud(&mut progress, Kind::CloudFile);
         count_cloud(&mut progress, Kind::CloudFile);
         assert_eq!((progress.cloud_only, progress.cloud_folders), (2, 1));
+    }
+
+    #[test]
+    fn the_walk_counts_a_cloud_folder_as_a_folder_and_never_looks_in_it() {
+        // Review W12: the test above checks count_cloud, not the walk. Here the walk runs
+        // over real folders, with "cloudy" and "away.bin" classed as only in the cloud
+        // (an attribute a test can't set).
+        let dir = tempfile::tempdir().unwrap();
+        write(&dir.path().join("here.bin"), b"here");
+        write(&dir.path().join("away.bin"), b"away");
+        std::fs::create_dir(dir.path().join("cloudy")).unwrap();
+        write(&dir.path().join("cloudy").join("inside.bin"), b"inside");
+        let classify = |entry: &files_win::RawEntry| {
+            let name = String::from_utf16_lossy(&entry.name);
+            match name.as_str() {
+                "cloudy" => Kind::CloudFolder,
+                "away.bin" => Kind::CloudFile,
+                _ => kind_of(entry),
+            }
+        };
+        let mut progress = DupeProgress::default();
+        let by_size = files_by_size_with(
+            dir.path(),
+            &AtomicBool::new(false),
+            &mut progress,
+            &mut |_| {},
+            &classify,
+        );
+        assert_eq!((progress.cloud_only, progress.cloud_folders), (1, 1));
+        assert_eq!(progress.files_seen, 1, "only here.bin is read");
+        assert_eq!(by_size.values().flatten().count(), 1);
     }
 
     #[test]
