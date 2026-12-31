@@ -140,10 +140,9 @@ impl HostKeys {
         };
         let mut out = Vec::new();
         let pinned = self.pinned.get(&pin_name(&host, port));
-        // Forgotten on purpose: known_hosts' keys for it are set aside too.
-        if pinned.map(String::as_str) == Some(FORGOTTEN) {
-            return out;
-        }
+        // Forgotten on purpose: known_hosts' keys for it are set aside too, all but the
+        // @revoked ones, which are refused whatever was forgotten (review A-M6).
+        let is_forgotten = pinned.map(String::as_str) == Some(FORGOTTEN);
         if let Some(key) = pinned.and_then(|value| key_of(value)) {
             out.push(Recorded {
                 key,
@@ -156,7 +155,9 @@ impl HostKeys {
                 continue;
             };
             for line in text.lines() {
-                if let Some(recorded) = known_hosts_line(line, &written) {
+                if let Some(recorded) = known_hosts_line(line, &written)
+                    && (recorded.revoked || !is_forgotten)
+                {
                     out.push(recorded);
                 }
             }
@@ -355,6 +356,30 @@ mod tests {
         assert_eq!(
             keys.check("any.example.com", 22, &new),
             HostKeyCheck::Revoked(described(&new))
+        );
+    }
+
+    #[test]
+    fn a_revoked_key_is_refused_even_right_after_forget_the_old_key() {
+        // Review A-M6: Forget set known_hosts aside, @revoked lines too, so the revoked key
+        // was offered as new, trusted, and saved.
+        let (old, revoked) = (key(1), key(2));
+        let text = format!(
+            "server.example.com {}\n@revoked server.example.com {}\n",
+            line_of(&old),
+            line_of(&revoked)
+        );
+        let (_dir, path) = known_hosts_file(&text);
+        let mut keys = HostKeys::new(vec![path], BTreeMap::new());
+        assert!(keys.forget("server.example.com", 22));
+        assert_eq!(
+            keys.check("server.example.com", 22, &revoked),
+            HostKeyCheck::Revoked(described(&revoked))
+        );
+        // Another key is new, as forgetting means.
+        assert_eq!(
+            keys.check("server.example.com", 22, &key(3)),
+            HostKeyCheck::New(fingerprint(&key(3)))
         );
     }
 
