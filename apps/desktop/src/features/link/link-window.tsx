@@ -354,8 +354,8 @@ export function LinkWindow() {
       const now = performance.now();
       const taken = decoder.takeStats(now - last);
       last = now;
-      setViewerStats(taken);
-      void commands.linkDecoded({ decodeMs: taken.decodeMs, fps: taken.fps });
+      setViewerStats({ decodeMs: taken.decodeMs, fps: taken.fps });
+      void commands.linkDecoded(taken);
     }, 1000);
     return () => {
       window.clearInterval(timer);

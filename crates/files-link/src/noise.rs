@@ -63,12 +63,31 @@ fn checked_identity(payload: &[u8], remote_static: Option<&[u8]>) -> Result<[u8;
 
 /// Starts a session over `frames` as the side that dials (the viewer).
 pub async fn handshake_initiator(frames: Frames, me: &Identity) -> Result<NoiseSession, LinkError> {
-    tokio::time::timeout(HANDSHAKE_WITHIN, initiate(frames, me))
+    let checked = handshake_initiator_checked(frames, me, |_| None::<std::convert::Infallible>);
+    match checked.await? {
+        Ok(session) => Ok(session),
+        Err(never) => match never {},
+    }
+}
+
+/// `handshake_initiator`, with `check` judging the key the other side proved it holds
+/// before this side sends its own: when it says why not (`Some`), the handshake stops
+/// there, so a PC that isn't the one meant never learns this PC's key, fingerprint or id.
+pub async fn handshake_initiator_checked<T>(
+    frames: Frames,
+    me: &Identity,
+    check: impl FnOnce(&[u8; 32]) -> Option<T>,
+) -> Result<Result<NoiseSession, T>, LinkError> {
+    tokio::time::timeout(HANDSHAKE_WITHIN, initiate(frames, me, check))
         .await
         .map_err(|_| LinkError::Protocol("no Noise handshake within 10 seconds".into()))?
 }
 
-async fn initiate(mut frames: Frames, me: &Identity) -> Result<NoiseSession, LinkError> {
+async fn initiate<T>(
+    mut frames: Frames,
+    me: &Identity,
+    check: impl FnOnce(&[u8; 32]) -> Option<T>,
+) -> Result<Result<NoiseSession, T>, LinkError> {
     let mut handshake = handshake_state(me, true)?;
     let (mut out, mut payload) = (vec![0; MAX_NOISE], vec![0; MAX_NOISE]);
     // -> e
@@ -82,6 +101,10 @@ async fn initiate(mut frames: Frames, me: &Identity) -> Result<NoiseSession, Lin
         .read_message(&reply, &mut payload)
         .map_err(|e| noise_error("the answer", e))?;
     let remote = checked_identity(&payload[..read], handshake.get_remote_static())?;
+    if let Some(refused) = check(&remote) {
+        frames.close();
+        return Ok(Err(refused));
+    }
     // -> s, se: this side's key.
     let written = handshake
         .write_message(&me.public_key(), &mut out)
@@ -90,7 +113,7 @@ async fn initiate(mut frames: Frames, me: &Identity) -> Result<NoiseSession, Lin
     let state = handshake
         .into_transport_mode()
         .map_err(|e| noise_error("its end", e))?;
-    Ok(NoiseSession::new(frames, state, remote))
+    Ok(Ok(NoiseSession::new(frames, state, remote)))
 }
 
 /// Answers a session over `frames` as the side dialled (the host).

@@ -8,7 +8,7 @@
 
 use std::collections::HashMap;
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -41,6 +41,9 @@ pub const VIEW_ONLY: &str =
 pub const TAKE_OVER: &str = "This PC lets you drive it now.";
 /// Why a session ends when the viewer stops reading or stops answering stats (DESIGN 10).
 pub const STOPPED_ANSWERING: &str = "The viewer stopped answering, so the session ended.";
+/// What a PC hears when this PC's owner was asked about other PCs too often just now.
+pub const ASKED_TOO_OFTEN: &str =
+    "This PC's owner was asked about other PCs a moment ago: try again in a minute.";
 const GONE: &str = "The viewer went away.";
 /// A clipboard text longer than this is ignored.
 const LONGEST_CLIPBOARD: usize = 1024 * 1024;
@@ -140,7 +143,7 @@ pub enum HostEvent {
     },
 }
 
-/// The session's timings.
+/// The session's timings, and how often the person at this PC is asked.
 #[derive(Debug, Clone, Copy)]
 pub struct Pace {
     /// A frame is asked for this often (30 a second).
@@ -153,8 +156,13 @@ pub struct Pace {
     pub send_within: Duration,
     /// The viewer answers each stats at once: none for this long ends the session.
     pub answer_within: Duration,
-    /// A PC refused (Deny, or no answer) isn't asked about again for this long.
+    /// A PC refused (Deny, no answer, or gone before the answer) isn't asked about again
+    /// for this long.
     pub refuse_for: Duration,
+    /// Questions asked in any minute, whichever PCs ask.
+    pub questions_a_minute: usize,
+    /// Questions asked in any minute for PCs from one LAN address.
+    pub questions_a_minute_from_one_address: usize,
 }
 
 impl Default for Pace {
@@ -166,6 +174,8 @@ impl Default for Pace {
             send_within: Duration::from_secs(5),
             answer_within: Duration::from_secs(10),
             refuse_for: Duration::from_secs(180),
+            questions_a_minute: 4,
+            questions_a_minute_from_one_address: 2,
         }
     }
 }
@@ -195,16 +205,19 @@ fn lock<T>(value: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// The session under way, if any, and the key of the PC it serves.
 type Held = Option<(u64, [u8; 32])>;
+/// The questions asked in the last minute: when, and for a PC from which LAN address.
+type AskedLately = Vec<(Instant, Option<IpAddr>)>;
 
 /// The sessions of one host: one at a time (its question included) with the PC it
-/// serves, a few connections not yet allowed, the PCs refused lately, and a way to end
-/// them all.
+/// serves, a few connections not yet allowed, the PCs refused lately, the questions
+/// asked lately, and a way to end them all.
 #[derive(Clone)]
 pub struct Sessions {
     held: Arc<Mutex<Held>>,
     ended: Arc<watch::Sender<u64>>,
     waiting: Arc<AtomicUsize>,
     refused: Arc<Mutex<HashMap<[u8; 32], Instant>>>,
+    asked: Arc<Mutex<AskedLately>>,
 }
 
 impl Default for Sessions {
@@ -214,8 +227,17 @@ impl Default for Sessions {
             ended: Arc::new(watch::Sender::new(0)),
             waiting: Arc::new(AtomicUsize::new(0)),
             refused: Arc::new(Mutex::new(HashMap::new())),
+            asked: Arc::new(Mutex::new(Vec::new())),
         }
     }
+}
+
+/// Every session in this process gets a number of its own, whichever host serves it: a
+/// late `Ended` from a host just stopped can't end the next host's session.
+static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
+
+fn next_session() -> u64 {
+    NEXT_SESSION.fetch_add(1, Ordering::SeqCst)
 }
 
 /// A place among the connections not yet allowed; it frees itself when dropped.
@@ -276,6 +298,25 @@ impl Sessions {
         lock(&self.refused).insert(peer, Instant::now());
     }
 
+    /// Whether the person at this PC may be asked about a PC from `from` now, counting
+    /// it when so: a few questions a minute in all, and fewer for one LAN address, so PCs
+    /// with new keys each time can't keep pulling Files to the front or keep the PCs it
+    /// allows out with "busy".
+    fn may_ask(&self, from: Option<IpAddr>, pace: &Pace) -> bool {
+        let mut asked = lock(&self.asked);
+        asked.retain(|(at, _)| at.elapsed() < Duration::from_secs(60));
+        let from_there = from.map_or(0, |from| {
+            asked.iter().filter(|(_, at)| *at == Some(from)).count()
+        });
+        if asked.len() >= pace.questions_a_minute
+            || from_there >= pace.questions_a_minute_from_one_address
+        {
+            return false;
+        }
+        asked.push((Instant::now(), from));
+        true
+    }
+
     /// Whether a session (or its question) is under way.
     pub fn is_busy(&self) -> bool {
         lock(&self.held).is_some()
@@ -316,13 +357,15 @@ async fn bye(session: &mut NoiseSession, reason: &str, within: Duration) {
     let _ = timeout(within, session.send(&goodbye)).await;
 }
 
-/// Serves one viewer's connection to its end.
+/// Serves one viewer's connection to its end; `from`, its address on the LAN (None
+/// through the relay).
 pub async fn serve_session(
     frames: Frames,
     me: Arc<Identity>,
     context: HostContext,
     id: u64,
     sessions: Sessions,
+    from: Option<IpAddr>,
 ) {
     // A few connections not yet allowed at once: the rest close before anything else.
     let Some(waiting) = sessions.waiting_slot() else {
@@ -352,6 +395,7 @@ pub async fn serve_session(
         &mut ended,
         &sessions,
         waiting,
+        from,
     )
     .await;
     session.close();
@@ -389,7 +433,8 @@ async fn ask(
                 };
             }
             () = told_to_end(ended) => return Asked::Ended,
-            message = session.recv() => match message {
+            // As small as its hello until it is let in (R10).
+            message = session.recv_within(HELLO_MOST) => match message {
                 Ok(Message::Bye { .. }) | Err(_) => return Asked::ViewerLeft,
                 Ok(_) => {}
             },
@@ -416,8 +461,9 @@ impl Drop for EndedGuard {
     }
 }
 
-/// The consent question (unless the viewer is pinned, or was refused lately), then the
-/// stream.
+/// The consent question (unless the viewer is pinned, or was refused lately, or the
+/// person here was asked too often just now), then the stream.
+#[allow(clippy::too_many_arguments)]
 async fn run(
     session: &mut NoiseSession,
     name: &str,
@@ -426,6 +472,7 @@ async fn run(
     ended: &mut watch::Receiver<u64>,
     sessions: &Sessions,
     waiting: WaitingSlot,
+    from: Option<IpAddr>,
 ) {
     let viewer = session.remote_public_key();
     let fingerprint = fingerprint_of(&viewer);
@@ -436,6 +483,9 @@ async fn run(
         // Refused a moment ago: not asked again yet, so a PC can't keep pulling Files to
         // the front with the question.
         bye(session, DENIED, within).await;
+        return;
+    } else if !sessions.may_ask(from, &context.pace) {
+        bye(session, ASKED_TOO_OFTEN, within).await;
         return;
     } else {
         let request = ConsentRequest {
@@ -459,21 +509,26 @@ async fn run(
                 bye(session, ENDED, within).await;
                 return;
             }
-            Asked::ViewerLeft => return,
+            // Leaving before the answer counts as no answer (R4).
+            Asked::ViewerLeft => {
+                sessions.refuse(viewer);
+                return;
+            }
         }
     }
     // Allowed: no longer one of the connections waiting.
     drop(waiting);
-    let started = (context.events)(HostEvent::Started {
-        session: id,
-        name: name.to_owned(),
-        fingerprint,
-    });
+    // Made before Started is told, so a Started handler that breaks still hears the end.
     let mut ending = EndedGuard {
         events: Arc::clone(&context.events),
         session: id,
         reason: None,
     };
+    let started = (context.events)(HostEvent::Started {
+        session: id,
+        name: name.to_owned(),
+        fingerprint,
+    });
     if let Err(reason) = started {
         bye(session, &reason, within).await;
         ending.reason = Some(reason);
@@ -855,26 +910,20 @@ impl Host {
         context: HostContext,
     ) -> io::Result<Host> {
         let sessions = Sessions::default();
-        let next_id = Arc::new(AtomicU64::new(1));
         let mut tasks = Vec::new();
         let mut lan_address = None;
         if let Some(address) = config.lan {
             let mut listener = LanListener::bind(address).await?;
             lan_address = Some(listener.local_addr()?);
-            let (me, context, sessions, next_id) = (
-                Arc::clone(&me),
-                context.clone(),
-                sessions.clone(),
-                Arc::clone(&next_id),
-            );
+            let (me, context, sessions) = (Arc::clone(&me), context.clone(), sessions.clone());
             tasks.push(tokio::spawn(async move {
                 let mut running = JoinSet::new();
                 loop {
                     tokio::select! {
                         accepted = listener.accept() => {
-                            let Ok((frames, _from)) = accepted else { break };
-                            let id = next_id.fetch_add(1, Ordering::SeqCst);
-                            running.spawn(serve_session(frames, Arc::clone(&me), context.clone(), id, sessions.clone()));
+                            let Ok((frames, from)) = accepted else { break };
+                            let id = next_session();
+                            running.spawn(serve_session(frames, Arc::clone(&me), context.clone(), id, sessions.clone(), Some(from.ip())));
                         }
                         Some(_) = running.join_next(), if !running.is_empty() => {}
                     }
@@ -886,20 +935,15 @@ impl Host {
             let mut relay = RelayHost::start_with(url, Arc::clone(&me), tls, config.relay_pace);
             relay_status = Some(relay.watch_status());
             relay_online = Some(relay.watch_online());
-            let (me, context, sessions, next_id) = (
-                Arc::clone(&me),
-                context.clone(),
-                sessions.clone(),
-                Arc::clone(&next_id),
-            );
+            let (me, context, sessions) = (Arc::clone(&me), context.clone(), sessions.clone());
             tasks.push(tokio::spawn(async move {
                 let mut running = JoinSet::new();
                 loop {
                     tokio::select! {
                         next = relay.next() => {
                             let Some((_from, frames)) = next else { break };
-                            let id = next_id.fetch_add(1, Ordering::SeqCst);
-                            running.spawn(serve_session(frames, Arc::clone(&me), context.clone(), id, sessions.clone()));
+                            let id = next_session();
+                            running.spawn(serve_session(frames, Arc::clone(&me), context.clone(), id, sessions.clone(), None));
                         }
                         Some(_) = running.join_next(), if !running.is_empty() => {}
                     }
@@ -1111,6 +1155,9 @@ mod tests {
                 send_within: Duration::from_secs(5),
                 answer_within: Duration::from_secs(10),
                 refuse_for: Duration::from_secs(60),
+                // Tests ask many questions from 127.0.0.1; those of the limits set them.
+                questions_a_minute: 1_000,
+                questions_a_minute_from_one_address: 1_000,
             },
         };
         let probe = Probe {
@@ -1140,9 +1187,20 @@ mod tests {
         name: &str,
         sessions: Sessions,
     ) -> (NoiseSession, tokio::task::JoinHandle<()>) {
+        viewer_from(context, who, name, sessions, None).await
+    }
+
+    /// `viewer_with`, connecting from `from` on the LAN.
+    async fn viewer_from(
+        context: &HostContext,
+        who: &Identity,
+        name: &str,
+        sessions: Sessions,
+        from: Option<IpAddr>,
+    ) -> (NoiseSession, tokio::task::JoinHandle<()>) {
         let host = Arc::new(Identity::from_seed([50; 32]));
         let (near, far) = Frames::memory_pair();
-        let serving = tokio::spawn(serve_session(far, host, context.clone(), 1, sessions));
+        let serving = tokio::spawn(serve_session(far, host, context.clone(), 1, sessions, from));
         let mut session = handshake_initiator(near, who).await.unwrap();
         let hello = Message::Hello {
             name: name.into(),
@@ -1398,6 +1456,175 @@ mod tests {
             1,
             "the second time it is refused without a question"
         );
+    }
+
+    #[tokio::test]
+    async fn a_pc_that_leaves_during_its_question_is_not_asked_again_for_a_while() {
+        // Hanging up before the answer is no way round the wait after a Deny (R4).
+        let (mut context, probe) = context(None, true);
+        context.pace.consent = Duration::from_secs(30);
+        let sessions = Sessions::default();
+        let laptop = Identity::from_seed([79; 32]);
+        let (session, serving) = viewer_with(&context, &laptop, "laptop", sessions.clone()).await;
+        until("the owner is asked", || {
+            !probe.waiting.lock().unwrap().is_empty()
+        })
+        .await;
+        drop(session);
+        serving.await.unwrap();
+        let (mut session, serving) = viewer_with(&context, &laptop, "laptop", sessions).await;
+        let answer = tokio::time::timeout(Duration::from_secs(2), session.recv()).await;
+        assert_eq!(
+            answer.expect("refused at once").unwrap(),
+            Message::Bye {
+                reason: DENIED.into()
+            }
+        );
+        serving.await.unwrap();
+        assert_eq!(probe.asked.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn only_a_few_questions_are_asked_a_minute() {
+        // A new key each time is no way round it either: a few questions a minute in all,
+        // so pinned PCs aren't kept out and Files isn't pulled to the front again and again.
+        let (mut context, probe) = context(Some(ConsentAnswer::Deny), true);
+        context.pace.questions_a_minute = 2;
+        let sessions = Sessions::default();
+        for seed in 0..3u8 {
+            let stranger = Identity::from_seed([130 + seed; 32]);
+            let (mut session, serving) =
+                viewer_with(&context, &stranger, "stranger", sessions.clone()).await;
+            let expected = if seed < 2 { DENIED } else { ASKED_TOO_OFTEN };
+            assert_eq!(
+                session.recv().await.unwrap(),
+                Message::Bye {
+                    reason: expected.into()
+                }
+            );
+            serving.await.unwrap();
+        }
+        assert_eq!(probe.asked.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn one_address_gets_only_its_share_of_the_questions() {
+        let (mut context, probe) = context(Some(ConsentAnswer::Deny), true);
+        context.pace.questions_a_minute_from_one_address = 1;
+        let sessions = Sessions::default();
+        let tries = [
+            ("192.168.1.50", DENIED),
+            ("192.168.1.50", ASKED_TOO_OFTEN),
+            ("192.168.1.51", DENIED),
+        ];
+        for (n, (from, expected)) in tries.into_iter().enumerate() {
+            let stranger = Identity::from_seed([140 + n as u8; 32]);
+            let from = Some(from.parse().unwrap());
+            let (mut session, serving) =
+                viewer_from(&context, &stranger, "stranger", sessions.clone(), from).await;
+            assert_eq!(
+                session.recv().await.unwrap(),
+                Message::Bye {
+                    reason: expected.into()
+                }
+            );
+            serving.await.unwrap();
+        }
+        assert_eq!(probe.asked.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_pc_waiting_for_its_answer_cant_send_much() {
+        // Until it is let in, a PC sends nothing over 4 KiB, as with its hello (R10).
+        let (mut context, probe) = context(None, true);
+        context.pace.consent = Duration::from_secs(30);
+        let laptop = Identity::from_seed([82; 32]);
+        let (mut session, serving) = viewer(&context, &laptop, "laptop").await;
+        until("the owner is asked", || {
+            !probe.waiting.lock().unwrap().is_empty()
+        })
+        .await;
+        session
+            .send(&Message::Clipboard {
+                text: "x".repeat(100_000),
+            })
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), serving)
+            .await
+            .expect("the host hung up")
+            .unwrap();
+        assert!(
+            probe.waiting.lock().unwrap()[0].is_closed(),
+            "the question went"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_panic_as_the_session_starts_still_says_it_ended() {
+        // The app's Started handler shows the banner and blanks this PC: when it breaks,
+        // Ended must still come, or both would stay up with no session (R6).
+        let (mut context, probe) = context(Some(ConsentAnswer::Once), true);
+        let heard = Arc::clone(&probe.events);
+        context.events = Arc::new(move |event| {
+            let starting = matches!(event, HostEvent::Started { .. });
+            heard.lock().unwrap().push(event);
+            assert!(!starting, "the Started handler broke");
+            Ok(())
+        });
+        let laptop = Identity::from_seed([83; 32]);
+        let (_session, serving) = viewer(&context, &laptop, "laptop").await;
+        assert!(serving.await.is_err(), "the session's task panicked");
+        assert!(
+            probe
+                .events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, HostEvent::Ended { .. }))
+        );
+    }
+
+    #[tokio::test]
+    async fn two_hosts_never_number_a_session_alike() {
+        // A late Ended from a host just stopped must never end the next host's session.
+        let (context, probe) = context(Some(ConsentAnswer::Once), true);
+        for seed in 0..2u8 {
+            let host = Host::start(
+                Arc::new(Identity::from_seed([150 + seed; 32])),
+                HostConfig {
+                    lan: Some("127.0.0.1:0".parse().unwrap()),
+                    relay: None,
+                    relay_pace: RelayPace::default(),
+                },
+                context.clone(),
+            )
+            .await
+            .unwrap();
+            let address = host.lan_address().unwrap().to_string();
+            let frames = crate::dial_lan(&address).await.unwrap();
+            let laptop = Identity::from_seed([160 + seed; 32]);
+            let mut session = handshake_initiator(frames, &laptop).await.unwrap();
+            let hello = Message::Hello {
+                name: "laptop".into(),
+                screens: vec![],
+            };
+            session.send(&hello).await.unwrap();
+            assert!(matches!(session.recv().await, Ok(Message::Hello { .. })));
+            host.stop().await;
+        }
+        let started: Vec<u64> = probe
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|e| match e {
+                HostEvent::Started { session, .. } => Some(*session),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(started.len(), 2);
+        assert_ne!(started[0], started[1], "{started:?}");
     }
 
     #[tokio::test]

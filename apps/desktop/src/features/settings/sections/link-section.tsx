@@ -10,14 +10,22 @@ import { SaveErrorLine } from "./save-error-line";
 import { SwitchRow } from "./switch-row";
 import { TextRow } from "./terminal-section";
 
-/** Server mode in one line: where this PC can be reached, or why it can't. */
-function serveLine(status: LinkStatusDto): string | null {
-  if (status.problem !== null) return status.problem;
-  if (!status.serving) return null;
+/** Server mode in one line: where this PC can be reached, or why it can't. The viewing
+ * PC's name is its own words, set apart (R5). */
+function ServeLine({ status }: { status: LinkStatusDto }) {
+  if (status.problem !== null) return <>{status.problem}</>;
   const relay = status.relay === null ? "" : ` ${status.relay}.`;
-  const viewed =
-    status.viewedBy === null ? "" : ` Being viewed by ${status.viewedBy}.`;
-  return `On your network as ${status.name} (port ${status.port}).${relay}${viewed}`;
+  return (
+    <>
+      {`On your network as ${status.name} (port ${status.port}).${relay}`}
+      {status.viewedBy !== null && (
+        <>
+          {" Being viewed by "}
+          <bdi>{status.viewedBy}</bdi>.
+        </>
+      )}
+    </>
+  );
 }
 
 /** Link (DESIGN Part II, "The Settings window"): this PC's key and fingerprint, and what
@@ -44,7 +52,7 @@ export function LinkSection({
   status?: LinkStatusDto | null;
 }) {
   const allowed = peers.filter((p) => p.always);
-  const line = status == null ? null : serveLine(status);
+  const hasLine = status != null && (status.problem !== null || status.serving);
   return (
     <section className="settings-section" aria-labelledby="settings-link">
       <h3 id="settings-link">Link</h3>
@@ -58,9 +66,9 @@ export function LinkSection({
           saveError={saveError}
         />
       )}
-      {line !== null && (
+      {hasLine && status != null && (
         <p className="settings-help" role="status">
-          {line}
+          <ServeLine status={status} />
         </p>
       )}
       {isShown(ROW_WORDS.linkRelay) && (

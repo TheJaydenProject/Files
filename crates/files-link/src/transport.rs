@@ -193,25 +193,36 @@ pub(crate) async fn connect(url: &str, tls: Option<TlsConfig>) -> Result<Socket,
     Ok(socket)
 }
 
-/// The `ws://` address of a host on the LAN: `host`, `host:port` or a `ws://` address
-/// as written; port 47770 when none is given.
-pub fn lan_url(address: &str) -> Result<String, LinkError> {
+/// A host on the LAN as written (`host`, `host:port` or a `ws://` address): its name in
+/// lower case without a trailing dot, and its port (47770 when none is given). A path, a
+/// query, a fragment or a user name means it isn't the address of a PC.
+pub(crate) fn lan_host_port(address: &str) -> Result<(String, u16), LinkError> {
     let address = address.trim();
-    let url = if address.to_ascii_lowercase().starts_with("ws://") {
-        address.to_owned()
+    let not_one = || LinkError::Unreachable(format!("{address}: not an address"));
+    let rest = if address.to_ascii_lowercase().starts_with("ws://") {
+        &address[5..]
     } else {
-        format!("ws://{address}")
+        address
     };
-    let uri: Uri = url
-        .parse()
-        .map_err(|_| LinkError::Unreachable(format!("{address}: not an address")))?;
-    if uri.host().is_none_or(str::is_empty) {
-        return Err(LinkError::Unreachable(format!("{address}: no host")));
+    if rest.contains(['@', '?', '#']) {
+        return Err(not_one());
     }
-    Ok(match uri.port_u16() {
-        Some(_) => url,
-        None => format!("ws://{}:{LAN_PORT}", uri.host().unwrap_or_default()),
-    })
+    let uri: Uri = format!("ws://{rest}").parse().map_err(|_| not_one())?;
+    if !matches!(uri.path(), "" | "/") {
+        return Err(not_one());
+    }
+    let host = uri
+        .host()
+        .map(|host| host.trim_end_matches('.').to_ascii_lowercase())
+        .filter(|host| !host.is_empty())
+        .ok_or_else(|| LinkError::Unreachable(format!("{address}: no host")))?;
+    Ok((host, uri.port_u16().unwrap_or(LAN_PORT)))
+}
+
+/// The `ws://` address of a host on the LAN (see `lan_host_port`).
+pub fn lan_url(address: &str) -> Result<String, LinkError> {
+    let (host, port) = lan_host_port(address)?;
+    Ok(format!("ws://{host}:{port}"))
 }
 
 /// Dials a host on the LAN (see `lan_url`).

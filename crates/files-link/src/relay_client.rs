@@ -17,6 +17,7 @@ use tokio_tungstenite::tungstenite::Message as WsMessage;
 
 use crate::LinkError;
 use crate::identity::{Identity, encode_public_key, is_link_id};
+use crate::text::{LONGEST_NOTICE, clean_text};
 use crate::transport::{Frames, Socket, TlsConfig, connect};
 
 /// What a PC signs, before the challenge's nonce, to register.
@@ -202,13 +203,17 @@ pub enum RelayStatus {
 }
 
 impl RelayStatus {
-    /// As the tray and Settings say it (DESIGN 10, Part II).
+    /// As the tray and Settings say it (DESIGN 10, Part II). A refusal comes in the
+    /// relay's own words, cleaned and cut short as the host's are (R5).
     pub fn words(&self) -> String {
         match self {
             RelayStatus::Connecting => "Link: reaching the relay…".to_owned(),
             RelayStatus::Online { .. } => "Online at the relay".to_owned(),
             RelayStatus::Unreachable => LinkError::RelayUnreachable.to_string(),
-            RelayStatus::Refused(reason) => LinkError::RelayRefused(reason.clone()).to_string(),
+            RelayStatus::Refused(reason) => clean_text(
+                &LinkError::RelayRefused(reason.clone()).to_string(),
+                LONGEST_NOTICE,
+            ),
         }
     }
 }
@@ -355,6 +360,23 @@ impl Drop for RelayHost {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_relays_words_are_cleaned_before_anyone_shows_them() {
+        // Settings, Link and the tray show why a relay refused: in its own words, which
+        // could hide text or run on without end (R5).
+        let words = RelayStatus::Refused("\u{202E}evil\u{7} words".into()).words();
+        assert!(
+            !words.contains('\u{202E}') && !words.contains('\u{7}'),
+            "{words:?}"
+        );
+        assert!(words.contains("evil words"), "{words}");
+        let long = RelayStatus::Refused("x".repeat(10_000)).words();
+        assert!(
+            long.chars().count() <= crate::text::LONGEST_NOTICE,
+            "{long}"
+        );
+    }
 
     #[test]
     fn the_online_list_keeps_ids_only() {

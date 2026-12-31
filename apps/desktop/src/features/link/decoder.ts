@@ -71,6 +71,9 @@ export function keepsUnit(
 export class StreamDecoder {
   private decoder: VideoDecoder | null = null;
   private isDropping = false;
+  /** Units taken (decoded or dropped) since the last stats: Files counts what it sent
+   * against them, so video never piles up on the way to a window that falls behind. */
+  private handled = 0;
   /** When each frame went to the decoder, by its timestamp. */
   private readonly sent = new Map<number, number>();
   private shown = 0;
@@ -90,6 +93,7 @@ export class StreamDecoder {
   }
 
   push(au: Uint8Array, keyframe: boolean, ts: number): void {
+    this.handled += 1;
     if (this.decoder === null || this.decoder.state === "closed") {
       const codec = keyframe ? codecOf(au) : null;
       if (codec === null) return;
@@ -144,11 +148,18 @@ export class StreamDecoder {
     frame.close();
   }
 
-  /** Its numbers since the last call `elapsedMs` ago: ms a frame and frames a second. */
-  takeStats(elapsedMs: number): { decodeMs: number; fps: number } {
+  /** Its numbers since the last call `elapsedMs` ago: ms a frame, frames a second, and
+   * units taken. */
+  takeStats(elapsedMs: number): {
+    decodeMs: number;
+    fps: number;
+    handled: number;
+  } {
     const fps = elapsedMs > 0 ? Math.round((this.shown * 1000) / elapsedMs) : 0;
+    const handled = this.handled;
     this.shown = 0;
-    return { decodeMs: this.decodeMs, fps };
+    this.handled = 0;
+    return { decodeMs: this.decodeMs, fps, handled };
   }
 
   close(): void {

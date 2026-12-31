@@ -6,6 +6,7 @@ import {
   keepsUnit,
   MOST_WAITING,
   nalTypes,
+  StreamDecoder,
 } from "./decoder";
 
 const bytes = (...values: number[]) => new Uint8Array(values);
@@ -63,6 +64,19 @@ test("with too many units waiting for the decoder, video waits for the next key 
   // Caught up, a delta frame still waits: it needs the frames dropped.
   expect(keepsUnit(0, false, true)).toEqual({ keep: false, isDropping: true });
   expect(keepsUnit(0, true, true)).toEqual(calm);
+});
+
+test("the decoder counts the units it took, for Files to know how far behind it is (R7)", () => {
+  const decoder = new StreamDecoder(
+    {} as HTMLCanvasElement,
+    () => {},
+    () => {},
+  );
+  // No key frame yet: these are dropped, but taken all the same.
+  decoder.push(bytes(0, 0, 0, 1, 0x41, 1), false, 1);
+  decoder.push(bytes(0, 0, 0, 1, 0x41, 2), false, 2);
+  expect(decoder.takeStats(1000).handled).toBe(2);
+  expect(decoder.takeStats(1000).handled).toBe(0);
 });
 
 test("base64 turns back into the access unit's bytes", () => {

@@ -21,9 +21,9 @@ pub use blank::{BlankPlan, blank_plan};
 pub use codec::{InputEvent, MAX_MESSAGE, Message, MouseButton, Screen, Stats};
 pub use error::LinkError;
 pub use host::{
-    AskConsent, BUSY, ConsentAnswer, ConsentRequest, DENIED, ENDED, EncodedUnit, Host, HostConfig,
-    HostContext, HostDesk, HostEvent, HostEvents, HostSettings, Pace, PeerBook, STOPPED_ANSWERING,
-    ScreenSource, Sessions, TAKE_OVER, VIEW_ONLY, serve_session,
+    ASKED_TOO_OFTEN, AskConsent, BUSY, ConsentAnswer, ConsentRequest, DENIED, ENDED, EncodedUnit,
+    Host, HostConfig, HostContext, HostDesk, HostEvent, HostEvents, HostSettings, Pace, PeerBook,
+    STOPPED_ANSWERING, ScreenSource, Sessions, TAKE_OVER, VIEW_ONLY, serve_session,
 };
 pub use identity::{
     Identity, decode_public_key, encode_public_key, fingerprint_of, id_of, is_link_id,

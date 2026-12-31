@@ -133,3 +133,28 @@ test("Settings, Link says Ctrl+Alt+Del gives this PC back (K3)", () => {
 test("Settings, Link sets each allowed PC's own name apart (K12)", () => {
   expect(render(IDENTITY, null, [OFFICE])).toContain("<bdi>office-pc</bdi>");
 });
+
+test("Settings, Link sets the viewing PC's own name apart too (R5)", () => {
+  const html = renderToStaticMarkup(
+    <LinkSection
+      config={CONFIG}
+      isShown={() => true}
+      save={() => {}}
+      saveError={null}
+      identity={IDENTITY}
+      identityProblem={null}
+      peers={[]}
+      onForget={() => {}}
+      status={{
+        serving: true,
+        problem: null,
+        name: "STUDY-PC",
+        port: 47770,
+        relay: null,
+        online: [],
+        viewedBy: "laptop",
+      }}
+    />,
+  );
+  expect(html).toContain("Being viewed by <bdi>laptop</bdi>.");
+});

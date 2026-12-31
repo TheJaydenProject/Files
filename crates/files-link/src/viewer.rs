@@ -14,10 +14,10 @@ use tokio::time::timeout;
 use crate::LinkError;
 use crate::codec::{InputEvent, Message, Screen, Stats};
 use crate::identity::{Identity, fingerprint_of, id_of, is_link_id};
-use crate::noise::{NoiseSession, handshake_initiator};
+use crate::noise::{NoiseSession, handshake_initiator_checked};
 use crate::relay_client::dial_relay;
 use crate::text::{LONGEST_NOTICE, clean_name, clean_text};
-use crate::transport::{Frames, TlsConfig, connect, dial_lan, lan_url};
+use crate::transport::{Frames, TlsConfig, connect, dial_lan, lan_host_port};
 
 /// The host's owner has 60 s to answer the consent question; a little more for the rest.
 const HELLO_WITHIN: Duration = Duration::from_secs(75);
@@ -89,8 +89,9 @@ impl Target {
     pub fn pin_name(&self) -> Option<String> {
         match self {
             Target::Lan { address, id: None } => {
-                let url = lan_url(address).ok()?;
-                Some(url.trim_start_matches("ws://").to_ascii_lowercase())
+                // From the parsed address, so one PC is one pin however it is written (R12).
+                let (host, port) = lan_host_port(address).ok()?;
+                Some(format!("{host}:{port}"))
             }
             _ => None,
         }
@@ -126,13 +127,16 @@ pub fn parse_target(text: &str) -> Result<Target, LinkError> {
     }
     if let Some((id, address)) = text.split_once('@') {
         let id = id.to_ascii_lowercase();
-        if !is_id(&id) || address.is_empty() {
+        if !is_id(&id) || lan_host_port(address).is_err() {
             return Err(wrong());
         }
         return Ok(Target::Lan {
             address: address.to_owned(),
             id: Some(id),
         });
+    }
+    if lan_host_port(text).is_err() {
+        return Err(wrong());
     }
     Ok(Target::Lan {
         address: text.to_owned(),
@@ -236,6 +240,82 @@ async fn or_closed<T>(
     }
 }
 
+/// Why the viewer says nothing to the PC that answered.
+enum Refusal {
+    /// Its key doesn't give the id dialled.
+    WrongId { id: String, host_key: [u8; 32] },
+    /// It holds another key than the one accepted for this address.
+    KeyChanged {
+        pinned: [u8; 32],
+        host_key: [u8; 32],
+    },
+    /// This address was never opened from this PC.
+    FirstOpen { host_key: [u8; 32] },
+}
+
+/// Whether `check` refuses the PC that proved it holds `host_key`, and why.
+fn refusal(check: &HostCheck, host_key: &[u8; 32]) -> Option<Refusal> {
+    let host_key = *host_key;
+    match check {
+        HostCheck::Id(id) if id_of(&host_key) != *id => Some(Refusal::WrongId {
+            id: id.clone(),
+            host_key,
+        }),
+        HostCheck::Pinned(pinned) if *pinned != host_key => Some(Refusal::KeyChanged {
+            pinned: *pinned,
+            host_key,
+        }),
+        HostCheck::FirstOpen => Some(Refusal::FirstOpen { host_key }),
+        _ => None,
+    }
+}
+
+impl Refusal {
+    /// Tells the window (a key to accept, or a changed one) and gives the session's end.
+    fn tell(self, events: &impl Fn(ViewerEvent)) -> String {
+        match self {
+            Refusal::WrongId { id, host_key } => format!(
+                "The PC that answered isn't the PC with id {id}: its fingerprint is {}.",
+                fingerprint_of(&host_key)
+            ),
+            Refusal::KeyChanged { pinned, host_key } => {
+                events(ViewerEvent::KeyChanged {
+                    pinned: fingerprint_of(&pinned),
+                    fingerprint: fingerprint_of(&host_key),
+                    public_key: host_key,
+                });
+                KEY_CHANGED.into()
+            }
+            Refusal::FirstOpen { host_key } => {
+                events(ViewerEvent::NewHost {
+                    fingerprint: fingerprint_of(&host_key),
+                    id: id_of(&host_key),
+                    public_key: host_key,
+                });
+                NOT_TRUSTED_YET.into()
+            }
+        }
+    }
+}
+
+/// Sends `message`, giving up when the host takes nothing for `within`, as the host's
+/// sends do: a host that keeps its connection up but stops reading ends the session
+/// instead of holding the viewer, and the window's commands, until Files exits (R8).
+async fn deliver(
+    session: &mut NoiseSession,
+    message: &Message,
+    within: Duration,
+) -> Result<(), &'static str> {
+    match timeout(within, session.send(message)).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(_)) => Err(CLOSED),
+        Err(_) => {
+            session.close();
+            Err(WENT_QUIET)
+        }
+    }
+}
+
 /// Leaves a session at the window's word: a goodbye, then closed.
 async fn leave(session: &mut NoiseSession) -> String {
     let goodbye = Message::Bye {
@@ -279,50 +359,25 @@ pub async fn run_viewer(
     mut commands: mpsc::Receiver<ViewerCommand>,
 ) -> String {
     let mut decoded = (0.0, 0);
-    let Some(shaken) =
-        or_closed(&mut commands, &mut decoded, handshake_initiator(frames, me)).await
-    else {
+    let check = &setup.check;
+    let shaking = handshake_initiator_checked(frames, me, |host_key| refusal(check, host_key));
+    let Some(shaken) = or_closed(&mut commands, &mut decoded, shaking).await else {
         return YOU_CLOSED.into();
     };
     let mut session = match shaken {
-        Ok(session) => session,
+        Ok(Ok(session)) => session,
+        // Stopped before this PC's key went: the PC that answered learnt nothing (R9).
+        Ok(Err(refused)) => return refused.tell(&events),
         Err(e) => return e.to_string(),
     };
     let host_key = session.remote_public_key();
     let fingerprint = fingerprint_of(&host_key);
-    match &setup.check {
-        HostCheck::Id(id) if id_of(&host_key) != *id => {
-            session.close();
-            return format!(
-                "The PC that answered isn't the PC with id {id}: its fingerprint is {fingerprint}."
-            );
-        }
-        HostCheck::Pinned(key) if *key != host_key => {
-            session.close();
-            events(ViewerEvent::KeyChanged {
-                pinned: fingerprint_of(key),
-                fingerprint,
-                public_key: host_key,
-            });
-            return KEY_CHANGED.into();
-        }
-        HostCheck::FirstOpen => {
-            session.close();
-            events(ViewerEvent::NewHost {
-                fingerprint,
-                id: id_of(&host_key),
-                public_key: host_key,
-            });
-            return NOT_TRUSTED_YET.into();
-        }
-        _ => {}
-    }
     let hello = Message::Hello {
         name: setup.name.clone(),
         screens: vec![],
     };
-    if session.send(&hello).await.is_err() {
-        return CLOSED.into();
+    if let Err(end) = deliver(&mut session, &hello, setup.quiet).await {
+        return end.into();
     }
     let waited = or_closed(
         &mut commands,
@@ -386,8 +441,8 @@ async fn stream(
                         events(ViewerEvent::Stats(theirs));
                         // Answered at once: the host times the round trip by it.
                         let mine = Stats { decode_ms, fps, ..Stats::default() };
-                        if session.send(&Message::Stats(mine)).await.is_err() {
-                            return CLOSED.into();
+                        if let Err(end) = deliver(session, &Message::Stats(mine), quiet).await {
+                            return end.into();
                         }
                     }
                     Ok(Message::Blank { on }) => events(ViewerEvent::Blank { on }),
@@ -407,16 +462,18 @@ async fn stream(
             command = commands.recv() => match command {
                 Some(ViewerCommand::Input(inputs)) => {
                     for input in inputs {
-                        if session.send(&Message::Input(input)).await.is_err() {
-                            return CLOSED.into();
+                        if let Err(end) = deliver(session, &Message::Input(input), quiet).await {
+                            return end.into();
                         }
                     }
                 }
-                Some(ViewerCommand::Clipboard(text)) => {
-                    if take_over && session.send(&Message::Clipboard { text }).await.is_err() {
-                        return CLOSED.into();
+                Some(ViewerCommand::Clipboard(text)) if take_over => {
+                    let clipboard = Message::Clipboard { text };
+                    if let Err(end) = deliver(session, &clipboard, quiet).await {
+                        return end.into();
                     }
                 }
+                Some(ViewerCommand::Clipboard(_)) => {}
                 Some(ViewerCommand::Decoded { decode_ms: ms, fps: shown }) => {
                     (decode_ms, fps) = (ms, shown);
                 }
@@ -502,27 +559,40 @@ mod tests {
         (heard, move |event| keep.lock().unwrap().push(event))
     }
 
+    /// A viewer of `check` with host `host_seed` answering, both run at once: the viewer's
+    /// end, what it showed, and how the host's handshake ended.
+    async fn refused(
+        me_seed: u8,
+        host_seed: u8,
+        check: HostCheck,
+        commands: mpsc::Receiver<ViewerCommand>,
+    ) -> (String, Vec<ViewerEvent>, Result<NoiseSession, LinkError>) {
+        let me = Identity::from_seed([me_seed; 32]);
+        let host = Identity::from_seed([host_seed; 32]);
+        let (near, far) = Frames::memory_pair();
+        let (heard, events) = recorder();
+        let setup = ViewerSetup::new("laptop", check);
+        let (ended, host_end) = tokio::join!(
+            run_viewer(near, &me, setup, events, commands),
+            handshake_responder(far, &host)
+        );
+        let shown = heard.lock().unwrap().clone();
+        (ended, shown, host_end)
+    }
+
     #[tokio::test]
     async fn a_viewer_checks_the_host_against_the_id_it_dialled() {
-        // A relay, or a LAN impostor, that hands the viewer another PC is caught.
-        let me = Identity::from_seed([70; 32]);
+        // A relay, or a LAN impostor, that hands the viewer another PC is caught before
+        // the handshake's last message: it never learns this PC's key (R9).
         let meant = Identity::from_seed([71; 32]);
-        let (near, far) = Frames::memory_pair();
         let (_commands_tx, commands) = mpsc::channel(8);
-        let (heard, events) = recorder();
-        let viewer = tokio::spawn(async move {
-            let setup = ViewerSetup::new("laptop", HostCheck::Id(meant.id()));
-            run_viewer(near, &me, setup, events, commands).await
-        });
-        let (_impostor, mut host) = host_side(72, far).await;
-        let ended = viewer.await.unwrap();
+        let (ended, shown, host) = refused(70, 72, HostCheck::Id(meant.id()), commands).await;
         assert!(ended.contains("isn't the PC"), "{ended}");
-        assert_eq!(
-            host.recv().await,
-            Err(LinkError::Closed),
-            "no hello was sent"
+        assert!(
+            host.is_err(),
+            "the PC that answered never learnt this PC's key"
         );
-        assert!(heard.lock().unwrap().is_empty(), "nothing was shown");
+        assert!(shown.is_empty(), "nothing was shown");
     }
 
     #[tokio::test]
@@ -774,20 +844,17 @@ mod tests {
 
     #[tokio::test]
     async fn a_second_host_with_another_key_at_the_same_address_is_blocked() {
-        // A LAN impostor answering an address whose key was accepted before.
+        // A LAN impostor answering an address whose key was accepted before: it hears no
+        // hello, and doesn't even learn this PC's key (R9).
         let accepted = Identity::from_seed([84; 32]);
-        let (viewer, _commands, heard, mut impostor) = viewing(
-            83,
-            85,
-            HostCheck::Pinned(accepted.public_key()),
-            QUIET_WITHIN,
-        )
-        .await;
-        assert_eq!(viewer.await.unwrap(), KEY_CHANGED);
-        assert_eq!(impostor.recv().await, Err(LinkError::Closed), "no hello");
+        let (_commands_tx, commands) = mpsc::channel(8);
+        let (ended, shown, impostor) =
+            refused(83, 85, HostCheck::Pinned(accepted.public_key()), commands).await;
+        assert_eq!(ended, KEY_CHANGED);
+        assert!(impostor.is_err(), "the impostor never learnt this PC's key");
         let impostor_key = Identity::from_seed([85; 32]);
         assert_eq!(
-            heard.lock().unwrap().clone(),
+            shown,
             [ViewerEvent::KeyChanged {
                 pinned: accepted.fingerprint(),
                 fingerprint: impostor_key.fingerprint(),
@@ -798,13 +865,17 @@ mod tests {
 
     #[tokio::test]
     async fn a_first_open_says_nothing_until_the_owner_trusts_the_key() {
-        let (viewer, _commands, heard, mut host) =
-            viewing(86, 87, HostCheck::FirstOpen, QUIET_WITHIN).await;
-        assert_eq!(viewer.await.unwrap(), NOT_TRUSTED_YET);
-        assert_eq!(host.recv().await, Err(LinkError::Closed), "no hello");
+        // Not even this PC's own key, its fingerprint or its id (R9).
+        let (_commands_tx, commands) = mpsc::channel(8);
+        let (ended, shown, host) = refused(86, 87, HostCheck::FirstOpen, commands).await;
+        assert_eq!(ended, NOT_TRUSTED_YET);
+        assert!(
+            host.is_err(),
+            "the PC that answered never learnt this PC's key"
+        );
         let answered = Identity::from_seed([87; 32]);
         assert_eq!(
-            heard.lock().unwrap().clone(),
+            shown,
             [ViewerEvent::NewHost {
                 fingerprint: answered.fingerprint(),
                 id: answered.id(),
@@ -815,22 +886,15 @@ mod tests {
 
     #[tokio::test]
     async fn the_clipboard_is_never_sent_to_an_unchecked_host() {
-        let me = Identity::from_seed([88; 32]);
-        let (near, far) = Frames::memory_pair();
         let (commands_tx, commands) = mpsc::channel(8);
         // The window pastes before the host has even answered.
         commands_tx
             .send(ViewerCommand::Clipboard("secret".into()))
             .await
             .unwrap();
-        let (_heard, events) = recorder();
-        let viewer = tokio::spawn(async move {
-            let setup = ViewerSetup::new("laptop", HostCheck::FirstOpen);
-            run_viewer(near, &me, setup, events, commands).await
-        });
-        let (_host, mut host) = host_side(89, far).await;
-        assert_eq!(viewer.await.unwrap(), NOT_TRUSTED_YET);
-        assert_eq!(host.recv().await, Err(LinkError::Closed), "nothing at all");
+        let (ended, _shown, host) = refused(88, 89, HostCheck::FirstOpen, commands).await;
+        assert_eq!(ended, NOT_TRUSTED_YET);
+        assert!(host.is_err(), "nothing at all reached it");
     }
 
     #[tokio::test]
@@ -890,6 +954,45 @@ mod tests {
         drop(session);
     }
 
+    #[tokio::test]
+    async fn a_host_that_stops_reading_lets_the_viewer_go() {
+        // The host keeps its connection up but takes nothing more, so what the window
+        // sends backs up. Each send gives up at the quiet deadline, as the host's do, so
+        // the session ends instead of hanging until Files exits (R8).
+        let host = Identity::from_seed([95; 32]);
+        let (viewer, commands, _heard, mut session) =
+            viewing(94, 95, HostCheck::Id(host.id()), Duration::from_millis(300)).await;
+        session.recv().await.unwrap();
+        let hello = Message::Hello {
+            name: "office-pc".into(),
+            screens: vec![],
+        };
+        session.send(&hello).await.unwrap();
+        let key = InputEvent::Key {
+            scan: 0x1E,
+            extended: false,
+            down: true,
+        };
+        let typing = tokio::spawn(async move {
+            for _ in 0..200 {
+                if commands
+                    .send(ViewerCommand::Input(vec![key]))
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        let ended = tokio::time::timeout(Duration::from_secs(3), viewer)
+            .await
+            .expect("the viewer let go")
+            .unwrap();
+        assert_eq!(ended, WENT_QUIET);
+        typing.abort();
+        drop(session);
+    }
+
     #[test]
     fn an_address_is_pinned_by_host_and_port() {
         let pin = |text: &str| parse_target(text).unwrap().pin_name();
@@ -899,6 +1002,30 @@ mod tests {
             pin("ws://10.0.0.2:47770").as_deref(),
             Some("10.0.0.2:47770")
         );
+        // However the port and the name are written, one PC is one pin (R12).
+        for text in [
+            "office-pc:47770",
+            "office-pc:47770/",
+            "OFFICE-PC.:47770",
+            "office-pc.",
+            "ws://Office-PC:47770/",
+        ] {
+            assert_eq!(pin(text).as_deref(), Some("office-pc:47770"), "{text}");
+        }
+        assert_eq!(
+            crate::lan_url("office-pc.:47770/").unwrap(),
+            "ws://office-pc:47770"
+        );
+        // A path, a query or a user name is no address of a PC.
+        for text in [
+            "office-pc/admin",
+            "office-pc:47770/x",
+            "office-pc?x=1",
+            "office-pc#top",
+            "abcdefghijklmnop@me@office-pc",
+        ] {
+            assert!(parse_target(text).is_err(), "{text}");
+        }
         // An id checks the key itself: nothing to pin.
         assert_eq!(pin("abcdefghijklmnop"), None);
         assert_eq!(pin("abcdefghijklmnop@10.0.0.2"), None);

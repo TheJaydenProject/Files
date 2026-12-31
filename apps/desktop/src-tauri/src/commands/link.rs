@@ -99,8 +99,9 @@ pub struct Questions {
 
 impl Questions {
     /// Puts a question. The host hears its answer on the receiver; the future returned
-    /// carries the answer there, and when the host stops waiting first (the viewer left),
-    /// takes the question down and ends with its id, for the windows to close it.
+    /// carries the answer there (or, when the host stops waiting first because the viewer
+    /// left, takes the question down) and ends with its id once it is over, for every
+    /// window to close it.
     pub fn ask(
         self: &Arc<Self>,
         request: ConsentRequest,
@@ -120,9 +121,10 @@ impl Questions {
                 () = to_host.closed() => None,
             };
             match heard {
+                // Answered in one window: the others take it down too (R11).
                 Some(Ok(given)) => {
                     let _ = to_host.send(given);
-                    None
+                    Some(id)
                 }
                 // Taken down without an answer: nothing to tell.
                 Some(Err(_)) => None,
@@ -170,11 +172,79 @@ fn put<T>(slot: &Mutex<Option<T>>, value: Option<T>) {
     drop(old);
 }
 
+/// Runs `apply` with who views this PC and the blanking both locked, in that order, so
+/// what it decides and puts up sees one state: a session that ends meanwhile waits, then
+/// takes the black windows down (R6).
+fn with_blanking<V, B, R>(
+    viewed: &Mutex<V>,
+    blanked: &Mutex<B>,
+    apply: impl FnOnce(&mut V, &mut B) -> R,
+) -> R {
+    let mut viewed = lock(viewed);
+    let mut blanked = lock(blanked);
+    apply(&mut viewed, &mut blanked)
+}
+
+/// What the banner says: who views this PC and, while its own input is ignored (clicks
+/// on Disconnect included), how to get it back (R2).
+pub fn banner_text(name: &str, ignores_input: bool) -> String {
+    if ignores_input {
+        format!("{name} is viewing this PC. Ctrl+Alt+Del, then Cancel, gives this PC back.")
+    } else {
+        format!("{name} is viewing this PC")
+    }
+}
+
+/// A session's end as the window shows it: cleaned and cut short, whoever worded it
+/// (the host, the relay, a decoder's error quoting the host's bytes) (R5).
+pub fn ended_event(reason: &str) -> LinkEvent {
+    LinkEvent::Ended {
+        reason: files_link::clean_text(reason, files_link::LONGEST_NOTICE),
+    }
+}
+
+/// Video units sent to a window and not yet taken by it, past which units wait for the
+/// next key frame: 3 seconds at 30 frames a second.
+const MOST_UNHANDLED: u64 = 90;
+
+/// Video on its way to a Link window, counted here as well as in the window: a window
+/// that stops taking it (hidden, or busy) never makes the queue between them grow (R7).
+#[derive(Default)]
+pub struct VideoGate {
+    sent: u64,
+    handled: u64,
+    dropping: bool,
+}
+
+impl VideoGate {
+    /// Whether the next unit goes to the window: none while it is far behind, and then
+    /// none until a key frame, since the units between depend on those dropped.
+    pub fn admit(&mut self, keyframe: bool) -> bool {
+        if self.sent - self.handled >= MOST_UNHANDLED {
+            self.dropping = true;
+            return false;
+        }
+        if self.dropping && !keyframe {
+            return false;
+        }
+        self.dropping = false;
+        self.sent += 1;
+        true
+    }
+
+    /// The window took `count` more units.
+    pub fn handled(&mut self, count: u32) {
+        self.handled = (self.handled + u64::from(count)).min(self.sent);
+    }
+}
+
 /// Who views this PC now, and the banner that says so.
 struct Viewed {
     session: u64,
     name: String,
     banner: files_win::ViewedBar,
+    /// What the banner says now.
+    says: String,
     /// Ctrl+Alt+Del gave this PC back: nothing blanks it for the rest of the session.
     handed_back: bool,
 }
@@ -235,7 +305,8 @@ impl Default for LinkService {
 #[derive(Debug, Clone, Serialize, specta::Type, tauri_specta::Event)]
 pub struct LinkConsentAsked;
 
-/// The PC asking question `id` stopped waiting (it left): every window closes it.
+/// Question `id` is over, answered in some window or withdrawn because the PC asking
+/// left: every window closes it.
 #[derive(Debug, Clone, Serialize, specta::Type, tauri_specta::Event)]
 pub struct LinkConsentWithdrawn {
     pub id: u32,
@@ -327,66 +398,78 @@ fn hand_back(app: &tauri::AppHandle) {
 /// this PC only in a real session (`on_host_event`), so no test shows a blanking window,
 /// installs the hooks or watches the desktop.
 fn sync_blank(state: &AppState) {
-    let config = state.settings.config();
-    let handed_back = lock(&state.link.viewed).as_ref().map(|v| v.handed_back);
-    let plan = files_link::blank_plan(
-        config.blank.while_viewing,
-        config.blank.ignore_input,
-        files_win::can_blank(),
-        handed_back.unwrap_or(false),
+    let (gone, is_blank) = with_blanking(
+        &state.link.viewed,
+        &state.link.blanked,
+        |viewed, blanked| {
+            // Read with both locks held, so a change meanwhile waits for this (R6).
+            let config = state.settings.config();
+            let handed_back = viewed.as_ref().map(|v| v.handed_back);
+            let plan = files_link::blank_plan(
+                config.blank.while_viewing,
+                config.blank.ignore_input,
+                files_win::can_blank(),
+                handed_back.unwrap_or(false),
+            );
+            let wanted = handed_back.is_some() && plan.blank;
+            let mut shown = false;
+            if wanted && blanked.is_none() {
+                match files_win::BlankScreens::show() {
+                    Ok(screens) => {
+                        *blanked = Some(Blanked {
+                            _screens: screens,
+                            input: None,
+                            switch: watch_desktop_switch(state),
+                        });
+                        shown = true;
+                    }
+                    Err(e) => tracing::warn!(error = %e, "this PC's screens weren't blanked"),
+                }
+            }
+            let gone = match blanked.as_mut() {
+                Some(now) if wanted => {
+                    // Ignored only while Ctrl+Alt+Del can still give it back.
+                    if !plan.ignore_input || now.switch.is_none() {
+                        now.input = None;
+                    } else if now.input.is_none() {
+                        now.input = files_win::InputBlock::install()
+                            .map_err(
+                                |e| tracing::warn!(error = %e, "this PC's own input isn't ignored"),
+                            )
+                            .ok();
+                    }
+                    None
+                }
+                _ => blanked.take(),
+            };
+            if let Some(viewed) = viewed.as_mut() {
+                if shown {
+                    // The banner back above the black windows, with its Disconnect (K6).
+                    viewed.banner.raise();
+                }
+                // While this PC's input is ignored, the banner says how to get it back (R2).
+                let ignoring = blanked.as_ref().is_some_and(|b| b.input.is_some());
+                let says = banner_text(&viewed.name, ignoring);
+                if says != viewed.says {
+                    viewed.banner.set_text(&says);
+                    viewed.says = says;
+                }
+            }
+            (gone, blanked.is_some())
+        },
     );
-    let wanted = handed_back.is_some() && plan.blank;
-    let mut shown = false;
-    let gone = {
-        let mut blanked = lock(&state.link.blanked);
-        if wanted && blanked.is_none() {
-            match files_win::BlankScreens::show() {
-                Ok(screens) => {
-                    *blanked = Some(Blanked {
-                        _screens: screens,
-                        input: None,
-                        switch: watch_desktop_switch(state),
-                    });
-                    shown = true;
-                }
-                Err(e) => tracing::warn!(error = %e, "this PC's screens weren't blanked"),
-            }
-        }
-        match blanked.as_mut() {
-            Some(now) if wanted => {
-                // Ignored only while Ctrl+Alt+Del can still give it back.
-                if !plan.ignore_input || now.switch.is_none() {
-                    now.input = None;
-                } else if now.input.is_none() {
-                    now.input = files_win::InputBlock::install()
-                        .map_err(
-                            |e| tracing::warn!(error = %e, "this PC's own input isn't ignored"),
-                        )
-                        .ok();
-                }
-                None
-            }
-            _ => blanked.take(),
-        }
-    };
     // Their threads end before this returns: never under a lock.
     drop(gone);
-    if shown {
-        // The banner back above the black windows, with its Disconnect (K6).
-        if let Some(viewed) = lock(&state.link.viewed).as_ref() {
-            viewed.banner.raise();
-        }
-    }
-    push_host_settings(state);
+    push_host_settings(state, is_blank);
 }
 
 /// What the host lets a viewer do, as config.toml says now; the viewer hears "blanked"
 /// only while the black windows are up (K6).
-fn push_host_settings(state: &AppState) {
+fn push_host_settings(state: &AppState, is_blank: bool) {
     let next = HostSettings {
         name: computer_name(),
         take_over: state.settings.config().link.take_over,
-        blank: lock(&state.link.blanked).is_some(),
+        blank: is_blank,
     };
     state.link.settings.send_if_modified(|now| {
         let changed = *now != next;
@@ -530,14 +613,12 @@ fn on_host_event(app: &tauri::AppHandle, event: HostEvent) -> Result<(), String>
     match event {
         HostEvent::Started { session, name, .. } => {
             let host = Arc::clone(&state.link.host);
-            let banner = files_win::ViewedBar::show(
-                &format!("{name} is viewing this PC"),
-                move || {
-                    if let Some(host) = lock(&host).as_ref() {
-                        host.disconnect();
-                    }
-                },
-            )
+            let says = banner_text(&name, false);
+            let banner = files_win::ViewedBar::show(&says, move || {
+                if let Some(host) = lock(&host).as_ref() {
+                    host.disconnect();
+                }
+            })
             .map_err(|e| {
                 tracing::warn!(error = %e, "the being-viewed banner didn't show");
                 format!(
@@ -550,6 +631,7 @@ fn on_host_event(app: &tauri::AppHandle, event: HostEvent) -> Result<(), String>
                     session,
                     name,
                     banner,
+                    says,
                     handed_back: false,
                 }),
             );
@@ -884,12 +966,14 @@ pub fn checked_target(target: &str) -> Result<files_link::Target, IpcError> {
     files_link::parse_target(target).map_err(|e| IpcError::new(ErrorCode::Invalid, e.to_string()))
 }
 
-/// A Link window: the PC it opens, where its keyboard and mouse go once connected, and
-/// the key its PC offered on a first open (or a changed one), to accept or not.
+/// A Link window: the PC it opens, where its keyboard and mouse go once connected, the
+/// key its PC offered on a first open (or a changed one), to accept or not, and the video
+/// on its way to it.
 struct ViewerSlot {
     target: String,
     commands: Option<tokio::sync::mpsc::Sender<files_link::ViewerCommand>>,
     offered: Arc<Mutex<Option<[u8; 32]>>>,
+    video: Arc<Mutex<VideoGate>>,
 }
 
 /// The Link windows open now, by label.
@@ -938,6 +1022,7 @@ pub fn open_link_window(app: &tauri::AppHandle, target: &str) -> Result<(), IpcE
             target: target.to_owned(),
             commands: None,
             offered: Arc::default(),
+            video: Arc::default(),
         },
     );
     let look = state.settings.config().look.clone();
@@ -989,13 +1074,19 @@ pub fn link_connect(
 ) -> Result<(), IpcError> {
     let label = window.label().to_owned();
     let (commands_tx, commands) = tokio::sync::mpsc::channel(256);
-    let (target_text, offered) = {
+    let (target_text, offered, video) = {
         let mut slots = lock(&state.link.windows.slots);
         let slot = slots
             .get_mut(&label)
             .ok_or_else(|| IpcError::new(ErrorCode::NotFound, "This window has no PC to open."))?;
         slot.commands = Some(commands_tx);
-        (slot.target.clone(), Arc::clone(&slot.offered))
+        // Each session counts its own video.
+        slot.video = Arc::default();
+        (
+            slot.target.clone(),
+            Arc::clone(&slot.offered),
+            Arc::clone(&slot.video),
+        )
     };
     let identity = files_link::Identity::load_or_create(&state.settings.dir().link_key())?;
     let relay = Some(state.settings.config().link.relay.clone()).filter(|r| !r.is_empty());
@@ -1005,10 +1096,16 @@ pub fn link_connect(
     });
     let events = channel.clone();
     let on_event = move |event: files_link::ViewerEvent| {
-        if let files_link::ViewerEvent::NewHost { public_key, .. }
-        | files_link::ViewerEvent::KeyChanged { public_key, .. } = &event
-        {
-            *lock(&offered) = Some(*public_key);
+        match &event {
+            files_link::ViewerEvent::NewHost { public_key, .. }
+            | files_link::ViewerEvent::KeyChanged { public_key, .. } => {
+                *lock(&offered) = Some(*public_key);
+            }
+            // Dropped here when the window is far behind (R7).
+            files_link::ViewerEvent::Video { keyframe, .. } if !lock(&video).admit(*keyframe) => {
+                return;
+            }
+            _ => {}
         }
         let _ = events.send(link_event(event));
     };
@@ -1018,7 +1115,7 @@ pub fn link_connect(
         let ask: files_link::AskConsent = Arc::new(move |request| ask_owner(&app, request));
         tauri::async_runtime::spawn(async move {
             let reason = demo::run(identity, name, on_event, commands, ask).await;
-            let _ = channel.send(LinkEvent::Ended { reason });
+            let _ = channel.send(ended_event(&reason));
         });
         return Ok(());
     }
@@ -1032,7 +1129,7 @@ pub fn link_connect(
             files_link::view_target(&target, relay.clone(), &identity, setup, on_event, commands)
                 .await;
         let reason = files_link::explain_end(ended, &target, relay).await;
-        let _ = channel.send(LinkEvent::Ended { reason });
+        let _ = channel.send(ended_event(&reason));
     });
     Ok(())
 }
@@ -1136,15 +1233,23 @@ pub async fn link_paste(
 pub struct LinkDecodedRequest {
     pub decode_ms: f32,
     pub fps: u32,
+    /// Video units the window took since its last report.
+    pub handled: u32,
 }
 
-/// The window's decoder numbers, which answer the host's stats.
+/// The window's decoder numbers, which answer the host's stats, and the video it took.
 #[tauri::command(async)]
 pub fn link_decoded(
     window: tauri::Window,
     state: tauri::State<'_, AppState>,
     request: LinkDecodedRequest,
 ) {
+    let video = lock(&state.link.windows.slots)
+        .get(window.label())
+        .map(|slot| Arc::clone(&slot.video));
+    if let Some(video) = video {
+        lock(&video).handled(request.handled);
+    }
     if let Some(sender) = state.link.windows.sender(window.label()) {
         // The next numbers come in a second: these may go when the queue is full.
         let _ = sender.try_send(files_link::ViewerCommand::Decoded {
@@ -1360,6 +1465,7 @@ mod demo {
             context,
             1,
             Sessions::default(),
+            None,
         ));
         files_link::run_viewer(near, &me, setup, on_event, commands).await
     }
@@ -1767,7 +1873,12 @@ mod tests {
             .answer(id, files_link::ConsentAnswer::Always)
             .unwrap();
         assert_eq!(answer.await, Ok(files_link::ConsentAnswer::Always));
-        assert_eq!(forward.await.unwrap(), None, "answered, not withdrawn");
+        // Answered in one window, it goes from the others too (R11).
+        assert_eq!(
+            forward.await.unwrap(),
+            Some(id),
+            "every window hears it's over"
+        );
         assert_eq!(questions.pending().len(), 1);
         assert!(
             questions
@@ -1790,6 +1901,80 @@ mod tests {
             questions
                 .answer(id, files_link::ConsentAnswer::Once)
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn the_banner_says_how_to_get_the_pc_back_while_its_input_is_ignored() {
+        // The input block drops clicks on Disconnect too: the banner says the way out (R2).
+        assert_eq!(banner_text("laptop", false), "laptop is viewing this PC");
+        assert_eq!(
+            banner_text("laptop", true),
+            "laptop is viewing this PC. Ctrl+Alt+Del, then Cancel, gives this PC back."
+        );
+    }
+
+    #[test]
+    fn a_sessions_end_reaches_the_window_cleaned() {
+        // Whoever words it, the host, the relay or a decoder's error quoting the host's
+        // bytes, the window shows it cleaned and cut short (R5).
+        let LinkEvent::Ended { reason } = ended_event("\u{202E}evil\u{7} reason") else {
+            panic!("not an end");
+        };
+        assert_eq!(reason, "evil reason");
+        let LinkEvent::Ended { reason } = ended_event(&"x".repeat(5_000)) else {
+            panic!("not an end");
+        };
+        assert_eq!(reason.chars().count(), files_link::LONGEST_NOTICE);
+    }
+
+    #[test]
+    fn video_waits_for_a_key_frame_once_the_window_falls_behind() {
+        // Units the window hasn't taken are counted here, not only in the window, so a
+        // window that stops taking them never makes the queue between them grow (R7).
+        let mut gate = VideoGate::default();
+        assert!(gate.admit(true));
+        for _ in 1..MOST_UNHANDLED {
+            assert!(gate.admit(false));
+        }
+        assert!(!gate.admit(false), "far behind: dropped");
+        assert!(!gate.admit(true), "even a key frame, while that far behind");
+        gate.handled(u32::try_from(MOST_UNHANDLED).unwrap());
+        assert!(
+            !gate.admit(false),
+            "caught up, a delta frame still needs the ones dropped"
+        );
+        assert!(gate.admit(true));
+        assert!(gate.admit(false));
+    }
+
+    #[test]
+    fn a_session_ending_waits_while_the_blanking_is_decided() {
+        // The decision and the black windows it puts up see one state: a session that
+        // ends meanwhile waits, then takes them down, never the other way round (R6).
+        let viewed = Arc::new(Mutex::new(Some(1u64)));
+        let blanked = Mutex::new(None::<u64>);
+        let order = Arc::new(AtomicU64::new(0));
+        let (deciding, decided) = std::sync::mpsc::channel();
+        let ender = {
+            let (viewed, order) = (Arc::clone(&viewed), Arc::clone(&order));
+            std::thread::spawn(move || {
+                decided.recv().unwrap();
+                *lock(&viewed) = None;
+                order.fetch_add(1, Ordering::SeqCst)
+            })
+        };
+        let shown_at = with_blanking(&viewed, &blanked, |who, black| {
+            deciding.send(()).unwrap();
+            // Putting the black windows up takes a moment.
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            *black = *who;
+            order.fetch_add(1, Ordering::SeqCst)
+        });
+        let ended_at = ender.join().unwrap();
+        assert!(
+            shown_at < ended_at,
+            "the session ended while blanking was decided"
         );
     }
 

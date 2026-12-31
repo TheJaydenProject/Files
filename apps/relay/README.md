@@ -56,6 +56,10 @@ the relay to `wss://relay.example.net:8443`.
 
 Behind a reverse proxy that does TLS (Caddy, nginx), leave out `--tls-cert` and
 `--tls-key`, listen on `127.0.0.1`, and have the proxy pass WebSocket connections to it.
+Every PC then comes from the proxy's address. From the relay's own box that's fine: the
+cap on connections from one client (below) doesn't count them, only the cap in all. A
+proxy on another machine needs `--most-per-address 0`, or one client could use up its
+address's share for every PC.
 
 ### As a service
 
@@ -111,8 +115,9 @@ relay unreachable".
    before an unknown PC may see and drive it.
 
 A connection has 10 seconds in all for TLS, the WebSocket and registering. The relay
-takes at most 16 connections not yet registered from one address, and 512 in all; more
-are closed at once.
+takes at most 16 connections not yet registered from one client (`--most-per-address`;
+an IPv6 client is counted by its /64 block, and the relay's own box not at all) and 512
+in all (`--most-unregistered`); more are closed at once.
 
 ## Capacity
 

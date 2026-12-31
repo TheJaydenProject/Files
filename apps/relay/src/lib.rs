@@ -10,7 +10,7 @@ mod registry;
 
 use std::collections::{HashMap, HashSet};
 use std::io;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -20,6 +20,11 @@ use tokio::sync::mpsc;
 use tokio::task::{JoinHandle, JoinSet};
 
 pub use protocol::{Control, REGISTER_CONTEXT, check_registration, fingerprint_of, id_of};
+
+/// Connections not yet registered the relay holds at once, unless told otherwise.
+pub const MOST_UNREGISTERED: usize = 512;
+/// Connections not yet registered from one client, unless told otherwise.
+pub const MOST_PER_ADDRESS: usize = 16;
 
 /// How the relay runs.
 #[derive(Debug)]
@@ -33,7 +38,9 @@ pub struct RelayConfig {
     pub tap: Option<mpsc::UnboundedSender<Vec<u8>>>,
     /// Connections not yet registered, in all: more are closed at once.
     pub most_unregistered: usize,
-    /// Connections not yet registered from one address: more are closed at once.
+    /// Connections not yet registered from one client (an IPv6 client's /64 block): more
+    /// are closed at once. 0: no cap per client. Connections from the relay's own box (a
+    /// reverse proxy there) aren't counted per client.
     pub most_per_address: usize,
     /// TLS, the WebSocket and registering, together, within this.
     pub register_within: Duration,
@@ -48,8 +55,8 @@ impl Default for RelayConfig {
             allowed: None,
             tls: None,
             tap: None,
-            most_unregistered: 512,
-            most_per_address: 16,
+            most_unregistered: MOST_UNREGISTERED,
+            most_per_address: MOST_PER_ADDRESS,
             register_within: Duration::from_secs(10),
             ping_every: Duration::from_secs(30),
         }
@@ -75,8 +82,33 @@ impl RelayConfig {
 pub(crate) struct Shared {
     config: RelayConfig,
     registry: Mutex<registry::Registry>,
-    /// Connections not yet registered, by the address they came from.
-    unregistered: Mutex<HashMap<IpAddr, usize>>,
+    /// Connections not yet registered: in all, and by the client they came from.
+    unregistered: Mutex<Unregistering>,
+}
+
+/// The connections not yet registered.
+#[derive(Default)]
+struct Unregistering {
+    total: usize,
+    by_client: HashMap<IpAddr, usize>,
+}
+
+/// Who a connection from `address` is counted as, for the cap per client: nobody when it
+/// comes from the relay's own box (a reverse proxy there brings every PC from loopback),
+/// an IPv6 client by its /64 block (one client owns at least that), an IPv4 client by its
+/// address, also when seen through an IPv6 socket.
+fn client_of(address: IpAddr) -> Option<IpAddr> {
+    let address = match address {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),
+        v4 => v4,
+    };
+    if address.is_loopback() {
+        return None;
+    }
+    Some(match address {
+        IpAddr::V6(v6) => IpAddr::V6(Ipv6Addr::from(u128::from(v6) & !u128::from(u64::MAX))),
+        v4 => v4,
+    })
 }
 
 impl Shared {
@@ -84,25 +116,31 @@ impl Shared {
         self.registry.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn unregistered(&self) -> MutexGuard<'_, HashMap<IpAddr, usize>> {
+    fn unregistered(&self) -> MutexGuard<'_, Unregistering> {
         self.unregistered
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// A place for a new connection from `address`; None when the relay holds as many
-    /// unregistered connections as it takes, in all or from there.
+    /// unregistered connections as it takes, in all or from that client.
     fn admit(self: &Arc<Self>, address: IpAddr) -> Option<Unregistered> {
+        let client = client_of(address);
         let mut counts = self.unregistered();
-        let total: usize = counts.values().sum();
-        let here = counts.get(&address).copied().unwrap_or(0);
-        if total >= self.config.most_unregistered || here >= self.config.most_per_address {
+        if counts.total >= self.config.most_unregistered {
             return None;
         }
-        *counts.entry(address).or_default() += 1;
+        if let Some(client) = client {
+            let here = counts.by_client.entry(client).or_default();
+            if self.config.most_per_address > 0 && *here >= self.config.most_per_address {
+                return None;
+            }
+            *here += 1;
+        }
+        counts.total += 1;
         Some(Unregistered {
             shared: Arc::clone(self),
-            address,
+            client,
         })
     }
 }
@@ -110,16 +148,19 @@ impl Shared {
 /// A connection's place among those not yet registered; freed when it registers or goes.
 pub(crate) struct Unregistered {
     shared: Arc<Shared>,
-    address: IpAddr,
+    client: Option<IpAddr>,
 }
 
 impl Drop for Unregistered {
     fn drop(&mut self) {
         let mut counts = self.shared.unregistered();
-        if let Some(count) = counts.get_mut(&self.address) {
+        counts.total -= 1;
+        if let Some(client) = self.client
+            && let Some(count) = counts.by_client.get_mut(&client)
+        {
             *count -= 1;
             if *count == 0 {
-                counts.remove(&self.address);
+                counts.by_client.remove(&client);
             }
         }
     }
@@ -157,7 +198,7 @@ pub fn serve(listener: TcpListener, config: RelayConfig) -> RelayHandle {
     let shared = Arc::new(Shared {
         config,
         registry: Mutex::new(registry::Registry::default()),
-        unregistered: Mutex::new(HashMap::new()),
+        unregistered: Mutex::new(Unregistering::default()),
     });
     let accepting = tokio::spawn(async move {
         // Dropped (aborting every connection) when this task is.
@@ -246,6 +287,63 @@ pub fn read_keys(text: &str) -> Result<HashSet<String>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn shared_with(most_unregistered: usize, most_per_address: usize) -> Arc<Shared> {
+        Arc::new(Shared {
+            config: RelayConfig {
+                most_unregistered,
+                most_per_address,
+                ..RelayConfig::open()
+            },
+            registry: Mutex::new(registry::Registry::default()),
+            unregistered: Mutex::new(Unregistering::default()),
+        })
+    }
+
+    fn admitted(shared: &Arc<Shared>, address: &str, tries: usize) -> Vec<Unregistered> {
+        let address: IpAddr = address.parse().unwrap();
+        (0..tries).filter_map(|_| shared.admit(address)).collect()
+    }
+
+    #[test]
+    fn a_proxy_on_the_relays_box_isnt_cut_off_by_the_per_address_cap() {
+        // Behind the README's reverse proxy every PC comes from 127.0.0.1 (R1): only the
+        // cap in all applies there; a PC connecting straight in still gets its share.
+        let shared = shared_with(10, 2);
+        let mut held = Vec::new();
+        for (address, tries, places) in [
+            ("127.0.0.1", 5, 5),
+            ("::1", 2, 2),
+            ("203.0.113.7", 5, 2),
+            ("127.0.0.1", 5, 1),
+        ] {
+            let now = admitted(&shared, address, tries);
+            assert_eq!(now.len(), places, "{address}, 10 in all");
+            held.extend(now);
+        }
+    }
+
+    #[test]
+    fn an_ipv6_client_is_counted_by_its_64_block() {
+        // One client owns a /64: counted per address, it could open connections without end.
+        let shared = shared_with(100, 2);
+        let mut held = admitted(&shared, "2001:db8:1:2::1", 1);
+        held.extend(admitted(&shared, "2001:db8:1:2::2", 1));
+        assert!(admitted(&shared, "2001:db8:1:2:ffff::3", 1).is_empty());
+        assert_eq!(admitted(&shared, "2001:db8:1:3::1", 1).len(), 1);
+        // An IPv4 client seen through an IPv6 socket is counted as itself.
+        held.extend(admitted(&shared, "::ffff:203.0.113.9", 2));
+        assert!(admitted(&shared, "203.0.113.9", 1).is_empty());
+        drop(held);
+        assert_eq!(admitted(&shared, "2001:db8:1:2::1", 1).len(), 1, "freed");
+    }
+
+    #[test]
+    fn no_cap_per_address_when_set_to_none() {
+        // A proxy on another machine: every PC comes from its address.
+        let shared = shared_with(10, 0);
+        assert_eq!(admitted(&shared, "192.0.2.10", 8).len(), 8);
+    }
 
     #[test]
     fn the_readme_sets_the_service_up_as_it_runs() {

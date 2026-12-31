@@ -642,9 +642,11 @@ async fn a_host_whose_place_was_taken_waits_before_coming_back() {
 }
 
 #[tokio::test]
-async fn a_flood_from_one_address_is_cut_off() {
+async fn a_flood_is_cut_off_at_the_cap() {
+    // Over loopback, as a PC behind a reverse proxy on the relay's box: the cap on
+    // connections not yet registered still holds there (R1).
     let relay = start(RelayConfig {
-        most_per_address: 4,
+        most_unregistered: 4,
         ..RelayConfig::open()
     })
     .await;

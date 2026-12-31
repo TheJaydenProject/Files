@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::Parser;
-use files_relay::{RelayConfig, load_tls, read_keys, serve};
+use files_relay::{MOST_PER_ADDRESS, MOST_UNREGISTERED, RelayConfig, load_tls, read_keys, serve};
 
 /// The Link relay: pairs two Files PCs that can't reach each other and forwards their
 /// end-to-end encrypted frames, which it can't read.
@@ -35,6 +35,14 @@ struct Args {
     /// Let any PC register: only for a relay no one else can reach.
     #[arg(long)]
     open: bool,
+    /// Connections not yet registered held at once, in all; more are closed at once.
+    #[arg(long, value_name = "N", default_value_t = MOST_UNREGISTERED)]
+    most_unregistered: usize,
+    /// Connections not yet registered from one client (an IPv6 client's /64 block); 0:
+    /// no cap per client, for a reverse proxy on another machine. A proxy on this box
+    /// isn't counted per client.
+    #[arg(long, value_name = "N", default_value_t = MOST_PER_ADDRESS)]
+    most_per_address: usize,
 }
 
 fn config_of(args: &Args) -> Result<RelayConfig, String> {
@@ -53,6 +61,8 @@ fn config_of(args: &Args) -> Result<RelayConfig, String> {
     Ok(RelayConfig {
         allowed,
         tls,
+        most_unregistered: args.most_unregistered,
+        most_per_address: args.most_per_address,
         ..RelayConfig::default()
     })
 }
@@ -80,4 +90,25 @@ async fn main() -> ExitCode {
     let _ = tokio::signal::ctrl_c().await;
     relay.shutdown().await;
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_caps_on_unregistered_connections_are_flags() {
+        let config = |flags: &[&str]| {
+            let args = Args::try_parse_from([&["files-relay", "--open"], flags].concat()).unwrap();
+            config_of(&args).unwrap()
+        };
+        let usual = config(&[]);
+        assert_eq!((usual.most_unregistered, usual.most_per_address), (512, 16));
+        // A proxy on another machine brings every PC from its one address (R1).
+        let behind = config(&["--most-per-address", "0", "--most-unregistered", "2000"]);
+        assert_eq!(
+            (behind.most_unregistered, behind.most_per_address),
+            (2000, 0)
+        );
+    }
 }

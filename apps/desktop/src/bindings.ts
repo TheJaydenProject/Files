@@ -620,7 +620,7 @@ export const commands = {
 	 * sends the text only to a checked host that lets the viewer drive (K1, K15).
 	 */
 	linkPaste: (request: LinkInputRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("link_paste", { request }, options)),
-	/** The window's decoder numbers, which answer the host's stats. */
+	/** The window's decoder numbers, which answer the host's stats, and the video it took. */
 	linkDecoded: (request: LinkDecodedRequest, options?: InvokeOptions) => __TAURI_INVOKE<void>("link_decoded", { request }, options),
 	/**
 	 * Accepts the key this window's PC offered (a first open, or a changed key the person
@@ -3047,7 +3047,10 @@ export type LinkConsentAnswerRequest = {
 /**  A consent question is waiting: the window in front shows it (`link_consent_pending`). */
 export type LinkConsentAsked = null;
 
-/**  The PC asking question `id` stopped waiting (it left): every window closes it. */
+/**
+ *  Question `id` is over, answered in some window or withdrawn because the PC asking
+ *  left: every window closes it.
+ */
 export type LinkConsentWithdrawn = {
 	id: number,
 };
@@ -3055,6 +3058,8 @@ export type LinkConsentWithdrawn = {
 export type LinkDecodedRequest = {
 	decodeMs: number | null,
 	fps: number,
+	/**  Video units the window took since its last report. */
+	handled: number,
 };
 
 /**  What a Link window hears on its channel. */
