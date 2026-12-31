@@ -78,9 +78,18 @@
 }
 
 @media (forced-colors: active) {
+  .context-menu-item:focus-visible,
   .context-menu-item:focus {
     forced-color-adjust: none;
     background: Highlight;
     color: HighlightText;
+  }
+
+  /* Its keys and arrow read on the highlight too (review B-2). */
+  .context-menu-item:focus-visible *:not(input),
+  .context-menu-item:focus *:not(input),
+  .context-menu-item:focus kbd {
+    color: HighlightText;
+    border-color: HighlightText;
   }
 }

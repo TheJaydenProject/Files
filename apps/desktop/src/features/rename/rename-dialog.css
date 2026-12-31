@@ -155,4 +155,8 @@
     background: Highlight;
     border-color: Highlight;
   }
+
+  .rename-primary:not(:disabled) *:not(input) {
+    color: HighlightText;
+  }
 }

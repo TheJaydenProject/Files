@@ -77,3 +77,13 @@
   max-height: 100%;
   object-fit: contain;
 }
+
+/* Windows' High Contrast (forced colours) drops backgrounds: the splitter under the
+   pointer or the focus takes the system's highlight. */
+@media (forced-colors: active) {
+  .preview-edge:hover,
+  .preview-edge:focus-visible {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+}

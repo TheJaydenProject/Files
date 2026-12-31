@@ -117,3 +117,21 @@
 .pane-row[aria-selected="true"] .git-mark-cell {
   --git-colour: currentcolor;
 }
+
+/* Windows' High Contrast (forced colours) drops the badge's fill: a ring and the letter
+   in the window's text colours keep it, on chosen rows too. */
+@media (forced-colors: active) {
+  .git-mark {
+    forced-color-adjust: none;
+    color: CanvasText;
+    background: Canvas;
+    border: 1px solid CanvasText;
+  }
+
+  .pane-row[aria-selected="true"] .git-mark,
+  .pane-tile[aria-selected="true"] .git-mark,
+  .pane-row[data-cursor="true"][aria-selected="true"] .git-mark,
+  .pane-tile[data-cursor="true"][aria-selected="true"] .git-mark {
+    color: CanvasText;
+  }
+}

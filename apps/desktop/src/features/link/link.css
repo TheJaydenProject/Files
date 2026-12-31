@@ -141,3 +141,17 @@
 .link-stats dd {
   margin: 0;
 }
+
+/* Windows' High Contrast (forced colours) drops backgrounds: a pressed tool takes the
+   system's highlight. */
+@media (forced-colors: active) {
+  .link-tool[aria-pressed="true"] {
+    forced-color-adjust: none;
+    color: HighlightText;
+    background: Highlight;
+  }
+
+  .link-tool[aria-pressed="true"] *:not(input) {
+    color: HighlightText;
+  }
+}

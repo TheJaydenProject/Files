@@ -122,6 +122,10 @@
     color: HighlightText;
     background: Highlight;
   }
+
+  .book-settings-tabs [role="tab"][aria-selected="true"] *:not(input) {
+    color: HighlightText;
+  }
 }
 
 .book-settings-panel {

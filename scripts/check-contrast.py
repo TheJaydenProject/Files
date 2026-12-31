@@ -34,6 +34,8 @@ PAIRS: list[tuple[str, str, float, str]] = [
     ("--cursor-row-fg", "--cursor-row", TEXT, "the cursor's row"),
     ("--selected-row-fg", "--selected-row", TEXT, "a chosen row"),
     ("--cursor-row-key-border", "--cursor-row", UI, "a key's border on the cursor's row"),
+    # Among chosen rows the cursor's fill differs by hue alone; its ring doesn't (B-16).
+    ("--cursor-ring", "--cursor-row", UI, "the cursor's ring inside a selection"),
     *[("--control-border", s, UI, "control borders") for s in SURFACES[:3]],
     *[("--accent", s, UI, "focus rings") for s in SURFACES[:3]],
     ("--cursor-outline", "--surface", UI, "the cursor's outline"),

@@ -20,6 +20,8 @@
   --cursor-row: #2a8547;
   --cursor-row-fg: #ffffff;
   --cursor-row-key-border: rgb(255 255 255 / 85%);
+  /* The cursor's ring among chosen rows, whose fill differs from its own by hue alone. */
+  --cursor-ring: #ffffff;
   /* Chosen rows: 3.3:1 against the list, white text 4.6:1; the cursor's outline 8.5:1. */
   --selected-row: #4078b0;
   --selected-row-fg: #ffffff;
@@ -55,6 +57,7 @@
   --cursor-row: #237a43;
   --cursor-row-fg: #ffffff;
   --cursor-row-key-border: rgb(255 255 255 / 65%);
+  --cursor-ring: #ffffff;
   --selected-row: #2d6cb5;
   --selected-row-fg: #ffffff;
   --cursor-outline: #237a43;
