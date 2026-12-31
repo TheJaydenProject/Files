@@ -465,15 +465,17 @@ export function App() {
     // A files-app:// link (B-11), taken as this window starts (Files may have been
     // started by the link) and whenever Files says one is waiting for this window.
     // A later launch's --run, --open-tab and --select (B-37) come the same way.
+    // Two launches close together each wait, and run in the order they came (X13).
     const takeLink = () => {
-      void commands.linkPending().then((link) => {
-        if (link === null) return;
-        takeLinkAnswer(link, {
-          runCommand,
-          openTab: openTabAt,
-          connectLink: (id) => openConnectAt("link", id),
-          notify,
-        });
+      void commands.linkPending().then((links) => {
+        for (const link of links) {
+          takeLinkAnswer(link, {
+            runCommand,
+            openTab: openTabAt,
+            connectLink: (id) => openConnectAt("link", id),
+            notify,
+          });
+        }
       });
     };
     takeLink();

@@ -1,7 +1,8 @@
 //! `files-app://` links in the app (DESIGN §7.5, B-11): what one does in the window in
 //! front, and the Settings › Windows switch that registers them.
 
-use std::sync::PoisonError;
+use std::collections::VecDeque;
+use std::sync::{Mutex, PoisonError};
 
 use files_core::IpcError;
 use files_shell::{AppLink, RegRoot};
@@ -64,13 +65,32 @@ pub fn open_link(app: &tauri::AppHandle, uri: &str) {
     hand_to_front(app, link_answer(uri));
 }
 
+/// What waits for the window in front, in the order it came (13A fix X13).
+#[derive(Default)]
+pub struct PendingLinks(Mutex<VecDeque<LinkAnswer>>);
+
+impl PendingLinks {
+    pub fn push(&self, answer: LinkAnswer) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push_back(answer);
+    }
+
+    /// Everything waiting, oldest first; taking it leaves none.
+    pub fn take_all(&self) -> Vec<LinkAnswer> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .drain(..)
+            .collect()
+    }
+}
+
 /// Files comes forward, and the window in front does `answer`: a link's, or a tray
 /// choice that needs a window ("Add a remote PC…", "Link settings…").
 pub fn hand_to_front(app: &tauri::AppHandle, answer: LinkAnswer) {
-    *app.state::<AppState>()
-        .pending_link
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some(answer);
+    app.state::<AppState>().pending_link.push(answer);
     crate::window::bring_forward(app);
     if let Some(window) = crate::window::front_window(app)
         && let Err(e) = LinkWaiting.emit_to(app, EventTarget::webview_window(window.label()))
@@ -79,14 +99,11 @@ pub fn hand_to_front(app: &tauri::AppHandle, answer: LinkAnswer) {
     }
 }
 
-/// The link waiting for this window, if any; taking it leaves none.
+/// What waits for this window, oldest first: two launches close together each run, in
+/// the order they came (13A fix X13). Taking it leaves none.
 #[tauri::command]
-pub fn link_pending(state: tauri::State<'_, AppState>) -> Option<LinkAnswer> {
-    state
-        .pending_link
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take()
+pub fn link_pending(state: tauri::State<'_, AppState>) -> Vec<LinkAnswer> {
+    state.pending_link.take_all()
 }
 
 /// The links "Register Files links" registers: `files-app://`, `files.viewer:`,
@@ -168,6 +185,29 @@ mod tests {
         LinkAnswer::Notice {
             message: message.to_owned(),
         }
+    }
+
+    #[test]
+    fn two_launches_close_together_each_run_in_order() {
+        // 13A fix X13 (review A-I5): `files --run a` then `files --run b` before the
+        // window takes either: both wait, and the window takes a then b.
+        let pending = PendingLinks::default();
+        let run = |id: &str| LinkAnswer::Command {
+            id: id.to_owned(),
+            args: None,
+        };
+        pending.push(run("frame.view.tiles"));
+        pending.push(run("frame.view.details"));
+        pending.push(notice("hi"));
+        assert_eq!(
+            pending.take_all(),
+            [
+                run("frame.view.tiles"),
+                run("frame.view.details"),
+                notice("hi")
+            ]
+        );
+        assert!(pending.take_all().is_empty(), "taken once");
     }
 
     #[test]

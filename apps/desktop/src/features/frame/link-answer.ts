@@ -13,38 +13,14 @@ export interface LinkHandlers {
 /**
  * Does what a files-app link or a later launch (`--run`, `--open-tab`, `--select`,
  * B-37) asks: a command runs as the palette would run it, so one that can't run now
- * says why instead.
+ * says why instead. A window still starting (Files started by the launch) runs it,
+ * and judges whether it can, once its frame mounts (13A fix X13).
  */
 export function takeLinkAnswer(link: LinkAnswer, to: LinkHandlers): void {
   switch (link.kind) {
-    case "command": {
-      const command = getCommand(link.id);
-      if (command === undefined) {
-        to.notify(`Files has no command “${link.id}”.`);
-        return;
-      }
-      const ctx = { area: "main" } as const;
-      if (command.enabled?.(ctx) === false) {
-        const why = command.why?.(ctx);
-        to.notify(
-          `${titleOf(command, ctx)} can't run now${why === undefined ? "." : `: ${why}`}`,
-        );
-        return;
-      }
-      if (link.args === null) {
-        to.runCommand(link.id, undefined);
-        return;
-      }
-      let args: unknown;
-      try {
-        args = JSON.parse(link.args);
-      } catch {
-        to.notify(`The arguments for ${link.id} aren't JSON.`);
-        return;
-      }
-      to.runCommand(link.id, args);
+    case "command":
+      whenFrameMounted(() => runLinkCommand(link.id, link.args, to));
       return;
-    }
     case "openTab":
       to.openTab(link.folder, link.name);
       return;
@@ -54,6 +30,38 @@ export function takeLinkAnswer(link: LinkAnswer, to: LinkHandlers): void {
     case "notice":
       to.notify(link.message);
   }
+}
+
+function runLinkCommand(
+  id: string,
+  argsText: string | null,
+  to: LinkHandlers,
+): void {
+  const command = getCommand(id);
+  if (command === undefined) {
+    to.notify(`Files has no command “${id}”.`);
+    return;
+  }
+  const ctx = { area: "main" } as const;
+  if (command.enabled?.(ctx) === false) {
+    const why = command.why?.(ctx);
+    to.notify(
+      `${titleOf(command, ctx)} can't run now${why === undefined ? "." : `: ${why}`}`,
+    );
+    return;
+  }
+  if (argsText === null) {
+    to.runCommand(id, undefined);
+    return;
+  }
+  let args: unknown;
+  try {
+    args = JSON.parse(argsText);
+  } catch {
+    to.notify(`The arguments for ${id} aren't JSON.`);
+    return;
+  }
+  to.runCommand(id, args);
 }
 
 /**

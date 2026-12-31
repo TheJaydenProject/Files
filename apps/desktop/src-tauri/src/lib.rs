@@ -84,8 +84,8 @@ pub struct AppState {
     pub recording: Mutex<files_capture::RecordingState>,
     /// exit.ask was cancelled while its recording stopped: Files stays open (B-6).
     pub exit_cancelled: std::sync::atomic::AtomicBool,
-    /// A `files-app://` link waiting for the window in front (B-11).
-    pub pending_link: Mutex<Option<commands::links::LinkAnswer>>,
+    /// `files-app://` links and later launches waiting for the window in front (B-11, B-37).
+    pub pending_link: commands::links::PendingLinks,
     /// `[flags] last_update_check`, in seconds since 1970 (0: never).
     pub last_update_check: std::sync::atomic::AtomicU64,
     /// A newer Files, downloaded and its signature checked, waiting to install (D-32).
@@ -458,7 +458,7 @@ pub fn run(cli: cli::Cli) {
             capture_keys: Mutex::default(),
             recording: Mutex::default(),
             exit_cancelled: std::sync::atomic::AtomicBool::new(false),
-            pending_link: Mutex::new(None),
+            pending_link: commands::links::PendingLinks::default(),
             last_update_check: std::sync::atomic::AtomicU64::new(saved.flags.last_update_check),
             update_ready: Mutex::new(None),
             opening: Mutex::new(HashMap::new()),

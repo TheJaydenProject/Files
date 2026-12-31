@@ -19,6 +19,8 @@ function recorder() {
 }
 
 beforeEach(() => {
+  // A window whose frame has mounted, unless a test says otherwise.
+  setFrameControls({} as never);
   resetRegistryForTests();
   registerCommand({
     id: "frame.view.tiles",
@@ -77,6 +79,23 @@ test("--open-tab and --select open a tab, the cursor on the item named", () => {
     "tab C:\\x a.txt",
     "connect abc",
     "say hi",
+  ]);
+});
+
+test("commands a launch started Files with run once the frame mounts, in order", () => {
+  // 13A fix X13 (review A-I5): on a cold start the window takes --run's commands before
+  // its frame mounts; they wait for it, and are judged then, not before.
+  const { seen, to } = recorder();
+  setFrameControls(null);
+  takeLinkAnswer({ kind: "command", id: "frame.view.tiles", args: null }, to);
+  takeLinkAnswer({ kind: "command", id: "ops.paste", args: null }, to);
+  takeLinkAnswer({ kind: "command", id: "frame.view.tiles", args: "[2]" }, to);
+  expect(seen).toEqual([]);
+  setFrameControls({} as never);
+  expect(seen).toEqual([
+    "run frame.view.tiles undefined",
+    "say Paste can't run now: The clipboard holds no files.",
+    "run frame.view.tiles [2]",
   ]);
 });
 

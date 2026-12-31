@@ -658,8 +658,11 @@ export const commands = {
 	 * the old Explorer is gone.
 	 */
 	explorerRestart: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("explorer_restart", undefined, options)),
-	/** The link waiting for this window, if any; taking it leaves none. */
-	linkPending: (options?: InvokeOptions) => __TAURI_INVOKE<LinkAnswer_Serialize | null>("link_pending", undefined, options),
+	/**
+	 * What waits for this window, oldest first: two launches close together each run, in
+	 * the order they came (13A fix X13). Taking it leaves none.
+	 */
+	linkPending: (options?: InvokeOptions) => __TAURI_INVOKE<LinkAnswer_Serialize[]>("link_pending", undefined, options),
 	/**
 	 * Whether Files' links open Files now: all of them, so the switch shows off when one
 	 * is missing (final review A-M10).
