@@ -274,6 +274,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             app::ExitDuringRecording,
             instance::StaleCopy,
             tray::HelperRestarted,
+            tray::HidToTray,
             capture::CaptureEnded,
             capture::CapturesChanged,
             links::LinkWaiting,

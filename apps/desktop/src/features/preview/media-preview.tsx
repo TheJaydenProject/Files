@@ -1,5 +1,36 @@
-import { useState } from "react";
+import { type RefObject, useEffect, useRef, useState } from "react";
+import { events } from "../../bindings";
+import { pauseIfUnseen } from "./media-pause";
 import { mediaProblem } from "./preview-model";
+
+/**
+ * Pauses the player when nobody can see it (13A fix X3): the window hid to the tray
+ * (told by Rust, and by the page's own visibility), or the panel's pane tab or window tab
+ * isn't shown, which keeps it mounted but off screen.
+ */
+function usePauseWhenUnseen(ref: RefObject<HTMLMediaElement | null>) {
+  useEffect(() => {
+    const media = ref.current;
+    if (media === null) return;
+    let isOnScreen = true;
+    const check = () =>
+      pauseIfUnseen(media, { isWindowShown: !document.hidden, isOnScreen });
+    const watched = new IntersectionObserver((entries) => {
+      isOnScreen = entries.at(-1)?.isIntersecting ?? isOnScreen;
+      check();
+    });
+    watched.observe(media);
+    document.addEventListener("visibilitychange", check);
+    const hid = events.hidToTray.listen(() => {
+      media.pause();
+    });
+    return () => {
+      watched.disconnect();
+      document.removeEventListener("visibilitychange", check);
+      void hid.then((stop) => stop());
+    };
+  }, [ref]);
+}
 
 interface MediaPreviewProps {
   kind: "video" | "audio";
@@ -30,6 +61,8 @@ export function MediaPreview({
   onOpenInApp,
 }: MediaPreviewProps) {
   const [failed, setFailed] = useState(false);
+  const playerRef = useRef<HTMLVideoElement & HTMLAudioElement>(null);
+  usePauseWhenUnseen(playerRef);
   const problem = failed
     ? "WebView2 couldn't play this file."
     : mediaProblem(name, canPlayType ?? webViewPlays(kind));
@@ -44,6 +77,7 @@ export function MediaPreview({
     );
   }
   const shared = {
+    ref: playerRef,
     className: "preview-media",
     src: url,
     controls: true,

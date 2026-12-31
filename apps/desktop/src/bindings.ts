@@ -836,6 +836,7 @@ export const events = {
 	exitDuringRecording: makeEvent<ExitDuringRecording, ExitDuringRecording>("exit-during-recording"),
 	gitChanged: makeEvent<GitChanged, GitChanged>("git-changed"),
 	helperRestarted: makeEvent<HelperRestarted, HelperRestarted>("helper-restarted"),
+	hidToTray: makeEvent<HidToTray, HidToTray>("hid-to-tray"),
 	jobChanged: makeEvent<JobChanged_Serialize, JobChanged_Deserialize>("job-changed"),
 	linkChanged: makeEvent<LinkChanged, LinkChanged>("link-changed"),
 	linkConsentAsked: makeEvent<LinkConsentAsked, LinkConsentAsked>("link-consent-asked"),
@@ -2898,6 +2899,12 @@ export type HeldBy = {
 
 /**  Sent to the windows after main restarted a helper that stopped answering (§10). */
 export type HelperRestarted = null;
+
+/**
+ *  Sent to a window as it hides to the tray: its page stops what plays or holds a file
+ *  (13A fix X3: preview sound played on with no window).
+ */
+export type HidToTray = null;
 
 /**  Where the preview panel's empty area sits, in the window's client pixels. */
 export type HostRect = {

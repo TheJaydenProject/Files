@@ -18,6 +18,11 @@ use crate::commands::settings::SettingValue;
 #[derive(Debug, Clone, serde::Serialize, specta::Type, tauri_specta::Event)]
 pub struct HelperRestarted;
 
+/// Sent to a window as it hides to the tray: its page stops what plays or holds a file
+/// (13A fix X3: preview sound played on with no window).
+#[derive(Debug, Clone, serde::Serialize, specta::Type, tauri_specta::Event)]
+pub struct HidToTray;
+
 /// The helper's role for main's: `capture`, or `capture-<hash>` for a chosen data folder.
 pub fn helper_role(main_role: &str) -> String {
     main_role.replacen("main", "capture", 1)
@@ -145,6 +150,11 @@ pub fn hides_to_tray(state: &AppState, is_last: bool) -> bool {
 
 /// Hides `window` to the tray; the first time ever, a toast says Files is still there.
 pub fn hide_to_tray(window: &tauri::Window, state: &AppState) {
+    // Told first, so the page pauses before nothing shows it. Only the last main window
+    // hides this way, so telling every window stops nothing anyone sees.
+    if let Err(e) = HidToTray.emit(window) {
+        tracing::warn!(error = %e, "the window wasn't told it hid to the tray");
+    }
     let _ = window.hide();
     if state.tray_told.swap(true, Ordering::SeqCst) {
         return;
