@@ -220,8 +220,20 @@ impl FileTokens {
     }
 
     fn mint_as(&self, window: &str, path: PathBuf, serve: Serve) -> String {
-        let token = random_token();
         let mut tokens = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        // One token per file and way of serving it in a window: a file read again (a
+        // growing one, at each change) gets the token it had, newest again, so it pushes
+        // no other out, a paused player's among them (13A second round, Y9).
+        if let Some(at) = tokens
+            .iter()
+            .position(|t| t.window == window && t.path == path && t.serve == serve)
+        {
+            let again = tokens.remove(at);
+            let token = again.token.clone();
+            tokens.push(again);
+            return token;
+        }
+        let token = random_token();
         let kept = tokens.iter().filter(|t| t.window == window).count();
         if kept >= TOKENS_PER_WINDOW
             && let Some(oldest) = tokens.iter().position(|t| t.window == window)
@@ -858,7 +870,8 @@ pub(crate) mod tests {
             Some(PathBuf::from(r"C:\a.png"))
         );
         assert_eq!(tokens.path("files-2", &token), None);
-        assert_ne!(tokens.mint("main", PathBuf::from(r"C:\a.png")), token);
+        // The same file again in the same window: the same token (Y9).
+        assert_eq!(tokens.mint("main", PathBuf::from(r"C:\a.png")), token);
         tokens.forget_window("main");
         assert_eq!(tokens.path("main", &token), None);
     }
@@ -876,6 +889,27 @@ pub(crate) mod tests {
             tokens.path("files-2", &other).is_some(),
             "another window's stays"
         );
+    }
+
+    #[test]
+    fn a_file_read_again_keeps_its_token() {
+        // 13A second round, Y9: a growing file read again at each change minted a token
+        // each time, pushing a paused player's out after 64 changes; it gets the one it
+        // had, and pushes nothing out.
+        let tokens = FileTokens::default();
+        let paused = tokens.mint("main", PathBuf::from(r"C:\film.mp4"));
+        let growing = PathBuf::from(r"C:\log.txt");
+        let first = tokens.mint("main", growing.clone());
+        for _ in 0..TOKENS_PER_WINDOW * 2 {
+            assert_eq!(tokens.mint("main", growing.clone()), first);
+        }
+        assert!(
+            tokens.source("main", &paused).is_some(),
+            "the paused player's token stays"
+        );
+        // Another window, or another way of serving the file, has a token of its own.
+        assert_ne!(tokens.mint("files-2", growing.clone()), first);
+        assert_ne!(tokens.mint_png("main", growing, 256), first);
     }
 
     #[test]
