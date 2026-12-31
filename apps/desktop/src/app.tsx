@@ -54,6 +54,7 @@ import { CompareOverlay } from "./features/compare/compare-view";
 import { DiagnosticsPage } from "./features/diagnostics/diagnostics-page";
 import { recoveryQuestion } from "./features/editor/recovery";
 import { Frame } from "./features/frame/frame";
+import { openTabAt, takeLinkAnswer } from "./features/frame/link-answer";
 import { tabTitle } from "./features/frame/tabs-model";
 import { Titlebar } from "./features/frame/titlebar";
 import { Toolbar } from "./features/frame/toolbar";
@@ -457,12 +458,16 @@ export function App() {
     });
     // A files-app:// link (B-11), taken as this window starts (Files may have been
     // started by the link) and whenever Files says one is waiting for this window.
+    // A later launch's --run, --open-tab and --select (B-37) come the same way.
     const takeLink = () => {
       void commands.linkPending().then((link) => {
         if (link === null) return;
-        if (link.kind === "command") runCommand(link.id);
-        else if (link.kind === "connectLink") openConnectAt("link", link.id);
-        else notify(link.message);
+        takeLinkAnswer(link, {
+          runCommand,
+          openTab: openTabAt,
+          connectLink: (id) => openConnectAt("link", id),
+          notify,
+        });
       });
     };
     takeLink();

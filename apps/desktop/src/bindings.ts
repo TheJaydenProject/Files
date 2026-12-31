@@ -626,7 +626,7 @@ export const commands = {
 	 */
 	explorerRestart: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("explorer_restart", undefined, options)),
 	/** The link waiting for this window, if any; taking it leaves none. */
-	linkPending: (options?: InvokeOptions) => __TAURI_INVOKE<LinkAnswer | null>("link_pending", undefined, options),
+	linkPending: (options?: InvokeOptions) => __TAURI_INVOKE<LinkAnswer_Serialize | null>("link_pending", undefined, options),
 	/**
 	 * Whether Files' links open Files now: all of them, so the switch shows off when one
 	 * is missing (final review A-M10).
@@ -3218,13 +3218,35 @@ export type LeftPartial = {
 };
 
 /**  What a `files-app://` link asks of the window in front. */
-export type LinkAnswer = 
-/**  Run this command, as the palette would. */
-{ kind: "command"; id: string } | 
+export type LinkAnswer = LinkAnswer_Serialize | LinkAnswer_Deserialize;
+
+/**  What a `files-app://` link asks of the window in front. */
+export type LinkAnswer_Deserialize = 
+/**  Run this command, as the palette would; `--run` (B-37) may pass JSON arguments. */
+{ kind: "command"; id: string; args?: string | null } | 
 /**  Say this. */
 { kind: "notice"; message: string } | 
 /**  Open Connect… at Link with this PC's id typed (empty: none), to open or not. */
-{ kind: "connectLink"; id: string };
+{ kind: "connectLink"; id: string } | 
+/**
+ *  `--open-tab` and `--select` (B-37): `folder` in a new tab of the active pane, the
+ *  cursor on `name` when given.
+ */
+{ kind: "openTab"; folder: string; name?: string | null };
+
+/**  What a `files-app://` link asks of the window in front. */
+export type LinkAnswer_Serialize = 
+/**  Run this command, as the palette would; `--run` (B-37) may pass JSON arguments. */
+{ kind: "command"; id: string; args: string | null } | 
+/**  Say this. */
+{ kind: "notice"; message: string } | 
+/**  Open Connect… at Link with this PC's id typed (empty: none), to open or not. */
+{ kind: "connectLink"; id: string } | 
+/**
+ *  `--open-tab` and `--select` (B-37): `folder` in a new tab of the active pane, the
+ *  cursor on `name` when given.
+ */
+{ kind: "openTab"; folder: string; name: string | null };
 
 /**  Server mode, the relay or who views this PC changed: Settings reads `link_status`. */
 export type LinkChanged = null;

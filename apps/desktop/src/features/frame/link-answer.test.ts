@@ -1,0 +1,97 @@
+import { beforeEach, expect, test } from "bun:test";
+import type { LinkAnswer_Serialize as LinkAnswer } from "../../bindings";
+import {
+  registerCommand,
+  resetRegistryForTests,
+} from "../../commands/registry";
+import { setFrameControls } from "./active-frame";
+import { type LinkHandlers, openTabAt, takeLinkAnswer } from "./link-answer";
+
+function recorder() {
+  const seen: string[] = [];
+  const to: LinkHandlers = {
+    runCommand: (id, args) => seen.push(`run ${id} ${JSON.stringify(args)}`),
+    openTab: (folder, name) => seen.push(`tab ${folder} ${name}`),
+    connectLink: (id) => seen.push(`connect ${id}`),
+    notify: (message) => seen.push(`say ${message}`),
+  };
+  return { seen, to };
+}
+
+beforeEach(() => {
+  resetRegistryForTests();
+  registerCommand({
+    id: "frame.view.tiles",
+    on: "tab",
+    areas: ["main"],
+    title: "Tiles",
+    run: () => {},
+  });
+  registerCommand({
+    id: "ops.paste",
+    on: "tab",
+    areas: ["main"],
+    title: "Paste",
+    enabled: () => false,
+    why: () => "The clipboard holds no files.",
+    run: () => {},
+  });
+});
+
+test("--run's command runs with its JSON arguments", () => {
+  const { seen, to } = recorder();
+  takeLinkAnswer(
+    { kind: "command", id: "frame.view.tiles", args: '{"n":1}' },
+    to,
+  );
+  takeLinkAnswer({ kind: "command", id: "frame.view.tiles", args: null }, to);
+  expect(seen).toEqual([
+    'run frame.view.tiles {"n":1}',
+    "run frame.view.tiles undefined",
+  ]);
+});
+
+test("a command that can't run now says why instead of running", () => {
+  const { seen, to } = recorder();
+  takeLinkAnswer({ kind: "command", id: "ops.paste", args: null }, to);
+  takeLinkAnswer({ kind: "command", id: "no.such", args: null }, to);
+  takeLinkAnswer({ kind: "command", id: "frame.view.tiles", args: "{" }, to);
+  expect(seen).toEqual([
+    "say Paste can't run now: The clipboard holds no files.",
+    "say Files has no command “no.such”.",
+    "say The arguments for frame.view.tiles aren't JSON.",
+  ]);
+});
+
+test("--open-tab and --select open a tab, the cursor on the item named", () => {
+  const { seen, to } = recorder();
+  const links: LinkAnswer[] = [
+    { kind: "openTab", folder: "C:\\x", name: null },
+    { kind: "openTab", folder: "C:\\x", name: "a.txt" },
+    { kind: "connectLink", id: "abc" },
+    { kind: "notice", message: "hi" },
+  ];
+  for (const link of links) takeLinkAnswer(link, to);
+  expect(seen).toEqual([
+    "tab C:\\x null",
+    "tab C:\\x a.txt",
+    "connect abc",
+    "say hi",
+  ]);
+});
+
+test("a tab asked for before the frame mounts opens once it does", () => {
+  const opened: string[] = [];
+  setFrameControls(null);
+  openTabAt("C:\\early", "a.txt");
+  expect(opened).toEqual([]);
+  const frame = {
+    openTabAt: (folder: string, name: string | null) =>
+      opened.push(`${folder} ${name}`),
+  };
+  setFrameControls(frame as never);
+  expect(opened).toEqual(["C:\\early a.txt"]);
+  openTabAt("C:\\later", null);
+  expect(opened).toEqual(["C:\\early a.txt", "C:\\later null"]);
+  setFrameControls(null);
+});

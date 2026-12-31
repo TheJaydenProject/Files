@@ -1,10 +1,22 @@
 import type { FrameControls } from "../../commands/frame-commands";
 
 let active: FrameControls | null = null;
+/** What waits for a frame: a tab a later launch asked for while the window started. */
+let waiting: (() => void)[] = [];
 
 /** The mounted frame sets itself here; null when it unmounts. */
 export function setFrameControls(frame: FrameControls | null): void {
   active = frame;
+  if (frame === null) return;
+  const due = waiting;
+  waiting = [];
+  for (const run of due) run();
+}
+
+/** Runs `run` now when a frame is mounted, else as soon as one is. */
+export function whenFrameMounted(run: () => void): void {
+  if (active === null) waiting.push(run);
+  else run();
 }
 
 /** Forwards to the mounted frame, so frame commands can register at start-up. */
@@ -23,6 +35,7 @@ export const frameControls: FrameControls = {
   moveArea: (by) => active?.moveArea(by),
   openPlace: (place, fromTab, where) =>
     active?.openPlace(place, fromTab, where),
+  openTabAt: (folder, name) => active?.openTabAt(folder, name),
   showFileInOtherPane: (folder, name) =>
     active?.showFileInOtherPane(folder, name),
   panePlaces: () => active?.panePlaces() ?? { left: null, right: null },

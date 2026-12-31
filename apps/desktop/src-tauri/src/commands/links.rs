@@ -19,12 +19,18 @@ pub const UNKNOWN_LINK: &str = "Files didn't open that link: it isn't one Files 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum LinkAnswer {
-    /// Run this command, as the palette would.
-    Command { id: String },
+    /// Run this command, as the palette would; `--run` (B-37) may pass JSON arguments.
+    Command { id: String, args: Option<String> },
     /// Say this.
     Notice { message: String },
     /// Open Connect… at Link with this PC's id typed (empty: none), to open or not.
     ConnectLink { id: String },
+    /// `--open-tab` and `--select` (B-37): `folder` in a new tab of the active pane, the
+    /// cursor on `name` when given.
+    OpenTab {
+        folder: String,
+        name: Option<String>,
+    },
 }
 
 /// A link is waiting for the window in front, which takes it with `link_pending`. A window
@@ -36,7 +42,10 @@ pub struct LinkWaiting;
 /// another PC in run commands that ask inside Files first (`link.serve-on`, Connect… for
 /// `link-add`); those that stop something act at once.
 pub fn link_answer(uri: &str) -> LinkAnswer {
-    let command = |id: &str| LinkAnswer::Command { id: id.to_owned() };
+    let command = |id: &str| LinkAnswer::Command {
+        id: id.to_owned(),
+        args: None,
+    };
     match files_shell::parse_files_app(uri) {
         Ok(AppLink::Settings) => command("settings.open"),
         Ok(AppLink::LinkServeOn) => command("link.serve-on"),
@@ -188,7 +197,8 @@ mod tests {
         assert_eq!(
             link_answer("files-app://settings/"),
             LinkAnswer::Command {
-                id: "settings.open".to_owned()
+                id: "settings.open".to_owned(),
+                args: None
             }
         );
         // Stopping changes nothing anyone could abuse: these act at once.
@@ -198,7 +208,10 @@ mod tests {
         ] {
             assert_eq!(
                 link_answer(uri),
-                LinkAnswer::Command { id: id.to_owned() },
+                LinkAnswer::Command {
+                    id: id.to_owned(),
+                    args: None
+                },
                 "{uri}"
             );
         }
@@ -213,7 +226,8 @@ mod tests {
         assert_eq!(
             link_answer("files-app://link-serve-on"),
             LinkAnswer::Command {
-                id: "link.serve-on".to_owned()
+                id: "link.serve-on".to_owned(),
+                args: None
             }
         );
         // Adding a PC asks too: Connect… opens at Link with nothing typed, and only its

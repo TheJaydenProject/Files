@@ -167,6 +167,28 @@ pub fn perform(app: &tauri::AppHandle, request: &LaunchRequest) {
             crate::commands::tray::begin_quit(&app.state::<AppState>().tray_exit, false);
             quit(app);
         }
+        // B-37: Files' own windows first (only a reader may be open), then the window in
+        // front takes the command or the tab as it takes a files-app link.
+        LaunchAction::RunCommand { id, args } => {
+            crate::window::show_files(app);
+            crate::commands::links::hand_to_front(
+                app,
+                crate::cli::run_answer(&id, args.as_deref()),
+            );
+        }
+        LaunchAction::OpenTab(path) => {
+            let path = resolve_folder(&path, Path::new(&request.cwd));
+            crate::window::show_files(app);
+            crate::commands::links::hand_to_front(
+                app,
+                crate::cli::open_tab_answer(Path::new(&path)),
+            );
+        }
+        LaunchAction::Select(path) => {
+            let path = resolve_folder(&path, Path::new(&request.cwd));
+            crate::window::show_files(app);
+            crate::commands::links::hand_to_front(app, crate::cli::select_answer(Path::new(&path)));
+        }
     }
 }
 

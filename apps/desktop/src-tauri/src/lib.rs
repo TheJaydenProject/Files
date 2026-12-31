@@ -701,6 +701,21 @@ pub fn run(cli: cli::Cli) {
                 }
                 // --update with no Files running ended before the app was built.
                 cli::LaunchAction::Front | cli::LaunchAction::Quit | cli::LaunchAction::Update => {}
+                // B-37: the main window, still loading, takes these as it starts.
+                cli::LaunchAction::RunCommand { id, args } => commands::links::hand_to_front(
+                    app.handle(),
+                    cli::run_answer(id, args.as_deref()),
+                ),
+                cli::LaunchAction::OpenTab(path) | cli::LaunchAction::Select(path) => {
+                    let cwd = std::env::current_dir().unwrap_or_default();
+                    let path = cli::resolve_folder(path, &cwd);
+                    let answer = if matches!(first_launch, cli::LaunchAction::Select(_)) {
+                        cli::select_answer(std::path::Path::new(&path))
+                    } else {
+                        cli::open_tab_answer(std::path::Path::new(&path))
+                    };
+                    commands::links::hand_to_front(app.handle(), answer);
+                }
             }
             // Later launches reach this one once its windows exist.
             let launches = app.handle().clone();

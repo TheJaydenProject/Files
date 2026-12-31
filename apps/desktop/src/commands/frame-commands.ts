@@ -51,6 +51,9 @@ export interface FrameControls {
     fromTab: number,
     where: "newTab" | "otherPane",
   ): void;
+  /** `folder` in a new tab beside the source pane's shown tab, and shown, the cursor on
+   * `name` when given (`--open-tab`, `--select`, B-37). */
+  openTabAt(folder: string, name: string | null): void;
   /** Shows `name` in `folder` in the pane that isn't the source, its cursor on it. */
   showFileInOtherPane(folder: string, name: string): void;
   /** The folders the left and right panes show (Compare names its sides by them). */

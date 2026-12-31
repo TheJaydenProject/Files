@@ -61,6 +61,7 @@ pub fn tray_action(app: &tauri::AppHandle, item: TrayItem) {
             app,
             LinkAnswer::Command {
                 id: "link.settings".to_owned(),
+                args: None,
             },
         ),
         // Settings, taken above.

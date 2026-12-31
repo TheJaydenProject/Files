@@ -18,8 +18,20 @@ pub struct Cli {
     #[arg(long)]
     pub new_window: bool,
     /// Reveal a file, selected, in Windows Explorer.
-    #[arg(long, value_name = "PATH", alias = "select")]
+    #[arg(long, value_name = "PATH")]
     pub select_in_explorer: Option<String>,
+    /// Reveal a file or folder, selected, in Files (in a new tab).
+    #[arg(long, value_name = "PATH")]
+    pub select: Option<String>,
+    /// Open a folder in a new tab in the running Files' active pane.
+    #[arg(long, value_name = "PATH")]
+    pub open_tab: Option<String>,
+    /// Run a palette command, by its id, in the running Files.
+    #[arg(long, value_name = "COMMAND.ID")]
+    pub run: Option<String>,
+    /// The command's arguments, as JSON.
+    #[arg(long, value_name = "JSON", requires = "run")]
+    pub args: Option<String>,
     /// Start or serve the resident helper (the tray icon and hotkeys).
     #[arg(long)]
     pub capture: bool,
@@ -159,6 +171,121 @@ pub enum LaunchAction {
     Update,
     /// Quits, asking first while jobs run.
     Quit,
+    /// `--run <id> [--args <json>]` (B-37): the window in front runs the palette command.
+    RunCommand { id: String, args: Option<String> },
+    /// `--open-tab <path>` (B-37): a new tab in the active pane of the window in front.
+    OpenTab(String),
+    /// `--select <path>` (B-37): the item shown, selected, in its folder in a new tab.
+    Select(String),
+}
+
+/// The ids `--run` may name: the main window's palette commands, as
+/// `apps/desktop/src/commands/command-ids.test.ts` writes them from the registry.
+const COMMAND_IDS: &str = include_str!("../../src/commands/command-ids.json");
+
+fn command_ids() -> Vec<String> {
+    serde_json::from_str(COMMAND_IDS).unwrap_or_default()
+}
+
+/// Up to three ids closest to `asked`: the fewest edits first, then those sharing its
+/// first part ("frame." for "frame.veiw.tiles").
+fn closest_ids<'a>(asked: &str, known: &'a [String]) -> Vec<&'a str> {
+    let asked = asked.to_lowercase();
+    let area = asked.split('.').next().unwrap_or_default();
+    let mut scored: Vec<(usize, &str)> = known
+        .iter()
+        .map(|id| (edit_distance(&asked, id), id.as_str()))
+        .filter(|(distance, id)| {
+            *distance <= (asked.len() / 3).max(2) || (!area.is_empty() && id.starts_with(area))
+        })
+        .collect();
+    scored.sort();
+    scored.into_iter().take(3).map(|(_, id)| id).collect()
+}
+
+/// Levenshtein distance over characters.
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let above = row[j + 1];
+            row[j + 1] = (above + 1)
+                .min(row[j] + 1)
+                .min(diagonal + usize::from(ca != *cb));
+            diagonal = above;
+        }
+    }
+    row[b.len()]
+}
+
+/// Checks a launch before it starts or reaches Files: a `--run` id Files doesn't have
+/// and `--args` that aren't JSON exit 2 (DESIGN §7.1), a path with nothing at it exits
+/// 1, so nothing else runs in their place.
+pub fn check_launch(cli: &Cli, io: &mut dyn CliIo) -> Result<(), ExitCode> {
+    if let Some(id) = &cli.run {
+        let known = command_ids();
+        if !known.iter().any(|k| k == id) {
+            let closest = closest_ids(id, &known);
+            let hint = if closest.is_empty() {
+                " The palette (Ctrl+Shift+P) lists every command.".to_owned()
+            } else {
+                format!(" Did you mean {}?", closest.join(", "))
+            };
+            io.err(&format!("Files has no command “{id}”.{hint}"));
+            return Err(ExitCode::Usage);
+        }
+        if let Some(args) = &cli.args
+            && let Err(e) = serde_json::from_str::<serde_json::Value>(args)
+        {
+            io.err(&format!("--args isn't JSON: {e}"));
+            return Err(ExitCode::Usage);
+        }
+    }
+    let cwd = std::env::current_dir().unwrap_or_default();
+    for path in [&cli.open_tab, &cli.select].into_iter().flatten() {
+        let full = resolve_folder(path, &cwd);
+        if !Path::new(&full).exists() {
+            io.err(&format!("There's nothing at “{full}”."));
+            return Err(ExitCode::Error);
+        }
+    }
+    Ok(())
+}
+
+/// What the window in front is handed for `--run`: the command, as a files-app link's.
+pub fn run_answer(id: &str, args: Option<&str>) -> crate::commands::links::LinkAnswer {
+    crate::commands::links::LinkAnswer::Command {
+        id: id.to_owned(),
+        args: args.map(str::to_owned),
+    }
+}
+
+fn open_tab(folder: &Path, name: Option<&std::ffi::OsStr>) -> crate::commands::links::LinkAnswer {
+    crate::commands::links::LinkAnswer::OpenTab {
+        folder: folder.display().to_string(),
+        name: name.map(|n| n.to_string_lossy().into_owned()),
+    }
+}
+
+/// What the window in front is handed for `--open-tab <path>`: a folder in a new tab; a
+/// file's folder, with the cursor on the file.
+pub fn open_tab_answer(path: &Path) -> crate::commands::links::LinkAnswer {
+    if path.is_dir() {
+        return open_tab(path, None);
+    }
+    select_answer(path)
+}
+
+/// What the window in front is handed for `--select <path>`: its folder in a new tab, the
+/// cursor on it, as Explorer's /select shows it; a drive, having no folder above, itself.
+pub fn select_answer(path: &Path) -> crate::commands::links::LinkAnswer {
+    match (path.parent(), path.file_name()) {
+        (Some(folder), Some(name)) => open_tab(folder, Some(name)),
+        _ => open_tab(path, None),
+    }
 }
 
 impl Cli {
@@ -386,6 +513,18 @@ pub fn launch_action(cli: &Cli) -> LaunchAction {
     if let Some(file) = &cli.book {
         return LaunchAction::OpenBook(file.clone());
     }
+    if let Some(id) = &cli.run {
+        return LaunchAction::RunCommand {
+            id: id.clone(),
+            args: cli.args.clone(),
+        };
+    }
+    if let Some(path) = &cli.open_tab {
+        return LaunchAction::OpenTab(path.clone());
+    }
+    if let Some(path) = &cli.select {
+        return LaunchAction::Select(path.clone());
+    }
     match cli.tray {
         Some(TrayAction::Show) => return LaunchAction::Front,
         Some(TrayAction::NewWindow) => return LaunchAction::NewWindow(None),
@@ -549,13 +688,125 @@ mod tests {
 
     #[test]
     fn select_equals_form_is_accepted() {
-        let both = [r"--select-in-explorer=C:\x", r"--select=C:\x"];
-        for written in both {
-            assert_eq!(
-                parse(&[written]).select_in_explorer.as_deref(),
-                Some(r"C:\x"),
-                "{written}"
-            );
+        // B-37: --select reveals in Files; --select-in-explorer keeps Explorer's way.
+        assert_eq!(
+            parse(&[r"--select-in-explorer=C:\x"])
+                .select_in_explorer
+                .as_deref(),
+            Some(r"C:\x")
+        );
+        for cli in [parse(&[r"--select=C:\x"]), parse(&["--select", r"C:\x"])] {
+            assert_eq!(cli.select.as_deref(), Some(r"C:\x"));
+            assert_eq!(cli.select_in_explorer, None);
+            assert!(!cli.is_print_only(), "Files reveals it, not Explorer");
+        }
+    }
+
+    #[test]
+    fn run_forwards_a_known_id() {
+        let cli = parse(&["--run", "frame.view.tiles"]);
+        assert_eq!(
+            launch_action(&cli),
+            LaunchAction::RunCommand {
+                id: "frame.view.tiles".to_owned(),
+                args: None
+            }
+        );
+        assert_eq!(check_launch(&cli, &mut Captured::default()), Ok(()));
+        let with_args = parse(&["--run", "frame.view.tiles", "--args", r#"{"n":1}"#]);
+        assert_eq!(
+            launch_action(&with_args),
+            LaunchAction::RunCommand {
+                id: "frame.view.tiles".to_owned(),
+                args: Some(r#"{"n":1}"#.to_owned())
+            }
+        );
+        assert_eq!(check_launch(&with_args, &mut Captured::default()), Ok(()));
+        // The running Files hands it to the window in front, as a files-app link's command.
+        assert_eq!(
+            run_answer("frame.view.tiles", Some(r#"{"n":1}"#)),
+            crate::commands::links::LinkAnswer::Command {
+                id: "frame.view.tiles".to_owned(),
+                args: Some(r#"{"n":1}"#.to_owned())
+            }
+        );
+    }
+
+    #[test]
+    fn unknown_command_id_exits_2_with_suggestions() {
+        let cli = parse(&["--run", "frame.view.tile"]);
+        let mut io = Captured::default();
+        assert_eq!(check_launch(&cli, &mut io), Err(ExitCode::Usage));
+        assert!(io.err.contains("frame.view.tile"), "{}", io.err);
+        assert!(
+            io.err.contains("frame.view.tiles"),
+            "the closest ids are offered: {}",
+            io.err
+        );
+        assert_eq!(io.out, "", "nothing else is printed");
+        // A name nothing resembles still exits 2, with no command run in its place.
+        let mut io = Captured::default();
+        assert_eq!(
+            check_launch(&parse(&["--run", "zzzz"]), &mut io),
+            Err(ExitCode::Usage)
+        );
+        assert!(io.err.contains("zzzz"), "{}", io.err);
+        // Arguments that aren't JSON are refused the same way.
+        let mut io = Captured::default();
+        let bad = parse(&["--run", "frame.view.tiles", "--args", "{nope"]);
+        assert_eq!(check_launch(&bad, &mut io), Err(ExitCode::Usage));
+        assert!(io.err.contains("--args"), "{}", io.err);
+        // --args without --run is a usage mistake clap catches.
+        let all = ["files", "--args", "{}"];
+        assert_eq!(
+            parse_or_print(all, &mut Captured::default()).err(),
+            Some(ExitCode::Usage)
+        );
+    }
+
+    #[test]
+    fn open_tab_and_select_forward() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("sub");
+        std::fs::create_dir(&folder).unwrap();
+        let file = folder.join("a.txt");
+        std::fs::write(&file, "x").unwrap();
+        let folder_text = folder.display().to_string();
+        let file_text = file.display().to_string();
+        let open = parse(&["--open-tab", &folder_text]);
+        assert_eq!(
+            launch_action(&open),
+            LaunchAction::OpenTab(folder_text.clone())
+        );
+        assert_eq!(check_launch(&open, &mut Captured::default()), Ok(()));
+        let select = parse(&[&format!("--select={file_text}")]);
+        assert_eq!(
+            launch_action(&select),
+            LaunchAction::Select(file_text.clone())
+        );
+        assert_eq!(check_launch(&select, &mut Captured::default()), Ok(()));
+        // What the window in front is handed: a folder opens in a new tab; a file opens
+        // its folder with the cursor on it; --select shows the item in its folder.
+        use crate::commands::links::LinkAnswer;
+        let tab = |folder: &std::path::Path, name: Option<&str>| LinkAnswer::OpenTab {
+            folder: folder.display().to_string(),
+            name: name.map(str::to_owned),
+        };
+        assert_eq!(open_tab_answer(&folder), tab(&folder, None));
+        assert_eq!(open_tab_answer(&file), tab(&folder, Some("a.txt")));
+        assert_eq!(select_answer(&file), tab(&folder, Some("a.txt")));
+        assert_eq!(select_answer(&folder), tab(dir.path(), Some("sub")));
+        // A drive has no folder above it: it opens itself.
+        assert_eq!(
+            select_answer(std::path::Path::new(r"C:\")),
+            tab(std::path::Path::new(r"C:\"), None)
+        );
+        // Nothing at the path: said, exit 1, and nothing reaches Files.
+        let gone = dir.path().join("gone").display().to_string();
+        for cli in [parse(&["--open-tab", &gone]), parse(&["--select", &gone])] {
+            let mut io = Captured::default();
+            assert_eq!(check_launch(&cli, &mut io), Err(ExitCode::Error));
+            assert!(io.err.contains("gone"), "{}", io.err);
         }
     }
 
