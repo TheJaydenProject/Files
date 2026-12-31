@@ -5,8 +5,10 @@
 # intact, and the installer must hold that same files.exe. Unmarked, the bundler writes
 # the bundle type into the copy it packs, so every installed files.exe would read as
 # tampered while target\release\files.exe still checks out. The certificate is
-# self-signed, made in memory and written only to a PFX file in -Work, never to a
-# certificate store, and the PFX is deleted at the end. Nothing is published.
+# self-signed and made in memory around an ephemeral key, and Set-AuthenticodeSignature
+# signs with it there: the key is never written to a file, a key container or a
+# certificate store, so nothing is left behind (review W11: signtool /f imported a PFX's
+# key into the user's key folder and left it there). Nothing is published.
 # Run from the repository, after the build: release.yml's steps, minus the real signing.
 # Usage: release-dry-run.ps1 -Release target\release -Work <empty scratch folder>
 param(
@@ -17,16 +19,12 @@ $ErrorActionPreference = 'Stop'
 
 $exe = (Resolve-Path (Join-Path $Release 'files.exe')).Path
 $desktop = (Resolve-Path (Join-Path $PSScriptRoot '..\apps\desktop')).Path
-$signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
-  Sort-Object FullName | Select-Object -Last 1
-if (-not $signtool) { throw 'signtool.exe (Windows SDK) not found.' }
 $sevenZip = Join-Path $env:ProgramFiles '7-Zip\7z.exe'
 if (-not (Test-Path $sevenZip)) { throw '7-Zip not found: it opens the installer to check its files.exe.' }
 New-Item -ItemType Directory -Force $Work | Out-Null
 
-$pfx = Join-Path $Work 'throwaway.pfx'
-$password = [guid]::NewGuid().ToString()
-$rsa = [Security.Cryptography.RSA]::Create(2048)
+# RSACng with no key name is ephemeral: the key lives only in this process.
+$rsa = [Security.Cryptography.RSACng]::new(2048)
 $request = [Security.Cryptography.X509Certificates.CertificateRequest]::new(
   'CN=Files release dry run', $rsa,
   [Security.Cryptography.HashAlgorithmName]::SHA256,
@@ -36,8 +34,6 @@ $codeSigning = [Security.Cryptography.OidCollection]::new()
 $request.CertificateExtensions.Add(
   [Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension]::new($codeSigning, $false))
 $certificate = $request.CreateSelfSigned([DateTimeOffset]::Now.AddDays(-1), [DateTimeOffset]::Now.AddDays(1))
-[IO.File]::WriteAllBytes($pfx,
-  $certificate.Export([Security.Cryptography.X509Certificates.X509ContentType]::Pfx, $password))
 $thumbprint = $certificate.Thumbprint
 
 # Runs a program, its error output shown as text: Windows PowerShell would otherwise stop
@@ -49,8 +45,11 @@ function Invoke-Tool([scriptblock]$Run) {
 }
 
 function Set-ThrowawaySignature([string]$File) {
-  Invoke-Tool { & $signtool.FullName sign /q /f $pfx /p $password /fd SHA256 $File }
-  if ($LASTEXITCODE -ne 0) { throw "signtool didn't sign $File." }
+  $signed = Set-AuthenticodeSignature -FilePath $File -Certificate $certificate -HashAlgorithm SHA256
+  # An untrusted root reads as UnknownError, which is expected here.
+  if ($signed.Status -notin 'Valid', 'UnknownError') {
+    throw "Set-AuthenticodeSignature didn't sign ${File}: $($signed.StatusMessage)"
+  }
 }
 
 # Signed by the throwaway certificate, and not changed since: an untrusted root reads as
@@ -94,7 +93,6 @@ try {
   if (-not $isInstalledIntact) { throw "The installer's files.exe isn't signed intact." }
   'Dry run passed: files.exe and the installer stay signed through bundling.'
 } finally {
-  Remove-Item $pfx -Force -ErrorAction SilentlyContinue
   $certificate.Dispose()
   $rsa.Dispose()
 }
