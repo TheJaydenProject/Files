@@ -213,12 +213,28 @@ pub fn preview_host_conceal(
 }
 
 /// Unloads every handler showing one of `paths`, or something inside one, before Files
-/// renames, moves, deletes or frees it: a handler given the path holds the file its own
-/// way (13A fix X5).
+/// changes it: a rename, move, delete, Free up space, a copy that replaces it, a batch
+/// rename or an undo. A handler given the path holds the file its own way (13A fix X5);
+/// every command that changes files goes through this one (Y5).
 pub fn release(paths: &[std::path::PathBuf]) {
+    #[cfg(test)]
+    RELEASED.with(|released| released.borrow_mut().extend_from_slice(paths));
     if let Some(hosting) = HOSTING.get() {
         hosting.release(paths);
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What `release` was given on this thread, for the commands' tests.
+    static RELEASED: std::cell::RefCell<Vec<std::path::PathBuf>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// What `release` was given on this thread since the last time this was asked.
+#[cfg(test)]
+pub fn take_released() -> Vec<std::path::PathBuf> {
+    RELEASED.with(|released| std::mem::take(&mut *released.borrow_mut()))
 }
 
 /// Unloads every handler, without waiting: the window hid to the tray, on the thread

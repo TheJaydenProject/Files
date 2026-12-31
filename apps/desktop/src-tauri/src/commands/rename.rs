@@ -138,6 +138,16 @@ pub fn rename_run(
     request: BatchRenameRequest,
     channel: Channel<JobProgress>,
 ) -> Result<JobId, IpcError> {
+    let renames = renames_to_run(&request)?;
+    let job = BatchRenameJob::new(renames).journal(Arc::clone(&state.journal));
+    let sink = job_sink(window.app_handle(), "Rename", channel, |_| {});
+    Ok(state.jobs.start(Box::new(job), sink))
+}
+
+/// The renames to run for `request`, planned again here, as the preview may be a moment
+/// old; refused when there are none. Every handler showing one of them is unloaded
+/// first: a handler given the path holds the file its own way (13A second round, Y5).
+fn renames_to_run(request: &BatchRenameRequest) -> Result<Vec<(PathBuf, String)>, IpcError> {
     let (plan, _) = plan_of(
         &request.sources,
         &request.rules,
@@ -150,9 +160,9 @@ pub fn rename_run(
             "Nothing would be renamed.",
         ));
     }
-    let job = BatchRenameJob::new(renames).journal(Arc::clone(&state.journal));
-    let sink = job_sink(window.app_handle(), "Rename", channel, |_| {});
-    Ok(state.jobs.start(Box::new(job), sink))
+    let paths: Vec<PathBuf> = renames.iter().map(|(path, _)| path.clone()).collect();
+    crate::commands::preview::release(&paths);
+    Ok(renames)
 }
 
 #[cfg(test)]
@@ -220,5 +230,28 @@ mod tests {
             (refused.code, refused.message.as_str()),
             (ErrorCode::Invalid, "Rule 1: '%q' is not a part of a date")
         );
+    }
+
+    #[test]
+    fn a_batch_rename_unloads_the_handlers_of_what_it_renames_first() {
+        // Y5: a preview handler given one of these paths holds the file its own way.
+        let d = tempfile::tempdir().unwrap();
+        for name in ["foo_bar.txt", "plain.txt"] {
+            std::fs::write(d.path().join(name), "x").unwrap();
+        }
+        let request = BatchRenameRequest {
+            sources: ["foo_bar.txt", "plain.txt"]
+                .iter()
+                .map(|name| source_of(&d.path().join(name)).unwrap())
+                .collect(),
+            rules: vec![Rule::default()],
+        };
+        let _ = crate::commands::preview::take_released();
+        let renamed = d.path().join("foo_bar.txt");
+        assert_eq!(
+            renames_to_run(&request).unwrap(),
+            [(renamed.clone(), "foo - bar.txt".to_owned())]
+        );
+        assert_eq!(crate::commands::preview::take_released(), [renamed]);
     }
 }
