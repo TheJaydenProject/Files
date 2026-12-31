@@ -344,6 +344,18 @@ mod tests {
     const RED: [u8; 3] = [0, 0, 255];
     const BLUE: [u8; 3] = [255, 0, 0];
 
+    /// Scaling, padding and fitting need the device's video processor. WARP, the software
+    /// renderer a PC without a graphics card gets, has none, and neither has the display
+    /// adapter of GitHub's runners, so tests of those paths skip there, as the encoder tests
+    /// skip without an H.264 encoder. `FILES_TEST_SOFTWARE_GPU=1` runs them on WARP here.
+    fn can_scale(gpu: &Gpu) -> bool {
+        let can = gpu.d3d.device.cast::<ID3D11VideoDevice>().is_ok();
+        if !can {
+            eprintln!("skipped: this graphics device has no video processor");
+        }
+        can
+    }
+
     #[test]
     fn two_monitors_side_by_side_make_one_frame() {
         let gpu = Gpu::new().unwrap();
@@ -364,6 +376,9 @@ mod tests {
     #[test]
     fn a_big_canvas_is_scaled_down_to_the_recording() {
         let gpu = Gpu::new().unwrap();
+        if !can_scale(&gpu) {
+            return;
+        }
         let left = solid(&gpu, 64, 32, RED);
         let right = solid(&gpu, 64, 32, BLUE);
         let mut composer = FrameComposer::new(&gpu, (128, 32), (64, 16)).unwrap();
@@ -381,6 +396,9 @@ mod tests {
         // 640 x 20 recorded in the encoder's 640 x 48: the picture keeps its 20 rows, in
         // the middle, with black above and below, never stretched (A-M4).
         let gpu = Gpu::new().unwrap();
+        if !can_scale(&gpu) {
+            return;
+        }
         let strip = solid(&gpu, 640, 20, RED);
         let mut composer = FrameComposer::new(&gpu, (640, 20), (640, 48)).unwrap();
         composer.place(&gpu, &strip, rect(0, 0, 640, 20), (0, 0));
@@ -401,6 +419,9 @@ mod tests {
             return;
         }
         let gpu = Gpu::new().unwrap();
+        if !can_scale(&gpu) {
+            return;
+        }
         let left = solid(&gpu, 1920, 1080, RED);
         let right = solid(&gpu, 2560, 1440, BLUE);
         let mut composer = FrameComposer::new(&gpu, (4480, 1440), (4096, 1316)).unwrap();
@@ -427,6 +448,9 @@ mod tests {
     #[test]
     fn a_window_that_grew_is_fitted_to_its_first_size() {
         let gpu = Gpu::new().unwrap();
+        if !can_scale(&gpu) {
+            return;
+        }
         let grown = solid(&gpu, 200, 100, BLUE);
         let mut composer = FrameComposer::new(&gpu, (100, 50), (100, 50)).unwrap();
         let frame = composer.fit(&gpu, &grown, rect(0, 0, 200, 100)).unwrap();
