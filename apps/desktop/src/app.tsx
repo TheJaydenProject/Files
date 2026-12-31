@@ -66,7 +66,7 @@ import { ConsentDialog } from "./features/link/consent-dialog";
 import { notify, setNoticeSeconds } from "./features/notifications/notes";
 import { NotesList, PoppedNote } from "./features/notifications/notes-view";
 import { JobQuestion } from "./features/ops/clash-dialog";
-import { askToConfirm } from "./features/ops/confirm";
+import { askInTurn, askToConfirm } from "./features/ops/confirm";
 import { ConfirmDialog } from "./features/ops/confirm-dialog";
 import { FinishedJobsDialog } from "./features/ops/finished-jobs";
 import { HeldDialog } from "./features/ops/held-dialog";
@@ -475,13 +475,14 @@ export function App() {
     requestAnimationFrame(() =>
       requestAnimationFrame(() => void commands.diagnosticsWindowPainted()),
     );
-    // DESIGN 10: Windows ended the last session while the editor held unsaved text;
-    // Rust gives the copies it kept to one window, once.
-    void commands.recoveryWaiting().then((copies) => {
+    // DESIGN 10: Windows ended a session while the editor held unsaved text. Rust gives
+    // the copies to the window in front; the question waits behind any other question
+    // or dialog (review B-1), and until it's answered it's asked at every start.
+    void commands.recoveryWaiting().then(async (copies) => {
       if (copies.length === 0) return;
-      void askToConfirm(recoveryQuestion(copies)).then((isWanted) => {
-        if (isWanted) void commands.recoveryOpen(copies.map((c) => c.copy));
-      });
+      const answer = await askInTurn(recoveryQuestion(copies));
+      if (answer === "yes") void commands.recoveryOpen(copies);
+      else if (answer === "other") void commands.recoveryLeave(copies);
     });
     // B-22: a crash report Files hasn't asked about yet.
     void commands.diagnosticsCrashedLastTime().then((report) => {

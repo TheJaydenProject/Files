@@ -448,17 +448,23 @@ export const commands = {
 	/** The editor window says whether a tab holds unsaved changes. */
 	editorMarkUnsaved: (request: EditorUnsavedRequest, options?: InvokeOptions) => __TAURI_INVOKE<void>("editor_mark_unsaved", { request }, options),
 	/**
-	 * The editor window sends its unsaved tabs' text (none once everything is saved), so a
-	 * Windows restart that won't wait still leaves a copy (DESIGN 10).
+	 * The editor window sends what changed in its unsaved tabs (nothing left once
+	 * everything is saved), so a Windows restart that won't wait still leaves a copy
+	 * (DESIGN 10).
 	 */
-	editorKeepUnsaved: (texts: UnsavedText_Deserialize[], options?: InvokeOptions) => __TAURI_INVOKE<void>("editor_keep_unsaved", { texts }, options),
+	editorKeepUnsaved: (request: KeepUnsavedRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<void>("editor_keep_unsaved", { request }, options),
 	/**
-	 * What the last session's end kept of the editor's unsaved text, given once, to the
-	 * first window that asks as Files starts.
+	 * What earlier session ends kept of the editor's unsaved text and nobody has answered
+	 * for yet: given to one window only, the one in front when the first window asked.
 	 */
 	recoveryWaiting: (options?: InvokeOptions) => __TAURI_INVOKE<KeptCopy_Serialize[]>("recovery_waiting", undefined, options),
-	/** Opens kept copies in the editor, where they can be saved over their files. */
-	recoveryOpen: (copies: string[], options?: InvokeOptions) => __TAURI_INVOKE<void>("recovery_open", { copies }, options),
+	/**
+	 * Opens kept copies in the editor as unsaved changes to their own files (Ctrl+S saves
+	 * the file, never the copy), and stops offering them; the copies stay on disk.
+	 */
+	recoveryOpen: (copies: KeptCopy_Deserialize[], options?: InvokeOptions) => __TAURI_INVOKE<void>("recovery_open", { copies }, options),
+	/** Leaves kept copies where they are and stops offering them. */
+	recoveryLeave: (copies: KeptCopy_Deserialize[], options?: InvokeOptions) => __TAURI_INVOKE<void>("recovery_leave", { copies }, options),
 	/** Reads the vimrc `[editor] vimrc` names; None when it names none. */
 	editorVimrc: (options?: InvokeOptions) => typedError<VimrcText | null, IpcError_Serialize>(__TAURI_INVOKE("editor_vimrc", undefined, options)),
 	/**
@@ -787,7 +793,7 @@ export const events = {
 	capturesChanged: makeEvent<CapturesChanged, CapturesChanged>("captures-changed"),
 	dragOverWindow: makeEvent<DragOverWindow, DragOverWindow>("drag-over-window"),
 	editorCloseAsked: makeEvent<EditorCloseAsked, EditorCloseAsked>("editor-close-asked"),
-	editorOpenFiles: makeEvent<EditorOpenFiles, EditorOpenFiles>("editor-open-files"),
+	editorOpenFiles: makeEvent<EditorOpenFiles_Serialize, EditorOpenFiles_Deserialize>("editor-open-files"),
 	exitDuringRecording: makeEvent<ExitDuringRecording, ExitDuringRecording>("exit-during-recording"),
 	gitChanged: makeEvent<GitChanged, GitChanged>("git-changed"),
 	helperRestarted: makeEvent<HelperRestarted, HelperRestarted>("helper-restarted"),
@@ -2278,9 +2284,19 @@ export type EditorLinesRequest = {
 	count: number,
 };
 
-/**  Sent to the editor window when files are opened while it's open. */
-export type EditorOpenFiles = {
+/**  Sent to the editor window when files or kept copies are opened while it's open. */
+export type EditorOpenFiles = EditorOpenFiles_Serialize | EditorOpenFiles_Deserialize;
+
+/**  Sent to the editor window when files or kept copies are opened while it's open. */
+export type EditorOpenFiles_Deserialize = {
 	paths: string[],
+	restores: RestoredText_Deserialize[],
+};
+
+/**  Sent to the editor window when files or kept copies are opened while it's open. */
+export type EditorOpenFiles_Serialize = {
+	paths: string[],
+	restores: RestoredText_Serialize[],
 };
 
 export type EditorOpenRequest = EditorOpenRequest_Serialize | EditorOpenRequest_Deserialize;
@@ -2341,19 +2357,30 @@ export type EditorSaveRequest_Serialize = {
 	replace: boolean,
 };
 
-/**  What the editor window starts with: the tabs saved last time and files waiting for it. */
+/**
+ *  What the editor window starts with: the tabs saved last time, and the files and kept
+ *  copies waiting for it.
+ */
 export type EditorSession = EditorSession_Serialize | EditorSession_Deserialize;
 
-/**  What the editor window starts with: the tabs saved last time and files waiting for it. */
+/**
+ *  What the editor window starts with: the tabs saved last time, and the files and kept
+ *  copies waiting for it.
+ */
 export type EditorSession_Deserialize = {
 	saved: EditorState_Deserialize,
 	open: string[],
+	restores: RestoredText_Deserialize[],
 };
 
-/**  What the editor window starts with: the tabs saved last time and files waiting for it. */
+/**
+ *  What the editor window starts with: the tabs saved last time, and the files and kept
+ *  copies waiting for it.
+ */
 export type EditorSession_Serialize = {
 	saved: EditorState_Serialize,
 	open: string[],
+	restores: RestoredText_Serialize[],
 };
 
 /**
@@ -3052,23 +3079,66 @@ export type JsonPicture = {
 	label: string,
 };
 
-/**  A copy kept at a session's end, as the next start offers it. */
+export type KeepUnsavedRequest = KeepUnsavedRequest_Serialize | KeepUnsavedRequest_Deserialize;
+
+export type KeepUnsavedRequest_Deserialize = {
+	/**  The tabs whose text changed since the window last sent it. */
+	changed: KeptTab_Deserialize[],
+	/**  Every tab still unsaved; the others are dropped. */
+	unsaved: number[],
+};
+
+export type KeepUnsavedRequest_Serialize = {
+	/**  The tabs whose text changed since the window last sent it. */
+	changed: KeptTab_Serialize[],
+	/**  Every tab still unsaved; the others are dropped. */
+	unsaved: number[],
+};
+
+/**  A copy kept at a session's end, as a later start offers it. */
 export type KeptCopy = KeptCopy_Serialize | KeptCopy_Deserialize;
 
-/**  A copy kept at a session's end, as the next start offers it. */
+/**  A copy kept at a session's end, as a later start offers it. */
 export type KeptCopy_Deserialize = {
 	/**  The copy's own file. */
 	copy: string,
 	/**  The file whose text it is; None for a new text. */
 	original?: string | null,
+	/**  The tab's name: "notes.md", "New text". */
+	name: string,
+	/**  How the original is written, as the tab knew it when the copy was kept. */
+	encoding: string,
+	bom: boolean,
+	eol: Eol,
 };
 
-/**  A copy kept at a session's end, as the next start offers it. */
+/**  A copy kept at a session's end, as a later start offers it. */
 export type KeptCopy_Serialize = {
 	/**  The copy's own file. */
 	copy: string,
 	/**  The file whose text it is; None for a new text. */
 	original: string | null,
+	/**  The tab's name: "notes.md", "New text". */
+	name: string,
+	/**  How the original is written, as the tab knew it when the copy was kept. */
+	encoding: string,
+	bom: boolean,
+	eol: Eol,
+};
+
+/**  An unsaved tab's text, by the tab's id in the editor window. */
+export type KeptTab = KeptTab_Serialize | KeptTab_Deserialize;
+
+/**  An unsaved tab's text, by the tab's id in the editor window. */
+export type KeptTab_Deserialize = {
+	id: number,
+	text: UnsavedText_Deserialize,
+};
+
+/**  An unsaved tab's text, by the tab's id in the editor window. */
+export type KeptTab_Serialize = {
+	id: number,
+	text: UnsavedText_Serialize,
 };
 
 /**
@@ -4455,6 +4525,40 @@ export type RenameSourcesRequest_Serialize = {
 };
 
 /**
+ *  A kept copy put back in the editor: as unsaved changes to its file, written the way
+ *  it was, or as a new text when the file is gone.
+ */
+export type RestoredText = RestoredText_Serialize | RestoredText_Deserialize;
+
+/**
+ *  A kept copy put back in the editor: as unsaved changes to its file, written the way
+ *  it was, or as a new text when the file is gone.
+ */
+export type RestoredText_Deserialize = {
+	/**  The original file, when it's still there; None opens a new text. */
+	path?: string | null,
+	name: string,
+	text: string,
+	encoding: string,
+	bom: boolean,
+	eol: Eol,
+};
+
+/**
+ *  A kept copy put back in the editor: as unsaved changes to its file, written the way
+ *  it was, or as a new text when the file is gone.
+ */
+export type RestoredText_Serialize = {
+	/**  The original file, when it's still there; None opens a new text. */
+	path: string | null,
+	name: string,
+	text: string,
+	encoding: string,
+	bom: boolean,
+	eol: Eol,
+};
+
+/**
  *  One row as the UI shows it. The 64-bit fields carry `#[specta(type = u32)]` only so
  *  TypeScript sees a plain `number` (specta writes f64 as `number | null`); the values
  *  stay below 2^53, which a JavaScript number holds exactly.
@@ -5376,21 +5480,36 @@ export type UndoRequest = {
 	onlyRename: boolean,
 };
 
-/**  A tab's text that isn't saved: its file (None for a new text), its name and its text. */
+/**
+ *  A tab's text that isn't saved: its file (None for a new text), its name, its text,
+ *  and how its file is written.
+ */
 export type UnsavedText = UnsavedText_Serialize | UnsavedText_Deserialize;
 
-/**  A tab's text that isn't saved: its file (None for a new text), its name and its text. */
+/**
+ *  A tab's text that isn't saved: its file (None for a new text), its name, its text,
+ *  and how its file is written.
+ */
 export type UnsavedText_Deserialize = {
 	path?: string | null,
 	name: string,
 	text: string,
+	encoding: string,
+	bom: boolean,
+	eol: Eol,
 };
 
-/**  A tab's text that isn't saved: its file (None for a new text), its name and its text. */
+/**
+ *  A tab's text that isn't saved: its file (None for a new text), its name, its text,
+ *  and how its file is written.
+ */
 export type UnsavedText_Serialize = {
 	path: string | null,
 	name: string,
 	text: string,
+	encoding: string,
+	bom: boolean,
+	eol: Eol,
 };
 
 /**  How often Files looks for a new version. */

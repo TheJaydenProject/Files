@@ -154,6 +154,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             editor::editor_keep_unsaved,
             editor::recovery_waiting,
             editor::recovery_open,
+            editor::recovery_leave,
             editor::editor_vimrc,
             editor::editor_preview_urls,
             editor::editor_clipboard_get,

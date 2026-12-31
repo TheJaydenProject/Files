@@ -8,17 +8,13 @@ import {
   findPrevious as findPreviousMatch,
   openSearchPanel,
 } from "@codemirror/search";
-import {
-  ChangeSet,
-  EditorState,
-  StateEffect,
-  type Text,
-} from "@codemirror/state";
+import { ChangeSet, EditorState, StateEffect, Text } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import {
   commands,
   type Indent,
   type OpenedText_Serialize,
+  type RestoredText_Serialize as RestoredText,
   type SettingValue,
 } from "../../bindings";
 import { activeByteView } from "./active-byte-view";
@@ -41,14 +37,18 @@ import {
   unsavedAmong,
 } from "./editor-tabs";
 import { indentEdits, levelWidth, unitOf } from "./indent-model";
+import { restoredTab } from "./recovery";
 import {
   afterSave,
+  keepDelay,
   needsWrite,
+  type SentTab,
   saveChanges,
   saveRefusal,
   saveRequest,
   serialQueue,
-  unsavedTexts,
+  tooLargeNote,
+  unsavedChanges,
 } from "./save-model";
 import { buildExtensions, languageSlot, loadLanguage, wrapsFor } from "./setup";
 import { blankLines, languageOf, nextTextSize, recordsAt } from "./status";
@@ -152,22 +152,50 @@ function onUpdate(state: EditorState, docChanged: boolean): void {
 }
 
 let keepTimer: ReturnType<typeof setTimeout> | undefined;
+/** When the oldest change not yet sent to Rust was made; null when none waits. */
+let keepWaitingSince: number | null = null;
+/** The unsaved tabs as Rust was last sent them. */
+let sentTabs: ReadonlyMap<number, SentTab> = new Map();
+/** The tabs the last too-large note named, so each note shows once. */
+let notedTooLarge = "";
 
 /**
- * Sends Rust the unsaved tabs' text once typing rests for a second (at once with
- * `now`), so a Windows restart that won't wait still leaves a copy (DESIGN 10).
+ * Sends Rust what changed in the unsaved tabs once typing rests for a second, and every
+ * few seconds while it goes on (at once with `now`), so a Windows restart that won't
+ * wait still leaves a copy (DESIGN 10).
  */
 export function keepUnsavedSoon(now = false): void {
   clearTimeout(keepTimer);
-  const send = () =>
-    void commands.editorKeepUnsaved(
-      unsavedTexts(getStore().tabs, (t) => {
-        const tab = getStore().tabs.find((x) => x.id === t.id);
-        return tab === undefined ? undefined : stateOf(tab)?.doc;
-      }),
-    );
-  if (now) send();
-  else keepTimer = setTimeout(send, 1000);
+  if (now) {
+    sendUnsaved();
+    return;
+  }
+  const at = Date.now();
+  keepWaitingSince ??= at;
+  keepTimer = setTimeout(sendUnsaved, keepDelay(at, keepWaitingSince));
+}
+
+function sendUnsaved(): void {
+  keepWaitingSince = null;
+  const { request, sent, tooLarge } = unsavedChanges(
+    getStore().tabs,
+    (t) => {
+      const tab = getStore().tabs.find((x) => x.id === t.id);
+      return tab === undefined ? undefined : stateOf(tab)?.doc;
+    },
+    sentTabs,
+  );
+  const isSame =
+    request.changed.length === 0 &&
+    request.unsaved.length === sentTabs.size &&
+    request.unsaved.every((id) => sentTabs.has(id));
+  sentTabs = sent;
+  const named = tooLarge.join("\n");
+  if (named !== notedTooLarge) {
+    notedTooLarge = named;
+    if (tooLarge.length > 0) setStore({ problem: tooLargeNote(tooLarge) });
+  }
+  if (!isSame) void commands.editorKeepUnsaved(request);
 }
 
 /** The JSON tree's edits: changes to the text shown, which undo takes back. */
@@ -479,6 +507,39 @@ export async function openPaths(
     const kept = cursors?.get(path.toLowerCase());
     const id = await openFile(path, kept ?? 0, kept !== undefined);
     if (id !== null) last = id;
+  }
+  if (last !== null) activate(last);
+}
+
+/**
+ * Puts back the copies kept when Windows ended a session (DESIGN 10): each into its
+ * file's tab as unsaved changes, written the way the file was when the copy was kept,
+ * so Ctrl+S saves the file through the usual checks; a copy whose file is gone opens as
+ * a new text, whose save asks where.
+ */
+export async function restoreTexts(
+  restores: readonly RestoredText[],
+): Promise<void> {
+  let last: number | null = null;
+  for (const restore of restores) {
+    const opened =
+      restore.path === null ? null : await openFile(restore.path, 0, false);
+    const fileTab = getStore().tabs.find((t) => t.id === opened);
+    const tab = restoredTab(restore, fileTab, nextId);
+    const isNew = tab.id !== fileTab?.id;
+    if (isNew) nextId++;
+    const state = makeState(tab, restore.text, 0);
+    states.set(tab.id, state);
+    if (isNew) {
+      saved.set(tab.id, Text.empty);
+      setStore({ tabs: [...getStore().tabs, tab] });
+    } else {
+      // The file as read stays what "unsaved" compares with.
+      const isChanged = !(saved.get(tab.id)?.eq(state.doc) ?? false);
+      updateTab(tab.id, { ...tab, isChanged });
+      if (tab.id === getStore().activeId && view !== null) view.setState(state);
+    }
+    last = tab.id;
   }
   if (last !== null) activate(last);
 }

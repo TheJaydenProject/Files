@@ -36,6 +36,7 @@ import {
   refreshPreview,
   reload,
   reopenWith,
+  restoreTexts,
   save,
   saveTab,
   stepTabBy,
@@ -733,7 +734,8 @@ export function EditorWindow() {
   useEffect(() => {
     let isCurrent = true;
     const opened = events.editorOpenFiles.listen((e) => {
-      void openPaths(e.payload.paths);
+      const { paths, restores } = e.payload;
+      void openPaths(paths).then(() => restoreTexts(restores));
     });
     void (async () => {
       const settings = await commands.settingsGet();
@@ -764,6 +766,7 @@ export function EditorWindow() {
         );
       }
       await openPaths(session.open);
+      await restoreTexts(session.restores);
       if (!isCurrent) return;
       // Last time's tabs are open: the session may be written from now on.
       keeper.restored();

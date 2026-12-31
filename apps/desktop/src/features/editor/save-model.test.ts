@@ -3,12 +3,14 @@ import { ChangeSet, Text } from "@codemirror/state";
 import {
   afterSave,
   encodingChoice,
+  keepDelay,
   needsWrite,
   saveChanges,
   saveRefusal,
   saveRequest,
   serialQueue,
-  unsavedTexts,
+  tooLargeNote,
+  unsavedChanges,
 } from "./save-model";
 import { textToSave } from "./status";
 
@@ -147,10 +149,15 @@ test("Save with encoding takes the names people write", () => {
   expect(encodingChoice("  ")).toBeNull();
 });
 
-test("Rust keeps the text of changed text tabs only, for a Windows restart", () => {
+test("Rust is sent the changed text tabs that changed since, and a tab too large to keep is named", () => {
+  // Review B-14: every pause sent every unsaved tab's whole text, and a tab over the
+  // limit was dropped without a word.
   const base = {
     path: String.raw`C:\a.txt`,
     name: "a.txt",
+    encoding: "UTF-8",
+    bom: false,
+    eol: "Lf" as const,
     isChanged: true,
     isText: true,
     bytesOn: false,
@@ -161,7 +168,7 @@ test("Rust keeps the text of changed text tabs only, for a Windows restart", () 
     // The byte view's edits live in Rust; a file too big to edit has no text here.
     { ...base, id: 3, bytesOn: true },
     { ...base, id: 4, isText: false },
-    { ...base, id: 5, path: null, name: "New text" },
+    { ...base, id: 5, path: null, name: "New text", eol: "CrLf" as const },
     { ...base, id: 6, name: "big.log" },
   ];
   const texts = new Map([
@@ -171,10 +178,76 @@ test("Rust keeps the text of changed text tabs only, for a Windows restart", () 
     [5, doc("five")],
     [6, doc("x".repeat(11))],
   ]);
-  expect(unsavedTexts(tabs, (t) => texts.get(t.id), 10)).toEqual([
-    { path: String.raw`C:\a.txt`, name: "a.txt", text: "one" },
-    { path: null, name: "New text", text: "five" },
-  ]);
+  const textOf = (t: { id: number }) => texts.get(t.id);
+  const first = unsavedChanges(tabs, textOf, new Map(), 10);
+  expect(first.request).toEqual({
+    changed: [
+      {
+        id: 1,
+        text: { ...pick(base), path: String.raw`C:\a.txt`, text: "one" },
+      },
+      {
+        id: 5,
+        text: {
+          ...pick(base),
+          path: null,
+          name: "New text",
+          text: "five",
+          eol: "CrLf",
+        },
+      },
+    ],
+    unsaved: [1, 5],
+  });
+  expect(first.tooLarge).toEqual(["big.log"]);
+  // Only the new text changed since: the other isn't sent again, and stays kept.
+  texts.set(5, doc("five!"));
+  const second = unsavedChanges(tabs, textOf, first.sent, 10);
+  expect(second.request.changed.map((c) => c.id)).toEqual([5]);
+  expect(second.request.unsaved).toEqual([1, 5]);
+  // Nothing changed: nothing goes again.
+  expect(unsavedChanges(tabs, textOf, second.sent, 10).request.changed).toEqual(
+    [],
+  );
+  // Its encoding changed (Reopen with encoding): sent again.
+  const reopened = tabs.map((t) =>
+    t.id === 1 ? { ...t, encoding: "windows-1252" } : t,
+  );
+  expect(
+    unsavedChanges(reopened, textOf, second.sent, 10).request.changed.map(
+      (c) => c.id,
+    ),
+  ).toEqual([1]);
+});
+
+function pick(tab: {
+  name: string;
+  encoding: string;
+  bom: boolean;
+  eol: "Lf" | "CrLf" | "Mixed";
+}) {
+  return {
+    name: tab.name,
+    encoding: tab.encoding,
+    bom: tab.bom,
+    eol: tab.eol,
+  };
+}
+
+test("a tab too large to keep is named in a note", () => {
+  expect(tooLargeNote(["big.log"])).toBe(
+    "“big.log” is too large for Files to keep a copy of if Windows restarts: save it to keep its changes.",
+  );
+  expect(tooLargeNote(["a.log", "b.log"])).toBe(
+    "“a.log” and “b.log” are too large for Files to keep a copy of if Windows restarts: save them to keep their changes.",
+  );
+});
+
+test("the copy waits for typing to rest, but never more than a few seconds", () => {
+  expect(keepDelay(0, 0)).toBe(1000);
+  expect(keepDelay(3000, 0)).toBe(1000);
+  expect(keepDelay(4500, 0)).toBe(500);
+  expect(keepDelay(7000, 0)).toBe(0);
 });
 
 test("saves of one tab run one after another", async () => {
