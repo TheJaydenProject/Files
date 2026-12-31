@@ -269,7 +269,8 @@ export const commands = {
 	/**
 	 * Shows `path` over `rect` through the preview handler Windows has for its kind
 	 * (B-26): true when one shows, false when its kind has none or `[folders]
-	 * preview_handlers` is off. Asked again for the same file, it only moves it.
+	 * preview_handlers` is off. Asked again for the same file, it only moves it. Off the
+	 * async workers: a slow handler holds the call up to 20 s (13A second round, Y2).
 	 */
 	previewHostShow: (request: PreviewHostRequest, options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("preview_host_show", { request }, options)),
 	/** Unloads the handler shown in this window for `owner`, if any. */
@@ -281,7 +282,8 @@ export const commands = {
 	previewHostConceal: (request: PreviewHostConcealRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("preview_host_conceal", { request }, options)),
 	/**
 	 * Whether the handler shown in this window for `owner` is still there: false when none
-	 * of theirs shows; an error saying so when it stopped.
+	 * of theirs shows; an error saying so when it stopped. Off the async workers, as it can
+	 * wait a moment on a busy preview thread (Y2).
 	 */
 	previewHostCheck: (request: PreviewHostCheckRequest, options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("preview_host_check", { request }, options)),
 	/** Opens Files' viewer at a picture, beside this window. */

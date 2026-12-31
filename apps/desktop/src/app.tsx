@@ -70,13 +70,13 @@ import { duplicatesFolderNow } from "./features/index/checksum-actions";
 import { DuplicatesDialog } from "./features/index/duplicates-dialog";
 import { ConsentDialog } from "./features/link/consent-dialog";
 import { notify, setNoticeSeconds } from "./features/notifications/notes";
-import { NotesList, PoppedNote } from "./features/notifications/notes-view";
+import { NotesList } from "./features/notifications/notes-view";
+import { WindowCorner } from "./features/notifications/window-corner";
 import { JobQuestion } from "./features/ops/clash-dialog";
 import { askInTurn, askToConfirm } from "./features/ops/confirm";
 import { ConfirmDialog } from "./features/ops/confirm-dialog";
 import { FinishedJobsDialog } from "./features/ops/finished-jobs";
 import { HeldDialog } from "./features/ops/held-dialog";
-import { JobCards } from "./features/ops/job-cards";
 import { NewFileDialog } from "./features/ops/new-file-dialog";
 import {
   opsControls,
@@ -821,11 +821,7 @@ export function App() {
       )}
       <JobQuestion />
       <ConfirmDialog />
-      {/* The running jobs' cards, then the newest note, at the window's corner. */}
-      <div className="window-corner">
-        <JobCards />
-        <PoppedNote />
-      </div>
+      <WindowCorner />
       {/* Over whatever else is open: an archive's password can be asked for any time. */}
       <PasswordDialog />
       {/* A remote place's questions (net.dialog's queue): a host key, a password. */}

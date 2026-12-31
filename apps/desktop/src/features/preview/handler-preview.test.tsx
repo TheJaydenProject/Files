@@ -4,6 +4,7 @@ import {
   HandlerPreview,
   hostRectOf,
   isSameRect,
+  oneAtATime,
   takeOwner,
   takePanel,
 } from "./handler-preview";
@@ -44,6 +45,26 @@ test("while it asks, the area says so and stays clear for Windows' window", () =
   // B-M1: words while the handler starts, under where its window will be.
   expect(html).toContain("Loading the preview…");
   expect(html).not.toContain("No preview.");
+});
+
+test("a check isn't sent while the last one is still out (13A Y2)", async () => {
+  // A slow handler: each check waiting on it would hold one of the app's threads.
+  let answer = () => {};
+  let asked = 0;
+  const check = oneAtATime(() => {
+    asked += 1;
+    return new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+  });
+  check();
+  check();
+  check();
+  expect(asked).toBe(1);
+  answer();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  check();
+  expect(asked).toBe(2);
 });
 
 test("each preview panel takes a number of its own (13A fix X7)", () => {

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { commands, type HostRect } from "../../bindings";
 import { getOverlay, subscribeOverlay } from "../../overlay";
-import { FLOATING, hasRoom, isCovered } from "./handler-cover";
+import { FLOATING, hasRoom, isCovered, isUnderModal } from "./handler-cover";
 import "./preview.css";
 
 /** How often Files looks whether the handler's process ended. */
@@ -51,6 +51,21 @@ export function isSameRect(a: HostRect, b: HostRect): boolean {
   return (
     a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
   );
+}
+
+/**
+ * `ask`, run only once its last run has answered: a slow handler's checks don't pile up,
+ * each holding one of the app's threads while it waits (13A second round, Y2).
+ */
+export function oneAtATime(ask: () => Promise<unknown>): () => void {
+  let isOut = false;
+  return () => {
+    if (isOut) return;
+    isOut = true;
+    void ask().finally(() => {
+      isOut = false;
+    });
+  };
 }
 
 type Showing =
@@ -107,7 +122,7 @@ export function HandlerPreview({
     };
     /** Whether a dialog, or something of Files' floating over the panel, covers it. */
     const isCoveredNow = () => {
-      if (getOverlay() !== null) return true;
+      if (getOverlay() !== null || isUnderModal(area, document)) return true;
       const floating = [...document.querySelectorAll(FLOATING)]
         .filter((element) => !area.contains(element) && !element.contains(area))
         .map((element) => element.getBoundingClientRect());
@@ -180,9 +195,8 @@ export function HandlerPreview({
       if (isShown) void place();
     }, FOLLOW_MS);
     // The handler's process can end, and Files can close the handler.
-    const check = setInterval(() => {
-      if (!isShown) return;
-      void commands.previewHostCheck({ path, owner, panel }).then((answer) => {
+    const checkNow = oneAtATime(() =>
+      commands.previewHostCheck({ path, owner, panel }).then((answer) => {
         if (!isCurrent || !isShown) return;
         if (answer.status === "error") {
           end(answer.error.message);
@@ -193,7 +207,10 @@ export function HandlerPreview({
           isShown = false;
           setShowing("closed");
         }
-      });
+      }),
+    );
+    const check = setInterval(() => {
+      if (isShown) checkNow();
     }, CHECK_MS);
     return () => {
       isCurrent = false;

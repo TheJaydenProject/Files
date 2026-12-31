@@ -8,8 +8,10 @@ use std::sync::OnceLock;
 use files_core::{ErrorCode, IpcError};
 use files_win::{HostError, PreviewHosting};
 use serde::{Deserialize, Serialize};
+use tauri::Manager;
 
 use crate::AppState;
+use crate::commands::net::off_the_workers;
 use crate::commands::ops::full_path;
 
 #[derive(Debug, Deserialize, specta::Type)]
@@ -134,14 +136,30 @@ fn hosting() -> Result<&'static PreviewHosting, IpcError> {
 
 /// Shows `path` over `rect` through the preview handler Windows has for its kind
 /// (B-26): true when one shows, false when its kind has none or `[folders]
-/// preview_handlers` is off. Asked again for the same file, it only moves it.
-#[tauri::command(async)]
-pub fn preview_host_show(
+/// preview_handlers` is off. Asked again for the same file, it only moves it. Off the
+/// async workers: a slow handler holds the call up to 20 s (13A second round, Y2).
+#[tauri::command]
+pub async fn preview_host_show(
+    app: tauri::AppHandle,
     window: tauri::Window,
-    state: tauri::State<'_, AppState>,
     request: PreviewHostRequest,
 ) -> Result<bool, IpcError> {
-    if !state.settings.config().folders.preview_handlers {
+    let parent = parent_of(&window)?;
+    off_the_workers(move || show_now(&app, parent, &request)).await
+}
+
+fn show_now(
+    app: &tauri::AppHandle,
+    parent: isize,
+    request: &PreviewHostRequest,
+) -> Result<bool, IpcError> {
+    if !app
+        .state::<AppState>()
+        .settings
+        .config()
+        .folders
+        .preview_handlers
+    {
         return Ok(false);
     }
     // A file on a server (SFTP, WebDAV) has no handler here: the kind's usual words (X23).
@@ -157,7 +175,6 @@ pub fn preview_host_show(
     let Some(clsid) = files_shell::registered_preview_handler(&extension) else {
         return Ok(false);
     };
-    let parent = parent_of(&window)?;
     hosting()?
         .show(
             (parent, request.panel),
@@ -204,7 +221,8 @@ pub fn release(paths: &[std::path::PathBuf]) {
     }
 }
 
-/// Unloads every handler: the window hid to the tray (13A fix X5).
+/// Unloads every handler, without waiting: the window hid to the tray, on the thread
+/// every window needs (13A fix X5, Y2).
 pub fn release_all() {
     if let Some(hosting) = HOSTING.get() {
         hosting.release_all();
@@ -212,19 +230,24 @@ pub fn release_all() {
 }
 
 /// Whether the handler shown in this window for `owner` is still there: false when none
-/// of theirs shows; an error saying so when it stopped.
-#[tauri::command(async)]
-pub fn preview_host_check(
+/// of theirs shows; an error saying so when it stopped. Off the async workers, as it can
+/// wait a moment on a busy preview thread (Y2).
+#[tauri::command]
+pub async fn preview_host_check(
     window: tauri::Window,
     request: PreviewHostCheckRequest,
 ) -> Result<bool, IpcError> {
     let Some(hosting) = HOSTING.get() else {
         return Ok(false);
     };
+    let spot = (parent_of(&window)?, request.panel);
     let extension = extension_of(Path::new(&request.path)).unwrap_or_default();
-    hosting
-        .check((parent_of(&window)?, request.panel), request.owner)
-        .map_err(|e| host_error(&extension, e))
+    off_the_workers(move || {
+        hosting
+            .check(spot, request.owner)
+            .map_err(|e| host_error(&extension, e))
+    })
+    .await
 }
 
 fn parent_of(window: &tauri::Window) -> Result<isize, IpcError> {

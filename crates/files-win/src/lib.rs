@@ -127,7 +127,7 @@ pub use preview_host::{HostError, PreviewHosting, Spot};
 pub use process::{
     Elevated, StartWindow, enforce_redirection_trust, enforces_redirection_trust, image_path,
     is_elevated, process_cpu_time, process_names, process_user_sid, run_elevated, set_attributes,
-    sha256, shell_started, terminate_process, user_sid,
+    sha256, shell_started, terminate_if_image, terminate_process, user_sid,
 };
 pub use record_bar::{BarAction, RecordBar};
 pub use region_overlay::{

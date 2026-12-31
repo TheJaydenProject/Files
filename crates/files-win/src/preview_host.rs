@@ -21,7 +21,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{
     CO_E_OBJNOTCONNECTED, CO_E_SERVER_EXEC_FAILURE, ERROR_CLASS_ALREADY_EXISTS, GetLastError, HWND,
@@ -40,13 +40,14 @@ use windows::Win32::UI::Shell::{
     SHCreateStreamOnFileEx,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GW_CHILD, GetMessageW,
-    GetWindow, GetWindowThreadProcessId, HWND_TOP, IsWindow, MSG, PM_NOREMOVE, PeekMessageW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EnumChildWindows,
+    EnumWindows, GA_PARENT, GW_CHILD, GetAncestor, GetMessageW, GetWindow,
+    GetWindowThreadProcessId, HWND_TOP, IsWindow, IsWindowVisible, MSG, PM_NOREMOVE, PeekMessageW,
     PostThreadMessageW, RegisterClassExW, SW_HIDE, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_SHOWWINDOW,
     SetWindowPos, ShowWindowAsync, TranslateMessage, WINDOW_STYLE, WM_NULL, WM_QUIT, WNDCLASSEXW,
     WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_NOPARENTNOTIFY,
 };
-use windows::core::{HRESULT, HSTRING, Interface, PCWSTR, w};
+use windows::core::{BOOL, HRESULT, HSTRING, Interface, PCWSTR, w};
 
 use crate::window::Rect;
 
@@ -72,6 +73,14 @@ const ACTIVATION: CLSCTX = CLSCTX_LOCAL_SERVER;
 const ANSWER_WITHIN: Duration = Duration::from_secs(20);
 /// How long a preview thread whose handler's process was ended has to come back.
 const RECOVER_WITHIN: Duration = Duration::from_secs(2);
+/// A check or a release waits this long at most (Y2): neither may hold a thread the app
+/// needs while a handler is slow; a check that can't be answered reads as still shown.
+const QUICK_WITHIN: Duration = Duration::from_secs(2);
+/// The preview thread busy on one job this long is slow or stuck: checks and releases
+/// don't queue behind it (Y2).
+const BUSY_LIMIT: Duration = Duration::from_secs(2);
+/// The programs a handler's surrogate may be: only these are ever ended (X12, Y1).
+const SURROGATES: [&str; 2] = ["prevhost.exe", "dllhost.exe"];
 
 /// Preview handlers over Files' windows' panels, each on the preview thread.
 pub struct PreviewHosting {
@@ -110,14 +119,15 @@ impl PreviewHosting {
     ) -> Result<(), HostError> {
         let (clsid, path) = (clsid.to_owned(), path.to_path_buf());
         let windows = self.windows.clone();
-        self.call(move || with_host(spot, &windows, |host| host.show(owner, &clsid, &path, rect)))
+        let job = move || with_host(spot, &windows, |host| host.show(owner, &clsid, &path, rect));
+        self.call(Some(spot), self.within, Recovers::Yes, job)
     }
 
     /// Hides the spot's handler window, keeping the handler loaded, while one of Files'
     /// dialogs, menus, job cards or notes is over the panel; false shows it again
     /// (13A fix X6).
     pub fn conceal(&self, spot: Spot, hidden: bool) {
-        self.spawn(move || {
+        self.spawn(Some(spot), move || {
             HOSTS.with(|hosts| {
                 if let Some(host) = hosts.borrow_mut().get_mut(&spot) {
                     host.conceal(hidden);
@@ -128,7 +138,7 @@ impl PreviewHosting {
 
     /// Unloads the spot's handler when it is `owner`'s (or none shows there).
     pub fn hide(&self, spot: Spot, owner: u32) {
-        self.spawn(move || {
+        self.spawn(Some(spot), move || {
             HOSTS.with(|hosts| {
                 let mut hosts = hosts.borrow_mut();
                 let is_theirs = hosts
@@ -142,9 +152,13 @@ impl PreviewHosting {
     }
 
     /// Whether `owner`'s handler shows at the spot: Ok(false) when none of theirs does,
-    /// Stopped when its process has ended since it showed.
+    /// Stopped when its process has ended since it showed. While the preview thread is
+    /// slow on another job it isn't asked: the handler reads as still shown (Y2).
     pub fn check(&self, spot: Spot, owner: u32) -> Result<bool, HostError> {
-        self.call(move || {
+        if self.is_slow() {
+            return Ok(true);
+        }
+        let job = move || {
             HOSTS.with(|hosts| {
                 let mut hosts = hosts.borrow_mut();
                 match hosts.get_mut(&spot) {
@@ -154,62 +168,100 @@ impl PreviewHosting {
                     _ => Ok(false),
                 }
             })
-        })
+        };
+        match self.call(Some(spot), QUICK_WITHIN.min(self.within), Recovers::No, job) {
+            Err(HostError::NotAnswering) => Ok(true),
+            answer => answer,
+        }
     }
 
     /// Unloads every handler showing one of `paths`, or something inside one: Files is
     /// about to rename, move, delete or free it, and a handler given the path opens the
-    /// file its own way (13A fix X5). Waits, a bounded while, so the work starts after.
+    /// file its own way (13A fix X5). Waits a short while so the work starts after; not
+    /// at all while the preview thread is slow on another job (Y2).
     pub fn release(&self, paths: &[PathBuf]) {
         let paths = paths.to_vec();
-        let _ = self.call(move || {
+        let job = move || {
             HOSTS.with(|hosts| hosts.borrow_mut().retain(|_, host| !host.shows_any(&paths)));
+        };
+        if self.is_slow() {
+            self.spawn(None, job);
+            return;
+        }
+        let job = move || {
+            job();
             Ok(())
-        });
+        };
+        let _ = self.call(None, QUICK_WITHIN.min(self.within), Recovers::No, job);
     }
 
-    /// Unloads every handler: the window hid to the tray (13A fix X5).
+    /// Unloads every handler, without waiting: the window hid to the tray, on the thread
+    /// every window needs (13A fix X5, Y2).
     pub fn release_all(&self) {
-        let _ = self.call(|| {
-            HOSTS.with(|hosts| hosts.borrow_mut().clear());
-            Ok(())
-        });
+        self.spawn(None, || HOSTS.with(|hosts| hosts.borrow_mut().clear()));
     }
 
-    fn spawn(&self, job: impl FnOnce() + Send + 'static) {
+    /// Whether the preview thread has been on one job longer than BUSY_LIMIT.
+    fn is_slow(&self) -> bool {
         let thread = lock(&self.thread).clone();
-        thread.spawn(job);
+        thread.busy_for().is_some_and(|busy| busy > BUSY_LIMIT)
     }
 
-    /// Runs `job` on the preview thread, giving up after `within` (X12): the handlers'
-    /// windows are hidden from this thread, the surrogates behind them ended, and a
-    /// thread that stays stuck replaced.
+    fn spawn(&self, spot: Option<Spot>, job: impl FnOnce() + Send + 'static) {
+        let thread = lock(&self.thread).clone();
+        thread.spawn(spot, job);
+    }
+
+    /// Runs `job` (the spot's, when it is one spot's) on the preview thread, giving up
+    /// after `within`. A call that recovers, giving up, hides the hung spot's window from
+    /// this thread, ends the surrogate behind it when that shows nothing outside Files,
+    /// and replaces a thread that stays stuck (X12, Y1). A job that panicked is a failure,
+    /// not a hang.
     fn call<T: Send + 'static>(
         &self,
+        spot: Option<Spot>,
+        within: Duration,
+        recovers: Recovers,
         job: impl FnOnce() -> Result<T, HostError> + Send + 'static,
     ) -> Result<T, HostError> {
         let thread = lock(&self.thread).clone();
-        if let Some(answer) = thread.run(self.within, job) {
-            return answer;
+        match thread.run(within, spot, job) {
+            Ran::Done(answer) => answer,
+            Ran::Lost => Err(HostError::Failed(io::Error::other(
+                "The preview thread lost the call.",
+            ))),
+            Ran::TimedOut => {
+                if recovers == Recovers::Yes {
+                    self.recover(&thread);
+                }
+                Err(HostError::NotAnswering)
+            }
         }
-        self.recover(&thread);
-        Err(HostError::NotAnswering)
     }
 
     fn recover(&self, stuck: &Arc<HostThread>) {
-        let windows: Vec<isize> = lock(&self.windows).values().copied().collect();
-        for &window in &windows {
-            let window = HWND(window as _);
-            // SAFETY: ShowWindowAsync posts the change, so a stuck owner can't hold this
-            // thread; a window that is gone fails it.
-            unsafe {
-                let _ = ShowWindowAsync(window, SW_HIDE);
-            }
-            end_surrogate_behind(window);
+        // A call that waited behind the hang gives up after the thread was replaced:
+        // what it would recover is the new thread's (Y1).
+        if !Arc::ptr_eq(&lock(&self.thread), stuck) {
+            return;
+        }
+        // Only the spot whose job hangs: other panels' handlers are left alone (Y1). The
+        // map is read once and let go before anything else locks it.
+        let (hung, containers) = {
+            let windows = lock(&self.windows);
+            let hung = stuck
+                .busy_spot()
+                .and_then(|spot| windows.get(&spot).copied());
+            (hung, windows.values().copied().collect::<Vec<isize>>())
+        };
+        if let Some(window) = hung {
+            hide_async(window);
+            end_surrogate_behind(HWND(window as _), &containers);
         }
         // Back once its call failed: kept. Still stuck: replaced, once however many calls
-        // gave up on it; its windows, hidden, go when it ends or with their parents.
-        if stuck.run(RECOVER_WITHIN, || ()).is_some() {
+        // gave up on it; nothing can serve its hosts now, so their windows are hidden, and
+        // go when it ends or with their parents.
+        if matches!(stuck.run(RECOVER_WITHIN, None, || ()), Ran::Done(())) {
             return;
         }
         let mut thread = lock(&self.thread);
@@ -217,7 +269,9 @@ impl PreviewHosting {
             && let Ok(fresh) = HostThread::start()
         {
             *thread = Arc::new(fresh);
-            lock(&self.windows).clear();
+            for (_, window) in lock(&self.windows).drain() {
+                hide_async(window);
+            }
         }
     }
 
@@ -233,11 +287,12 @@ impl PreviewHosting {
     ) -> Result<(), HostError> {
         let path = path.to_path_buf();
         let windows = self.windows.clone();
-        self.call(move || {
+        let job = move || {
             with_host(spot, &windows, |host| {
                 host.show_with(owner, make(), &path, rect)
             })
-        })
+        };
+        self.call(Some(spot), self.within, Recovers::Yes, job)
     }
 
     /// The spot's window, for tests.
@@ -247,27 +302,110 @@ impl PreviewHosting {
     }
 }
 
-/// Ends the surrogate whose handler drew in `container` (X12): only one of Windows'
-/// surrogates, never Files itself.
-fn end_surrogate_behind(container: HWND) {
+/// Whether a call that gives up recovers: only a show's, whose own job hangs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Recovers {
+    Yes,
+    No,
+}
+
+/// Hides a window from any thread: posted, so a stuck owner can't hold the caller.
+fn hide_async(window: isize) {
+    // SAFETY: ShowWindowAsync posts the change; a window that is gone fails it.
+    unsafe {
+        let _ = ShowWindowAsync(HWND(window as _), SW_HIDE);
+    }
+}
+
+/// The process that owns `window`; 0 when it is gone.
+fn owner_of(window: HWND) -> u32 {
+    let mut pid = 0u32;
+    // SAFETY: `pid` is written once; a window that is gone leaves it 0.
+    unsafe {
+        GetWindowThreadProcessId(window, Some(&raw mut pid));
+    }
+    pid
+}
+
+/// Ends the surrogate whose handler drew in `container` (X12), only when it is one of
+/// Windows' surrogates, not Files, and every window it shows is inside one of Files'
+/// `containers` (Y1): one shared with Explorer's or Outlook's previews, or showing
+/// anything of its own, is left to them, its window here hidden and given up.
+fn end_surrogate_behind(container: HWND, containers: &[isize]) {
     // SAFETY: reads a window's first child; a window that is gone gives none.
     let Ok(child) = (unsafe { GetWindow(container, GW_CHILD) }) else {
         return;
     };
-    let mut pid = 0u32;
-    // SAFETY: `pid` is written once; a window that is gone leaves it 0.
-    unsafe {
-        GetWindowThreadProcessId(child, Some(&raw mut pid));
-    }
-    if pid == 0 || pid == std::process::id() {
+    let pid = owner_of(child);
+    if pid == 0 || pid == std::process::id() || !shows_only_in(pid, containers) {
         return;
     }
-    let is_surrogate = crate::image_path(pid)
-        .ok()
-        .and_then(|path| path.file_name().map(|n| n.to_string_lossy().to_lowercase()))
-        .is_some_and(|name| name == "prevhost.exe" || name == "dllhost.exe");
-    if is_surrogate {
-        let _ = crate::terminate_process(pid);
+    // Its name is read through the handle that ends it: a reused id can't end another.
+    let _ = crate::terminate_if_image(pid, &SURROGATES);
+}
+
+/// Whether every window of `pid` that a person can see, and every one inside another
+/// program's window, sits inside one of `containers`. Its own hidden top-level windows
+/// (COM's, its message windows) don't count.
+fn shows_only_in(pid: u32, containers: &[isize]) -> bool {
+    struct Search<'a> {
+        pid: u32,
+        containers: &'a [isize],
+        is_elsewhere: bool,
+    }
+    unsafe extern "system" fn each_child(child: HWND, data: LPARAM) -> BOOL {
+        // SAFETY: `data` is the Search this enumeration was started with, alive and
+        // borrowed by nothing else while it runs.
+        let search = unsafe { &mut *(data.0 as *mut Search<'_>) };
+        if owner_of(child) == search.pid && !is_inside(child, search.containers) {
+            search.is_elsewhere = true;
+            return false.into();
+        }
+        true.into()
+    }
+    unsafe extern "system" fn each_top(top: HWND, data: LPARAM) -> BOOL {
+        // SAFETY: as in each_child.
+        let search = unsafe { &mut *(data.0 as *mut Search<'_>) };
+        if owner_of(top) == search.pid {
+            // SAFETY: reads a window's style; any handle will do.
+            if unsafe { IsWindowVisible(top) }.as_bool() {
+                search.is_elsewhere = true;
+                return false.into();
+            }
+            // Its own hidden windows, and what they hold, are its own business.
+            return true.into();
+        }
+        // SAFETY: `data` stays valid for the nested enumeration, as above.
+        unsafe {
+            let _ = EnumChildWindows(Some(top), Some(each_child), data);
+        }
+        (!search.is_elsewhere).into()
+    }
+    let mut search = Search {
+        pid,
+        containers,
+        is_elsewhere: false,
+    };
+    // SAFETY: the callbacks get a pointer to `search`, which outlives the enumeration.
+    unsafe {
+        let _ = EnumWindows(Some(each_top), LPARAM(&raw mut search as isize));
+    }
+    !search.is_elsewhere
+}
+
+/// Whether one of `window`'s ancestors is one of `containers`.
+fn is_inside(window: HWND, containers: &[isize]) -> bool {
+    let mut at = window;
+    loop {
+        // SAFETY: reads a window's parent; the desktop's is none.
+        let parent = unsafe { GetAncestor(at, GA_PARENT) };
+        if parent.is_invalid() || parent == at {
+            return false;
+        }
+        if containers.contains(&(parent.0 as isize)) {
+            return true;
+        }
+        at = parent;
     }
 }
 
@@ -639,11 +777,36 @@ unsafe extern "system" fn host_proc(
 
 type Job = Box<dyn FnOnce() + Send>;
 
+/// What a call's job came to.
+enum Ran<T> {
+    Done(T),
+    TimedOut,
+    /// It panicked: its answer was lost, but the thread runs on.
+    Lost,
+}
+
+/// The job the preview thread runs now: since when, and whose (Y1, Y2).
+#[derive(Default)]
+struct Busy {
+    since: Option<Instant>,
+    spot: Option<Spot>,
+}
+
+/// Marks the thread free again however its job ends.
+struct BusyGuard(Arc<Mutex<Busy>>);
+
+impl Drop for BusyGuard {
+    fn drop(&mut self) {
+        *lock(&self.0) = Busy::default();
+    }
+}
+
 /// A thread in a single-threaded apartment that sleeps on its messages and runs jobs in
 /// turn between them.
 struct HostThread {
     jobs: Sender<Job>,
     thread_id: u32,
+    busy: Arc<Mutex<Busy>>,
 }
 
 impl HostThread {
@@ -666,10 +829,25 @@ impl HostThread {
         let thread_id = started
             .recv()
             .map_err(|_| io::Error::other("the preview thread didn't start"))?;
-        Ok(HostThread { jobs, thread_id })
+        Ok(HostThread {
+            jobs,
+            thread_id,
+            busy: Arc::default(),
+        })
     }
 
-    fn spawn(&self, job: impl FnOnce() + Send + 'static) {
+    /// Queues `job` (the spot's, when it is one spot's); while it runs the thread counts
+    /// as busy with it.
+    fn spawn(&self, spot: Option<Spot>, job: impl FnOnce() + Send + 'static) {
+        let busy = self.busy.clone();
+        let job = move || {
+            *lock(&busy) = Busy {
+                since: Some(Instant::now()),
+                spot,
+            };
+            let _free = BusyGuard(busy);
+            job();
+        };
         // The thread holds the receiver until it ends, after this sender drops.
         let _ = self.jobs.send(Box::new(job));
         // SAFETY: a message with no window and no data, to wake GetMessageW. One a call's
@@ -683,13 +861,29 @@ impl HostThread {
     fn run<T: Send + 'static>(
         &self,
         within: Duration,
+        spot: Option<Spot>,
         job: impl FnOnce() -> T + Send + 'static,
-    ) -> Option<T> {
+    ) -> Ran<T> {
         let (answer, answered) = mpsc::channel();
-        self.spawn(move || {
+        self.spawn(spot, move || {
             let _ = answer.send(job());
         });
-        answered.recv_timeout(within).ok()
+        match answered.recv_timeout(within) {
+            Ok(answer) => Ran::Done(answer),
+            Err(mpsc::RecvTimeoutError::Timeout) => Ran::TimedOut,
+            // The job panicked and dropped its sender (serve caught it).
+            Err(mpsc::RecvTimeoutError::Disconnected) => Ran::Lost,
+        }
+    }
+
+    /// How long the thread has been on its current job; None when it is free.
+    fn busy_for(&self) -> Option<Duration> {
+        lock(&self.busy).since.map(|since| since.elapsed())
+    }
+
+    /// The spot whose job the thread runs now.
+    fn busy_spot(&self) -> Option<Spot> {
+        lock(&self.busy).spot
     }
 }
 
@@ -837,15 +1031,21 @@ mod tests {
         bottom: 100,
     };
 
+    /// A call's answer, or the test fails.
+    fn done<T>(ran: Ran<T>) -> T {
+        match ran {
+            Ran::Done(answer) => answer,
+            Ran::TimedOut => panic!("the preview thread didn't answer"),
+            Ran::Lost => panic!("the preview thread lost the call"),
+        }
+    }
+
     /// A hidden top-level window on the preview thread, standing in for Files' window.
     fn test_parent(hosting: &PreviewHosting) -> isize {
-        lock(&hosting.thread)
-            .clone()
-            .run(WAIT, || {
-                register_class().unwrap();
-                make_window(WS_POPUP, None).unwrap().0 as isize
-            })
-            .unwrap()
+        done(lock(&hosting.thread).clone().run(WAIT, None, || {
+            register_class().unwrap();
+            make_window(WS_POPUP, None).unwrap().0 as isize
+        }))
     }
 
     /// A hidden top-level window on a thread of its own that keeps answering, as Files'
@@ -877,20 +1077,180 @@ mod tests {
 
     /// What a handler's process ending does to the window it drew in ours.
     fn end_handler_process(hosting: &PreviewHosting, spot: Spot) {
-        lock(&hosting.thread)
-            .clone()
-            .run(WAIT, move || {
-                HOSTS.with(|hosts| {
-                    let hosts = hosts.borrow();
-                    let container = hosts[&spot].container;
-                    // SAFETY: the stand-in's window, made on this thread.
-                    unsafe {
-                        let child = GetWindow(container, GW_CHILD).unwrap();
-                        DestroyWindow(child).unwrap();
-                    }
-                });
+        done(lock(&hosting.thread).clone().run(WAIT, None, move || {
+            HOSTS.with(|hosts| {
+                let hosts = hosts.borrow();
+                let container = hosts[&spot].container;
+                // SAFETY: the stand-in's window, made on this thread.
+                unsafe {
+                    let child = GetWindow(container, GW_CHILD).unwrap();
+                    DestroyWindow(child).unwrap();
+                }
+            });
+        }));
+    }
+
+    /// A stand-in that hangs in its first SetRect until `release` drops, and a thread
+    /// that drops it after `after`.
+    fn hanging_for(after: Duration) -> IPreviewHandler {
+        let (release, hold) = mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            std::thread::sleep(after);
+            drop(release);
+        });
+        StandIn::hanging(hold)
+    }
+
+    const MOVED: Rect = Rect {
+        left: 0,
+        top: 0,
+        right: 300,
+        bottom: 100,
+    };
+
+    #[test]
+    fn a_hung_handler_hides_only_its_own_window() {
+        // Y1: the right panel's handler hangs; the left panel's, healthy, is left as it is,
+        // shown and still answering once the thread is free again.
+        let hosting = PreviewHosting::start_with(Duration::from_millis(800)).unwrap();
+        let parent = pumped_parent();
+        let (hung, healthy) = ((parent, 1), (parent, 2));
+        let (a, b) = (
+            Path::new(r"C:\files-test\a.xyz"),
+            Path::new(r"C:\files-test\b.xyz"),
+        );
+        hosting
+            .show_handler(healthy, 2, b, RECT, || StandIn::handler(false))
+            .unwrap();
+        hosting
+            .show_handler(hung, 1, a, RECT, || {
+                hanging_for(Duration::from_millis(1500))
             })
             .unwrap();
+        let (hung_window, healthy_window) = (
+            hosting.window_of(hung).unwrap(),
+            hosting.window_of(healthy).unwrap(),
+        );
+        // Moving it calls SetRect, which hangs past the call's limit.
+        let gave_up = hosting.show(hung, 1, "{unused}", a, MOVED);
+        assert!(
+            matches!(gave_up, Err(HostError::NotAnswering)),
+            "{gave_up:?}"
+        );
+        assert!(!is_shown(hung_window), "the hung one is hidden");
+        assert!(is_shown(healthy_window), "the healthy one is left shown");
+        // The thread came back within its time: kept, and the healthy one answers.
+        assert!(matches!(hosting.check(healthy, 2), Ok(true)));
+        assert_eq!(hosting.window_of(healthy), Some(healthy_window));
+    }
+
+    #[test]
+    fn a_call_that_gives_up_after_the_thread_was_replaced_recovers_nothing() {
+        // Y1: a call that waited behind the hang gives up after the thread was replaced;
+        // the windows now listed are the new thread's, and stay as they are.
+        let hosting = PreviewHosting::start_with(Duration::from_millis(800)).unwrap();
+        let parent = pumped_parent();
+        let a = Path::new(r"C:\files-test\a.xyz");
+        let (release, hold) = mpsc::channel::<()>();
+        hosting
+            .show_handler((parent, 1), 1, a, RECT, move || StandIn::hanging(hold))
+            .unwrap();
+        let old = lock(&hosting.thread).clone();
+        let gave_up = hosting.show((parent, 1), 1, "{unused}", a, MOVED);
+        assert!(
+            matches!(gave_up, Err(HostError::NotAnswering)),
+            "{gave_up:?}"
+        );
+        assert!(
+            !Arc::ptr_eq(&lock(&hosting.thread), &old),
+            "the stuck thread is replaced"
+        );
+        let c = Path::new(r"C:\files-test\c.xyz");
+        hosting
+            .show_handler((parent, 3), 3, c, RECT, || StandIn::handler(false))
+            .unwrap();
+        let fresh = hosting.window_of((parent, 3)).unwrap();
+        // The late call's recovery, against the old thread: nothing happens.
+        hosting.recover(&old);
+        assert!(is_shown(fresh));
+        assert!(matches!(hosting.check((parent, 3), 3), Ok(true)));
+        drop(release);
+    }
+
+    #[test]
+    fn a_job_that_panics_is_a_failure_not_a_hang() {
+        // Y1: its answer is lost at once; nothing waits out the limit or recovers.
+        let hosting = PreviewHosting::start_with(Duration::from_secs(5)).unwrap();
+        let started = Instant::now();
+        let lost: Result<(), HostError> =
+            hosting.call(None, Duration::from_secs(5), Recovers::Yes, || {
+                panic!("a stand-in panics")
+            });
+        assert!(matches!(lost, Err(HostError::Failed(_))), "{lost:?}");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn checks_and_releases_dont_wait_behind_a_slow_job() {
+        // Y2: while one handler is slow past BUSY_LIMIT, a check reads as still shown, and
+        // releases (release_all on the window's own thread above all) return at once.
+        let hosting = Arc::new(PreviewHosting::start_with(Duration::from_secs(10)).unwrap());
+        let parent = pumped_parent();
+        let a = Path::new(r"C:\files-test\a.xyz");
+        hosting
+            .show_handler((parent, 1), 1, a, RECT, || {
+                hanging_for(Duration::from_secs(4))
+            })
+            .unwrap();
+        let slow = hosting.clone();
+        let hanging = std::thread::spawn(move || slow.show((parent, 1), 1, "{unused}", a, MOVED));
+        std::thread::sleep(BUSY_LIMIT + Duration::from_millis(300));
+        let started = Instant::now();
+        assert!(matches!(hosting.check((parent, 2), 2), Ok(true)));
+        hosting.release(&[PathBuf::from(r"C:\files-test")]);
+        hosting.release_all();
+        assert!(
+            started.elapsed() < Duration::from_millis(300),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(
+            hanging.join().unwrap().is_ok(),
+            "the slow one finishes in its own time"
+        );
+    }
+
+    #[test]
+    fn a_window_inside_a_container_is_told_from_one_elsewhere() {
+        // Y1: a surrogate is Files' own only while its windows sit in Files' containers;
+        // one with a window a person can see elsewhere isn't.
+        let (made, windows) = mpsc::channel();
+        std::thread::spawn(move || {
+            register_class().unwrap();
+            let parent = make_window(WS_POPUP, None).unwrap();
+            let container = make_window(WS_CHILD, Some(parent)).unwrap();
+            let inside = make_window(WS_CHILD, Some(container)).unwrap();
+            let beside = make_window(WS_CHILD, Some(parent)).unwrap();
+            made.send([parent, container, inside, beside].map(|w| w.0 as isize))
+                .unwrap();
+            let mut message = MSG::default();
+            // SAFETY: a valid MSG to fill; this thread's own messages.
+            while unsafe { GetMessageW(&raw mut message, None, 0, 0) }.0 > 0 {
+                // SAFETY: just filled by GetMessageW.
+                unsafe {
+                    DispatchMessageW(&raw const message);
+                }
+            }
+        });
+        let [_parent, container, inside, beside] = windows.recv().unwrap();
+        assert!(is_inside(HWND(inside as _), &[container]));
+        assert!(!is_inside(HWND(beside as _), &[container]));
+        // A process that shows nothing at all: nothing of it is elsewhere.
+        assert!(shows_only_in(u32::MAX - 7, &[container]));
     }
 
     #[test]
