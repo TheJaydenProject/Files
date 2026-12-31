@@ -308,7 +308,7 @@ mod tests {
 
     #[test]
     fn the_stub_restores_what_takeover_recorded() {
-        let sandbox = Sandbox(RegRoot::sandbox(&format!("stub-{}", std::process::id())));
+        let sandbox = Sandbox(RegRoot::sandbox("stub"));
         let root = &sandbox.0;
         let folder = FOLDER_VERBS[0];
         let stock = RegValue {
@@ -348,10 +348,7 @@ mod tests {
         // Files deleted without its uninstaller, with Win+E held by the tray and the snip
         // key on: the stub puts Explorer back and gives back the S as well, so Win+S and
         // Win+Shift+S work again, and leaves no empty DisabledHotkeys (B-I3, A-M13).
-        let sandbox = Sandbox(RegRoot::sandbox(&format!(
-            "stub-snip-{}",
-            std::process::id()
-        )));
+        let sandbox = Sandbox(RegRoot::sandbox("stub-snip"));
         let root = &sandbox.0;
         let hold_win_e = || {
             let options = TakeoverOptions {
@@ -407,10 +404,7 @@ mod tests {
 
     #[test]
     fn the_stub_leaves_values_another_app_took_since() {
-        let sandbox = Sandbox(RegRoot::sandbox(&format!(
-            "stub-taken-{}",
-            std::process::id()
-        )));
+        let sandbox = Sandbox(RegRoot::sandbox("stub-taken"));
         let root = &sandbox.0;
         enable_all(root);
         let directory = FOLDER_VERBS[1];
@@ -426,10 +420,7 @@ mod tests {
 
     #[test]
     fn the_stub_repairs_what_points_at_it_without_a_record() {
-        let sandbox = Sandbox(RegRoot::sandbox(&format!(
-            "stub-norecord-{}",
-            std::process::id()
-        )));
+        let sandbox = Sandbox(RegRoot::sandbox("stub-norecord"));
         let root = &sandbox.0;
         enable_all(root);
         files_win::hkcu_delete_tree(&root.path(RECORD)).unwrap();

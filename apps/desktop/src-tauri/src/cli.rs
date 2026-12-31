@@ -568,10 +568,7 @@ mod tests {
                 let _ = self.0.remove_sandbox();
             }
         }
-        let sandbox = Sandbox(files_shell::RegRoot::sandbox(&format!(
-            "uninstall-{}",
-            std::process::id()
-        )));
+        let sandbox = Sandbox(files_shell::RegRoot::sandbox("uninstall"));
         let root = &sandbox.0;
         let files = std::path::Path::new(r"C:\Users\me\AppData\Local\Files\files.exe");
         files_shell::register_scheme(root, "files-app", files).unwrap();
@@ -707,10 +704,7 @@ mod tests {
     fn restoring_explorer_gives_back_win_shift_s_and_says_so() {
         // Even an S taken out by hand clears Files' record (else it stays behind after
         // uninstalling), and the output names Win+Shift+S beside Win+E (B-I3, A-M13).
-        let sandbox = Sandbox(files_shell::RegRoot::sandbox(&format!(
-            "cli-snip-{}",
-            std::process::id()
-        )));
+        let sandbox = Sandbox(files_shell::RegRoot::sandbox("cli-snip"));
         let root = &sandbox.0;
         let takeover = files_shell::Takeover::new(root.clone());
         takeover.take_snip_key().unwrap();

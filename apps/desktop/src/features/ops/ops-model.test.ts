@@ -4,11 +4,14 @@ import type {
   ItemInfo_Serialize as ItemInfo,
   JobProgress_Serialize as JobProgress,
   Question_Serialize as Question,
+  QuitAsked,
 } from "../../bindings";
 import {
+  answerStaleCopy,
   answersFor,
   bigUnpackWords,
   clashKey,
+  closeWindowQuestion,
   defaultAnswer,
   deleteQuestion,
   describeSide,
@@ -25,6 +28,8 @@ import {
   propertiesTitle,
   quitQuestion,
   rowPath,
+  type SwitchSteps,
+  switchToCopy,
 } from "./ops-model";
 
 const now = Date.UTC(2026, 11, 23, 12, 0); // Wed 23 Dec 2026
@@ -497,12 +502,15 @@ test("quitting with jobs running says how many stop", () => {
     jobs: count,
     unsaved: false,
     programs: 0,
+    ink: 0,
   });
   expect(quitQuestion(jobs(1))).toEqual({
     message: "A job is still running. Quit anyway?",
     detail:
       "It stops where it is; an unfinished copy's partial file is listed when Files starts again.",
     confirm: "Quit anyway",
+    // Review H9: Cancel has the focus, and Quit anyway takes a deliberate press.
+    losesWork: true,
   });
   expect(quitQuestion(jobs(3)).message).toBe(
     "3 jobs are still running. Quit anyway?",
@@ -510,20 +518,125 @@ test("quitting with jobs running says how many stop", () => {
 });
 
 test("quitting says what else would be lost: unsaved text, terminal programs", () => {
-  expect(quitQuestion({ jobs: 0, unsaved: true, programs: 0 })).toEqual({
-    message: "The text editor has unsaved changes. Quit anyway?",
-    detail: "Its changes are lost.",
-    confirm: "Quit anyway",
-  });
-  expect(quitQuestion({ jobs: 0, unsaved: false, programs: 2 }).message).toBe(
-    "2 programs are running in terminals. Quit anyway?",
+  expect(quitQuestion({ jobs: 0, unsaved: true, programs: 0, ink: 0 })).toEqual(
+    {
+      message: "The text editor has unsaved changes. Quit anyway?",
+      detail: "Its changes are lost.",
+      confirm: "Quit anyway",
+      losesWork: true,
+    },
   );
-  const all = quitQuestion({ jobs: 1, unsaved: true, programs: 1 });
+  expect(
+    quitQuestion({ jobs: 0, unsaved: false, programs: 2, ink: 0 }).message,
+  ).toBe("2 programs are running in terminals. Quit anyway?");
+  const all = quitQuestion({ jobs: 1, unsaved: true, programs: 1, ink: 0 });
   expect(all.message).toBe(
     "A job is still running; the text editor has unsaved changes; a program is running in the terminal. Quit anyway?",
   );
   expect(all.detail).toContain("Its changes are lost.");
   expect(all.detail).toContain("The program ends with Files.");
+});
+
+test("quitting says when a PDF holds ink not saved yet, and that Quit anyway saves it", () => {
+  // Review H1: Exit, the tray's Exit, --exit and Switch dropped it without a word.
+  expect(
+    quitQuestion({ jobs: 0, unsaved: false, programs: 0, ink: 1 }),
+  ).toEqual({
+    message: "A PDF has ink that isn't saved yet. Quit anyway?",
+    detail: "Files saves it first; ink that can't be saved is lost.",
+    confirm: "Quit anyway",
+    losesWork: true,
+  });
+  expect(
+    quitQuestion({ jobs: 0, unsaved: false, programs: 0, ink: 3 }).message,
+  ).toBe("3 PDFs have ink that isn't saved yet. Quit anyway?");
+});
+
+test("closing a window with programs in its terminals says they end with it", () => {
+  // Review H10: Cancel keeps the window, and has the focus.
+  expect(closeWindowQuestion(1)).toEqual({
+    message:
+      "A program is running in this window's terminal. Close the window anyway?",
+    detail: "The program ends with the window.",
+    confirm: "Close anyway",
+    losesWork: true,
+  });
+  const two = closeWindowQuestion(2);
+  expect(two.message).toBe(
+    "2 programs are running in this window's terminals. Close the window anyway?",
+  );
+  expect(two.detail).toBe("The programs end with the window.");
+});
+
+/** Steps that record what Switch did; `answers` answer its questions in turn. */
+function switchSteps(answers: boolean[], switched: QuitAsked | null) {
+  const done = {
+    calls: [] as boolean[],
+    asked: [] as string[],
+    said: [] as string[],
+    kept: 0,
+  };
+  const steps: SwitchSteps = {
+    switchNow: async (quitAnyway) => {
+      done.calls.push(quitAnyway);
+      return { status: "ok", data: quitAnyway ? null : switched };
+    },
+    confirm: async (question) => {
+      done.asked.push(question.message);
+      return answers.shift() ?? false;
+    },
+    notify: (message) => {
+      done.said.push(message);
+    },
+    keep: async () => {
+      done.kept++;
+    },
+  };
+  return { steps, done };
+}
+
+test("Switch asks Exit's question first; Cancel arms nothing and keeps the launch here", async () => {
+  const unsaved = { jobs: 0, unsaved: true, programs: 0, ink: 0 };
+  const cancelled = switchSteps([false], unsaved);
+  await switchToCopy(cancelled.steps);
+  expect(cancelled.done.asked).toEqual([
+    "The text editor has unsaved changes. Quit anyway?",
+  ]);
+  // Rust arms a switch only when called with Quit anyway: Cancel keeps everything, and
+  // the copy launched isn't lost: this Files does what it was launched for (review H6).
+  expect(cancelled.done.calls).toEqual([false]);
+  expect(cancelled.done.kept).toBe(1);
+  const quit = switchSteps([true], unsaved);
+  await switchToCopy(quit.steps);
+  expect(quit.done.calls).toEqual([false, true]);
+  expect(quit.done.said).toEqual([]);
+  expect(quit.done.kept).toBe(0);
+});
+
+test("a Switch refused says why, and asks nothing", async () => {
+  const refused = switchSteps([true], null);
+  refused.steps.switchNow = async () => ({
+    status: "error" as const,
+    error: { message: "A recording is running. Stop it, then switch." },
+  });
+  await switchToCopy(refused.steps);
+  expect(refused.done.asked).toEqual([]);
+  expect(refused.done.said).toEqual([
+    "A recording is running. Stop it, then switch.",
+  ]);
+});
+
+test("the stale-copy question: Keep does the launch here, Switch goes to Switch", async () => {
+  const message = "Another copy of Files was started.";
+  const kept = switchSteps([false], null);
+  await answerStaleCopy(message, kept.steps);
+  expect(kept.done.asked).toEqual([message]);
+  expect(kept.done.kept).toBe(1);
+  expect(kept.done.calls).toEqual([]);
+  const switched = switchSteps([true], null);
+  await answerStaleCopy(message, switched.steps);
+  expect(switched.done.calls).toEqual([false]);
+  expect(switched.done.kept).toBe(0);
 });
 
 test("partial files left from last time are counted, with their size", () => {

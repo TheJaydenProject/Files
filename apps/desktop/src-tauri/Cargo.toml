@@ -57,6 +57,8 @@ regex = "1"
 tokio = { version = "1.55", features = ["sync", "macros"] }
 
 [dev-dependencies]
+# RegRoot::sandbox for the registry tests (cli.rs, commands/links.rs).
+files-shell = { workspace = true, features = ["test-support"] }
 minisign = "0.7"
 # A mock app for the updater tests (src/updates.rs).
 tauri = { version = "2.13", features = ["test"] }

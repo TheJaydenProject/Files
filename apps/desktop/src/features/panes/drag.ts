@@ -2,6 +2,7 @@
 // panes are when a drag of files comes over the window, the folder row under the drag is
 // marked, and the drop lands in that row's folder or in the pane's.
 
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import {
   commands,
   type DroppedAs,
@@ -120,9 +121,11 @@ async function land(
   );
 }
 
-/** Answers this window's drop target; returns the function that stops listening. */
+/** Answers this window's drop target; returns the function that stops listening.
+ * Through this window: a plain listen would land a drop in every window's panes. */
 export function listenForDrags(): () => void {
-  const stop = events.dragOverWindow.listen(({ payload }) => {
+  const here = getCurrentWebviewWindow();
+  const stop = events.dragOverWindow(here).listen(({ payload }) => {
     switch (payload.kind) {
       case "entered":
         publishZones();

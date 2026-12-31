@@ -569,6 +569,12 @@ impl Net {
         self.questions.cancel_window(label);
     }
 
+    /// A window opened under `label`, which a closed window may have had (the editor's
+    /// always comes back as "editor", the main window's can): it is asked questions again.
+    pub fn window_opened(&self, label: &str) {
+        self.questions.window_opened(label);
+    }
+
     /// `pinned` is state.toml's `[ssh_keys]`; `~/.ssh/known_hosts` is read as it stands.
     pub fn new(settings: Arc<files_settings::Settings>, pinned: BTreeMap<String, String>) -> Net {
         let known_hosts = home()

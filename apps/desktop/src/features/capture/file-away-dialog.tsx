@@ -1,3 +1,4 @@
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { events } from "../../bindings";
 import { useModalDialog } from "../../components/use-modal-dialog";
@@ -26,9 +27,10 @@ export function FileAwayDialog({ ask, onClose }: FileAwayDialogProps) {
   useModalDialog(dialogRef, nameRef);
 
   // A folder dropped on the folder box goes in it (the pane under the dialog takes no
-  // drop while it is open).
+  // drop while it is open); a drop on another window isn't this dialog's.
   useEffect(() => {
-    const stop = events.dragOverWindow.listen(({ payload }) => {
+    const here = getCurrentWebviewWindow();
+    const stop = events.dragOverWindow(here).listen(({ payload }) => {
       if (payload.kind !== "dropped" || payload.paths[0] === undefined) return;
       const ratio = window.devicePixelRatio;
       const under = document.elementFromPoint(

@@ -98,13 +98,22 @@ pub fn take_launch(app: &tauri::AppHandle, request: LaunchRequest) {
         perform(app, &request);
         return;
     };
-    crate::window::bring_forward(app);
     let state = app.state::<AppState>();
     *state
         .stale_launch
         .lock()
         .unwrap_or_else(PoisonError::into_inner) = Some(request);
-    if let Err(e) = (StaleCopy { message }).emit(app) {
+    // One window asks, chosen once and brought forward (review H6): two asking at once
+    // would let Keep in one empty the launch Switch in the other wanted.
+    let asked = StaleCopy { message };
+    let sent = match crate::window::asking_window(app) {
+        Some(window) => {
+            crate::window::bring_window_forward(&window);
+            asked.emit_to(app, window.label())
+        }
+        None => asked.emit(app),
+    };
+    if let Err(e) = sent {
         tracing::warn!(error = %e, "the windows weren't told of a different copy of Files");
     }
 }
@@ -154,7 +163,10 @@ pub fn perform(app: &tauri::AppHandle, request: &LaunchRequest) {
         ),
         LaunchAction::Tray(action) => crate::commands::tray::tray_launch(app, action),
         LaunchAction::Update => crate::updates::update_now(app),
-        LaunchAction::Quit => quit(app),
+        LaunchAction::Quit => {
+            crate::commands::tray::begin_quit(&app.state::<AppState>().tray_exit, false);
+            quit(app);
+        }
     }
 }
 
@@ -217,10 +229,17 @@ pub fn open_window_at(app: &tauri::AppHandle, folder: Option<&str>) {
 }
 
 /// Quits as Exit does: a running recording asks first, then running jobs, an editor's
-/// unsaved changes or a terminal's running program; the front window asks.
+/// unsaved changes or a terminal's running program; one window asks, chosen once.
 pub fn quit(app: &tauri::AppHandle) {
+    quit_from(app, None);
+}
+
+/// `quit`, asked in `asking` when a window asked already (Stop it and exit's follow-up
+/// goes to the window that showed exit.ask), else in the window chosen once and brought
+/// forward (review H3).
+pub fn quit_from(app: &tauri::AppHandle, asking: Option<&str>) {
     let state = app.state::<AppState>();
-    if crate::commands::app::ask_if_recording(app, &state, None) {
+    if crate::commands::app::ask_if_recording(app, &state, asking) {
         return;
     }
     let busy = crate::commands::app::busy(&state);
@@ -229,9 +248,23 @@ pub fn quit(app: &tauri::AppHandle) {
         app.exit(0);
         return;
     }
-    crate::window::bring_forward(app);
+    let window = match asking {
+        Some(label) => app.get_webview_window(label),
+        None => {
+            let chosen = crate::window::asking_window(app);
+            if let Some(window) = &chosen {
+                crate::window::bring_window_forward(window);
+            }
+            chosen
+        }
+    };
     let asked = crate::commands::app::quit_question(busy);
-    if let Err(e) = asked.emit(app) {
+    // One window asks, as exit.ask does: every window can show it.
+    let sent = match window {
+        Some(window) => asked.emit_to(app, window.label()),
+        None => asked.emit(app),
+    };
+    if let Err(e) = sent {
         tracing::warn!(error = %e, "the windows weren't asked before quitting");
     }
 }
@@ -258,19 +291,65 @@ pub fn switch_refusal(jobs: usize, recording: bool) -> Option<&'static str> {
     recording.then_some("A recording is running. Stop it, then switch.")
 }
 
+/// What Switch does now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SwitchStep {
+    /// Refused, and why (`switch_refusal`).
+    Refused(&'static str),
+    /// Exit's quit question first: quitting would lose the editor's unsaved text or end
+    /// programs running in terminals. Nothing switches until Quit anyway.
+    Asks(crate::commands::app::Busy),
+    /// This Files quits, and the copy launched starts.
+    Switches,
+}
+
+/// What Switch does while `busy` and a `recording` runs, Quit anyway `confirmed` or not.
+/// Jobs and a recording refuse it, as a switch armed before a refused quit would start the
+/// other copy at a later Exit; the editor's unsaved text and running programs ask first.
+pub fn switch_step(
+    busy: crate::commands::app::Busy,
+    recording: bool,
+    confirmed: bool,
+) -> SwitchStep {
+    if let Some(refusal) = switch_refusal(busy.jobs, recording) {
+        return SwitchStep::Refused(refusal);
+    }
+    if crate::commands::app::asks_before_quitting(true, busy, confirmed) {
+        return SwitchStep::Asks(busy);
+    }
+    SwitchStep::Switches
+}
+
+#[derive(Debug, serde::Deserialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SwitchRequest {
+    /// Quit anyway was chosen in Exit's question: unsaved text and programs go.
+    pub quit_anyway: bool,
+}
+
 /// Switch: the copy just launched starts once this one has quit. Refused while jobs or a
-/// recording run, since quitting would stop them.
-#[tauri::command]
+/// recording run, since quitting would stop them. While the editor holds unsaved text, a
+/// terminal runs a program or a PDF holds ink not saved yet, Exit's quit question comes
+/// back to be asked, and nothing is switched until Quit anyway calls again (the readers
+/// save their ink first); Cancel leaves everything as it was. Off the main thread, which
+/// the readers' answers come through.
+#[tauri::command(async)]
 pub fn instance_switch(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
-) -> Result<(), IpcError> {
-    let refusal = switch_refusal(
-        state.running_jobs.list().len(),
+    request: SwitchRequest,
+) -> Result<Option<crate::commands::app::QuitAsked>, IpcError> {
+    // Switch quits this Files, and not from the tray's Exit.
+    crate::commands::tray::begin_quit(&state.tray_exit, false);
+    let step = switch_step(
+        crate::commands::app::busy(&state),
         crate::commands::app::recording_runs(&state),
+        request.quit_anyway,
     );
-    if let Some(refusal) = refusal {
-        return Err(IpcError::new(ErrorCode::Invalid, refusal));
+    match step {
+        SwitchStep::Refused(why) => return Err(IpcError::new(ErrorCode::Invalid, why)),
+        SwitchStep::Asks(busy) => return Ok(Some(crate::commands::app::quit_question(busy))),
+        SwitchStep::Switches => {}
     }
     let pending = state
         .stale_launch
@@ -278,15 +357,16 @@ pub fn instance_switch(
         .unwrap_or_else(PoisonError::into_inner)
         .take();
     let Some(next) = pending else {
-        return Ok(());
+        return Ok(None);
     };
     *state
         .switch_to
         .lock()
         .unwrap_or_else(PoisonError::into_inner) = Some(next);
+    crate::commands::readers::save_ink_before_quitting(&app);
     tracing::info!("switching to the copy of Files just launched");
     app.exit(0);
-    Ok(())
+    Ok(None)
 }
 
 /// At exit, after Switch: lets go of the instance, then starts the copy launched with the
@@ -333,6 +413,59 @@ mod tests {
         assert_eq!(
             switch_refusal(0, true),
             Some("A recording is running. Stop it, then switch.")
+        );
+    }
+
+    #[test]
+    fn switching_asks_what_exit_asks_about_unsaved_text_and_running_programs() {
+        use crate::commands::app::Busy;
+        let unsaved = Busy {
+            unsaved: true,
+            ..Busy::default()
+        };
+        let program = Busy {
+            programs: 1,
+            ..Busy::default()
+        };
+        // Exit's quit question first; nothing is switched until it's answered.
+        assert_eq!(
+            switch_step(unsaved, false, false),
+            SwitchStep::Asks(unsaved)
+        );
+        assert_eq!(
+            switch_step(program, false, false),
+            SwitchStep::Asks(program)
+        );
+        // Quit anyway: the switch goes ahead.
+        assert_eq!(switch_step(unsaved, false, true), SwitchStep::Switches);
+        assert_eq!(switch_step(program, false, true), SwitchStep::Switches);
+        // Jobs and a recording still refuse it, Quit anyway or not: either may have
+        // started while the question was up.
+        // A PDF's ink not saved yet asks too (review H1).
+        let ink = Busy {
+            ink: 1,
+            ..Busy::default()
+        };
+        assert_eq!(switch_step(ink, false, false), SwitchStep::Asks(ink));
+        let jobs = Busy {
+            jobs: 2,
+            unsaved: true,
+            programs: 0,
+            ink: 0,
+        };
+        assert_eq!(
+            switch_step(jobs, false, true),
+            SwitchStep::Refused(
+                "Jobs are still running. Let them finish, or cancel them, then switch."
+            )
+        );
+        assert_eq!(
+            switch_step(program, true, true),
+            SwitchStep::Refused("A recording is running. Stop it, then switch.")
+        );
+        assert_eq!(
+            switch_step(Busy::default(), false, false),
+            SwitchStep::Switches
         );
     }
 

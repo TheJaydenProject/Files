@@ -78,6 +78,8 @@ windows-core.workspace = true
 [features]
 # A window of a test's own on the second monitor, for other crates' capture tests.
 test-window = []
+# Registry sandboxes for other crates' tests (test_sandbox); never in Files itself.
+test-support = []
 
 [dev-dependencies]
 tempfile.workspace = true

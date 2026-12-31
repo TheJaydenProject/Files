@@ -1,3 +1,4 @@
+import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import {
   lazy,
   Suspense,
@@ -76,7 +77,11 @@ import {
   setConfirmsDeletes,
   targetModeNow,
 } from "./features/ops/ops-actions";
-import { quitQuestion } from "./features/ops/ops-model";
+import {
+  answerStaleCopy,
+  closeWindowQuestion,
+  quitQuestion,
+} from "./features/ops/ops-model";
 import { PartialsDialog } from "./features/ops/partials-dialog";
 import { PropertiesDialog } from "./features/ops/properties-dialog";
 import { TargetDialog } from "./features/ops/target-dialog";
@@ -124,6 +129,7 @@ import { setSizesConfig } from "./features/usage/sizes-actions";
 import { setWindowScale } from "./look";
 import { closeMenu, getMenu, openMenu, subscribeMenu } from "./menu";
 import {
+  closeOverlay,
   getOverlay,
   isSettingsOverlay,
   setOverlay,
@@ -321,9 +327,11 @@ export function App() {
   useEffect(() => listenForDrags(), []);
 
   // A viewer linked to this window ("Link to pane", L): the pane follows its picture,
-  // marked lent while the link lasts.
+  // marked lent while the link lasts. Heard through this window, as the events Rust
+  // sends one window are below: a plain listen hears every window's.
   useEffect(() => {
-    const unlisten = events.viewerShowing.listen((event) => {
+    const here = getCurrentWebviewWindow();
+    const unlisten = events.viewerShowing(here).listen((event) => {
       const pane = activePane();
       if (pane === null) return;
       const path = event.payload.path;
@@ -403,26 +411,22 @@ export function App() {
     void commands.readingProblem().then((problem) => {
       if (problem !== null) notify(problem);
     });
-    const asked = events.quitAsked.listen((e) => {
+    // Rust sends the exit questions and a waiting link to one window; a plain listen
+    // would have every window ask, or take the link first.
+    const here = getCurrentWebviewWindow();
+    const asked = events.quitAsked(here).listen((e) => {
       void askToConfirm(quitQuestion(e.payload)).then((isWanted) => {
         if (isWanted) void commands.appQuitAnyway();
       });
     });
     // A different copy of Files was launched (B-3): Switch to it, or Keep this one.
-    const stale = events.staleCopy.listen((e) => {
-      void askToConfirm({
-        message: e.payload.message,
-        detail:
-          "Switch closes this Files and starts the one you started. Keep goes on with this one.",
-        confirm: "Switch",
-        cancel: "Keep",
-      }).then(async (isWanted) => {
-        if (!isWanted) {
-          await commands.instanceKeep();
-          return;
-        }
-        const switched = await commands.instanceSwitch();
-        if (switched.status === "error") notify(switched.error.message);
+    // Rust asks one window, so Keep in one can't empty what Switch in another wanted.
+    const stale = events.staleCopy(here).listen((e) => {
+      void answerStaleCopy(e.payload.message, {
+        switchNow: (quitAnyway) => commands.instanceSwitch({ quitAnyway }),
+        keep: () => commands.instanceKeep(),
+        confirm: askToConfirm,
+        notify,
       });
     });
     // The resident helper stopped answering and main restarted it (DESIGN §10).
@@ -435,8 +439,16 @@ export function App() {
       notify(e.payload.message);
     });
     // Exiting would cut a recording short: ask first (exit.ask).
-    const recordingAsked = events.exitDuringRecording.listen(() => {
+    const recordingAsked = events.exitDuringRecording(here).listen(() => {
       setOverlay("exitAsk");
+    });
+    // Closing this window would end programs in its terminals: Close anyway or Cancel.
+    const closeAsked = events.windowCloseAsked(here).listen((e) => {
+      void askToConfirm(closeWindowQuestion(e.payload.programs)).then(
+        (isWanted) => {
+          if (isWanted) void commands.windowCloseAnyway();
+        },
+      );
     });
     // A files-app:// link (B-11), taken as this window starts (Files may have been
     // started by the link) and whenever Files says one is waiting for this window.
@@ -449,7 +461,7 @@ export function App() {
       });
     };
     takeLink();
-    const linked = events.linkWaiting.listen(takeLink);
+    const linked = events.linkWaiting(here).listen(takeLink);
     // DESIGN D-32: an update is ready ("restart to update"), or didn't install.
     const updated = events.updateNotice.listen((e) => {
       notify(e.payload.message);
@@ -481,6 +493,7 @@ export function App() {
       void restarted.then((stop) => stop());
       void captured.then((stop) => stop());
       void recordingAsked.then((stop) => stop());
+      void closeAsked.then((stop) => stop());
       void linked.then((stop) => stop());
       void updated.then((stop) => stop());
     };
@@ -623,7 +636,8 @@ export function App() {
         />
       )}
       {overlay === "exitAsk" && (
-        <ExitAskDialog onClose={() => setOverlay(null)} />
+        // Its reply can come after the quit question it led to has opened.
+        <ExitAskDialog onClose={() => closeOverlay("exitAsk")} />
       )}
       {overlay === "notes" && <NotesList onClose={() => setOverlay(null)} />}
       {overlay === "diagnostics" && (

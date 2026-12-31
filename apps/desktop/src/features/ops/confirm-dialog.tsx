@@ -3,7 +3,8 @@ import { useModalDialog } from "../../components/use-modal-dialog";
 import {
   answerConfirmation,
   type Confirmation,
-  focusesCancel,
+  firstAnswer,
+  isCareful,
   mayConfirm,
   usePendingConfirmation,
 } from "./confirm";
@@ -23,25 +24,27 @@ function clockMs(): number {
 
 /**
  * Asked before a delete (DESIGN Part II `ops.confirm`): Enter takes the yes button,
- * which has the focus; Esc and Cancel say no. A guarded question (one a web page's link
- * raised) starts on Cancel instead, and its yes takes no press made too soon, held down
- * or twice.
+ * which has the focus; Esc and Cancel say no. A question whose yes loses work (the quit
+ * question), or one raised from outside Files (a web page's link), starts on Cancel
+ * instead, and its yes takes a deliberate press: no held key, no click begun before it
+ * showed, and once only (review H9, Link's K4).
  */
-function ConfirmQuestion({ question }: { question: Confirmation }) {
+export function ConfirmQuestion({ question }: { question: Confirmation }) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const yesRef = useRef<HTMLButtonElement>(null);
   const cancelRef = useRef<HTMLButtonElement>(null);
-  const isGuarded = focusesCancel(question);
-  useModalDialog(dialogRef, isGuarded ? cancelRef : yesRef);
+  const startsOnCancel = firstAnswer(question) === "cancel";
+  const isGuarded = isCareful(question);
+  useModalDialog(dialogRef, startsOnCancel ? cancelRef : yesRef);
   const [isAnswered, setIsAnswered] = useState(false);
-  // When it showed: a press from before then, or a moment after, answers nothing.
+  // When it showed: a press from before then answers nothing.
   const shownAt = useRef(Number.POSITIVE_INFINITY);
   useEffect(() => {
     shownAt.current = clockMs();
   }, []);
-  const sayYes = (isRepeat: boolean) => {
+  const sayYes = () => {
     const press = {
-      isRepeat,
+      isRepeat: false,
       shownMs: clockMs() - shownAt.current,
       isAnswered,
     };
@@ -55,11 +58,13 @@ function ConfirmQuestion({ question }: { question: Confirmation }) {
       className="job-question"
       aria-labelledby="confirm-message"
       aria-describedby="confirm-detail"
+      data-keeps-keys
       onKeyDown={(e) => {
         // The dialog is modal: the window's own keys wait for it.
         e.stopPropagation();
-        // A held Enter or Space never presses a guarded question's buttons again.
-        if (isGuarded && e.repeat) e.preventDefault();
+        // A held key presses the focused button again and again: only its first press
+        // answers a careful question.
+        if (isGuarded && e.repeat && e.key === "Enter") e.preventDefault();
       }}
       onCancel={(e) => {
         e.preventDefault();
@@ -79,8 +84,9 @@ function ConfirmQuestion({ question }: { question: Confirmation }) {
           ref={yesRef}
           type="button"
           className="button"
-          data-default={isGuarded ? undefined : true}
-          onClick={() => sayYes(false)}
+          data-default={startsOnCancel ? undefined : ""}
+          disabled={isAnswered}
+          onClick={sayYes}
         >
           {question.confirm}
         </button>
@@ -89,7 +95,7 @@ function ConfirmQuestion({ question }: { question: Confirmation }) {
             ref={cancelRef}
             type="button"
             className="button"
-            data-default={isGuarded ? true : undefined}
+            data-default={startsOnCancel ? "" : undefined}
             aria-keyshortcuts="Escape"
             onClick={() => answerConfirmation(false)}
           >

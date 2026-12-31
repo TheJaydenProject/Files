@@ -122,6 +122,7 @@ export function ExitAskDialog({ onClose }: ExitAskDialogProps) {
       aria-labelledby="exit-ask-title"
       aria-describedby="exit-ask-detail"
       // The dialog is modal: the window's own keys wait for it.
+      data-keeps-keys
       onKeyDown={(e) => e.stopPropagation()}
       onCancel={(e) => {
         e.preventDefault();

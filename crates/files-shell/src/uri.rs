@@ -156,10 +156,7 @@ mod tests {
     }
 
     fn sandbox(test: &str) -> Sandbox {
-        Sandbox(RegRoot::sandbox(&format!(
-            "uri-{test}-{}",
-            std::process::id()
-        )))
+        Sandbox(RegRoot::sandbox(&format!("uri-{test}")))
     }
 
     fn text(root: &RegRoot, key: &str, name: &str) -> Option<String> {

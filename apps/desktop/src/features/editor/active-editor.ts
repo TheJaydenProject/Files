@@ -2,9 +2,7 @@ import { commands } from "../../bindings";
 import { notify } from "../notifications/notes";
 import { activePane } from "../panes/active-pane";
 import type { EditorControls } from "./editor-commands";
-
-/** The editor window's label (Rust's `EDITOR`): one window holds every file. */
-export const EDITOR_LABEL = "editor";
+import { getStore } from "./editor-store";
 
 /** The editor window's own controls while it's mounted (every control but openChosen). */
 export type EditorWindowControls = Omit<EditorControls, "openChosen">;
@@ -13,6 +11,17 @@ let active: EditorWindowControls | null = null;
 
 export function setActiveEditor(controls: EditorWindowControls | null): void {
   active = controls;
+}
+
+/**
+ * An exit question in the editor window ended with Files open: Rust hears again whether a
+ * tab holds unsaved changes. "Close without saving" let go of them before the close, and
+ * the question held it, so the tabs keep changes Rust would otherwise close without asking.
+ */
+export function markUnsavedAgain(): void {
+  void commands.editorMarkUnsaved({
+    unsaved: getStore().tabs.some((t) => t.isChanged),
+  });
 }
 
 /** F3 in the main window: what is chosen in the pane opens in the editor window. */

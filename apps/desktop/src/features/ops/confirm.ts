@@ -12,9 +12,27 @@ export interface Confirmation {
   cancel?: string;
   /** A problem to read, with its one button, not a question. */
   isNotice?: boolean;
-  /** Raised by something outside Files (a web page's link): the focus starts on Cancel,
-   * and yes takes no press made too soon, held down or twice. */
+  /** Yes ends work that isn't saved or finished (the quit question): Cancel has the
+   * focus, and yes takes a deliberate press, never a held key or a click begun before the
+   * question showed (review H9). */
+  losesWork?: boolean;
+  /** Raised by something outside Files (a web page's link): guarded the same way, so a
+   * stray Enter or a click meant for the page never says yes (Link's K4). */
   guarded?: boolean;
+}
+
+/** Whether yes takes only a deliberate press: when it loses work, or when something
+ * outside Files raised the question. */
+export function isCareful(question: Confirmation): boolean {
+  return question.losesWork === true || question.guarded === true;
+}
+
+/** The button a question starts on: its yes (Enter takes it, as ops.confirm says), or
+ * Cancel when yes would lose work or the question came from outside Files. */
+export function firstAnswer(question: Confirmation): "confirm" | "cancel" {
+  return isCareful(question) && question.isNotice !== true
+    ? "cancel"
+    : "confirm";
 }
 
 /** A press on a question's yes button: a held key's repeat, how long the question had
@@ -25,14 +43,9 @@ export interface Press {
   isAnswered: boolean;
 }
 
-/** Whether a press on yes counts: always, unless the question is guarded. */
+/** Whether a press on yes counts: always, unless the question is careful. */
 export function mayConfirm(question: Confirmation, press: Press): boolean {
-  return question.guarded !== true || mayAnswer(press);
-}
-
-/** Whether the focus starts on Cancel, so a stray Enter says no. */
-export function focusesCancel(question: Confirmation): boolean {
-  return question.guarded === true;
+  return !isCareful(question) || mayAnswer(press);
 }
 
 let pending: { question: Confirmation; answer(yes: boolean): void } | null =
