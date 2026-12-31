@@ -25,7 +25,7 @@ export function gitLook(state: GitBadge): { mark: string; words: string } {
 export function GitMark({
   state,
   look,
-  isHidden = false,
+  isHidden,
 }: {
   state: GitBadge;
   look: "small" | "big" | "cell";
@@ -33,7 +33,7 @@ export function GitMark({
 }) {
   const { mark, words } = LOOKS[state];
   const shown = look === "cell" && state === "clean" ? null : mark;
-  if (isHidden) {
+  if (isHidden === true) {
     return (
       <span
         className={`git-mark git-mark-${look}`}
