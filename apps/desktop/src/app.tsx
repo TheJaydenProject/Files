@@ -478,8 +478,11 @@ export function App() {
     // DESIGN 10: Windows ended a session while the editor held unsaved text. Rust gives
     // the copies to the window in front; the question waits behind any other question
     // or dialog (review B-1), and until it's answered it's asked at every start.
+    // An effect already cleaned up (React's development double mount) asks nothing: the
+    // queue would otherwise hold the question twice.
+    let isCurrent = true;
     void commands.recoveryWaiting().then(async (copies) => {
-      if (copies.length === 0) return;
+      if (!isCurrent || copies.length === 0) return;
       const answer = await askInTurn(recoveryQuestion(copies));
       if (answer === "yes") void commands.recoveryOpen(copies);
       else if (answer === "other") void commands.recoveryLeave(copies);
@@ -502,6 +505,7 @@ export function App() {
       });
     });
     return () => {
+      isCurrent = false;
       // Unmounting (or crashing into the fallback): Rust holds no close for this page.
       void commands.windowStoppedListening();
       void asked.then((stop) => stop());
