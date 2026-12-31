@@ -1,8 +1,19 @@
 import { expect, test } from "bun:test";
-import type { CaptureStartKind } from "../../bindings";
+import type { CaptureStartKind, IpcError_Serialize } from "../../bindings";
 import { type StartDeps, startCapture } from "./start-capture";
 
-function fake(answer: boolean, firstError?: { code: string; message: string }) {
+/** An error as Rust sends it (13A fix X2: its codes are snake_case). */
+function ipcError(code: IpcError_Serialize["code"], message: string) {
+  const error: IpcError_Serialize = {
+    code,
+    message,
+    retryable: false,
+    adminWouldHelp: false,
+  };
+  return error;
+}
+
+function fake(answer: boolean, firstError?: IpcError_Serialize) {
   const seen: string[] = [];
   const deps: StartDeps = {
     start: async (kind: CaptureStartKind) => {
@@ -21,10 +32,10 @@ function fake(answer: boolean, firstError?: { code: string; message: string }) {
   return { seen, deps };
 }
 
-const OFF_SCREEN = {
-  code: "needsAnswer",
-  message: "That region is off-screen now. Pick a new one?",
-};
+const OFF_SCREEN = ipcError(
+  "needs_answer",
+  "That region is off-screen now. Pick a new one?",
+);
 
 test("an off-screen last region asks, and Yes picks a new one (B-35)", async () => {
   const { seen, deps } = fake(true, OFF_SCREEN);
@@ -48,7 +59,7 @@ test("No picks nothing; another refusal is said", async () => {
   const no = fake(false, OFF_SCREEN);
   await startCapture("lastRegion", no.deps);
   expect(no.seen).toEqual(["start lastRegion", `ask ${OFF_SCREEN.message}`]);
-  const refused = fake(true, { code: "invalid", message: "No region yet." });
+  const refused = fake(true, ipcError("invalid", "No region yet."));
   await startCapture("lastRegion", refused.deps);
   expect(refused.seen).toEqual(["start lastRegion", "say No region yet."]);
 });

@@ -1,4 +1,4 @@
-import type { CaptureStartKind } from "../../bindings";
+import type { CaptureStartKind, IpcError_Serialize } from "../../bindings";
 
 /** What starting a capture needs; the app passes Files' own. */
 export interface StartDeps {
@@ -6,7 +6,7 @@ export interface StartDeps {
     kind: CaptureStartKind,
   ): Promise<
     | { status: "ok"; data: null }
-    | { status: "error"; error: { code: string; message: string } }
+    | { status: "error"; error: IpcError_Serialize }
   >;
   /** A yes-or-no question; true for yes. */
   ask(message: string): Promise<boolean>;
@@ -31,7 +31,8 @@ export async function startCapture(
   const result = await deps.start(kind);
   if (result.status === "ok") return;
   const instead = PICK_INSTEAD[kind];
-  if (result.error.code !== "needsAnswer" || instead === undefined) {
+  // Rust's codes are snake_case; typed as ErrorCode, a misspelt one doesn't compile.
+  if (result.error.code !== "needs_answer" || instead === undefined) {
     deps.notify(result.error.message);
     return;
   }
