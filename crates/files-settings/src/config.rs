@@ -290,6 +290,9 @@ pub struct CapturesConfig {
     pub keep_awake: u32,
     /// Where captures go; empty: Captures in the Pictures folder.
     pub folder: String,
+    /// A capture of a screen showing HDR is taken in 16-bit colour and tone-mapped to SDR
+    /// as it looks (B-36). Off: Windows' own conversion, as Files 1.0 took it.
+    pub hdr_tonemap: bool,
 }
 
 impl Default for CapturesConfig {
@@ -308,6 +311,7 @@ impl Default for CapturesConfig {
             audio_two_tracks: false,
             keep_awake: 0,
             folder: String::new(),
+            hdr_tonemap: true,
         }
     }
 }
@@ -1193,6 +1197,18 @@ mod tests {
         let config: Config = toml::from_str("[net]\nfind = true\n").unwrap();
         assert!(config.net.find);
         assert!(config.net.cache, "the rest of [net] keeps its defaults");
+    }
+
+    #[test]
+    fn hdr_screens_are_tone_mapped_unless_told() {
+        // 13A fix X32: 1.0's capture of an HDR screen is one setting away.
+        assert!(Config::default().captures.hdr_tonemap);
+        let config: Config = toml::from_str("[captures]\nhdr_tonemap = false\n").unwrap();
+        assert!(!config.captures.hdr_tonemap);
+        assert!(
+            config.captures.keys,
+            "the rest of [captures] keeps its defaults"
+        );
     }
 
     #[test]

@@ -242,6 +242,13 @@ export const ROW_WORDS = {
     "Captures",
     "recording",
   ],
+  captureHdr: [
+    "Tone-map HDR screens",
+    "captures.hdr_tonemap",
+    "Captures",
+    "HDR",
+    "washed out",
+  ],
   captureTracks: [
     "Record sound as two tracks",
     "captures.audio_two_tracks",
@@ -505,6 +512,7 @@ export const SECTION_ROWS = {
     ROW_WORDS.captureSnip,
     ROW_WORDS.captureFollow,
     ROW_WORDS.captureCopy,
+    ROW_WORDS.captureHdr,
     ROW_WORDS.captureTracks,
     ROW_WORDS.captureAwake,
     ROW_WORDS.captureFps,

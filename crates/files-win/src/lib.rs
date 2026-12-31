@@ -73,7 +73,8 @@ pub use blank::{BlankScreens, NEEDS_2004, can_blank, windows_build};
 pub use caption::{ButtonState, MaxButtonSink, SinkKind};
 pub use capture::{
     CapturedFrame, MonitorInfo, foreground_window, grab_monitor, grab_window, monitors,
-    pointer_position, use_physical_pixels, virtual_desktop, visible_windows, window_bounds,
+    pointer_position, set_hdr_tonemap, use_physical_pixels, virtual_desktop, visible_windows,
+    window_bounds,
 };
 pub use clipboard::{ClipFormat, clipboard_get, clipboard_has, clipboard_set};
 pub use cloud::{

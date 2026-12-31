@@ -211,10 +211,21 @@ pub fn grab_monitor(handle: isize, cursor: bool) -> io::Result<CapturedFrame> {
 /// 2.5 in scRGB.
 const DEFAULT_SDR_WHITE: f32 = 2.5;
 
+/// `[captures] hdr_tonemap` as the helper was last told (13A fix X32): on, an HDR screen
+/// is captured in 16-bit floats and tone-mapped; off, Windows converts it, as in 1.0.
+static HDR_TONEMAP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Sets `[captures] hdr_tonemap` for the captures this process takes from now on.
+pub fn set_hdr_tonemap(on: bool) {
+    HDR_TONEMAP.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// The SDR white of `monitor` in scRGB (1.0 is 80 nits) while it shows HDR (B-36); None
-/// for an SDR monitor, which is captured as before.
+/// for an SDR monitor, which is captured as before, and for every monitor while
+/// tone-mapping is off.
 fn hdr_white(monitor: HMONITOR) -> Option<f32> {
-    if !shows_hdr(monitor) {
+    let tonemap = HDR_TONEMAP.load(std::sync::atomic::Ordering::Relaxed);
+    if !taken_as_hdr(tonemap, || shows_hdr(monitor)) {
         return None;
     }
     let mut info = MONITORINFOEXW::default();
@@ -226,6 +237,12 @@ fn hdr_white(monitor: HMONITOR) -> Option<f32> {
         .then(|| sdr_white_levels().get(&wide_text(&info.szDevice)).copied())
         .flatten();
     Some(white.unwrap_or(DEFAULT_SDR_WHITE))
+}
+
+/// Whether a screen is captured as HDR: tone-mapping on, and the screen showing HDR, which
+/// isn't even asked while it is off.
+fn taken_as_hdr(tonemap: bool, shows_hdr: impl FnOnce() -> bool) -> bool {
+    tonemap && shows_hdr()
 }
 
 /// Whether `monitor` shows HDR now: its DXGI output's colour space is HDR10's (ST 2084,
@@ -683,5 +700,14 @@ mod tests {
             );
             assert!((1.0..1000.0).contains(&monitor.refresh_hz), "{monitor:?}");
         }
+    }
+
+    #[test]
+    fn with_tone_mapping_off_no_screen_is_taken_as_hdr() {
+        // 13A fix X32: off, a screen showing HDR is captured as Files 1.0 captured it.
+        assert!(taken_as_hdr(true, || true));
+        assert!(!taken_as_hdr(true, || false));
+        assert!(!taken_as_hdr(false, || true));
+        assert!(!taken_as_hdr(false, || panic!("not asked while off")));
     }
 }

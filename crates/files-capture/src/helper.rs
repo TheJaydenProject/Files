@@ -481,6 +481,8 @@ pub fn run_helper(options: HelperOptions) -> i32 {
             on_hold: Arc::new(move |hold| quitter.hold_win_e(hold)),
             // Keys are tied to the thread that registers them: the tray's applies them.
             on_settings: Arc::new(move |settings| {
+                // Every capture after this one takes it (13A fix X32).
+                files_win::set_hdr_tonemap(settings.hdr_tonemap);
                 *lock(&pushed) = Pending {
                     settings,
                     is_new: true,

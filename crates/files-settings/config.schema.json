@@ -329,6 +329,11 @@
           "minimum": 0,
           "type": "integer"
         },
+        "hdr_tonemap": {
+          "default": true,
+          "description": "A capture of a screen showing HDR is taken in 16-bit colour and tone-mapped to SDR as it looks. Off: Windows' own conversion, as Files 1.0 took it.",
+          "type": "boolean"
+        },
         "keep_awake": {
           "default": 0,
           "description": "Minutes kept awake after a recording; 0: only while recording.",
@@ -1385,6 +1390,7 @@
         "follow_window": false,
         "gif_fps": 15,
         "gif_offer_mb": 8,
+        "hdr_tonemap": true,
         "keep_awake": 0,
         "keys": true,
         "max_fps": 60,

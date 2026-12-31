@@ -71,6 +71,7 @@ pub fn capture_settings(config: &Config) -> CaptureSettings {
         audio_two_tracks: captures.audio_two_tracks,
         keep_awake: captures.keep_awake,
         folder: captures_folder(&captures.folder, files_win::pictures_folder().ok(), &home),
+        hdr_tonemap: captures.hdr_tonemap,
     }
 }
 
@@ -1038,6 +1039,15 @@ mod tests {
     use files_capture::{CaptureDone, CaptureKey, CaptureKind};
 
     use super::*;
+
+    #[test]
+    fn the_helper_is_told_whether_hdr_screens_are_tone_mapped() {
+        // 13A fix X32: the helper takes the captures, so the switch goes to it.
+        let mut config = Config::default();
+        assert!(capture_settings(&config).hdr_tonemap);
+        config.captures.hdr_tonemap = false;
+        assert!(!capture_settings(&config).hdr_tonemap);
+    }
 
     #[test]
     fn only_the_everyday_files_moves_the_snip_key() {

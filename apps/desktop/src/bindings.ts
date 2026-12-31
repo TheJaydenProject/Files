@@ -1525,6 +1525,11 @@ export type CapturesConfig_Deserialize = {
 	keep_awake?: number,
 	/**  Where captures go; empty: Captures in the Pictures folder. */
 	folder?: string,
+	/**
+	 *  A capture of a screen showing HDR is taken in 16-bit colour and tone-mapped to SDR
+	 *  as it looks (B-36). Off: Windows' own conversion, as Files 1.0 took it.
+	 */
+	hdr_tonemap?: boolean,
 };
 
 /**  `[captures]`: the resident helper and screen captures (DESIGN 8.2, FR-16, D-34). */
@@ -1555,6 +1560,11 @@ export type CapturesConfig_Serialize = {
 	keep_awake: number,
 	/**  Where captures go; empty: Captures in the Pictures folder. */
 	folder: string,
+	/**
+	 *  A capture of a screen showing HDR is taken in 16-bit colour and tone-mapped to SDR
+	 *  as it looks (B-36). Off: Windows' own conversion, as Files 1.0 took it.
+	 */
+	hdr_tonemap: boolean,
 };
 
 /**  The capture keys as Settings shows them (DESIGN Part II, Capture hotkeys). */
@@ -5205,9 +5215,12 @@ export type SizesConfig = SizesConfig_Serialize | SizesConfig_Deserialize;
 export type SizesConfig_Deserialize = {
 	/**  `sizes.always-on`: folders on this PC's own disks show their sizes as they list. */
 	always_on?: boolean,
-	/**  A walk reads folders this many levels deep at most. */
+	/**  A walk reads folders this many levels deep at most (1 to 64). */
 	max_depth?: number,
-	/**  A walk stops after this many entries. */
+	/**
+	 *  A walk stops after this many entries (1,000 to 5,000,000: each entry it keeps
+	 *  takes memory, about 1 GB at 5 million).
+	 */
 	max_entries?: number,
 };
 
@@ -5215,9 +5228,12 @@ export type SizesConfig_Deserialize = {
 export type SizesConfig_Serialize = {
 	/**  `sizes.always-on`: folders on this PC's own disks show their sizes as they list. */
 	always_on: boolean,
-	/**  A walk reads folders this many levels deep at most. */
+	/**  A walk reads folders this many levels deep at most (1 to 64). */
 	max_depth: number,
-	/**  A walk stops after this many entries. */
+	/**
+	 *  A walk stops after this many entries (1,000 to 5,000,000: each entry it keeps
+	 *  takes memory, about 1 GB at 5 million).
+	 */
 	max_entries: number,
 };
 

@@ -27,6 +27,9 @@ pub struct CaptureSettings {
     pub keep_awake: u32,
     /// Where captures go: `captures.folder`, or Captures in the Pictures folder.
     pub folder: PathBuf,
+    /// `captures.hdr_tonemap` (13A fix X32): an HDR screen is tone-mapped; off, Windows'
+    /// own conversion takes it, as 1.0 did.
+    pub hdr_tonemap: bool,
 }
 
 impl Default for CaptureSettings {
@@ -43,6 +46,7 @@ impl Default for CaptureSettings {
             audio_two_tracks: false,
             keep_awake: 0,
             folder: PathBuf::new(),
+            hdr_tonemap: true,
         }
     }
 }
