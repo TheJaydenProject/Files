@@ -587,3 +587,41 @@
     transition: none;
   }
 }
+
+/* Windows' High Contrast (forced colours) drops backgrounds and box-shadows: chosen rows
+   take the system's highlight, the cursor an outline, a drop target a dashed one. */
+@media (forced-colors: active) {
+  .pane-row[aria-selected="true"],
+  .pane-tile[aria-selected="true"] {
+    forced-color-adjust: none;
+    color: HighlightText;
+    background: Highlight;
+  }
+
+  /* Muted columns and git's colours read on the highlight too. */
+  .pane-row[aria-selected="true"] *,
+  .pane-tile[aria-selected="true"] * {
+    color: HighlightText;
+  }
+
+  .pane-row[data-cursor="true"][aria-selected="true"],
+  .pane-tile[data-cursor="true"][aria-selected="true"] {
+    forced-color-adjust: none;
+    color: HighlightText;
+    background: Highlight;
+    outline: 2px solid HighlightText;
+    outline-offset: -4px;
+  }
+
+  .pane-row[data-cursor="true"][aria-selected="false"],
+  .pane-tile[data-cursor="true"][aria-selected="false"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+
+  .pane .pane-row[data-drop-target="true"],
+  .pane .pane-tile[data-drop-target="true"] {
+    outline: 2px dashed Highlight;
+    outline-offset: -2px;
+  }
+}

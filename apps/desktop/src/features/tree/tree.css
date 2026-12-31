@@ -133,4 +133,10 @@
     color: HighlightText;
     background: Highlight;
   }
+
+  /* The pane's folder: an outline where the fill is dropped. */
+  .tree-row[aria-selected="true"] {
+    outline: 1px solid CanvasText;
+    outline-offset: -1px;
+  }
 }

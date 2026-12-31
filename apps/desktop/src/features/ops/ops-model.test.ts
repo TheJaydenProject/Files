@@ -21,6 +21,7 @@ import {
   jobCard,
   jobCardButtons,
   jobEndText,
+  jobsStartedText,
   mayAnswer,
   nameMapWords,
   partialsQuestion,
@@ -367,6 +368,17 @@ test("a finished job's note says how it went", () => {
     "Copy cancelled",
   );
   expect(jobEndText(progress({ state: "running" }), "Copy")).toBeNull();
+});
+
+test("a screen reader hears each job start (Narrator checklist 4)", () => {
+  const word = (job: number) => (job === 1 ? "Copy" : "Delete");
+  expect(jobsStartedText(new Set(), [1], word)).toBe("Copy started");
+  expect(jobsStartedText(new Set(), [1, 2], word)).toBe(
+    "Copy and Delete started",
+  );
+  // Only the ones it hasn't heard of yet.
+  expect(jobsStartedText(new Set([1]), [1, 2], word)).toBe("Delete started");
+  expect(jobsStartedText(new Set([1, 2]), [1, 2], word)).toBeNull();
 });
 
 test("a finished job also names what it passed over, when it says", () => {

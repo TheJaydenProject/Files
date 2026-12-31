@@ -115,6 +115,15 @@
   background: var(--selected, rgb(128 128 128 / 25%));
 }
 
+/* High Contrast drops the fill: the chosen tab takes the system's highlight. */
+@media (forced-colors: active) {
+  .book-settings-tabs [role="tab"][aria-selected="true"] {
+    forced-color-adjust: none;
+    color: HighlightText;
+    background: Highlight;
+  }
+}
+
 .book-settings-panel {
   display: flex;
   flex-direction: column;

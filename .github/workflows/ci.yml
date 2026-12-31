@@ -24,6 +24,8 @@ jobs:
       - run: bun audit
       # Licences of the JavaScript packages that ship, against deny.toml (DESIGN C-7).
       - run: uv run scripts/check-js-licenses.py
+      # WCAG 2.2 AA contrast of every colour token pair, in both themes (NFR-14).
+      - run: uv run scripts/check-contrast.py apps/desktop/src/styles/tokens.css
       - run: bun run lint
       - run: bun run typecheck
       - run: bun run test

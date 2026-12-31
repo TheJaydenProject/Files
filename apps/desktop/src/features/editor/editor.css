@@ -867,3 +867,29 @@
 .editor-setting input[type="checkbox"] {
   accent-color: var(--accent);
 }
+
+/* Windows' High Contrast (forced colours) drops backgrounds: chosen rows, the cursors and
+   the text's selection take the system's highlight. */
+@media (forced-colors: active) {
+  .editor-folder-row[aria-selected="true"],
+  .editor-finder-row[aria-selected="true"],
+  .editor-tree-row[aria-selected="true"],
+  .editor-tree-row[data-cursor="true"],
+  .editor-byte[data-cursor="true"] {
+    forced-color-adjust: none;
+    color: HighlightText;
+    background: Highlight;
+  }
+
+  /* The JSON tree's cursor, told apart from its chosen rows. */
+  .editor-tree-row[data-cursor="true"] {
+    outline: 2px solid HighlightText;
+    outline-offset: -3px;
+  }
+
+  .editor-host .cm-selectionBackground,
+  .editor-host .cm-focused .cm-selectionBackground {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+}

@@ -6,6 +6,7 @@ import type {
   FinishedJob_Serialize as FinishedJob,
   Held,
   ItemInfo_Serialize as ItemInfo,
+  JobId,
   JobProgress_Serialize as JobProgress,
   PropertiesDto_Serialize as PropertiesDto,
   Question_Serialize as Question,
@@ -302,6 +303,24 @@ export function jobCard(p: JobProgress): {
         : null,
     more: p.listedMore > 0 ? `and ${grouped.format(p.listedMore)} more` : null,
   };
+}
+
+/**
+ * What a screen reader hears as jobs start (Narrator checklist item 4): the `active` jobs
+ * not `heard` of yet, by what each does; null when none is new. Their ends speak through
+ * the notes, which are a live region of their own.
+ */
+export function jobsStartedText(
+  heard: ReadonlySet<JobId>,
+  active: readonly JobId[],
+  wordOf: (job: JobId) => string,
+): string | null {
+  const started = active.filter((job) => !heard.has(job)).map(wordOf);
+  if (started.length === 0) return null;
+  const last = started.pop();
+  const words =
+    started.length === 0 ? `${last}` : `${started.join(", ")} and ${last}`;
+  return `${words} started`;
 }
 
 /** What a job's note says once it ends; null while it runs. */
