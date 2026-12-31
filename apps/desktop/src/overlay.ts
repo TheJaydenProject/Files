@@ -56,6 +56,8 @@ export type Overlay =
   | "connect"
   /** Connections…: the live connections and the saved ones. */
   | "connections"
+  /** Save, Open or Delete workspace… (B-38): a name, or one of the workspaces kept. */
+  | "workspace"
   /** Cache… (net.cache): the cached copies of remote files and the last cleanup. */
   | "cache"
   /** smb.map, smb.signin or smb.ask, as an SMB command asked. */

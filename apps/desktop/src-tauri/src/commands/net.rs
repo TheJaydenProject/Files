@@ -675,6 +675,9 @@ impl Net {
             on_pin: Some(keep),
             secrets: Arc::new(files_net::CredentialStore::default()),
             agent: agent_from(std::env::var("FILES_SSH_AGENT").ok()),
+            // After the OpenSSH agent, PuTTY's Pageant when it runs and is allowed (B-32,
+            // 13A fix X11).
+            pageant: self.settings.config().net.pageant,
             connect_timeout: files_net::CONNECT_TIMEOUT,
         })
     }
@@ -805,6 +808,8 @@ impl files_vfs::Place for RemotePlace {
             return;
         };
         let config = source.settings.config();
+        // `[net] find` as it is now (B-31): read at each listing, so a change applies next.
+        remotes.set_find(config.net.find);
         let rules = files_net::ListingRules {
             use_cache: config.net.cache,
             trust_seconds: config.cache.trust_listing_seconds.min(86_400),

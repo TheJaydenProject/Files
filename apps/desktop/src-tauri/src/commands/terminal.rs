@@ -289,10 +289,25 @@ const CHUNK: usize = 1 << 20;
 /// Sends what `output` prints to `send` until the shell ends, then its exit code;
 /// stops early when `send` says the window is gone. Pieces that arrive together go as
 /// one message. The integration's marks with the session's token go after the output
-/// they came in, and keep `shell` up to date; xterm.js shows nothing of them.
-fn forward(output: &Output, shell: &ShellState, send: impl Fn(TerminalEvent) -> bool) {
+/// they came in, and keep `shell` up to date; xterm.js shows nothing of them. For a shell
+/// without Files' script, with `standard` on (`[terminal] marks`), the folder marks its
+/// prompt prints (OSC 7, OSC 9;9; B-33) go too: they only ever say where it is.
+fn forward(
+    output: &Output,
+    shell: &ShellState,
+    standard: bool,
+    send: impl Fn(TerminalEvent) -> bool,
+) {
     use base64::Engine as _;
     let parser = std::cell::RefCell::new(files_terminal::MarkParser::default());
+    // This PC's name, which OSC 7's file:// address may give.
+    let host = std::env::var("COMPUTERNAME").unwrap_or_default();
+    // The WSL distros a mark may name (X16), read once: none are read unless marks are on.
+    let distros = if standard {
+        files_vfs::wsl_distros()
+    } else {
+        Vec::new()
+    };
     let encode = |bytes: &[u8]| TerminalEvent::Output {
         data: base64::engine::general_purpose::STANDARD.encode(bytes),
     };
@@ -301,7 +316,17 @@ fn forward(output: &Output, shell: &ShellState, send: impl Fn(TerminalEvent) -> 
             return false;
         }
         let Some(token) = &output.token else {
-            return true;
+            if !standard {
+                return true;
+            }
+            // Unguarded: they may only say where the shell is (WhereFs), never touch
+            // `shell`, whose state decides when Files types into it.
+            let marks =
+                files_terminal::parse_standard_marks(bytes, &host, &mut parser.borrow_mut());
+            return marks
+                .into_iter()
+                .filter(|mark| files_terminal::names_a_known_place(mark, &distros))
+                .all(|mark| send(mark.into()));
         };
         let marks = files_terminal::parse_marks(bytes, token, &mut parser.borrow_mut());
         marks.into_iter().all(|mark| {
@@ -402,10 +427,13 @@ pub fn terminal_open(
         },
     );
     let app = window.app_handle().clone();
+    let standard = config.marks;
     std::thread::Builder::new()
         .name("terminal-forward".into())
         .spawn(move || {
-            forward(&output, &shell, |event| channel.send(event).is_ok());
+            forward(&output, &shell, standard, |event| {
+                channel.send(event).is_ok()
+            });
             // The shell ended (or its window went): a later write hears it's gone.
             app.state::<AppState>().terminals.ended(id);
         })
@@ -669,7 +697,7 @@ mod tests {
             exit,
             token: None,
         };
-        forward(&output, &ShellState::default(), |event| {
+        forward(&output, &ShellState::default(), true, |event| {
             sent.lock().unwrap().push(event);
             true
         });
@@ -707,7 +735,7 @@ mod tests {
             exit,
             token: Some("t0k".into()),
         };
-        forward(&output, &shell, |event| {
+        forward(&output, &shell, true, |event| {
             sent.lock().unwrap().push(event);
             true
         });
@@ -731,5 +759,48 @@ mod tests {
         // A line accepted: the shell is busy until its next prompt.
         shell.apply(&files_terminal::Mark::Run);
         assert!(shell.is_ready() && !shell.is_idle());
+    }
+
+    /// What `forward` sends besides output and the exit, for a shell printing `printed`.
+    fn marks_sent(token: Option<&str>, printed: &[u8], standard: bool) -> Vec<TerminalEvent> {
+        let (bytes_tx, bytes) = mpsc::channel();
+        let (exit_tx, exit) = mpsc::channel();
+        bytes_tx.send(printed.to_vec()).unwrap();
+        exit_tx.send(Some(0)).unwrap();
+        let shell = ShellState::default();
+        let sent = Mutex::new(Vec::new());
+        let output = Output {
+            bytes,
+            exit,
+            token: token.map(str::to_owned),
+        };
+        forward(&output, &shell, standard, |event| {
+            sent.lock().unwrap().push(event);
+            true
+        });
+        assert!(
+            !shell.is_ready() || token.is_some(),
+            "only Files' script makes a shell ready"
+        );
+        sent.into_inner()
+            .unwrap()
+            .into_iter()
+            .filter(|e| !matches!(e, TerminalEvent::Output { .. } | TerminalEvent::Exit { .. }))
+            .collect()
+    }
+
+    #[test]
+    fn a_shell_without_the_script_moves_the_pane_by_its_folder_marks() {
+        // Git Bash with a prompt that prints OSC 9;9 (B-33), and OSC 133 around commands.
+        let printed = b"\x1b]133;A\x07$ \x1b]9;9;\"C:\\src\"\x07\x1b]133;C\x07";
+        let folder = TerminalEvent::Where {
+            path: r"C:\src".into(),
+            fs: true,
+        };
+        assert_eq!(marks_sent(None, printed, true), [folder]);
+        // `[terminal] marks` off: nothing follows.
+        assert_eq!(marks_sent(None, printed, false), []);
+        // A shell with Files' script: only its own marks count.
+        assert_eq!(marks_sent(Some("t0k"), printed, true), []);
     }
 }

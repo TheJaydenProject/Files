@@ -75,6 +75,20 @@ pub struct Row {
     /// The folder a search result is in, for its path; the app fills it in (None outside
     /// search results).
     pub folder: Option<String>,
+    /// OneDrive's state for a cloud file's badge (B-28); None for any other entry.
+    pub cloud: Option<CloudBadge>,
+}
+
+/// A cloud file's state, as its badge shows it (B-28).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, specta::Type)]
+#[serde(rename_all = "camelCase")]
+pub enum CloudBadge {
+    /// Its data is in the cloud; opening it downloads it.
+    OnlineOnly,
+    /// Downloaded; OneDrive may free its space again.
+    OnThisPc,
+    /// Always kept on this device.
+    AlwaysKept,
 }
 
 /// A group's header row: Part II's bucket name, and how many rows the group holds.
@@ -140,11 +154,24 @@ struct Record {
     is_gone: bool,
     /// A folder whose size was counted (FR-8): `size` holds it.
     is_sized: bool,
+    /// A cloud placeholder (OneDrive's reparse tag): its badge shows even when its
+    /// attributes say nothing (B-28).
+    is_cloud: bool,
 }
 
 impl Record {
     fn is_dir(&self) -> bool {
         self.attributes & files_win::FILE_ATTRIBUTE_DIRECTORY != 0
+    }
+
+    /// The badge OneDrive's state gives it; None for any other entry.
+    fn cloud(&self) -> Option<CloudBadge> {
+        match files_win::cloud_state(self.attributes, self.is_cloud) {
+            files_win::CloudState::NotCloud => None,
+            files_win::CloudState::OnlineOnly => Some(CloudBadge::OnlineOnly),
+            files_win::CloudState::OnThisPc => Some(CloudBadge::OnThisPc),
+            files_win::CloudState::AlwaysKept => Some(CloudBadge::AlwaysKept),
+        }
     }
 
     fn size(&self) -> Option<u64> {
@@ -582,6 +609,7 @@ impl Listing {
             values: Vec::new(),
             git: None,
             folder: None,
+            cloud: None,
             group: Some(GroupHeader {
                 title,
                 count: span.count,
@@ -893,6 +921,7 @@ impl Listing {
             file_id: entry.file_id,
             is_gone: false,
             is_sized: false,
+            is_cloud: files_win::is_cloud_tag(entry.reparse_tag),
         });
         self.note_types();
         self.note_book_keys();
@@ -985,6 +1014,7 @@ impl Listing {
             r.size = entry.size;
         }
         r.attributes = entry.attributes;
+        r.is_cloud = files_win::is_cloud_tag(entry.reparse_tag);
         r.modified_ms = modified_ms;
         r.created_ms = to_unix_ms(entry.created);
         r.accessed_ms = to_unix_ms(entry.accessed);
@@ -1379,6 +1409,7 @@ impl Listing {
             group: None,
             git: None,
             folder: self.found_shown(i).map(|f| f.shown.clone()),
+            cloud: r.cloud(),
         }
     }
 }
@@ -1438,6 +1469,39 @@ mod tests {
             .into_iter()
             .map(|r| r.name)
             .collect()
+    }
+
+    #[test]
+    fn rows_carry_their_onedrive_state() {
+        // IO_REPARSE_TAG_CLOUD_3 (OneDrive's), FILE_ATTRIBUTE_REPARSE_POINT, the pin and
+        // RECALL_ON_DATA_ACCESS.
+        const CLOUD: u32 = 0x9000_301A;
+        const REPARSE: u32 = 0x400;
+        let cloud = |name: &str, attributes: u32| RawEntry {
+            attributes: 0x20 | REPARSE | attributes,
+            reparse_tag: CLOUD,
+            ..raw(name, false, 1, 0)
+        };
+        let mut l = Listing::new(SortSpec::default());
+        l.push_batch(&[
+            raw("local.txt", false, 1, 0),
+            cloud("away.docx", 0x40_0000),
+            cloud("here.docx", 0),
+            cloud("kept.docx", files_win::FILE_ATTRIBUTE_PINNED),
+        ]);
+        let state = |l: &Listing, name: &str| {
+            l.window(0, usize::MAX)
+                .into_iter()
+                .find(|r| r.name == name)
+                .and_then(|r| r.cloud)
+        };
+        assert_eq!(state(&l, "local.txt"), None);
+        assert_eq!(state(&l, "away.docx"), Some(CloudBadge::OnlineOnly));
+        assert_eq!(state(&l, "here.docx"), Some(CloudBadge::OnThisPc));
+        assert_eq!(state(&l, "kept.docx"), Some(CloudBadge::AlwaysKept));
+        // Freed since: the change the folder reports carries the new state.
+        l.apply(Change::Upsert(cloud("kept.docx", 0x40_0000)));
+        assert_eq!(state(&l, "kept.docx"), Some(CloudBadge::OnlineOnly));
     }
 
     #[test]

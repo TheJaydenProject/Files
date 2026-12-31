@@ -131,6 +131,133 @@ pub fn parse_marks(chunk: &[u8], token: &str, state: &mut MarkParser) -> Vec<Mar
     marks
 }
 
+/// The folder marks other shells print (B-33, DESIGN 7.8): OSC 7 (`file://host/path`)
+/// and OSC 9;9 (`path`), for a shell without Files' script, each as `Mark::WhereFs`. They
+/// carry no token, so they only ever say where the shell is: a folder on this PC, never a
+/// share or a device, and OSC 133's prompt and command marks are dropped. `host` is this
+/// PC's name, which OSC 7 may give.
+pub fn parse_standard_marks(chunk: &[u8], host: &str, state: &mut MarkParser) -> Vec<Mark> {
+    const OSC: &[u8] = b"\x1b]";
+    let mut data = std::mem::take(&mut state.carry);
+    data.extend_from_slice(chunk);
+    let mut marks = Vec::new();
+    let mut at = 0;
+    while let Some(found) = data[at..].windows(OSC.len()).position(|w| w == OSC) {
+        let start = at + found;
+        let body = start + OSC.len();
+        match mark_end(&data, body) {
+            Ok(Some((end, terminator))) => {
+                marks.extend(standard_mark(&data[body..end], host));
+                at = end + terminator;
+            }
+            // Something else began inside it: look on from there.
+            Err(other) => at = other,
+            Ok(None) => {
+                if data.len() - start <= CARRY_MAX {
+                    state.carry = data[start..].to_vec();
+                }
+                return marks;
+            }
+        }
+    }
+    // The chunk may end on the ESC that starts the next one.
+    if data[at..].ends_with(b"\x1b") {
+        state.carry = b"\x1b".to_vec();
+    }
+    marks
+}
+
+/// The folder an OSC body says the shell is in: OSC 7 or OSC 9;9; nothing else.
+fn standard_mark(body: &[u8], host: &str) -> Option<Mark> {
+    let text = std::str::from_utf8(body).ok()?;
+    if let Some(url) = text.strip_prefix("7;") {
+        return osc7_folder(url, host).map(Mark::WhereFs);
+    }
+    let path = text.strip_prefix("9;9;")?;
+    let path = path
+        .strip_prefix('"')
+        .and_then(|p| p.strip_suffix('"'))
+        .unwrap_or(path);
+    local_folder(path).map(Mark::WhereFs)
+}
+
+/// OSC 7's `file://host/path` as a folder on this PC: the host empty, `localhost` or this
+/// PC's name; the path `/C:/...`, or `/c/...` as MSYS shells (Git Bash) write it.
+fn osc7_folder(url: &str, host: &str) -> Option<String> {
+    let rest = url.strip_prefix("file://")?;
+    let (from, path) = rest.split_at(rest.find('/')?);
+    let is_here = from.is_empty()
+        || from.eq_ignore_ascii_case("localhost")
+        || from.eq_ignore_ascii_case(host);
+    if !is_here {
+        return None;
+    }
+    let path = percent_decoded(path.as_bytes())?;
+    let b = path.as_bytes();
+    let windows = if b.len() >= 3 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b':' {
+        path[1..].to_owned()
+    } else if b.len() >= 2
+        && b[0] == b'/'
+        && b[1].is_ascii_alphabetic()
+        && (b.len() == 2 || b[2] == b'/')
+    {
+        format!("{}:{}", char::from(b[1]), &path[2..])
+    } else {
+        return None;
+    };
+    let mut windows = windows.replace('/', "\\");
+    if windows.len() == 2 {
+        windows.push('\\');
+    }
+    local_folder(&windows)
+}
+
+/// `path` when it names a folder on this PC: a drive's (`C:\...`), or a WSL distro's
+/// (`\\wsl.localhost\<distro>\...`, `\\wsl$\...`). Never another share or a device,
+/// which would make Windows reach out with the person's sign-in, and never a name with
+/// characters no Windows path holds.
+fn local_folder(path: &str) -> Option<String> {
+    let is_plain = path
+        .chars()
+        .all(|c| !c.is_control() && !matches!(c, '"' | '<' | '>' | '|' | '?' | '*'));
+    if !is_plain {
+        return None;
+    }
+    let b = path.as_bytes();
+    if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\' {
+        return Some(format!(
+            "{}{}",
+            char::from(b[0]).to_ascii_uppercase(),
+            &path[1..]
+        ));
+    }
+    let lower = path.to_ascii_lowercase();
+    let distro = lower
+        .strip_prefix(r"\\wsl.localhost\")
+        .or_else(|| lower.strip_prefix(r"\\wsl$\"))?;
+    (!distro.is_empty() && !distro.starts_with('\\')).then(|| path.to_owned())
+}
+
+/// Whether `mark` may move the pane: a folder under `\\wsl.localhost\` or `\\wsl$\` only
+/// when its distro is one of `distros` (wsl_distros()), since a made-up name sends
+/// Windows asking the network for it (13A fix X16). Drives, and other marks, always may.
+pub fn names_a_known_place(mark: &Mark, distros: &[String]) -> bool {
+    let Mark::WhereFs(path) = mark else {
+        return true;
+    };
+    let lower = path.to_ascii_lowercase();
+    let Some(rest) = lower
+        .strip_prefix(r"\\wsl.localhost\")
+        .or_else(|| lower.strip_prefix(r"\\wsl$\"))
+    else {
+        return true;
+    };
+    let distro = rest.split('\\').next().unwrap_or_default();
+    distros
+        .iter()
+        .any(|known| known.eq_ignore_ascii_case(distro))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -231,5 +358,98 @@ mod tests {
             .flat_map(|b| parse_marks(std::slice::from_ref(b), TOKEN, &mut state))
             .collect();
         assert_eq!(found, marks);
+    }
+
+    fn standard(text: &str) -> Vec<Mark> {
+        parse_standard_marks(text.as_bytes(), "OFFICE-PC", &mut MarkParser::default())
+    }
+
+    #[test]
+    fn a_wsl_mark_counts_only_for_a_distro_this_pc_has() {
+        // 13A fix X16 (review A-M3): a made-up distro would send Windows asking the
+        // network for it; only those wsl_distros() lists move the pane. Drives always do.
+        let distros = ["Ubuntu".to_owned(), "Debian".to_owned()];
+        let at = |path: &str| Mark::WhereFs(path.to_owned());
+        assert!(names_a_known_place(
+            &at(r"\\wsl.localhost\Ubuntu\home"),
+            &distros
+        ));
+        assert!(names_a_known_place(&at(r"\\wsl$\debian"), &distros));
+        assert!(names_a_known_place(
+            &at(r"\\WSL.LOCALHOST\ubuntu\"),
+            &distros
+        ));
+        assert!(!names_a_known_place(
+            &at(r"\\wsl.localhost\Madeup\x"),
+            &distros
+        ));
+        assert!(!names_a_known_place(&at(r"\\wsl$\Ubuntu-evil\x"), &distros));
+        assert!(!names_a_known_place(&at(r"\\wsl.localhost\Ubuntu"), &[]));
+        assert!(names_a_known_place(&at(r"C:\work"), &[]));
+        assert!(names_a_known_place(&Mark::Prompt, &[]));
+    }
+
+    #[test]
+    fn osc7_and_9_9_set_the_folder() {
+        let text = concat!(
+            "a\x1b]7;file://office-pc/C:/Users/u/My%20Docs\x1b\\",
+            "b\x1b]9;9;\"D:\\work\"\x07",
+            "c\x1b]7;file:///c/src/app\x07",
+            "\x1b]7;file://localhost/E:/\x07",
+            "\x1b]9;9;\\\\wsl.localhost\\Ubuntu\\home\\u\x07",
+            "\x1b]133;A\x07d",
+        );
+        let folders = [
+            r"C:\Users\u\My Docs",
+            r"D:\work",
+            r"C:\src\app",
+            r"E:\",
+            r"\\wsl.localhost\Ubuntu\home\u",
+        ];
+        let expected: Vec<Mark> = folders
+            .iter()
+            .map(|f| Mark::WhereFs((*f).to_owned()))
+            .collect();
+        assert_eq!(standard(text), expected);
+        // Split anywhere, or byte by byte, the same folders come out.
+        let bytes = text.as_bytes();
+        for at in 0..=bytes.len() {
+            let mut state = MarkParser::default();
+            let mut found = parse_standard_marks(&bytes[..at], "OFFICE-PC", &mut state);
+            found.extend(parse_standard_marks(&bytes[at..], "OFFICE-PC", &mut state));
+            assert_eq!(found, expected, "split at {at}");
+        }
+    }
+
+    #[test]
+    fn standard_marks_can_never_run_commands() {
+        let hostile = [
+            // OSC 133 says where prompts and commands are: never a folder, never a run.
+            "\x1b]133;A\x07",
+            "\x1b]133;B\x07",
+            "\x1b]133;C;rm -rf /\x07",
+            "\x1b]133;D;0\x07",
+            // Files' own marks without the session's token.
+            "\x1b]7766;5ec2e7;ran;calc\x1b\\",
+            // A share or a device would make Windows reach out with the person's sign-in.
+            "\x1b]9;9;\\\\evil.example\\share\x07",
+            "\x1b]9;9;\\\\.\\pipe\\x\x07",
+            "\x1b]9;9;\\\\?\\UNC\\evil.example\\share\x07",
+            "\x1b]7;file://evil.example/C:/x\x07",
+            // Another machine's folder (an SSH session), a Linux path, a relative one.
+            "\x1b]7;file://build-box/home/u\x07",
+            "\x1b]7;file:///home/u\x07",
+            "\x1b]9;9;relative\\path\x07",
+            // Text after the path, or characters no folder name holds.
+            "\x1b]9;9;\"C:\\x\" & calc\x07",
+            "\x1b]9;9;C:\\x\nnext\x07",
+            "\x1b]7;file:///C:/x%0Acalc\x07",
+            // Other OSC numbers.
+            "\x1b]0;window title C:\\x\x07",
+            "\x1b]9;4;1;50\x07",
+        ];
+        for text in hostile {
+            assert_eq!(standard(text), [], "{text:?}");
+        }
     }
 }

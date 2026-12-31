@@ -1,6 +1,7 @@
 import { type CSSProperties, useEffect, useRef, useState } from "react";
 import type { Row_Serialize } from "../../../bindings";
 import { formatSize } from "../../../lib/format-size";
+import { CloudMark, cloudWords } from "../cloud-badge";
 import { RenameBox, type Renaming } from "../details-row";
 import { GitMark } from "../git-badge";
 import { rowsToRender } from "../virtual-window";
@@ -49,6 +50,27 @@ interface CellViewProps {
   onRowMenu(index: number, x: number, y: number): void;
   renaming: Renaming | null;
   onRenameDone(text: string | null): void;
+}
+
+/** A cell's name and, for a cloud file, its mark beside it: the name clips with an
+ * ellipsis, the mark stays in view (13A fix X30). */
+export function TileName({
+  name,
+  git,
+  cloud,
+}: {
+  name: string;
+  git: Row_Serialize["git"];
+  cloud: Row_Serialize["cloud"];
+}) {
+  return (
+    <span className="pane-tile-line">
+      <span className="pane-tile-name" data-git={git ?? undefined}>
+        {name}
+      </span>
+      {cloud !== null && <CloudMark state={cloud} />}
+    </span>
+  );
 }
 
 /**
@@ -340,11 +362,12 @@ function Tile({
           </span>
           <span className="pane-tile-text">
             {renaming === null ? (
-              <span className="pane-tile-name" data-git={row.git ?? undefined}>
-                {row.name}
-              </span>
+              <TileName name={row.name} git={row.git} cloud={row.cloud} />
             ) : (
               <RenameBox renaming={renaming} onDone={onRenameDone} />
+            )}
+            {row.cloud !== null && (
+              <span className="name-map-hidden">{`, ${cloudWords(row.cloud)}`}</span>
             )}
             {view === "tiles" && (
               <span className="pane-tile-detail">{row.typeName}</span>

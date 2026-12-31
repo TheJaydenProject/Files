@@ -27,6 +27,8 @@ import { CompareDialog } from "./features/compare/compare-view";
 import { DiagnosticsPage } from "./features/diagnostics/diagnostics-page";
 import { EditorSettings } from "./features/editor/editor-settings";
 import { FileFinder } from "./features/editor/finder";
+import { WorkspaceDialog } from "./features/frame/workspace-dialog";
+import type { WorkspaceDeps } from "./features/frame/workspaces";
 import { DuplicatesDialog } from "./features/index/duplicates-dialog";
 import { ConsentQuestion } from "./features/link/consent-dialog";
 import { NotesList } from "./features/notifications/notes-view";
@@ -101,6 +103,16 @@ async function seriousProblems(screen: () => ReactElement): Promise<string[]> {
 
 const noop = () => {};
 
+/** Workspaces that are never asked for: the dialog only renders here. */
+const workspaceDeps: WorkspaceDeps = {
+  save: async () => null,
+  open: async () => "none",
+  remove: async () => null,
+  currentLayout: () => null,
+  restoreLayout: noop,
+  notify: noop,
+};
+
 function row(id: number, name: string, isDir: boolean): Row_Serialize {
   return {
     id,
@@ -116,6 +128,8 @@ function row(id: number, name: string, isDir: boolean): Row_Serialize {
     group: null,
     git: null,
     folder: null,
+    // One OneDrive file, so its badge is scanned too (B-28).
+    cloud: name === "notes.txt" ? "onThisPc" : null,
   };
 }
 
@@ -616,6 +630,38 @@ const SCREENS: [string, () => ReactElement][] = [
       <CapturesFolderDialog
         ask={{ current: "", own: String.raw`C:\Users\me\Pictures\Captures` }}
         save={async () => null}
+        onClose={noop}
+      />
+    ),
+  ],
+  ...(["save", "open", "delete"] as const).map(
+    (mode): [string, () => ReactElement] => [
+      `Workspace (${mode})`,
+      () => (
+        <WorkspaceDialog
+          ask={{ mode, names: ["work", "photos"], unread: 0 }}
+          deps={workspaceDeps}
+          onClose={noop}
+        />
+      ),
+    ],
+  ),
+  [
+    "Workspace (none kept)",
+    () => (
+      <WorkspaceDialog
+        ask={{ mode: "open", names: [], unread: 0 }}
+        deps={workspaceDeps}
+        onClose={noop}
+      />
+    ),
+  ],
+  [
+    "Workspace (one unreadable)",
+    () => (
+      <WorkspaceDialog
+        ask={{ mode: "delete", names: ["work"], unread: 1 }}
+        deps={workspaceDeps}
         onClose={noop}
       />
     ),

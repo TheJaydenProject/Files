@@ -33,7 +33,8 @@ pub use messages::{
     RecordingState, RemotePc,
 };
 pub use overlay::{
-    PickerInput, PickerKey, PickerOutcome, Point, Rect, RegionPicker, region_on_screen,
+    PickerInput, PickerKey, PickerOutcome, Point, Rect, RegionPicker, layout_key, monitors_under,
+    region_on_screen, screens_now,
 };
 pub use pacing::{Pacer, drop_files};
 pub use power::{KeepAwakeChoice, keeps_awake};

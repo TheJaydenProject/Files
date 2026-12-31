@@ -54,23 +54,29 @@ import { CompareOverlay } from "./features/compare/compare-view";
 import { DiagnosticsPage } from "./features/diagnostics/diagnostics-page";
 import { recoveryQuestion } from "./features/editor/recovery";
 import { Frame } from "./features/frame/frame";
+import { openTabAt, takeLinkAnswer } from "./features/frame/link-answer";
 import { tabTitle } from "./features/frame/tabs-model";
 import { Titlebar } from "./features/frame/titlebar";
 import { Toolbar } from "./features/frame/toolbar";
 import { useWindowTabs } from "./features/frame/use-window-tabs";
 import { WindowTabsBar } from "./features/frame/window-tab-strip";
 import { changeLayout } from "./features/frame/window-tabs-model";
+import {
+  filesWorkspaceDeps,
+  workspaceAskNow,
+} from "./features/frame/workspace-actions";
+import { WorkspaceDialog } from "./features/frame/workspace-dialog";
 import { duplicatesFolderNow } from "./features/index/checksum-actions";
 import { DuplicatesDialog } from "./features/index/duplicates-dialog";
 import { ConsentDialog } from "./features/link/consent-dialog";
 import { notify, setNoticeSeconds } from "./features/notifications/notes";
-import { NotesList, PoppedNote } from "./features/notifications/notes-view";
+import { NotesList } from "./features/notifications/notes-view";
+import { WindowCorner } from "./features/notifications/window-corner";
 import { JobQuestion } from "./features/ops/clash-dialog";
 import { askInTurn, askToConfirm } from "./features/ops/confirm";
 import { ConfirmDialog } from "./features/ops/confirm-dialog";
 import { FinishedJobsDialog } from "./features/ops/finished-jobs";
 import { HeldDialog } from "./features/ops/held-dialog";
-import { JobCards } from "./features/ops/job-cards";
 import { NewFileDialog } from "./features/ops/new-file-dialog";
 import {
   opsControls,
@@ -244,6 +250,7 @@ export function App() {
   const gifAsk = overlay === "captureGif" ? gifAskNow() : null;
   const fileAwayAsk = overlay === "captureFileAway" ? fileAwayAskNow() : null;
   const folderAsk = overlay === "captureFolder" ? folderAskNow() : null;
+  const workspaceAsk = overlay === "workspace" ? workspaceAskNow() : null;
   const smbAsk = overlay === "smb" ? smbAskNow() : null;
   const keyChange = overlay === "keyChanged" ? keyChangeNow() : null;
   const connectStart = overlay === "connect" ? connectStartNow() : null;
@@ -457,12 +464,18 @@ export function App() {
     });
     // A files-app:// link (B-11), taken as this window starts (Files may have been
     // started by the link) and whenever Files says one is waiting for this window.
+    // A later launch's --run, --open-tab and --select (B-37) come the same way.
+    // Two launches close together each wait, and run in the order they came (X13).
     const takeLink = () => {
-      void commands.linkPending().then((link) => {
-        if (link === null) return;
-        if (link.kind === "command") runCommand(link.id);
-        else if (link.kind === "connectLink") openConnectAt("link", link.id);
-        else notify(link.message);
+      void commands.linkPending().then((links) => {
+        for (const link of links) {
+          takeLinkAnswer(link, {
+            runCommand,
+            openTab: openTabAt,
+            connectLink: (id) => openConnectAt("link", id),
+            notify,
+          });
+        }
       });
     };
     takeLink();
@@ -575,7 +588,7 @@ export function App() {
               home={home}
               favourites={favourites}
               treeFollows={settings?.config.tree.follow ?? true}
-              treeFilter={`${settings?.config.folders.hidden ?? false}:${settings?.config.folders.system ?? false}:${settings?.config.git.show ?? true}:${settings?.config.git.clean ?? false}`}
+              treeFilter={`${settings?.config.folders.hidden ?? false}:${settings?.config.folders.system ?? false}:${settings?.config.git.show ?? true}:${settings?.config.git.clean ?? false}:${settings?.config.tree.wsl ?? true}`}
             />
           ))}
         {terminal.start.count > 0 && (
@@ -661,6 +674,13 @@ export function App() {
       {overlay === "exitAsk" && (
         // Its reply can come after the quit question it led to has opened.
         <ExitAskDialog onClose={() => closeOverlay("exitAsk")} />
+      )}
+      {overlay === "workspace" && workspaceAsk !== null && (
+        <WorkspaceDialog
+          ask={workspaceAsk}
+          deps={filesWorkspaceDeps(notify)}
+          onClose={() => setOverlay(null)}
+        />
       )}
       {overlay === "notes" && <NotesList onClose={() => setOverlay(null)} />}
       {overlay === "diagnostics" && (
@@ -801,11 +821,7 @@ export function App() {
       )}
       <JobQuestion />
       <ConfirmDialog />
-      {/* The running jobs' cards, then the newest note, at the window's corner. */}
-      <div className="window-corner">
-        <JobCards />
-        <PoppedNote />
-      </div>
+      <WindowCorner />
       {/* Over whatever else is open: an archive's password can be asked for any time. */}
       <PasswordDialog />
       {/* A remote place's questions (net.dialog's queue): a host key, a password. */}

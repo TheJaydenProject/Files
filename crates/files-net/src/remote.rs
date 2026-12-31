@@ -21,7 +21,15 @@ pub struct LiveServer {
     pub home: String,
     /// When it connected, in milliseconds since 1970.
     pub since_ms: i64,
+    /// find over SSH on this connection (B-31): FIND_UNKNOWN until the probe has run,
+    /// then FIND_WORKS, or FIND_OFF (refused, not a POSIX sh with GNU find, too slow, or
+    /// too much) and folders go to SFTP.
+    find: std::sync::atomic::AtomicU8,
 }
+
+const FIND_UNKNOWN: u8 = 0;
+const FIND_WORKS: u8 = 1;
+const FIND_OFF: u8 = 2;
 
 impl LiveServer {
     /// The SFTP session requests go on now.
@@ -79,6 +87,8 @@ pub struct Remotes {
     runtime: tokio::runtime::Runtime,
     servers: Mutex<HashMap<String, Arc<LiveServer>>>,
     davs: Mutex<HashMap<String, Arc<LiveDav>>>,
+    /// `[net] find` (B-31): SFTP folders are listed with find over SSH first.
+    find: std::sync::atomic::AtomicBool,
 }
 
 fn stopped() -> IpcError {
@@ -105,6 +115,7 @@ impl Remotes {
             runtime,
             servers: Mutex::new(HashMap::new()),
             davs: Mutex::new(HashMap::new()),
+            find: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -232,6 +243,11 @@ impl Remotes {
     }
 
     /// Connects to `connection`'s server, or hands back the live one already there.
+    /// `[net] find` changed: SFTP folders are listed with find over SSH first, or not.
+    pub fn set_find(&self, on: bool) {
+        self.find.store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
     pub fn connect_ssh(
         &self,
         connection: Connection,
@@ -257,6 +273,7 @@ impl Remotes {
                 sftp: Mutex::new(Arc::new(sftp)),
                 home,
                 since_ms: now_ms(),
+                find: std::sync::atomic::AtomicU8::new(FIND_UNKNOWN),
             })
         })??;
         let live = Arc::new(live);
@@ -336,13 +353,21 @@ impl Remotes {
         type Message = Result<Option<Vec<RawEntry>>, IpcError>;
         let (tx, rx) = std::sync::mpsc::channel::<Message>();
         let path = path.to_owned();
+        let use_find = self.find.load(std::sync::atomic::Ordering::Relaxed);
         let task = self.runtime.spawn(async move {
             let batches = tx.clone();
             let mut hand_over = |batch| {
                 let _ = batches.send(Ok(Some(batch)));
             };
             let result = match &server {
-                RemoteLink::Sftp(live) => live.sftp().list(&path, &mut hand_over).await,
+                RemoteLink::Sftp(live) => {
+                    if use_find && let Some(entries) = list_with_find(live, &path).await {
+                        hand_over(entries);
+                        Ok(())
+                    } else {
+                        live.sftp().list(&path, &mut hand_over).await
+                    }
+                }
                 RemoteLink::Dav(live) => live.client.list(&path, &mut hand_over).await,
             };
             let _ = tx.send(result.map(|()| None));
@@ -359,6 +384,53 @@ impl Remotes {
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Err(stopped()),
             }
+        }
+    }
+}
+
+/// `path` listed with find over SSH (B-31), its entries as SFTP's listing gives them;
+/// None to list it with SFTP instead. The connection is probed once first (13A fix X1);
+/// a refusal, a failed probe, a server too slow to answer or an answer too big turns find
+/// off for the connection (X10); any other failure sends only this folder to SFTP.
+async fn list_with_find(live: &LiveServer, path: &str) -> Option<Vec<RawEntry>> {
+    use std::sync::atomic::Ordering;
+    let off = |why: &crate::Fallback| {
+        live.find.store(FIND_OFF, Ordering::Relaxed);
+        tracing::info!(
+            ?why,
+            "find over SSH is off for this connection; listing with SFTP"
+        );
+    };
+    match live.find.load(Ordering::Relaxed) {
+        FIND_OFF => return None,
+        FIND_WORKS => {}
+        _ => match crate::probe_find(&live.session).await {
+            Ok(()) => live.find.store(FIND_WORKS, Ordering::Relaxed),
+            Err(why) => {
+                off(&why);
+                return None;
+            }
+        },
+    }
+    let dir = live.sftp().real_path(path).await.ok()?;
+    match crate::remote_find(&live.session, &dir).await {
+        Ok(records) => Some(
+            records
+                .iter()
+                .filter(|r| crate::is_one_name(&r.path))
+                .map(crate::raw_entry)
+                .collect(),
+        ),
+        Err(why) if why.is_for_the_connection() => {
+            off(&why);
+            None
+        }
+        Err(why) => {
+            tracing::info!(
+                ?why,
+                "find over SSH didn't list the folder; listing with SFTP"
+            );
+            None
         }
     }
 }

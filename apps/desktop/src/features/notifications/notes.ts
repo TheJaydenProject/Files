@@ -89,7 +89,12 @@ export function useNotes(): readonly Note[] {
 }
 
 export function usePoppedNote(): Note | null {
-  return useSyncExternalStore(subscribe, () => popped);
+  // The same snapshot when rendered to markup (the window corner's test).
+  return useSyncExternalStore(
+    subscribe,
+    () => popped,
+    () => popped,
+  );
 }
 
 export function resetNotesForTests(): void {

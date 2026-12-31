@@ -1,3 +1,4 @@
+import type { LayoutDto_Deserialize, LayoutDto_Serialize } from "../bindings";
 import { registerCommand } from "./registry";
 
 /** A tab named by its pane and its place in that pane's row. */
@@ -51,10 +52,17 @@ export interface FrameControls {
     fromTab: number,
     where: "newTab" | "otherPane",
   ): void;
+  /** `folder` in a new tab beside the source pane's shown tab, and shown, the cursor on
+   * `name` when given (`--open-tab`, `--select`, B-37). */
+  openTabAt(folder: string, name: string | null): void;
   /** Shows `name` in `folder` in the pane that isn't the source, its cursor on it. */
   showFileInOtherPane(folder: string, name: string): void;
   /** The folders the left and right panes show (Compare names its sides by them). */
   panePlaces(): { left: string | null; right: string | null };
+  /** The window tab shown, as Rust keeps layouts (Save workspace…, B-38). */
+  currentLayout(): LayoutDto_Deserialize | null;
+  /** The window tab shown takes `saved`'s frame and panes (Open workspace…, B-38). */
+  restoreLayout(saved: LayoutDto_Serialize): void;
 }
 
 /** How far "Widen the left/right pane" moves the split. */

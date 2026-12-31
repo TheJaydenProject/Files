@@ -11,6 +11,68 @@ pub struct HostSettings {
     /// In the order written; `~` and `%` tokens as written (the caller expands them).
     pub identity_files: Vec<String>,
     pub identities_only: bool,
+    /// `ProxyJump` (B-32): the hosts to cross first, in order; empty for none.
+    pub proxy_jump: Vec<JumpHop>,
+    /// A `ProxyJump` value that doesn't read, as written: the connection refuses and names
+    /// it rather than going straight to the host (13A fix X15).
+    pub proxy_jump_unread: Option<String>,
+    /// `ProxyCommand`, as written, unless `none`: Files runs none, so the connection
+    /// refuses and names it rather than going straight to the host (13A second round,
+    /// Y12).
+    pub proxy_command: Option<String>,
+}
+
+/// One host a connection crosses on its way (`[user@]host[:port]`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JumpHop {
+    pub user: Option<String>,
+    pub host: String,
+    pub port: Option<u16>,
+}
+
+/// A `ProxyJump` value: comma-separated hops, each `[user@]host[:port]`, an
+/// `ssh://[user@]host[:port]` form, or a `[v6]:port` address; `none` is none. A value with
+/// a hop that doesn't read is no jump at all.
+pub fn parse_proxy_jump(value: &str) -> Vec<JumpHop> {
+    let value = value.trim();
+    if value.is_empty() || value.eq_ignore_ascii_case("none") {
+        return Vec::new();
+    }
+    value
+        .split(',')
+        .map(|hop| jump_hop(hop.trim()))
+        .collect::<Option<Vec<_>>>()
+        .unwrap_or_default()
+}
+
+/// One hop: `[user@]host[:port]`, `ssh://...` or `[user@][v6]:port`.
+fn jump_hop(text: &str) -> Option<JumpHop> {
+    let text = text.strip_prefix("ssh://").unwrap_or(text);
+    let (user, place) = match text.rsplit_once('@') {
+        Some((user, place)) if !user.is_empty() => (Some(user.to_owned()), place),
+        Some(_) => return None,
+        None => (None, text),
+    };
+    let (host, port) = if let Some(rest) = place.strip_prefix('[') {
+        let (host, after) = rest.split_once(']')?;
+        let port = match after.strip_prefix(':') {
+            Some(port) => Some(port.parse().ok()?),
+            None if after.is_empty() => None,
+            None => return None,
+        };
+        (host, port)
+    } else {
+        match place.rsplit_once(':') {
+            Some((host, port)) => (host, Some(port.parse().ok()?)),
+            None => (place, None),
+        }
+    };
+    let is_plain = !host.is_empty() && !host.chars().any(|c| c.is_whitespace() || c == '/');
+    is_plain.then(|| JumpHop {
+        user,
+        host: host.to_owned(),
+        port,
+    })
 }
 
 /// A parsed config file.
@@ -67,6 +129,8 @@ impl SshConfig {
     pub fn resolve(&self, alias: &str) -> HostSettings {
         let mut out = HostSettings::default();
         let mut identities_only = None;
+        // ProxyJump and ProxyCommand: whichever comes first wins, as in OpenSSH.
+        let mut proxy: Option<(&str, &str)> = None;
         for block in self
             .blocks
             .iter()
@@ -81,11 +145,28 @@ impl SshConfig {
                     "identitiesonly" if identities_only.is_none() => {
                         identities_only = Some(value.eq_ignore_ascii_case("yes"));
                     }
+                    "proxyjump" | "proxycommand" if proxy.is_none() => {
+                        proxy = Some((key.as_str(), value.as_str()));
+                    }
                     _ => {}
                 }
             }
         }
         out.identities_only = identities_only.unwrap_or(false);
+        if let Some((key, value)) = proxy {
+            let is_none = value.trim().is_empty() || value.trim().eq_ignore_ascii_case("none");
+            if key == "proxycommand" {
+                // Files runs none (13A second round, Y12): kept, so the connection names it.
+                if !is_none {
+                    out.proxy_command = Some(value.to_owned());
+                }
+            } else {
+                out.proxy_jump = parse_proxy_jump(value);
+                if out.proxy_jump.is_empty() && !is_none {
+                    out.proxy_jump_unread = Some(value.to_owned());
+                }
+            }
+        }
         out
     }
 }
@@ -203,6 +284,88 @@ Host *
 "#;
 
     #[test]
+    fn proxyjump_parses_chain() {
+        let config = parse_ssh_config(
+            "Host inner\n  ProxyJump admin@bastion:2222,relay\nHost direct\n  ProxyJump none\nHost *\n  ProxyJump everyone-jump\n",
+        );
+        // The first value wins, as for every setting; hops in the order they're crossed.
+        assert_eq!(
+            config.resolve("inner").proxy_jump,
+            vec![
+                JumpHop {
+                    user: Some("admin".into()),
+                    host: "bastion".into(),
+                    port: Some(2222)
+                },
+                JumpHop {
+                    user: None,
+                    host: "relay".into(),
+                    port: None
+                },
+            ]
+        );
+        // `none` turns a jump from a later block off.
+        assert!(config.resolve("direct").proxy_jump.is_empty());
+        assert_eq!(config.resolve("other").proxy_jump.len(), 1);
+        // A bracketed IPv6 address with a port, and an ssh:// form.
+        assert_eq!(
+            parse_proxy_jump("[fe80::1]:2200,ssh://u@h:22"),
+            vec![
+                JumpHop {
+                    user: None,
+                    host: "fe80::1".into(),
+                    port: Some(2200)
+                },
+                JumpHop {
+                    user: Some("u".into()),
+                    host: "h".into(),
+                    port: Some(22)
+                },
+            ]
+        );
+        // Nothing usable is no jump.
+        assert!(parse_proxy_jump("").is_empty());
+        assert!(parse_proxy_jump("host:notaport").is_empty());
+        // 13A fix X15: a value that doesn't read is kept, so the connection can refuse
+        // and name it; none, or no ProxyJump, is no such value.
+        let config = parse_ssh_config(
+            "Host bad\n  ProxyJump host:notaport\nHost off\n  ProxyJump none\nHost *\n  User u\n",
+        );
+        assert_eq!(
+            config.resolve("bad").proxy_jump_unread.as_deref(),
+            Some("host:notaport")
+        );
+        assert!(config.resolve("bad").proxy_jump.is_empty());
+        assert_eq!(config.resolve("off").proxy_jump_unread, None);
+        assert_eq!(config.resolve("plain").proxy_jump_unread, None);
+    }
+
+    #[test]
+    fn a_proxy_command_is_kept_so_the_connection_can_name_it() {
+        // 13A second round, Y12: whichever of ProxyJump and ProxyCommand comes first wins,
+        // as in OpenSSH; `none` is none.
+        let config = parse_ssh_config(
+            "Host tunnel\n  ProxyCommand ssh -W %h:%p bastion\n  ProxyJump relay\nHost jumped\n  ProxyJump relay\n  ProxyCommand nc %h %p\nHost off\n  ProxyCommand none\n  ProxyJump relay\n",
+        );
+        let tunnel = config.resolve("tunnel");
+        assert_eq!(
+            tunnel.proxy_command.as_deref(),
+            Some("ssh -W %h:%p bastion")
+        );
+        assert!(
+            tunnel.proxy_jump.is_empty(),
+            "the later ProxyJump is passed over"
+        );
+        let jumped = config.resolve("jumped");
+        assert_eq!(jumped.proxy_command, None);
+        assert_eq!(jumped.proxy_jump.len(), 1);
+        let off = config.resolve("off");
+        assert_eq!(off.proxy_command, None);
+        assert!(off.proxy_jump.is_empty(), "ProxyCommand none came first");
+        assert_eq!(config.resolve("plain").proxy_command, None);
+    }
+
+    #[test]
     fn config_first_match_wins_and_wildcards_work() {
         let config = parse_ssh_config(CONFIG);
         // The first block's values win; later matching blocks fill what's left.
@@ -214,6 +377,9 @@ Host *
                 port: Some(2201),
                 identity_files: vec!["~/.ssh/id_ed25519".to_owned()],
                 identities_only: false,
+                proxy_jump: Vec::new(),
+                proxy_jump_unread: None,
+                proxy_command: None,
             }
         );
         // `*` matches any run of characters, and identity files add up in order.

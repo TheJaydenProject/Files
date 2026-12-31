@@ -452,10 +452,7 @@ pub fn sizes_calculate(
         ));
     }
     let sizes = &state.settings.config().sizes;
-    let caps = Caps {
-        depth: sizes.max_depth,
-        entries: sizes.max_entries,
-    };
+    let caps = caps_of(sizes);
     let app = window.app_handle().clone();
     let told = app.clone();
     let noted = app.clone();
@@ -514,10 +511,7 @@ pub fn sizes_quiet(
         return Ok(());
     }
     let sizes = &state.settings.config().sizes;
-    let caps = Caps {
-        depth: sizes.max_depth,
-        entries: sizes.max_entries,
-    };
+    let caps = caps_of(sizes);
     let app = window.app_handle().clone();
     std::thread::Builder::new()
         .name("quiet-sizes".into())
@@ -679,10 +673,7 @@ pub fn usage_open(
         ));
     }
     let sizes = &state.settings.config().sizes;
-    let caps = Caps {
-        depth: sizes.max_depth,
-        entries: sizes.max_entries,
-    };
+    let caps = caps_of(sizes);
     let key = usage_key(&window, request.tab);
     let app = window.app_handle().clone();
     let kept = app.clone();
@@ -853,6 +844,18 @@ pub fn usage_close(
         .remove(&usage_key(&window, request.tab));
 }
 
+/// The walk caps `[sizes]` sets (B-34), kept where a walk can use them.
+fn caps_of(sizes: &files_settings::SizesConfig) -> Caps {
+    // As Settings keeps them: at least a level and some entries, and never a walk that
+    // couldn't end or whose tree wouldn't fit in memory (64 levels, 5 million entries).
+    Caps {
+        depth: sizes.max_depth.clamp(1, 64),
+        entries: sizes
+            .max_entries
+            .clamp(1_000, files_settings::SIZES_MAX_ENTRIES),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use files_index::UsageNode;
@@ -861,6 +864,43 @@ mod tests {
 
     const DAY: i64 = 86_400_000;
     const NOW: i64 = 1_000 * DAY;
+
+    #[test]
+    fn caps_follow_settings() {
+        let sizes = |max_depth: u32, max_entries: u64| files_settings::SizesConfig {
+            max_depth,
+            max_entries,
+            ..files_settings::SizesConfig::default()
+        };
+        assert_eq!(
+            caps_of(&sizes(8, 25_000)),
+            Caps {
+                depth: 8,
+                entries: 25_000
+            }
+        );
+        assert_eq!(
+            caps_of(&files_settings::SizesConfig::default()),
+            Caps::default()
+        );
+        // A hand-edited config.toml can't ask for a walk of nothing, nor an endless one.
+        assert_eq!(
+            caps_of(&sizes(0, 3)),
+            Caps {
+                depth: 1,
+                entries: 1_000
+            }
+        );
+        // 13A fix X19 (review A-M6): at most 5 million entries, about 1 GB of tree.
+        assert_eq!(
+            caps_of(&sizes(9_999, u64::MAX)),
+            Caps {
+                depth: 64,
+                entries: files_settings::SIZES_MAX_ENTRIES,
+            }
+        );
+        assert_eq!(files_settings::SIZES_MAX_ENTRIES, 5_000_000);
+    }
 
     fn tab(n: u32) -> TabKey {
         TabKey {

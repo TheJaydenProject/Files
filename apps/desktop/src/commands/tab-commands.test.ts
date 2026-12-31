@@ -24,9 +24,12 @@ const frame: FrameControls = {
   moveArea: (by) => calls.push(`area ${by}`),
   openPlace: (place, fromTab, where) =>
     calls.push(`open ${place} from ${fromTab} in ${where}`),
+  openTabAt: (folder, name) => calls.push(`tab ${folder} ${name}`),
   showFileInOtherPane: (folder, name) =>
     calls.push(`show ${name} in ${folder}`),
   panePlaces: () => ({ left: null, right: null }),
+  currentLayout: () => null,
+  restoreLayout: () => calls.push("restore"),
 };
 const pane = {
   moveCursor() {},

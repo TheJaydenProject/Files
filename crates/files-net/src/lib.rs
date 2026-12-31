@@ -14,6 +14,7 @@ mod link_ops;
 mod questions;
 mod remote;
 mod remote_edit;
+mod remote_find;
 mod sftp;
 mod smb;
 mod ssh;
@@ -40,13 +41,17 @@ pub use remote_edit::{
     discard_edit, edit_copy_path, has_program_to_open, has_unsent_change, host_url, is_program,
     is_program_with, mark_of_the_web, start_edit, upload_edit,
 };
+pub use remote_find::{
+    EntryRecord, Fallback, LIST_COMMAND, PROBE_ANSWER, PROBE_COMMAND, parse_listing, probe_find,
+    probe_passes, raw_entry, remote_find,
+};
 pub use sftp::{RemoteCaps, RemoteStat, SFTP_CAPS, SftpClient, is_one_name};
 pub use smb::{
     DriveMaps, WindowsWnet, Wnet, WnetError, disconnect_drive, free_letters, list_shares,
     map_drive, server_and_share, sign_in, wnet_error,
 };
 pub use ssh::{
-    CONNECT_TIMEOUT, CredentialStore, IDLE_TIMEOUT, KeepPins, SecretStore, SshContext, SshSession,
-    connect,
+    AgentSource, CONNECT_TIMEOUT, CredentialStore, IDLE_TIMEOUT, KeepPins, SecretStore, SshContext,
+    SshSession, agent_order, connect,
 };
-pub use ssh_config::{HostSettings, SshConfig, parse_ssh_config};
+pub use ssh_config::{HostSettings, JumpHop, SshConfig, parse_proxy_jump, parse_ssh_config};

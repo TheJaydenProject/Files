@@ -14,6 +14,10 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING, D3D11CreateDevice, ID3D11Device,
     ID3D11DeviceContext, ID3D11Texture2D,
 };
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB,
+    DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DXGI_FORMAT_R16G16B16A16_FLOAT,
+};
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::System::WinRT::Direct3D11::CreateDirect3D11DeviceFromDXGIDevice;
 use windows::core::Interface;
@@ -107,9 +111,28 @@ impl D3d {
         width: u32,
         height: u32,
     ) -> io::Result<(u32, u32, Vec<u8>)> {
+        self.read_pixels(texture, width, height, 4)
+    }
+
+    /// The texture's pixels, `bytes_per_pixel` each (4 for BGRA, 8 for the 16-bit floats
+    /// of an HDR capture), top row first, the rows packed. A texture whose own format
+    /// takes another size is refused (13A fix X21): its rows would be read past their end.
+    pub fn read_pixels(
+        &self,
+        texture: &ID3D11Texture2D,
+        width: u32,
+        height: u32,
+        bytes_per_pixel: usize,
+    ) -> io::Result<(u32, u32, Vec<u8>)> {
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         // SAFETY: fills a local description of a live texture.
         unsafe { texture.GetDesc(&raw mut desc) };
+        if bytes_per_pixel_of(desc.Format) != Some(bytes_per_pixel) {
+            return Err(io::Error::other(format!(
+                "the picture came in a pixel format ({}) other than the one asked for",
+                desc.Format.0
+            )));
+        }
         let (width, height) = (width.min(desc.Width), height.min(desc.Height));
         let staging_desc = D3D11_TEXTURE2D_DESC {
             Usage: D3D11_USAGE_STAGING,
@@ -128,15 +151,21 @@ impl D3d {
         }?;
         let staging = staging.ok_or_else(|| io::Error::other("Direct3D made no texture"))?;
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-        let row = width as usize * 4;
+        let row = width as usize * bytes_per_pixel;
         let mut pixels = Vec::with_capacity(row * height as usize);
         // SAFETY: both textures belong to this device and share size and format; the
-        // mapped memory is read only while mapped, row by row within RowPitch, which is
-        // at least the texture's width in bytes.
+        // mapped memory is read only while mapped, row by row, each row checked to lie
+        // within RowPitch first.
         unsafe {
             self.context.CopyResource(&staging, texture);
             self.context
                 .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&raw mut mapped))?;
+            if (mapped.RowPitch as usize) < row {
+                self.context.Unmap(&staging, 0);
+                return Err(io::Error::other(
+                    "Direct3D mapped rows shorter than the picture's",
+                ));
+            }
             let base = mapped.pData.cast::<u8>();
             for y in 0..height as usize {
                 let line = std::slice::from_raw_parts(base.add(y * mapped.RowPitch as usize), row);
@@ -148,9 +177,82 @@ impl D3d {
     }
 }
 
+/// The bytes one pixel of `format` takes, for the formats Files reads back: the 8-bit
+/// BGRA and RGBA of SDR captures and the 16-bit floats of HDR ones; None for others.
+fn bytes_per_pixel_of(format: DXGI_FORMAT) -> Option<usize> {
+    match format {
+        DXGI_FORMAT_B8G8R8A8_UNORM
+        | DXGI_FORMAT_B8G8R8A8_UNORM_SRGB
+        | DXGI_FORMAT_R8G8B8A8_UNORM
+        | DXGI_FORMAT_R8G8B8A8_UNORM_SRGB => Some(4),
+        DXGI_FORMAT_R16G16B16A16_FLOAT => Some(8),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A 4 x 2 BGRA texture on WARP, every pixel `value`.
+    fn bgra_texture(d3d: &D3d, value: u8) -> ID3D11Texture2D {
+        use windows::Win32::Graphics::Direct3D11::{
+            D3D11_BIND_SHADER_RESOURCE, D3D11_SUBRESOURCE_DATA, D3D11_USAGE_DEFAULT,
+        };
+        use windows::Win32::Graphics::Dxgi::Common::{
+            DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC,
+        };
+        let bytes = [value; 4 * 2 * 4];
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: 4,
+            Height: 2,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            ..Default::default()
+        };
+        let data = D3D11_SUBRESOURCE_DATA {
+            pSysMem: bytes.as_ptr().cast(),
+            SysMemPitch: 16,
+            SysMemSlicePitch: 0,
+        };
+        let mut texture = None;
+        // SAFETY: `bytes` outlives the call, which copies it; `texture` is a local.
+        unsafe {
+            d3d.device.CreateTexture2D(
+                &raw const desc,
+                Some(&raw const data),
+                Some(&raw mut texture),
+            )
+        }
+        .unwrap();
+        texture.unwrap()
+    }
+
+    #[test]
+    fn a_texture_is_read_by_its_own_pixel_size_only() {
+        // 13A fix X21 (review A-M8): asked for 8 bytes a pixel from a 4-byte texture, the
+        // read went past each mapped row; it is refused, and the right size reads.
+        let d3d = D3d::first_of(&[drivers()[1]]).unwrap();
+        let texture = bgra_texture(&d3d, 7);
+        assert!(d3d.read_pixels(&texture, 4, 2, 8).is_err());
+        let (width, height, pixels) = d3d.read_pixels(&texture, 4, 2, 4).unwrap();
+        assert_eq!((width, height), (4, 2));
+        assert_eq!(pixels, vec![7; 32]);
+        assert_eq!(
+            bytes_per_pixel_of(DXGI_FORMAT(10)),
+            Some(8),
+            "16-bit floats"
+        );
+        assert_eq!(bytes_per_pixel_of(DXGI_FORMAT(87)), Some(4), "BGRA");
+        assert_eq!(bytes_per_pixel_of(DXGI_FORMAT(2)), None);
+    }
 
     #[test]
     fn a_pc_without_a_graphics_card_still_gets_a_device() {

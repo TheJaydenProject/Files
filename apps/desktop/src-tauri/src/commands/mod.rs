@@ -4,6 +4,7 @@ pub mod archive;
 pub mod bin;
 pub mod capture;
 pub mod clipboard;
+pub mod cloud;
 pub mod compare;
 pub mod dragdrop;
 pub mod editor;

@@ -422,6 +422,23 @@ struct Pending {
     is_new: bool,
 }
 
+/// The settings the helper starts with, for the tray's thread to apply once it runs;
+/// what holds for the whole process holds now, not once main connects and pushes them
+/// again (13A second round, Y4).
+fn first_settings(options: &HelperOptions) -> Pending {
+    apply_to_process(&options.settings);
+    Pending {
+        settings: options.settings.clone(),
+        is_new: true,
+    }
+}
+
+/// What of `settings` holds for every thread of the helper, not only the tray's: every
+/// capture after this takes it (13A fix X32).
+fn apply_to_process(settings: &CaptureSettings) {
+    files_win::set_hdr_tonemap(settings.hdr_tonemap);
+}
+
 /// Runs the helper until it's told to exit: its exit code.
 pub fn run_helper(options: HelperOptions) -> i32 {
     // One helper per data folder: a second one ends at once.
@@ -461,10 +478,7 @@ pub fn run_helper(options: HelperOptions) -> i32 {
         Arc::clone(&link_now),
         Arc::clone(&link_now),
     );
-    let pending = Arc::new(Mutex::new(Pending {
-        settings: options.settings.clone(),
-        is_new: true,
-    }));
+    let pending = Arc::new(Mutex::new(first_settings(&options)));
     let pushed = Arc::clone(&pending);
     let (requests, asked) = mpsc::channel();
     let captures = Captures {
@@ -481,6 +495,7 @@ pub fn run_helper(options: HelperOptions) -> i32 {
             on_hold: Arc::new(move |hold| quitter.hold_win_e(hold)),
             // Keys are tied to the thread that registers them: the tray's applies them.
             on_settings: Arc::new(move |settings| {
+                apply_to_process(&settings);
                 *lock(&pushed) = Pending {
                     settings,
                     is_new: true,
@@ -671,6 +686,28 @@ impl KeyBackend for WindowsKeys {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_settings_it_starts_with_hold_before_main_connects() {
+        // Y4: `[captures] hdr_tonemap = false` holds for the first capture, not only once
+        // main connects and pushes the settings again.
+        let options = HelperOptions {
+            role: "capture-test".into(),
+            pipe: String::new(),
+            files_exe: PathBuf::new(),
+            hold_win_e: false,
+            settings: CaptureSettings {
+                hdr_tonemap: false,
+                ..CaptureSettings::default()
+            },
+            takes_keys: false,
+        };
+        let pending = first_settings(&options);
+        assert!(!pending.settings.hdr_tonemap);
+        assert!(!files_win::hdr_tonemap(), "the process takes it at once");
+        apply_to_process(&CaptureSettings::default());
+        assert!(files_win::hdr_tonemap());
+    }
 
     #[test]
     fn only_the_everyday_helper_takes_the_keys() {

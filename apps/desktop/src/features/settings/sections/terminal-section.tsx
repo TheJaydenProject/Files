@@ -62,7 +62,7 @@ export function TerminalSection({
   save,
   saveError,
 }: SectionProps) {
-  const { shell, program, size, close, history } = config.terminal;
+  const { shell, program, size, close, history, marks } = config.terminal;
   return (
     <section className="settings-section" aria-labelledby="settings-terminal">
       <h3 id="settings-terminal">Terminal</h3>
@@ -151,6 +151,16 @@ export function TerminalSection({
           label="Close the terminal when the shell exits"
           help="Off, the panel stays with the shell's last words until Ctrl+J hides it."
           isOn={close}
+          save={save}
+          saveError={saveError}
+        />
+      )}
+      {isShown(ROW_WORDS.terminalMarks) && (
+        <SwitchRow
+          settingKey="terminal.marks"
+          label="Follow other shells' folder marks"
+          help="Git Bash, cmd and WSL prompts can print where they are (OSC 7, OSC 9;9). Files only moves the pane by them, never runs anything. Off until you turn it on, since any program's output can print one."
+          isOn={marks}
           save={save}
           saveError={saveError}
         />

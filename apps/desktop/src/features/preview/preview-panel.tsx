@@ -6,9 +6,15 @@ import {
   useRef,
   useState,
 } from "react";
-import { commands } from "../../bindings";
+import { type CloudBadge, commands } from "../../bindings";
+import { activePane } from "../panes/active-pane";
+import { HandlerPreview, takePanel } from "./handler-preview";
+import { MediaPreview } from "./media-preview";
 import {
+  asksBeforeReading,
   decodeText,
+  nextShown,
+  onlineOnlyNote,
   previewKind,
   TEXT_LIMIT,
   textNote,
@@ -32,12 +38,28 @@ export interface PreviewTarget {
   isDir: boolean;
   /** Changes when the file does, so a changed file is read again. */
   modifiedMs: number;
+  /** Its cloud state: an online-only file is read only when asked (13A fix X4). */
+  cloud?: CloudBadge | null;
 }
 
 type Shown =
   | { kind: "message"; text: string }
+  /** An online-only file: reading it downloads it, so the person asks (X4). */
+  | { kind: "online"; text: string }
   | { kind: "text"; text: string; note: string | null }
-  | { kind: "picture"; url: string; isPdf: boolean };
+  | { kind: "picture"; url: string; isPdf: boolean }
+  | {
+      kind: "media";
+      media: "video" | "audio";
+      url: string;
+      name: string;
+      /** The file and the "Show again" count it was read for: a growing file keeps
+       * playing (X24). */
+      path: string;
+      reload: number;
+    }
+  /** A kind Files can't read, offered to Windows' preview handler for it (B-26). */
+  | { kind: "handler"; path: string; fallback: string };
 
 /**
  * Opens a file for the panel and reads what it shows: a picture's URL (a PDF's is its
@@ -45,7 +67,9 @@ type Shown =
  */
 async function load(
   path: string,
-  kind: "text" | "picture" | "pdf",
+  name: string,
+  kind: "text" | "picture" | "pdf" | "video" | "audio",
+  reload: number,
 ): Promise<Shown> {
   const opened =
     kind === "pdf"
@@ -55,6 +79,9 @@ async function load(
     return { kind: "message", text: opened.error.message };
   }
   const { url, size } = opened.data;
+  if (kind === "video" || kind === "audio") {
+    return { kind: "media", media: kind, url, name, path, reload };
+  }
   if (kind !== "text") return { kind: "picture", url, isPdf: kind === "pdf" };
   try {
     const answer = await fetch(url, {
@@ -98,6 +125,8 @@ export function PreviewPanel({
   });
   // The picture's own width, once it has loaded: a zoom is a fraction of it.
   const [natural, setNatural] = useState(0);
+  // This panel's own handler window, whichever file it shows (13A fix X7).
+  const [hostPanel] = useState(takePanel);
   const bodyRef = useRef<HTMLDivElement>(null);
   const drag = useRef<{ x: number; width: number; most: number } | null>(null);
 
@@ -106,6 +135,9 @@ export function PreviewPanel({
   const size = target?.size ?? 0;
   const isDir = target?.isDir ?? false;
   const modifiedMs = target?.modifiedMs ?? 0;
+  const cloud = target?.cloud ?? null;
+  // The online-only file the person asked to preview, which may download it (X4).
+  const [askedPath, setAskedPath] = useState<string | null>(null);
   useEffect(() => {
     // `reload` and `modifiedMs` only say when to read the file again.
     void reload;
@@ -119,22 +151,32 @@ export function PreviewPanel({
       setShown({ kind: "message", text: "Folders have no preview." });
       return;
     }
+    // Reading an online-only file downloads it: nothing is read until asked (13A fix X4).
+    if (asksBeforeReading({ cloud, isDir }) && askedPath !== path) {
+      setShown({ kind: "online", text: onlineOnlyNote(size) });
+      return;
+    }
     const kind = previewKind(name, size);
     if (typeof kind === "object") {
-      setShown({ kind: "message", text: kind.unsupported });
-      return;
+      // Offered to Windows' handler once the cursor rests, as reading a file waits; it
+      // says the kind's words itself when there's none, or handlers are off.
+      setShown({ kind: "message", text: "" });
+      const offered = setTimeout(() => {
+        setShown({ kind: "handler", path, fallback: kind.unsupported });
+      }, SETTLE_MS);
+      return () => clearTimeout(offered);
     }
     let isCurrent = true;
     const timer = setTimeout(() => {
-      void load(path, kind).then((next) => {
-        if (isCurrent) setShown(next);
+      void load(path, name, kind, reload).then((next) => {
+        if (isCurrent) setShown((prev) => nextShown(prev, next));
       });
     }, SETTLE_MS);
     return () => {
       isCurrent = false;
       clearTimeout(timer);
     };
-  }, [path, name, size, isDir, modifiedMs, reload]);
+  }, [path, name, size, isDir, modifiedMs, reload, cloud, askedPath]);
 
   /** Its own width, and the fraction of it the picture shows at while it fits. */
   const onPictureLoad = (e: SyntheticEvent<HTMLImageElement>) => {
@@ -219,6 +261,35 @@ export function PreviewPanel({
                 {shown.text}
               </pre>
             </>
+          )}
+          {shown.kind === "online" && (
+            <div className="preview-message">
+              <p role="status">{shown.text}</p>
+              <button
+                type="button"
+                className="button"
+                onClick={() => setAskedPath(path)}
+              >
+                Preview it
+              </button>
+            </div>
+          )}
+          {shown.kind === "handler" && (
+            <HandlerPreview
+              key={shown.path}
+              path={shown.path}
+              panel={hostPanel}
+              fallback={shown.fallback}
+            />
+          )}
+          {shown.kind === "media" && (
+            <MediaPreview
+              key={shown.url}
+              kind={shown.media}
+              name={shown.name}
+              url={shown.url}
+              onOpenInApp={() => activePane()?.open()}
+            />
           )}
           {shown.kind === "picture" && (
             <img

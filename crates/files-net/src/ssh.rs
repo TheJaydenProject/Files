@@ -78,6 +78,8 @@ pub struct SshContext {
     pub secrets: Arc<dyn SecretStore>,
     /// The agent's named pipe (`\\.\pipe\openssh-ssh-agent`); None asks no agent.
     pub agent: Option<String>,
+    /// Pageant (PuTTY's agent) is asked after the OpenSSH agent, when it runs (B-32).
+    pub pageant: bool,
     pub connect_timeout: Duration,
 }
 
@@ -91,6 +93,7 @@ impl SshContext {
             on_pin: None,
             secrets,
             agent: None,
+            pageant: false,
             connect_timeout: CONNECT_TIMEOUT,
         }
     }
@@ -103,6 +106,9 @@ pub struct SshSession {
     port: u16,
     user: String,
     notes: Vec<String>,
+    /// The jump hosts crossed on the way (ProxyJump, B-32), first to last: their
+    /// connections carry this one, so they live as long as it does.
+    jumps: Vec<SshSession>,
 }
 
 impl SshSession {
@@ -138,6 +144,12 @@ struct Target {
     user: String,
     identity_files: Vec<PathBuf>,
     identities_only: bool,
+    /// ProxyJump's hosts to cross first (B-32).
+    jumps: Vec<crate::JumpHop>,
+    /// A ProxyJump that doesn't read, as written (13A fix X15).
+    jump_unread: Option<String>,
+    /// A ProxyCommand, as written: Files runs none (13A second round, Y12).
+    proxy_command: Option<String>,
 }
 
 /// The user an SSH connection signs in as: its own, else the one `~/.ssh/config` gives,
@@ -178,7 +190,46 @@ impl Target {
             user,
             identity_files,
             identities_only: settings.identities_only,
+            jumps: settings.proxy_jump.clone(),
+            jump_unread: settings.proxy_jump_unread.clone(),
+            proxy_command: settings.proxy_command.clone(),
         }
+    }
+
+    /// Refuses a ProxyJump that doesn't read, or a ProxyCommand (Y12), naming it, before
+    /// anything is sent: the config said to reach the host through something else, so it
+    /// isn't reached straight.
+    fn refuse_unread_proxy(&self, name: &str) -> Result<(), IpcError> {
+        let refused = |why: String| Err(IpcError::new(ErrorCode::Invalid, why));
+        if let Some(value) = &self.proxy_command {
+            return refused(format!(
+                "~/.ssh/config gives {name} a ProxyCommand, “{value}”, and Files doesn't run one, so Files didn't connect."
+            ));
+        }
+        match &self.jump_unread {
+            Some(value) => refused(format!(
+                "The ProxyJump that ~/.ssh/config gives {name}, “{value}”, isn't one Files can read, so Files didn't connect."
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// A jump host as a server of its own: its name resolved through `~/.ssh/config` as
+    /// any host's is (HostName, User, Port, IdentityFile), with no jumps of its own.
+    fn of_hop(hop: &crate::JumpHop, ctx: &SshContext) -> (Target, Connection) {
+        let connection = Connection {
+            id: format!("jump:{}", hop.host),
+            kind: crate::ConnKind::Ssh,
+            name: hop.host.clone(),
+            host: hop.host.clone(),
+            user: hop.user.clone().unwrap_or_default(),
+            port: hop.port,
+            path: None,
+            options: std::collections::BTreeMap::new(),
+        };
+        let mut target = Target::of(&connection, ctx);
+        target.jumps.clear();
+        (target, connection)
     }
 
     /// `host` or `host:port`, as messages name the server.
@@ -288,7 +339,13 @@ fn client_config(recorded: &[russh::keys::Algorithm]) -> client::Config {
 
 /// Connects and exchanges keys within the connect timeout, stopping at a key that isn't
 /// known; the person is asked about a new key afterwards, never while the clock runs.
-async fn handshake(target: &Target, ctx: &SshContext) -> Result<client::Handle<Client>, Refused> {
+/// `via` is the jump host the connection goes through (a direct-tcpip channel), or None
+/// for a TCP connection of its own.
+async fn handshake(
+    target: &Target,
+    ctx: &SshContext,
+    via: Option<&client::Handle<Client>>,
+) -> Result<client::Handle<Client>, Refused> {
     let seen = Arc::new(Mutex::new(None));
     let handler = Client {
         host: target.host.clone(),
@@ -298,12 +355,31 @@ async fn handshake(target: &Target, ctx: &SshContext) -> Result<client::Handle<C
     };
     let recorded = lock(&ctx.host_keys).recorded_algorithms(&target.host, target.port);
     let attempt = async {
-        let stream = tokio::net::TcpStream::connect((target.host.as_str(), target.port))
-            .await
-            .map_err(|e| unreachable(target, &e))?;
-        client::connect_stream(Arc::new(client_config(&recorded)), stream, handler)
-            .await
-            .map_err(|e| lost(target, &e))
+        let config = Arc::new(client_config(&recorded));
+        match via {
+            Some(jump) => {
+                let channel = jump
+                    .channel_open_direct_tcpip(
+                        target.host.as_str(),
+                        u32::from(target.port),
+                        "127.0.0.1",
+                        0,
+                    )
+                    .await
+                    .map_err(|e| through_jump_refused(target, &e))?;
+                client::connect_stream(config, channel.into_stream(), handler)
+                    .await
+                    .map_err(|e| lost(target, &e))
+            }
+            None => {
+                let stream = tokio::net::TcpStream::connect((target.host.as_str(), target.port))
+                    .await
+                    .map_err(|e| unreachable(target, &e))?;
+                client::connect_stream(config, stream, handler)
+                    .await
+                    .map_err(|e| lost(target, &e))
+            }
+        }
     };
     let result = match tokio::time::timeout(ctx.connect_timeout, attempt).await {
         Ok(result) => result,
@@ -342,6 +418,17 @@ fn unreachable(target: &Target, e: &std::io::Error) -> IpcError {
     IpcError::new(ErrorCode::RemoteDown, message)
         .with_detail(e.to_string())
         .retryable()
+}
+
+/// The jump host wouldn't open a way to the next server (its own rules, or the next
+/// server isn't reachable from it).
+fn through_jump_refused(target: &Target, e: &russh::Error) -> IpcError {
+    IpcError::new(
+        ErrorCode::RemoteDown,
+        format!("The jump host couldn't reach {}.", target.label()),
+    )
+    .with_detail(e.to_string())
+    .retryable()
 }
 
 fn lost(target: &Target, e: &russh::Error) -> IpcError {
@@ -392,7 +479,34 @@ pub async fn connect(
     ask: &dyn Questions,
 ) -> Result<SshSession, IpcError> {
     let target = Target::of(connection, ctx);
-    let handle = match handshake(&target, ctx).await {
+    target.refuse_unread_proxy(connection.host.trim())?;
+    // ProxyJump (B-32): each hop is a server of its own, its key checked and its sign-in
+    // asked, and each next one is reached through the one before. A hop's own ProxyJump
+    // isn't followed (one level, ruling R4), but one that doesn't read refuses too, as
+    // does a hop's ProxyCommand.
+    let mut jumps: Vec<SshSession> = Vec::new();
+    for hop in &target.jumps {
+        let (hop_target, hop_connection) = Target::of_hop(hop, ctx);
+        hop_target.refuse_unread_proxy(&hop.host)?;
+        let via = jumps.last().map(|s| &s.handle);
+        let session = connect_one(&hop_target, &hop_connection, ctx, ask, via).await?;
+        jumps.push(session);
+    }
+    let via = jumps.last().map(|s| &s.handle);
+    let mut session = connect_one(&target, connection, ctx, ask, via).await?;
+    session.jumps = jumps;
+    Ok(session)
+}
+
+/// One server's handshake and sign-in, over its own TCP connection or through `via`.
+async fn connect_one(
+    target: &Target,
+    connection: &Connection,
+    ctx: &SshContext,
+    ask: &dyn Questions,
+    via: Option<&client::Handle<Client>>,
+) -> Result<SshSession, IpcError> {
+    let handle = match handshake(target, ctx, via).await {
         Ok(handle) => handle,
         Err(Refused::NewKey(key, print)) => {
             let question = Question::HostKey {
@@ -402,24 +516,24 @@ pub async fn connect(
                 fingerprint: print.0,
             };
             if ask.ask(question).await != Answer::Yes {
-                return Err(cancelled(&target));
+                return Err(cancelled(target));
             }
             let (name, value) = lock(&ctx.host_keys).pin(&target.host, target.port, &key);
             if let Some(keep) = &ctx.on_pin {
                 keep(&name, &value);
             }
             // Again with the key now known; any other key this time is refused.
-            match handshake(&target, ctx).await {
+            match handshake(target, ctx, via).await {
                 Ok(handle) => handle,
                 Err(Refused::NewKey(_, print)) => {
-                    return Err(changed(&target, &crate::fingerprint(&key), &print));
+                    return Err(changed(target, &crate::fingerprint(&key), &print));
                 }
-                Err(Refused::Changed(old, new)) => return Err(changed(&target, &old, &new)),
+                Err(Refused::Changed(old, new)) => return Err(changed(target, &old, &new)),
                 Err(Refused::Revoked(key)) => return Err(revoked(&target.label(), &key)),
                 Err(Refused::Failed(e)) => return Err(e),
             }
         }
-        Err(Refused::Changed(old, new)) => return Err(changed(&target, &old, &new)),
+        Err(Refused::Changed(old, new)) => return Err(changed(target, &old, &new)),
         Err(Refused::Revoked(key)) => return Err(revoked(&target.label(), &key)),
         Err(Refused::Failed(e)) => return Err(e),
     };
@@ -435,8 +549,9 @@ pub async fn connect(
         port: target.port,
         user: target.user.clone(),
         notes: Vec::new(),
+        jumps: Vec::new(),
     };
-    if sign_in(&mut session, &target, &for_secret, ctx, ask).await? {
+    if sign_in(&mut session, target, &for_secret, ctx, ask).await? {
         Ok(session)
     } else {
         Err(IpcError::new(
@@ -469,10 +584,7 @@ async fn sign_in(
     };
     let offers = |method: MethodKind| offered.contains(&method);
     if offers(MethodKind::PublicKey) {
-        if !target.identities_only
-            && let Some(pipe) = &ctx.agent
-            && by_agent(session, target, pipe).await?
-        {
+        if !target.identities_only && by_agents(session, target, ctx).await? {
             return Ok(true);
         }
         for file in &target.identity_files {
@@ -490,21 +602,73 @@ async fn sign_in(
     Ok(false)
 }
 
-/// The Windows OpenSSH agent's keys; an agent that isn't running is no failure.
-async fn by_agent(session: &mut SshSession, target: &Target, pipe: &str) -> Result<bool, IpcError> {
-    let Ok(mut agent) = russh::keys::agent::client::AgentClient::connect_named_pipe(pipe).await
-    else {
-        return Ok(false);
-    };
-    let Ok(identities) = agent.request_identities().await else {
-        return Ok(false);
-    };
-    for identity in identities {
-        let key = identity.public_key().into_owned();
+/// An SSH agent sign-in asks, in `agent_order`'s order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgentSource {
+    /// The Windows OpenSSH agent, at this named pipe.
+    OpenSsh(String),
+    /// PuTTY's Pageant (B-32).
+    Pageant,
+}
+
+/// The agents a sign-in asks, in order: the Windows OpenSSH agent, then Pageant.
+pub fn agent_order(ctx: &SshContext) -> Vec<AgentSource> {
+    let mut order: Vec<AgentSource> = ctx
+        .agent
+        .iter()
+        .cloned()
+        .map(AgentSource::OpenSsh)
+        .collect();
+    if ctx.pageant {
+        order.push(AgentSource::Pageant);
+    }
+    order
+}
+
+/// An agent of either kind, so the keys of all of them can be offered in one order.
+type AnyAgent = russh::keys::agent::client::AgentClient<
+    Box<dyn russh::keys::agent::client::AgentStream + Send + Unpin + 'static>,
+>;
+
+/// Signs in with the agents' keys. Every running agent is asked for its keys first, so
+/// those the host's IdentityFile names go before any other whichever agent holds them
+/// (13A second round, Y10); an agent that isn't running is no failure.
+async fn by_agents(
+    session: &mut SshSession,
+    target: &Target,
+    ctx: &SshContext,
+) -> Result<bool, IpcError> {
+    use russh::keys::agent::client::AgentClient;
+    let mut agents: Vec<AnyAgent> = Vec::new();
+    let mut held = Vec::new();
+    for source in agent_order(ctx) {
+        let connected = match source {
+            AgentSource::OpenSsh(pipe) => AgentClient::connect_named_pipe(&pipe)
+                .await
+                .map(AgentClient::dynamic),
+            AgentSource::Pageant => AgentClient::connect_pageant()
+                .await
+                .map(AgentClient::dynamic),
+        };
+        let Ok(mut agent) = connected else {
+            continue;
+        };
+        let Ok(identities) = agent.request_identities().await else {
+            continue;
+        };
+        held.push(
+            identities
+                .iter()
+                .map(|identity| identity.public_key().into_owned())
+                .collect(),
+        );
+        agents.push(agent);
+    }
+    for (key, at) in offer_order(held, &listed_keys(target)) {
         let hash = rsa_hash(session, &key).await;
         match session
             .handle
-            .authenticate_publickey_with(&target.user, key, hash, &mut agent)
+            .authenticate_publickey_with(&target.user, key, hash, &mut agents[at])
             .await
         {
             Ok(result) if result.success() => return Ok(true),
@@ -514,6 +678,35 @@ async fn by_agent(session: &mut SshSession, target: &Target, pipe: &str) -> Resu
         }
     }
     Ok(false)
+}
+
+/// The keys each agent holds (in `agent_order`'s order), in the order they are offered,
+/// each with the agent that signs for it: those the host's IdentityFile names first (13A
+/// fix X11), so the right key goes before the server's limit on tries; the rest in the
+/// agents' order. Keys match by their data, not their comments.
+fn offer_order(held: Vec<Vec<PublicKey>>, listed: &[PublicKey]) -> Vec<(PublicKey, usize)> {
+    let mut keys: Vec<(PublicKey, usize)> = held
+        .into_iter()
+        .enumerate()
+        .flat_map(|(at, keys)| keys.into_iter().map(move |key| (key, at)))
+        .collect();
+    // A stable sort across every agent: false (listed) before true.
+    keys.sort_by_key(|(key, _)| !listed.iter().any(|l| l.key_data() == key.key_data()));
+    keys
+}
+
+/// The public halves of the host's IdentityFile keys, from the `.pub` file beside each;
+/// a key without one is just not put first.
+fn listed_keys(target: &Target) -> Vec<PublicKey> {
+    target
+        .identity_files
+        .iter()
+        .filter_map(|file| {
+            let mut public = file.clone().into_os_string();
+            public.push(".pub");
+            russh::keys::load_public_key(PathBuf::from(public)).ok()
+        })
+        .collect()
 }
 
 /// The hash an RSA key signs with on this server; None for other keys.
@@ -704,6 +897,50 @@ mod tests {
         assert_eq!(
             refused.detail.as_deref(),
             Some("Revoked key: ssh-ed25519 SHA256:abc")
+        );
+    }
+
+    fn a_key(comment: &str) -> PublicKey {
+        let private =
+            russh::keys::PrivateKey::random(&mut rand::rng(), russh::keys::Algorithm::Ed25519)
+                .unwrap();
+        let mut key = private.public_key().clone();
+        key.set_comment(comment);
+        key
+    }
+
+    #[test]
+    fn agent_keys_the_host_names_are_offered_first() {
+        // 13A fix X11 (review A-I3): the key IdentityFile names goes before the others an
+        // agent holds, so it is offered before the server's limit on tries; the rest keep
+        // the agent's order. A .pub file's comment needn't match the agent's.
+        let (work, home, named) = (a_key("work"), a_key("home"), a_key("in the agent"));
+        let mut listed = named.clone();
+        listed.set_comment("in the .pub file");
+        let keys = |offered: Vec<(PublicKey, usize)>| -> Vec<PublicKey> {
+            offered.into_iter().map(|(key, _)| key).collect()
+        };
+        let one_agent = vec![vec![work.clone(), home.clone(), named.clone()]];
+        let offered = offer_order(one_agent, std::slice::from_ref(&listed));
+        assert_eq!(keys(offered), [named.clone(), work.clone(), home.clone()]);
+        // Nothing named, or none of the agent's: the agent's order.
+        assert_eq!(
+            keys(offer_order(vec![vec![work.clone(), home.clone()]], &[])),
+            [work.clone(), home.clone()]
+        );
+        assert_eq!(
+            keys(offer_order(
+                vec![vec![work.clone(), home.clone()]],
+                &[a_key("elsewhere")]
+            )),
+            [work.clone(), home.clone()]
+        );
+        // 13A second round, Y10: across agents too. Pageant holds the named key, the
+        // OpenSSH agent the others: it goes first, and is signed for by Pageant.
+        let two_agents = vec![vec![work.clone(), home.clone()], vec![named.clone()]];
+        assert_eq!(
+            offer_order(two_agents, &[listed]),
+            [(named, 1), (work, 0), (home, 0)]
         );
     }
 }

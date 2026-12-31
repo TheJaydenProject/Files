@@ -159,8 +159,8 @@ fn thumb_response(answer: Result<Thumb, ThumbError>) -> Response<Vec<u8>> {
     }
 }
 
-/// How many documents a window keeps open at once; the oldest token goes first. A
-/// viewer's strip holds a few dozen thumbnails besides its picture.
+/// How many documents a window keeps open at once; the token used least lately goes
+/// first. A viewer's strip holds a few dozen thumbnails besides its picture.
 const TOKENS_PER_WINDOW: usize = 64;
 
 /// Documents opened for a window's pages (`files-file`, DESIGN 7.2): each token is
@@ -205,18 +205,35 @@ impl FileTokens {
         self.mint_as(window, path, Serve::PdfPage(px))
     }
 
-    /// The file `token` names, and how it's served, when it was made for `window`.
+    /// The file `token` names, and how it's served, when it was made for `window`. Asked
+    /// for, it becomes the newest, so the one used least lately goes first: a long
+    /// playback keeps asking for parts and outlives later previews (13A fix X24).
     pub fn source(&self, window: &str, token: &str) -> Option<(PathBuf, Serve)> {
-        let tokens = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        tokens
+        let mut tokens = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let at = tokens
             .iter()
-            .find(|t| t.token == token && t.window == window)
-            .map(|t| (t.path.clone(), t.serve))
+            .position(|t| t.token == token && t.window == window)?;
+        let used = tokens.remove(at);
+        let found = (used.path.clone(), used.serve);
+        tokens.push(used);
+        Some(found)
     }
 
     fn mint_as(&self, window: &str, path: PathBuf, serve: Serve) -> String {
-        let token = random_token();
         let mut tokens = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        // One token per file and way of serving it in a window: a file read again (a
+        // growing one, at each change) gets the token it had, newest again, so it pushes
+        // no other out, a paused player's among them (13A second round, Y9).
+        if let Some(at) = tokens
+            .iter()
+            .position(|t| t.window == window && t.path == path && t.serve == serve)
+        {
+            let again = tokens.remove(at);
+            let token = again.token.clone();
+            tokens.push(again);
+            return token;
+        }
+        let token = random_token();
         let kept = tokens.iter().filter(|t| t.window == window).count();
         if kept >= TOKENS_PER_WINDOW
             && let Some(oldest) = tokens.iter().position(|t| t.window == window)
@@ -490,6 +507,8 @@ enum Span {
     Whole,
     /// First and last byte, inclusive.
     Part(u64, u64),
+    /// From this byte on, open-ended (`a-`): a player's first ask.
+    From(u64),
     Unsatisfiable,
 }
 
@@ -506,6 +525,7 @@ fn parse_range(header: Option<&str>, len: u64) -> Span {
         return Span::Whole;
     }
     let (first, last) = (first.trim(), last.trim());
+    let mut is_open = false;
     let (start, end) = match (first.parse::<u64>(), last.parse::<u64>()) {
         // The last n bytes.
         _ if first.is_empty() => match last.parse::<u64>() {
@@ -513,20 +533,29 @@ fn parse_range(header: Option<&str>, len: u64) -> Span {
             Ok(n) => (len.saturating_sub(n), len.saturating_sub(1)),
         },
         (Ok(start), Ok(end)) if end >= start => (start, end.min(len.saturating_sub(1))),
-        (Ok(start), Err(_)) if last.is_empty() => (start, len.saturating_sub(1)),
+        (Ok(start), Err(_)) if last.is_empty() => {
+            is_open = true;
+            (start, len.saturating_sub(1))
+        }
         _ => return Span::Whole,
     };
     if len == 0 || start >= len {
         return Span::Unsatisfiable;
     }
-    Span::Part(start, end)
+    if is_open {
+        Span::From(start)
+    } else {
+        Span::Part(start, end)
+    }
 }
 
 /// The most a whole-file answer holds; a page reads a bigger file in parts.
 const WHOLE_MAX: u64 = 256 << 20;
-/// The most one part holds: an open-ended `bytes=0-` of a film gets its first 16 MB,
-/// and the page asks for the rest as it plays.
+/// The most one part with an end holds (the PDF reader's parts).
 const PART_MAX: u64 = 16 << 20;
+/// The most an open-ended part holds: a player's first `bytes=0-` gets 1 MB and asks for
+/// the rest as it plays, so resting on a big online-only file reads little (13A fix X4).
+const OPEN_PART_MAX: u64 = 1 << 20;
 
 /// A document's bytes for a `files-file` request: whole, a part (206) or 416.
 fn file_response(path: &Path, range: Option<&str>) -> Response<Vec<u8>> {
@@ -542,6 +571,7 @@ fn file_response(path: &Path, range: Option<&str>) -> Response<Vec<u8>> {
         Span::Whole if len > WHOLE_MAX => return status(413),
         Span::Whole => (200, 0, len.saturating_sub(1)),
         Span::Part(start, end) => (206, start, end.min(start + PART_MAX - 1)),
+        Span::From(start) => (206, start, (len - 1).min(start + OPEN_PART_MAX - 1)),
     };
     let wanted = if len == 0 { 0 } else { end - start + 1 };
     let mut body = Vec::with_capacity(usize::try_from(wanted).unwrap_or(0));
@@ -550,6 +580,10 @@ fn file_response(path: &Path, range: Option<&str>) -> Response<Vec<u8>> {
         .and_then(|_| file.take(wanted).read_to_end(&mut body));
     if read.is_err() {
         return status(500);
+    }
+    // A file that shrank to nothing under the part asked for: no part (X24, an underflow).
+    if code == 206 && body.is_empty() {
+        return unsatisfiable(len);
     }
     let content_range = (code == 206).then(|| {
         let last = start + body.len() as u64 - 1;
@@ -585,12 +619,17 @@ fn bytes_response(bytes: Vec<u8>, mime: &str, range: Option<&str>) -> Response<V
     match parse_range(range, len) {
         Span::Unsatisfiable => unsatisfiable(len),
         Span::Whole => document(200, mime, None, bytes),
-        Span::Part(start, end) => {
-            // Within the bytes: parse_range keeps both ends below `len`.
-            let part = bytes[start as usize..=end as usize].to_vec();
-            document(206, mime, Some(format!("bytes {start}-{end}/{len}")), part)
-        }
+        Span::Part(start, end) => part_of(&bytes, mime, start, end),
+        // Already in memory: an open-ended part is the rest of them.
+        Span::From(start) => part_of(&bytes, mime, start, len - 1),
     }
+}
+
+/// Bytes `start` to `end` of `bytes`, as a 206; parse_range keeps both ends below the length.
+fn part_of(bytes: &[u8], mime: &str, start: u64, end: u64) -> Response<Vec<u8>> {
+    let len = bytes.len() as u64;
+    let part = bytes[start as usize..=end as usize].to_vec();
+    document(206, mime, Some(format!("bytes {start}-{end}/{len}")), part)
 }
 
 /// 416, saying how long the document is.
@@ -636,6 +675,20 @@ fn mime_of(path: &Path) -> &'static str {
         "ico" => "image/x-icon",
         "svg" => "image/svg+xml",
         "avif" => "image/avif",
+        // Video and sound the preview plays (B-27): the media pipeline goes by the type.
+        // A .mov usually holds the H.264 WebView2 plays as MP4, and it refuses QuickTime's
+        // own type (13A fix X24); one it can't decode fails as it loads.
+        "mp4" | "m4v" | "mov" => "video/mp4",
+        "webm" => "video/webm",
+        "ogv" => "video/ogg",
+        "mkv" => "video/x-matroska",
+        "mp3" => "audio/mpeg",
+        "m4a" => "audio/mp4",
+        "aac" => "audio/aac",
+        "wav" => "audio/wav",
+        "ogg" | "oga" | "opus" => "audio/ogg",
+        "flac" => "audio/flac",
+        "weba" => "audio/webm",
         _ => "application/octet-stream",
     }
 }
@@ -705,6 +758,57 @@ pub(crate) mod tests {
     use super::*;
 
     #[test]
+    fn seeking_uses_range_requests() {
+        // B-27: a <video> seeks by asking for a part; it gets that part, typed as video.
+        let dir = tempfile::tempdir().unwrap();
+        let clip = dir.path().join("clip.mp4");
+        let bytes: Vec<u8> = (0..=255u8).cycle().take(64 * 1024).collect();
+        std::fs::write(&clip, &bytes).unwrap();
+        let part = file_response(&clip, Some("bytes=1000-1999"));
+        assert_eq!(part.status(), 206);
+        assert_eq!(part.headers()["content-type"], "video/mp4");
+        assert_eq!(part.headers()["accept-ranges"], "bytes");
+        assert_eq!(part.headers()["content-range"], "bytes 1000-1999/65536");
+        assert_eq!(part.body().as_slice(), &bytes[1000..2000]);
+        // The first ask is open-ended; the answer says how long the file is.
+        let first = file_response(&clip, Some("bytes=0-"));
+        assert_eq!(first.status(), 206);
+        assert_eq!(first.headers()["content-range"], "bytes 0-65535/65536");
+        // Sound and other kinds the WebView plays are typed too.
+        for (name, mime) in [
+            ("a.mp3", "audio/mpeg"),
+            ("a.m4a", "audio/mp4"),
+            ("a.wav", "audio/wav"),
+            ("a.ogg", "audio/ogg"),
+            ("a.flac", "audio/flac"),
+            ("a.webm", "video/webm"),
+            ("a.MP4", "video/mp4"),
+            // 13A fix X24: the H.264 a .mov usually holds plays as MP4.
+            ("a.mov", "video/mp4"),
+        ] {
+            assert_eq!(mime_of(Path::new(name)), mime, "{name}");
+        }
+    }
+
+    #[test]
+    fn an_open_ended_first_ask_gets_a_small_first_part() {
+        // 13A fix X4: a player's first `bytes=0-` gets about 1 MB, not 16 MB, so resting on
+        // a big online-only file reads little; a range with an end keeps the bigger part.
+        let dir = tempfile::tempdir().unwrap();
+        let film = dir.path().join("film.mp4");
+        std::fs::write(&film, vec![7u8; 3 << 20]).unwrap();
+        let first = file_response(&film, Some("bytes=0-"));
+        assert_eq!(first.status(), 206);
+        assert_eq!(first.body().len(), 1 << 20);
+        assert_eq!(
+            first.headers()["content-range"],
+            format!("bytes 0-{}/{}", (1 << 20) - 1, 3 << 20)
+        );
+        let asked = file_response(&film, Some("bytes=0-2097151"));
+        assert_eq!(asked.body().len(), 2 << 20);
+    }
+
+    #[test]
     fn an_icon_url_answers_with_a_png_that_may_be_kept() {
         let response = StaPool::new(1).run(|| icon_response("/ext/.txt", Some("size=16")));
         assert_eq!(response.status(), 200);
@@ -766,7 +870,8 @@ pub(crate) mod tests {
             Some(PathBuf::from(r"C:\a.png"))
         );
         assert_eq!(tokens.path("files-2", &token), None);
-        assert_ne!(tokens.mint("main", PathBuf::from(r"C:\a.png")), token);
+        // The same file again in the same window: the same token (Y9).
+        assert_eq!(tokens.mint("main", PathBuf::from(r"C:\a.png")), token);
         tokens.forget_window("main");
         assert_eq!(tokens.path("main", &token), None);
     }
@@ -787,10 +892,54 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_file_read_again_keeps_its_token() {
+        // 13A second round, Y9: a growing file read again at each change minted a token
+        // each time, pushing a paused player's out after 64 changes; it gets the one it
+        // had, and pushes nothing out.
+        let tokens = FileTokens::default();
+        let paused = tokens.mint("main", PathBuf::from(r"C:\film.mp4"));
+        let growing = PathBuf::from(r"C:\log.txt");
+        let first = tokens.mint("main", growing.clone());
+        for _ in 0..TOKENS_PER_WINDOW * 2 {
+            assert_eq!(tokens.mint("main", growing.clone()), first);
+        }
+        assert!(
+            tokens.source("main", &paused).is_some(),
+            "the paused player's token stays"
+        );
+        // Another window, or another way of serving the file, has a token of its own.
+        assert_ne!(tokens.mint("files-2", growing.clone()), first);
+        assert_ne!(tokens.mint_png("main", growing, 256), first);
+    }
+
+    #[test]
+    fn a_token_in_use_outlives_newer_ones_left_unused() {
+        // 13A fix X24 (review B-M2): a long playback keeps asking for parts with its
+        // token, so 64 later previews don't end it; the one used least lately goes.
+        let tokens = FileTokens::default();
+        let playing = tokens.mint("main", PathBuf::from(r"C:\film.mp4"));
+        let idle = tokens.mint("main", PathBuf::from(r"C:\idle.png"));
+        for n in 2..TOKENS_PER_WINDOW {
+            tokens.mint("main", PathBuf::from(format!(r"C:\{n}")));
+        }
+        assert!(
+            tokens.source("main", &playing).is_some(),
+            "a part asked for"
+        );
+        tokens.mint("main", PathBuf::from(r"C:\one-more.png"));
+        assert!(tokens.source("main", &playing).is_some(), "still playing");
+        assert_eq!(
+            tokens.path("main", &idle),
+            None,
+            "the least used lately went"
+        );
+    }
+
+    #[test]
     fn ranges_are_read_as_http_says() {
         assert_eq!(parse_range(None, 100), Span::Whole);
         assert_eq!(parse_range(Some("bytes=0-9"), 100), Span::Part(0, 9));
-        assert_eq!(parse_range(Some("bytes=90-"), 100), Span::Part(90, 99));
+        assert_eq!(parse_range(Some("bytes=90-"), 100), Span::From(90));
         assert_eq!(parse_range(Some("bytes=-10"), 100), Span::Part(90, 99));
         assert_eq!(parse_range(Some("bytes=50-500"), 100), Span::Part(50, 99));
         assert_eq!(parse_range(Some("bytes=100-"), 100), Span::Unsatisfiable);

@@ -1024,6 +1024,7 @@ mod tests {
             kind: CaptureKind::Region,
             bytes: 12_345,
             region: Some([-1920, 40, 640, 480]),
+            screens: Vec::new(),
             note: None,
         });
         // Once main counts as connected: an end sent before that waits for the next main,
@@ -1142,6 +1143,7 @@ mod tests {
             kind: CaptureKind::Region,
             bytes: 1,
             region: Some([0, 0, 640, 480]),
+            screens: Vec::new(),
             note: None,
         });
         assert!(!helper.send_capture(&done));

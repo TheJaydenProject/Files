@@ -53,7 +53,45 @@ export const NUMBER_RANGES: Readonly<
   "cache.look_seconds": { min: 5, max: 86_400 },
   // At most a week; 0: until turned off.
   "awake.hours": { min: 0, max: 168 },
+  // A walk's caps (B-34): deeper than 64 levels isn't a folder anyone sizes, and a walk
+  // needs at least one level and some entries.
+  "sizes.max_depth": { min: 1, max: 64 },
+  // Each entry a walk keeps takes memory: 5 million is about 1 GB (13A fix X19).
+  "sizes.max_entries": { min: 1000, max: 5_000_000 },
 };
+
+export type TypedNumber =
+  { kind: "ok"; value: number } | { kind: "refused"; message: string };
+
+const count = (n: number) => n.toLocaleString("en-US");
+
+/** "From 1,000 to 5,000,000.": a ranged setting's help says its range (13A fix X27). */
+export function rangeWords(key: string): string {
+  const range = NUMBER_RANGES[key];
+  return range === undefined
+    ? ""
+    : `From ${count(range.min)} to ${count(range.max)}.`;
+}
+
+/**
+ * What a number box holds for `key`: a whole number inside the range, or refused when
+ * it is empty or not a number, saying the range (13A fix X27): an empty box was saved
+ * as the least the setting takes.
+ */
+export function readTyped(key: string, typed: string): TypedNumber {
+  const number = Number(typed);
+  if (typed.trim() === "" || !Number.isFinite(number)) {
+    const range = NUMBER_RANGES[key];
+    return {
+      kind: "refused",
+      message:
+        range === undefined
+          ? "Type a number."
+          : `Type a number from ${count(range.min)} to ${count(range.max)}.`,
+    };
+  }
+  return { kind: "ok", value: clampNumber(key, number) };
+}
 
 /** A typed number for `key`, whole and inside its range; anything unreadable is its
  * lowest value. */
@@ -86,12 +124,31 @@ export const ROW_WORDS = {
   scale: ["Interface scale", "look.scale", "Look", "zoom", "size"],
   hidden: ["Show hidden files", "folders.hidden", "Folders", "dot"],
   system: ["Show system files", "folders.system", "Folders", "desktop.ini"],
+  previewHandlers: [
+    "Preview other kinds with Windows' preview handlers",
+    "folders.preview_handlers",
+    "Folders",
+    "Office docx font",
+  ],
+  sizesDepth: [
+    "Folder sizes read this many levels deep",
+    "sizes.max_depth",
+    "Folders",
+    "depth",
+  ],
+  sizesEntries: [
+    "Folder sizes stop after this many entries",
+    "sizes.max_entries",
+    "Folders",
+    "limit",
+  ],
   favourites: ["Favourites bar", "window.favourites", "Window", "favorites"],
   treeFollow: [
     "The folder tree follows the active pane",
     "tree.follow",
     "Window",
   ],
+  treeWsl: ["WSL distros in the folder tree", "tree.wsl", "Window", "Linux"],
   keys: ["Keyboard shortcuts", "keys", "shortcut", "keyboard", "hotkey"],
   file: ["Settings file", "config.toml", "Open the settings folder"],
   explorerFolders: [
@@ -185,6 +242,13 @@ export const ROW_WORDS = {
     "Captures",
     "recording",
   ],
+  captureHdr: [
+    "Tone-map HDR screens",
+    "captures.hdr_tonemap",
+    "Captures",
+    "HDR",
+    "washed out",
+  ],
   captureTracks: [
     "Record sound as two tracks",
     "captures.audio_two_tracks",
@@ -270,6 +334,21 @@ export const ROW_WORDS = {
     "cache",
     "offline",
   ],
+  netFind: [
+    "List big SSH folders with find on the server",
+    "net.find",
+    "Remote files",
+    "SFTP",
+    "speed",
+  ],
+  netPageant: [
+    "Sign in to SSH servers with keys from Pageant",
+    "net.pageant",
+    "Remote files",
+    "Pageant",
+    "PuTTY",
+    "agent",
+  ],
   cacheTrust: [
     "Trust a listing for",
     "cache.trust_listing_seconds",
@@ -328,6 +407,13 @@ export const ROW_WORDS = {
     "Terminal",
   ],
   terminalHistory: ["Shell history", "terminal.history", "Terminal"],
+  terminalMarks: [
+    "Follow other shells' folder marks",
+    "terminal.marks",
+    "Terminal",
+    "OSC 7",
+    "Git Bash",
+  ],
   linkKey: [
     "This PC's Link key",
     "link.key",
@@ -412,14 +498,21 @@ export const LINKS_HELP =
 /** The rows of each section, in the order Part II stacks the sections. */
 export const SECTION_ROWS = {
   look: [ROW_WORDS.theme, ROW_WORDS.material, ROW_WORDS.scale],
-  folders: [ROW_WORDS.hidden, ROW_WORDS.system],
-  window: [ROW_WORDS.favourites, ROW_WORDS.treeFollow],
+  folders: [
+    ROW_WORDS.hidden,
+    ROW_WORDS.system,
+    ROW_WORDS.previewHandlers,
+    ROW_WORDS.sizesDepth,
+    ROW_WORDS.sizesEntries,
+  ],
+  window: [ROW_WORDS.favourites, ROW_WORDS.treeFollow, ROW_WORDS.treeWsl],
   captures: [
     ROW_WORDS.captureKeys,
     ROW_WORDS.captureAtLogin,
     ROW_WORDS.captureSnip,
     ROW_WORDS.captureFollow,
     ROW_WORDS.captureCopy,
+    ROW_WORDS.captureHdr,
     ROW_WORDS.captureTracks,
     ROW_WORDS.captureAwake,
     ROW_WORDS.captureFps,
@@ -460,6 +553,8 @@ export const SECTION_ROWS = {
   copying: [ROW_WORDS.copyingLinks],
   remote: [
     ROW_WORDS.netCache,
+    ROW_WORDS.netFind,
+    ROW_WORDS.netPageant,
     ROW_WORDS.cacheTrust,
     ROW_WORDS.cacheMaxAge,
     ROW_WORDS.cacheMaxSize,
@@ -473,5 +568,6 @@ export const SECTION_ROWS = {
     ROW_WORDS.terminalSize,
     ROW_WORDS.terminalClose,
     ROW_WORDS.terminalHistory,
+    ROW_WORDS.terminalMarks,
   ],
 } satisfies Record<string, readonly (readonly string[])[]>;

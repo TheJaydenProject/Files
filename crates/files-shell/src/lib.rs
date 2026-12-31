@@ -10,6 +10,7 @@ mod explorer;
 mod icons;
 mod login;
 mod picture_app;
+mod preview_handler;
 mod properties;
 mod recycle_bin;
 mod registry;
@@ -35,6 +36,9 @@ pub use login::{helper_at_login, set_helper_at_login};
 pub use picture_app::{
     APP_NAME, PDF_PROGID, PICTURE_PROGID, pdf_app_registered, picture_app_registered,
     register_pdf_app, register_picture_app, unregister_pdf_app, unregister_picture_app,
+};
+pub use preview_handler::{
+    PREVIEW_HANDLER_SHELLEX, preview_handler_for, registered_preview_handler,
 };
 pub use properties::{CAPS, Caps, Contents, count};
 pub use recycle_bin::{BinEntry, bin_items, restore as restore_from_bin};

@@ -55,10 +55,33 @@ test("a row reads its file name before its git state (Narrator on the list)", ()
     group: null,
     git: "clean",
     folder: null,
+    cloud: null,
   });
   const row = document.querySelector('[role="row"]');
   expect(row).not.toBeNull();
   expect(readOut(row as Element).trim()).toMatch(/^notes\.txt\W+Clean/i);
+});
+
+test("a OneDrive file shows its state after its name, and reads it there (B-28)", () => {
+  const document = rendered({
+    id: 9,
+    name: "report.docx",
+    isDir: false,
+    size: 2048,
+    modifiedMs: 1_798_718_400_000,
+    attributes: 0x40_0420,
+    typeName: "Word Document",
+    drive: null,
+    selected: false,
+    values: [],
+    group: null,
+    git: null,
+    folder: null,
+    cloud: "onlineOnly",
+  });
+  const row = document.querySelector('[role="row"]');
+  expect(row?.querySelector('[data-cloud="onlineOnly"]')).not.toBeNull();
+  expect(readOut(row as Element).trim()).toBe("report.docx, Online only");
 });
 
 test("a row not read yet has a name", () => {

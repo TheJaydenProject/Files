@@ -5,10 +5,22 @@ import {
   gitBadgesByPlace,
   isInside,
   isTreeKey,
+  spokenName,
   type TreeInput,
   type TreeNode,
   treeModel,
 } from "./tree-model";
+
+test("a WSL row tells Narrator it is a WSL distro (13A fix X31)", () => {
+  expect(spokenName({ kind: "wsl", label: "Ubuntu" })).toBe(
+    "Ubuntu, WSL distro",
+  );
+  // Other rows are read by their label as they are.
+  expect(spokenName({ kind: "folder", label: "Ubuntu" })).toBeUndefined();
+  expect(
+    spokenName({ kind: "drive", label: "Local Disk (C:)" }),
+  ).toBeUndefined();
+});
 
 const drive = (letter: string, label = ""): DriveDto => ({
   letter,
@@ -162,6 +174,43 @@ test("the Captures sit under This PC after the Recycle Bin, selected while they 
   expect(rows.filter((r) => r.isSelected).map((r) => r.label)).toEqual([
     "Captures",
   ]);
+});
+
+test("WSL distros sit under This PC after the drives, and open like folders", () => {
+  const wsl = ["Debian", "Ubuntu-24.04"];
+  const rows = treeModel({ ...base, wsl, follow: false });
+  const labels = rows.map((r) => r.label);
+  expect(labels.slice(labels.indexOf("This PC"))).toEqual([
+    "This PC",
+    "Local Disk (C:)",
+    "Data (D:)",
+    "Debian",
+    "Ubuntu-24.04",
+    "Recycle Bin",
+    "Captures",
+    "Books",
+  ]);
+  const debian = row(rows, "Debian");
+  expect(debian?.kind).toBe("wsl");
+  expect(debian?.place).toBe("\\\\wsl.localhost\\Debian");
+  expect(debian?.depth).toBe(1);
+  // Nothing is read until it's opened: listing a distro starts WSL.
+  expect(debian?.canExpand).toBe(true);
+  expect(debian?.isExpanded).toBe(false);
+  const opened = treeModel({
+    ...base,
+    wsl,
+    follow: false,
+    expanded: new Set(["pc", "wsl:debian"]),
+    children: new Map([["\\\\wsl.localhost\\Debian", ["home", "etc"]]]),
+  });
+  expect(row(opened, "home")?.place).toBe("\\\\wsl.localhost\\Debian\\home");
+  expect(row(opened, "home")?.depth).toBe(2);
+});
+
+test("without WSL, no distro rows", () => {
+  const rows = treeModel({ ...base, follow: false });
+  expect(rows.some((r) => r.kind === "wsl")).toBe(false);
 });
 
 test("drives are named as Explorer names them", () => {

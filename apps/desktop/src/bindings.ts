@@ -26,6 +26,20 @@ export const commands = {
 	layoutGet: (options?: InvokeOptions) => typedError<WindowLayoutDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("layout_get", undefined, options)),
 	/** Keeps the window's tabs; state.toml gets every window's at most twice a second. */
 	layoutSave: (request: LayoutSaveRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("layout_save", { request }, options)),
+	workspaceList: (options?: InvokeOptions) => __TAURI_INVOKE<WorkspaceList>("workspace_list", undefined, options),
+	/** Save workspace…: keeps the window tab as `name`, replacing a workspace of that name. */
+	workspaceSave: (request: WorkspaceSaveRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("workspace_save", { request }, options)),
+	/** Open workspace…: the layout kept as `name`, for the window tab shown to take. */
+	workspaceOpen: (name: string, options?: InvokeOptions) => typedError<LayoutDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("workspace_open", { name }, options)),
+	/** Delete workspace…: takes `name` out; the others stay. */
+	workspaceDelete: (name: string, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("workspace_delete", { name }, options)),
+	/**
+	 * WSL's distros for the tree (B-29), from the registry alone; none while `[tree] wsl` is
+	 * off.
+	 */
+	wslDistrosList: (options?: InvokeOptions) => __TAURI_INVOKE<string[]>("wsl_distros_list", undefined, options),
+	/** Asks OneDrive to free the chosen files' space, or keep them on this device. */
+	cloudKeep: (request: CloudKeepRequest_Deserialize, options?: InvokeOptions) => typedError<CloudKeepOutcome, IpcError_Serialize>(__TAURI_INVOKE("cloud_keep", { request }, options)),
 	listingOpen: (request: ListingOpenRequest_Deserialize, channel: Channel<ListingDelta_Serialize>, options?: InvokeOptions) => typedError<PaneView_Serialize, IpcError_Serialize>(__TAURI_INVOKE("listing_open", { request, channel }, options)),
 	/** The tab closed: its read and its quiet size count stop, and its listing is dropped. */
 	listingClose: (request: TabRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("listing_close", { request }, options)),
@@ -252,6 +266,26 @@ export const commands = {
 	 * Windows.Data.Pdf (DESIGN D-19).
 	 */
 	previewPdf: (request: PreviewOpenRequest, options?: InvokeOptions) => typedError<PreviewFile, IpcError_Serialize>(__TAURI_INVOKE("preview_pdf", { request }, options)),
+	/**
+	 * Shows `path` over `rect` through the preview handler Windows has for its kind
+	 * (B-26): true when one shows, false when its kind has none or `[folders]
+	 * preview_handlers` is off. Asked again for the same file, it only moves it. Off the
+	 * async workers: a slow handler holds the call up to 20 s (13A second round, Y2).
+	 */
+	previewHostShow: (request: PreviewHostRequest, options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("preview_host_show", { request }, options)),
+	/** Unloads the handler shown in this window for `owner`, if any. */
+	previewHostHide: (request: PreviewHostHideRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("preview_host_hide", { request }, options)),
+	/**
+	 * Hides or shows again the panel's handler window, keeping it loaded: one of Files'
+	 * dialogs, menus, job cards or notes is over the panel (13A fix X6).
+	 */
+	previewHostConceal: (request: PreviewHostConcealRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("preview_host_conceal", { request }, options)),
+	/**
+	 * Whether the handler shown in this window for `owner` is still there: false when none
+	 * of theirs shows; an error saying so when it stopped. Off the async workers, as it can
+	 * wait a moment on a busy preview thread (Y2).
+	 */
+	previewHostCheck: (request: PreviewHostCheckRequest, options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("preview_host_check", { request }, options)),
 	/** Opens Files' viewer at a picture, beside this window. */
 	viewerOpen: (request: PathRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("viewer_open", { request }, options)),
 	/** What this viewer window shows first: its picture's folder. */
@@ -625,8 +659,11 @@ export const commands = {
 	 * the old Explorer is gone.
 	 */
 	explorerRestart: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("explorer_restart", undefined, options)),
-	/** The link waiting for this window, if any; taking it leaves none. */
-	linkPending: (options?: InvokeOptions) => __TAURI_INVOKE<LinkAnswer | null>("link_pending", undefined, options),
+	/**
+	 * What waits for this window, oldest first: two launches close together each run, in
+	 * the order they came (13A fix X13). Taking it leaves none.
+	 */
+	linkPending: (options?: InvokeOptions) => __TAURI_INVOKE<LinkAnswer_Serialize[]>("link_pending", undefined, options),
 	/**
 	 * Whether Files' links open Files now: all of them, so the switch shows off when one
 	 * is missing (final review A-M10).
@@ -808,6 +845,7 @@ export const events = {
 	exitDuringRecording: makeEvent<ExitDuringRecording, ExitDuringRecording>("exit-during-recording"),
 	gitChanged: makeEvent<GitChanged, GitChanged>("git-changed"),
 	helperRestarted: makeEvent<HelperRestarted, HelperRestarted>("helper-restarted"),
+	hidToTray: makeEvent<HidToTray, HidToTray>("hid-to-tray"),
 	jobChanged: makeEvent<JobChanged_Serialize, JobChanged_Deserialize>("job-changed"),
 	linkChanged: makeEvent<LinkChanged, LinkChanged>("link-changed"),
 	linkConsentAsked: makeEvent<LinkConsentAsked, LinkConsentAsked>("link-consent-asked"),
@@ -1489,6 +1527,11 @@ export type CapturesConfig_Deserialize = {
 	keep_awake?: number,
 	/**  Where captures go; empty: Captures in the Pictures folder. */
 	folder?: string,
+	/**
+	 *  A capture of a screen showing HDR is taken in 16-bit colour and tone-mapped to SDR
+	 *  as it looks (B-36). Off: Windows' own conversion, as Files 1.0 took it.
+	 */
+	hdr_tonemap?: boolean,
 };
 
 /**  `[captures]`: the resident helper and screen captures (DESIGN 8.2, FR-16, D-34). */
@@ -1519,6 +1562,11 @@ export type CapturesConfig_Serialize = {
 	keep_awake: number,
 	/**  Where captures go; empty: Captures in the Pictures folder. */
 	folder: string,
+	/**
+	 *  A capture of a screen showing HDR is taken in 16-bit colour and tone-mapped to SDR
+	 *  as it looks (B-36). Off: Windows' own conversion, as Files 1.0 took it.
+	 */
+	hdr_tonemap: boolean,
 };
 
 /**  The capture keys as Settings shows them (DESIGN Part II, Capture hotkeys). */
@@ -1611,6 +1659,35 @@ export type ClipboardHolds = "files" | "picture" | "nothing";
 
 export type ClipboardTextRequest = {
 	text: string,
+};
+
+/**  A cloud file's state, as its badge shows it (B-28). */
+export type CloudBadge = 
+/**  Its data is in the cloud; opening it downloads it. */
+"onlineOnly" | 
+/**  Downloaded; OneDrive may free its space again. */
+"onThisPc" | 
+/**  Always kept on this device. */
+"alwaysKept";
+
+/**  How many were asked of OneDrive, and each refusal as "name: why". */
+export type CloudKeepOutcome = {
+	done: number,
+	refused: string[],
+};
+
+export type CloudKeepRequest = CloudKeepRequest_Serialize | CloudKeepRequest_Deserialize;
+
+export type CloudKeepRequest_Deserialize = {
+	items: Items_Deserialize,
+	/**  "Always keep on this device"; false for "Free up space". */
+	keep: boolean,
+};
+
+export type CloudKeepRequest_Serialize = {
+	items: Items_Serialize,
+	/**  "Always keep on this device"; false for "Free up space". */
+	keep: boolean,
 };
 
 /**  One cell's value, for the column in the same place of the request's list. */
@@ -2655,6 +2732,12 @@ export type FoldersConfig_Deserialize = {
 	dates?: DateStyle,
 	/**  A double click on empty space goes up a folder. */
 	up_on_double_click?: boolean,
+	/**
+	 *  The preview panel shows kinds it can't read itself through the preview handlers
+	 *  Windows has for them (Office documents, fonts), run in Windows' own preview process
+	 *  (B-26).
+	 */
+	preview_handlers?: boolean,
 };
 
 /**  `[folders]`: what the panes list and how (DESIGN 8.2). */
@@ -2674,6 +2757,12 @@ export type FoldersConfig_Serialize = {
 	dates: DateStyle,
 	/**  A double click on empty space goes up a folder. */
 	up_on_double_click: boolean,
+	/**
+	 *  The preview panel shows kinds it can't read itself through the preview handlers
+	 *  Windows has for them (Office documents, fonts), run in Windows' own preview process
+	 *  (B-26).
+	 */
+	preview_handlers: boolean,
 };
 
 /**  A picture a string holds. */
@@ -2829,6 +2918,20 @@ export type HeldBy = {
 
 /**  Sent to the windows after main restarted a helper that stopped answering (§10). */
 export type HelperRestarted = null;
+
+/**
+ *  Sent to a window as it hides to the tray: its page stops what plays or holds a file
+ *  (13A fix X3: preview sound played on with no window).
+ */
+export type HidToTray = null;
+
+/**  Where the preview panel's empty area sits, in the window's client pixels. */
+export type HostRect = {
+	x: number,
+	y: number,
+	width: number,
+	height: number,
+};
 
 /**  How a text indents. */
 export type Indent = 
@@ -3218,13 +3321,35 @@ export type LeftPartial = {
 };
 
 /**  What a `files-app://` link asks of the window in front. */
-export type LinkAnswer = 
-/**  Run this command, as the palette would. */
-{ kind: "command"; id: string } | 
+export type LinkAnswer = LinkAnswer_Serialize | LinkAnswer_Deserialize;
+
+/**  What a `files-app://` link asks of the window in front. */
+export type LinkAnswer_Deserialize = 
+/**  Run this command, as the palette would; `--run` (B-37) may pass JSON arguments. */
+{ kind: "command"; id: string; args?: string | null } | 
 /**  Say this. */
 { kind: "notice"; message: string } | 
 /**  Open Connect… at Link with this PC's id typed (empty: none), to open or not. */
-{ kind: "connectLink"; id: string };
+{ kind: "connectLink"; id: string } | 
+/**
+ *  `--open-tab` and `--select` (B-37): `folder` in a new tab of the active pane, the
+ *  cursor on `name` when given.
+ */
+{ kind: "openTab"; folder: string; name?: string | null };
+
+/**  What a `files-app://` link asks of the window in front. */
+export type LinkAnswer_Serialize = 
+/**  Run this command, as the palette would; `--run` (B-37) may pass JSON arguments. */
+{ kind: "command"; id: string; args: string | null } | 
+/**  Say this. */
+{ kind: "notice"; message: string } | 
+/**  Open Connect… at Link with this PC's id typed (empty: none), to open or not. */
+{ kind: "connectLink"; id: string } | 
+/**
+ *  `--open-tab` and `--select` (B-37): `folder` in a new tab of the active pane, the
+ *  cursor on `name` when given.
+ */
+{ kind: "openTab"; folder: string; name: string | null };
 
 /**  Server mode, the relay or who views this PC changed: Settings reads `link_status`. */
 export type LinkChanged = null;
@@ -3730,12 +3855,34 @@ export type NetConfig = NetConfig_Serialize | NetConfig_Deserialize;
 export type NetConfig_Deserialize = {
 	/**  `net.cache`: remote listings are kept, so a pane opens with the last one. */
 	cache?: boolean,
+	/**
+	 *  SFTP folders are listed with one `find` command over SSH, falling back to SFTP's
+	 *  own listing where the server won't run it (B-31). Off: it runs a program on the
+	 *  server, which is the server's owner's to allow.
+	 */
+	find?: boolean,
+	/**
+	 *  SSH sign-ins also try the keys PuTTY's Pageant holds, after the Windows OpenSSH
+	 *  agent's (B-32). Off: Pageant offers every key it holds to every server.
+	 */
+	pageant?: boolean,
 };
 
 /**  `[net]`: remote places (DESIGN 8.2). */
 export type NetConfig_Serialize = {
 	/**  `net.cache`: remote listings are kept, so a pane opens with the last one. */
 	cache: boolean,
+	/**
+	 *  SFTP folders are listed with one `find` command over SSH, falling back to SFTP's
+	 *  own listing where the server won't run it (B-31). Off: it runs a program on the
+	 *  server, which is the server's owner's to allow.
+	 */
+	find: boolean,
+	/**
+	 *  SSH sign-ins also try the keys PuTTY's Pageant holds, after the Windows OpenSSH
+	 *  agent's (B-32). Off: Pageant offers every key it holds to every server.
+	 */
+	pageant: boolean,
 };
 
 export type NetConnectRequest = {
@@ -4288,6 +4435,31 @@ export type PreviewFile = {
 	size: number,
 };
 
+export type PreviewHostCheckRequest = {
+	path: string,
+	owner: number,
+	panel: number,
+};
+
+export type PreviewHostConcealRequest = {
+	panel: number,
+	hidden: boolean,
+};
+
+export type PreviewHostHideRequest = {
+	owner: number,
+	panel: number,
+};
+
+export type PreviewHostRequest = {
+	path: string,
+	rect: HostRect,
+	/**  The showing asking, as it numbers itself: its late hide leaves a newer one's handler. */
+	owner: number,
+	/**  The panel, as it numbers itself: each panel has its own handler (13A fix X7). */
+	panel: number,
+};
+
 export type PreviewOpenRequest = {
 	path: string,
 };
@@ -4656,6 +4828,8 @@ export type Row_Deserialize = {
 	 *  search results).
 	 */
 	folder?: string | null,
+	/**  OneDrive's state for a cloud file's badge (B-28); None for any other entry. */
+	cloud?: CloudBadge | null,
 };
 
 /**
@@ -4704,6 +4878,8 @@ export type Row_Serialize = {
 	 *  search results).
 	 */
 	folder: string | null,
+	/**  OneDrive's state for a cloud file's badge (B-28); None for any other entry. */
+	cloud: CloudBadge | null,
 };
 
 /**  One rule. The rules apply in turn, each to the name the one before it made. */
@@ -5041,9 +5217,12 @@ export type SizesConfig = SizesConfig_Serialize | SizesConfig_Deserialize;
 export type SizesConfig_Deserialize = {
 	/**  `sizes.always-on`: folders on this PC's own disks show their sizes as they list. */
 	always_on?: boolean,
-	/**  A walk reads folders this many levels deep at most. */
+	/**  A walk reads folders this many levels deep at most (1 to 64). */
 	max_depth?: number,
-	/**  A walk stops after this many entries. */
+	/**
+	 *  A walk stops after this many entries (1,000 to 5,000,000: each entry it keeps
+	 *  takes memory, about 1 GB at 5 million).
+	 */
 	max_entries?: number,
 };
 
@@ -5051,9 +5230,12 @@ export type SizesConfig_Deserialize = {
 export type SizesConfig_Serialize = {
 	/**  `sizes.always-on`: folders on this PC's own disks show their sizes as they list. */
 	always_on: boolean,
-	/**  A walk reads folders this many levels deep at most. */
+	/**  A walk reads folders this many levels deep at most (1 to 64). */
 	max_depth: number,
-	/**  A walk stops after this many entries. */
+	/**
+	 *  A walk stops after this many entries (1,000 to 5,000,000: each entry it keeps
+	 *  takes memory, about 1 GB at 5 million).
+	 */
 	max_entries: number,
 };
 
@@ -5321,6 +5503,12 @@ export type TerminalConfig_Deserialize = {
 	close?: boolean,
 	/**  The shell's history: `person`, `off`, or a full path. */
 	history?: string,
+	/**
+	 *  The pane follows the folder marks (OSC 7, OSC 9;9) other shells' prompts print, for
+	 *  a shell without Files' script (B-33); they only ever move the pane. Off unless
+	 *  asked: any program's output can print a mark.
+	 */
+	marks?: boolean,
 };
 
 /**  `[terminal]`: the embedded terminal (DESIGN 8.2, 7.8). */
@@ -5338,6 +5526,12 @@ export type TerminalConfig_Serialize = {
 	close: boolean,
 	/**  The shell's history: `person`, `off`, or a full path. */
 	history: string,
+	/**
+	 *  The pane follows the folder marks (OSC 7, OSC 9;9) other shells' prompts print, for
+	 *  a shell without Files' script (B-33); they only ever move the pane. Off unless
+	 *  asked: any program's output can print a mark.
+	 */
+	marks: boolean,
 };
 
 /**  What a terminal sends its window. */
@@ -5466,12 +5660,22 @@ export type TreeConfig = TreeConfig_Serialize | TreeConfig_Deserialize;
 export type TreeConfig_Deserialize = {
 	/**  The folder tree opens to the active pane's folder as it changes. */
 	follow?: boolean,
+	/**
+	 *  WSL's distros show under This PC (B-29); one is read, which starts WSL, only once
+	 *  you open it.
+	 */
+	wsl?: boolean,
 };
 
 /**  `[tree]`: the folder tree beside the panes. */
 export type TreeConfig_Serialize = {
 	/**  The folder tree opens to the active pane's folder as it changes. */
 	follow: boolean,
+	/**
+	 *  WSL's distros show under This PC (B-29); one is read, which starts WSL, only once
+	 *  you open it.
+	 */
+	wsl: boolean,
 };
 
 /**  A trim, as the window hears of it. */
@@ -5920,6 +6124,29 @@ export type WindowNewRequest_Serialize = {
  */
 export type WindowStateChanged = {
 	maximized: boolean,
+};
+
+/**
+ *  The saved workspaces' names, in the order they were first saved (B-38), and how many
+ *  entries in state.toml didn't read: they stay there as they are (13A fix X28).
+ */
+export type WorkspaceList = {
+	names: string[],
+	unread: number,
+};
+
+export type WorkspaceSaveRequest = WorkspaceSaveRequest_Serialize | WorkspaceSaveRequest_Deserialize;
+
+export type WorkspaceSaveRequest_Deserialize = {
+	name: string,
+	/**  The window tab to keep: its frame and panes. */
+	layout: LayoutDto_Deserialize,
+};
+
+export type WorkspaceSaveRequest_Serialize = {
+	name: string,
+	/**  The window tab to keep: its frame and panes. */
+	layout: LayoutDto_Serialize,
 };
 
 /**  The one word a zoom may be instead of a number. */

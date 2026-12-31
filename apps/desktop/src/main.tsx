@@ -20,6 +20,7 @@ import { jsonTreeControls } from "./features/editor/active-json-tree";
 import { frameControls } from "./features/frame/active-frame";
 import { windowTabControls } from "./features/frame/active-window-tabs";
 import { openNewWindow } from "./features/frame/new-window";
+import { workspaceControls } from "./features/frame/workspace-actions";
 import { checksumControls } from "./features/index/checksum-actions";
 import { linkActions, linkControls } from "./features/link/active-link";
 import { notesControls, notify } from "./features/notifications/notes";
@@ -38,6 +39,7 @@ import {
   selectControls,
   viewPaneControls,
 } from "./features/panes/active-pane";
+import { cloudControls } from "./features/panes/cloud-actions";
 import { gitControls } from "./features/panes/git-state";
 import { scaleStep } from "./features/panes/zoom";
 import { pdfControls } from "./features/pdf/active-pdf";
@@ -94,6 +96,8 @@ registerAllCommands({
   pane: paneControls,
   select: selectControls,
   frame: frameControls,
+  workspaces: workspaceControls,
+  cloud: cloudControls,
   paneView: paneViewControls,
   viewPane: viewPaneControls,
   columns: columnsControls,

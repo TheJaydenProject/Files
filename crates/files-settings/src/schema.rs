@@ -135,6 +135,20 @@ mod tests {
     }
 
     #[test]
+    fn the_walk_caps_ranges_match_what_walks_use() {
+        // 13A fix X27 (review B-M5): an editor reading the schema refuses what Files
+        // would only clamp: no walk of 0 levels or entries, none past the ceiling.
+        let schema = config_schema();
+        let sizes = resolved(&schema, &schema["properties"]["sizes"]);
+        let range = |key: &str| {
+            let node = &sizes["properties"][key];
+            (node["minimum"].as_u64(), node["maximum"].as_u64())
+        };
+        assert_eq!(range("max_depth"), (Some(1), Some(64)));
+        assert_eq!(range("max_entries"), (Some(1_000), Some(5_000_000)));
+    }
+
+    #[test]
     fn every_setting_says_what_it_is() {
         let schema = config_schema();
         let mut silent = Vec::new();

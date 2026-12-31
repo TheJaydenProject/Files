@@ -84,8 +84,8 @@ pub struct AppState {
     pub recording: Mutex<files_capture::RecordingState>,
     /// exit.ask was cancelled while its recording stopped: Files stays open (B-6).
     pub exit_cancelled: std::sync::atomic::AtomicBool,
-    /// A `files-app://` link waiting for the window in front (B-11).
-    pub pending_link: Mutex<Option<commands::links::LinkAnswer>>,
+    /// `files-app://` links and later launches waiting for the window in front (B-11, B-37).
+    pub pending_link: commands::links::PendingLinks,
     /// `[flags] last_update_check`, in seconds since 1970 (0: never).
     pub last_update_check: std::sync::atomic::AtomicU64,
     /// A newer Files, downloaded and its signature checked, waiting to install (D-32).
@@ -458,7 +458,7 @@ pub fn run(cli: cli::Cli) {
             capture_keys: Mutex::default(),
             recording: Mutex::default(),
             exit_cancelled: std::sync::atomic::AtomicBool::new(false),
-            pending_link: Mutex::new(None),
+            pending_link: commands::links::PendingLinks::default(),
             last_update_check: std::sync::atomic::AtomicU64::new(saved.flags.last_update_check),
             update_ready: Mutex::new(None),
             opening: Mutex::new(HashMap::new()),
@@ -701,15 +701,34 @@ pub fn run(cli: cli::Cli) {
                 }
                 // --update with no Files running ended before the app was built.
                 cli::LaunchAction::Front | cli::LaunchAction::Quit | cli::LaunchAction::Update => {}
+                // B-37: the main window, still loading, takes these as it starts.
+                cli::LaunchAction::RunCommand { id, args } => commands::links::hand_to_front(
+                    app.handle(),
+                    cli::run_answer(id, args.as_deref()),
+                ),
+                cli::LaunchAction::OpenTab(path) | cli::LaunchAction::Select(path) => {
+                    let cwd = std::env::current_dir().unwrap_or_default();
+                    let path = cli::resolve_folder(path, &cwd);
+                    let answer = if matches!(first_launch, cli::LaunchAction::Select(_)) {
+                        cli::select_answer(std::path::Path::new(&path))
+                    } else {
+                        cli::open_tab_answer(std::path::Path::new(&path))
+                    };
+                    commands::links::hand_to_front(app.handle(), answer);
+                }
             }
             // Later launches reach this one once its windows exist.
-            let launches = app.handle().clone();
+            let (asked, launches) = (app.handle().clone(), app.handle().clone());
             let state = app.state::<AppState>();
             let instance = state.instance.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(guard) = instance.as_ref()
-                && let Err(e) = guard.serve(move |request| {
-                    commands::instance::take_launch(&launches, request);
-                })
+                && let Err(e) = guard.serve(
+                    move |request| {
+                        let pending = &asked.state::<AppState>().pending_link;
+                        commands::instance::admits(pending, request)
+                    },
+                    move |request| commands::instance::take_launch(&launches, request),
+                )
             {
                 tracing::warn!(error = %e, "later launches can't reach this Files: its pipe's name is taken");
             }

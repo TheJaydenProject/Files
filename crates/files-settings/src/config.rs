@@ -205,6 +205,10 @@ pub struct TerminalConfig {
     #[specta(type = String)]
     #[schemars(extend("pattern" = r"^(?:person|off|[A-Za-z]:[\\/].*|\\\\.*)$"))]
     pub history: String,
+    /// The pane follows the folder marks (OSC 7, OSC 9;9) other shells' prompts print, for
+    /// a shell without Files' script (B-33); they only ever move the pane. Off unless
+    /// asked: any program's output can print a mark.
+    pub marks: bool,
 }
 
 fn a_history_setting<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
@@ -226,6 +230,7 @@ impl Default for TerminalConfig {
             size: 14,
             close: true,
             history: "person".to_owned(),
+            marks: false,
         }
     }
 }
@@ -285,6 +290,9 @@ pub struct CapturesConfig {
     pub keep_awake: u32,
     /// Where captures go; empty: Captures in the Pictures folder.
     pub folder: String,
+    /// A capture of a screen showing HDR is taken in 16-bit colour and tone-mapped to SDR
+    /// as it looks (B-36). Off: Windows' own conversion, as Files 1.0 took it.
+    pub hdr_tonemap: bool,
 }
 
 impl Default for CapturesConfig {
@@ -303,6 +311,7 @@ impl Default for CapturesConfig {
             audio_two_tracks: false,
             keep_awake: 0,
             folder: String::new(),
+            hdr_tonemap: true,
         }
     }
 }
@@ -571,12 +580,19 @@ pub enum BookFlow {
 pub struct SizesConfig {
     /// `sizes.always-on`: folders on this PC's own disks show their sizes as they list.
     pub always_on: bool,
-    /// A walk reads folders this many levels deep at most.
+    /// A walk reads folders this many levels deep at most (1 to 64).
+    #[schemars(range(min = 1, max = 64))]
     pub max_depth: u32,
-    /// A walk stops after this many entries.
+    /// A walk stops after this many entries (1,000 to 5,000,000: each entry it keeps
+    /// takes memory, about 1 GB at 5 million).
     #[specta(type = u32)]
+    #[schemars(range(min = 1000, max = 5_000_000))]
     pub max_entries: u64,
 }
+
+/// The most entries a walk may count (13A fix X19): each one kept in a folder's tree takes
+/// about 130 to 220 bytes, so 5 million stay near 1 GB.
+pub const SIZES_MAX_ENTRIES: u64 = 5_000_000;
 
 impl Default for SizesConfig {
     fn default() -> Self {
@@ -784,11 +800,22 @@ impl Default for EditorConfig {
 pub struct NetConfig {
     /// `net.cache`: remote listings are kept, so a pane opens with the last one.
     pub cache: bool,
+    /// SFTP folders are listed with one `find` command over SSH, falling back to SFTP's
+    /// own listing where the server won't run it (B-31). Off: it runs a program on the
+    /// server, which is the server's owner's to allow.
+    pub find: bool,
+    /// SSH sign-ins also try the keys PuTTY's Pageant holds, after the Windows OpenSSH
+    /// agent's (B-32). Off: Pageant offers every key it holds to every server.
+    pub pageant: bool,
 }
 
 impl Default for NetConfig {
     fn default() -> Self {
-        Self { cache: true }
+        Self {
+            cache: true,
+            find: false,
+            pageant: false,
+        }
     }
 }
 
@@ -1023,6 +1050,10 @@ pub struct FoldersConfig {
     pub dates: DateStyle,
     /// A double click on empty space goes up a folder.
     pub up_on_double_click: bool,
+    /// The preview panel shows kinds it can't read itself through the preview handlers
+    /// Windows has for them (Office documents, fonts), run in Windows' own preview process
+    /// (B-26).
+    pub preview_handlers: bool,
 }
 
 impl Default for FoldersConfig {
@@ -1034,6 +1065,7 @@ impl Default for FoldersConfig {
             sizes: 1024,
             dates: DateStyle::Relative,
             up_on_double_click: false,
+            preview_handlers: false,
         }
     }
 }
@@ -1064,11 +1096,17 @@ pub enum DateStyle {
 pub struct TreeConfig {
     /// The folder tree opens to the active pane's folder as it changes.
     pub follow: bool,
+    /// WSL's distros show under This PC (B-29); one is read, which starts WSL, only once
+    /// you open it.
+    pub wsl: bool,
 }
 
 impl Default for TreeConfig {
     fn default() -> Self {
-        Self { follow: true }
+        Self {
+            follow: true,
+            wsl: true,
+        }
     }
 }
 
@@ -1151,6 +1189,66 @@ pub enum KeyBinding {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_folders_are_listed_with_find_only_when_asked() {
+        // B-31: running a command on someone's server is theirs to allow.
+        assert!(!Config::default().net.find);
+        let config: Config = toml::from_str("[net]\nfind = true\n").unwrap();
+        assert!(config.net.find);
+        assert!(config.net.cache, "the rest of [net] keeps its defaults");
+    }
+
+    #[test]
+    fn hdr_screens_are_tone_mapped_unless_told() {
+        // 13A fix X32: 1.0's capture of an HDR screen is one setting away.
+        assert!(Config::default().captures.hdr_tonemap);
+        let config: Config = toml::from_str("[captures]\nhdr_tonemap = false\n").unwrap();
+        assert!(!config.captures.hdr_tonemap);
+        assert!(
+            config.captures.keys,
+            "the rest of [captures] keeps its defaults"
+        );
+    }
+
+    #[test]
+    fn pageant_is_asked_only_when_allowed() {
+        // 13A fix X11 (review A-I3): Pageant offers every key it holds to every server, so
+        // it is the person's to turn on.
+        assert!(!Config::default().net.pageant);
+        let config: Config = toml::from_str("[net]\npageant = true\n").unwrap();
+        assert!(config.net.pageant);
+        assert!(config.net.cache, "the rest of [net] keeps its defaults");
+    }
+
+    #[test]
+    fn terminals_follow_other_shells_folder_marks_only_when_asked() {
+        // Ruling R2: any program's output can print a mark, and marks change what the pane
+        // does for shells that already print them.
+        assert!(!Config::default().terminal.marks);
+        let config: Config = toml::from_str("[terminal]\nmarks = true\n").unwrap();
+        assert!(config.terminal.marks);
+    }
+
+    #[test]
+    fn the_tree_lists_wsl_distros_unless_told() {
+        assert!(Config::default().tree.wsl);
+        let config: Config = toml::from_str("[tree]\nwsl = false\n").unwrap();
+        assert!(!config.tree.wsl);
+        assert!(config.tree.follow, "the rest of [tree] keeps its defaults");
+    }
+
+    #[test]
+    fn preview_handlers_wait_to_be_turned_on() {
+        // B-26: other programs' code previews nothing until asked.
+        assert!(!Config::default().folders.preview_handlers);
+        let config: Config = toml::from_str("[folders]\npreview_handlers = true\n").unwrap();
+        assert!(config.folders.preview_handlers);
+        assert!(
+            config.folders.other_pane,
+            "the rest of [folders] keeps its defaults"
+        );
+    }
 
     #[test]
     fn the_remote_cache_keeps_design_defaults_unless_told() {

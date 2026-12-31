@@ -1,9 +1,9 @@
 use tauri_specta::{ErrorHandlingMode, collect_commands, collect_events};
 
 use crate::commands::{
-    admin, app, archive, bin, capture, clipboard, dragdrop, editor, explorer, git, held, index,
-    instance, keys, layout, links, listing, ops, places, preview, properties, search, settings,
-    shell_menu, sizes, tray, tree, viewer, window,
+    admin, app, archive, bin, capture, clipboard, cloud, dragdrop, editor, explorer, git, held,
+    index, instance, keys, layout, links, listing, ops, places, preview, properties, search,
+    settings, shell_menu, sizes, tray, tree, viewer, window,
 };
 
 /// Every command and event the UI may use; `bindings.ts` is generated from this list.
@@ -16,6 +16,12 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             app::app_home,
             layout::layout_get,
             layout::layout_save,
+            layout::workspace_list,
+            layout::workspace_save,
+            layout::workspace_open,
+            layout::workspace_delete,
+            tree::wsl_distros_list,
+            cloud::cloud_keep,
             listing::listing_open,
             listing::listing_close,
             listing::listing_window,
@@ -92,6 +98,10 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             index::duplicates_found,
             preview::preview_open,
             preview::preview_pdf,
+            preview::preview_host_show,
+            preview::preview_host_hide,
+            preview::preview_host_conceal,
+            preview::preview_host_check,
             viewer::viewer_open,
             viewer::viewer_first,
             viewer::viewer_folder,
@@ -265,6 +275,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             app::ExitDuringRecording,
             instance::StaleCopy,
             tray::HelperRestarted,
+            tray::HidToTray,
             capture::CaptureEnded,
             capture::CapturesChanged,
             links::LinkWaiting,

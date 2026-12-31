@@ -7,6 +7,7 @@ mod blank;
 mod caption;
 mod capture;
 mod clipboard;
+mod cloud;
 mod compose;
 mod console;
 mod copy;
@@ -36,6 +37,7 @@ mod pdf;
 mod picture;
 mod pipe;
 mod power;
+mod preview_host;
 mod process;
 mod record_bar;
 mod region_overlay;
@@ -56,6 +58,7 @@ mod test_window;
 mod theme;
 mod time;
 mod toast;
+mod tonemap;
 mod tray;
 mod viewed_bar;
 mod volume;
@@ -69,10 +72,15 @@ pub use assoc::{assoc_is_dangerous, assoc_open_command};
 pub use blank::{BlankScreens, NEEDS_2004, can_blank, windows_build};
 pub use caption::{ButtonState, MaxButtonSink, SinkKind};
 pub use capture::{
-    CapturedFrame, MonitorInfo, foreground_window, grab_monitor, grab_window, monitors,
-    pointer_position, use_physical_pixels, virtual_desktop, visible_windows, window_bounds,
+    CapturedFrame, MonitorInfo, foreground_window, grab_monitor, grab_window, hdr_tonemap,
+    monitors, pointer_position, set_hdr_tonemap, use_physical_pixels, virtual_desktop,
+    visible_windows, window_bounds,
 };
 pub use clipboard::{ClipFormat, clipboard_get, clipboard_has, clipboard_set};
+pub use cloud::{
+    CloudFacts, CloudState, FILE_ATTRIBUTE_PINNED, FILE_ATTRIBUTE_UNPINNED, cloud_state,
+    free_refusal, is_cloud_tag, pinned_attributes, set_cloud_keep, set_cloud_keep_with,
+};
 pub use compose::FrameComposer;
 pub use console::attach_parent_console;
 pub use copy::{CopyControl, copy_file, move_path, move_replacing};
@@ -115,10 +123,11 @@ pub use pipe::{
     pipe_wake,
 };
 pub use power::KeepAwake;
+pub use preview_host::{HostError, PreviewHosting, Spot};
 pub use process::{
     Elevated, StartWindow, enforce_redirection_trust, enforces_redirection_trust, image_path,
     is_elevated, process_cpu_time, process_names, process_user_sid, run_elevated, set_attributes,
-    sha256, shell_started, terminate_process, user_sid,
+    sha256, shell_started, terminate_if_image, terminate_process, user_sid,
 };
 pub use record_bar::{BarAction, RecordBar};
 pub use region_overlay::{
@@ -127,8 +136,8 @@ pub use region_overlay::{
 #[cfg(any(test, feature = "test-support"))]
 pub use registry::test_sandbox;
 pub use registry::{
-    RegValue, hkcu_delete_key_if_empty, hkcu_delete_tree, hkcu_delete_value, hkcu_get,
-    hkcu_key_exists, hkcu_key_written, hkcu_set,
+    RegValue, hkcr_text, hkcu_delete_key_if_empty, hkcu_delete_tree, hkcu_delete_value, hkcu_get,
+    hkcu_key_exists, hkcu_key_written, hkcu_set, hkcu_subkeys,
 };
 pub use seek::{disk_of, seek_penalty};
 pub use session_end::{SessionEnd, watch_session_end};

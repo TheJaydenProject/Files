@@ -1,5 +1,6 @@
 // What the preview panel shows (DESIGN Part II: text or picture; other kinds say why
 // not), how much of a text file it reads, and how its zoom steps.
+import type { CloudBadge } from "../../bindings";
 import { formatSize } from "../../lib/format-size";
 
 /** The most of a text file the panel reads (DESIGN: text up to 1 MB shown). */
@@ -22,7 +23,33 @@ const PICTURES = new Set(
   "png jpg jpeg jfif gif webp bmp ico svg avif".split(" "),
 );
 
-export type PreviewKind = "text" | "picture" | "pdf" | { unsupported: string };
+/** Video and sound by extension, as the protocol types them (B-27). */
+const VIDEO = new Set("mp4 m4v webm ogv mov mkv avi wmv".split(" "));
+const AUDIO = new Set("mp3 m4a aac wav ogg oga opus flac weba wma".split(" "));
+
+/** The type each plays as, for canPlayType; a kind with none here can't play. */
+const MEDIA_TYPES: Readonly<Record<string, string>> = {
+  mp4: "video/mp4",
+  m4v: "video/mp4",
+  webm: "video/webm",
+  ogv: "video/ogg",
+  // WebView2 says "" for video/quicktime, yet plays the H.264 a .mov usually holds; one
+  // it can't decode fails as it loads and says so then (13A fix X24).
+  mov: "video/mp4",
+  mkv: "video/x-matroska",
+  mp3: "audio/mpeg",
+  m4a: "audio/mp4",
+  aac: "audio/aac",
+  wav: "audio/wav",
+  ogg: "audio/ogg",
+  oga: "audio/ogg",
+  opus: "audio/ogg",
+  flac: "audio/flac",
+  weba: "audio/webm",
+};
+
+export type PreviewKind =
+  "text" | "picture" | "pdf" | "video" | "audio" | { unsupported: string };
 
 /**
  * Why a picture's URL didn't show: Rust's own reason when its answer gives one (a PDF
@@ -68,7 +95,58 @@ export function previewKind(name: string, sizeBytes: number): PreviewKind {
   }
   // Its first page, drawn by Windows: only that page is read, whatever the size.
   if (extension === "pdf") return "pdf";
+  // Played as it's read, a part at a time, whatever the size (B-27).
+  if (VIDEO.has(extension)) return "video";
+  if (AUDIO.has(extension)) return "audio";
   return { unsupported: `No preview for .${extension} files yet.` };
+}
+
+/**
+ * Why the WebView can't play `name`; null when it can. `canPlayType` is
+ * HTMLMediaElement's: "" for no, "maybe" or "probably" for yes. A kind with no type the
+ * WebView knows (.wma) can't play.
+ */
+export function mediaProblem(
+  name: string,
+  canPlayType: (mime: string) => string,
+): string | null {
+  const extension = extensionOf(name);
+  const mime = MEDIA_TYPES[extension];
+  if (mime !== undefined && canPlayType(mime) !== "") return null;
+  return `WebView2 can't play .${extension} files.`;
+}
+
+/**
+ * What the panel shows next: a player already playing the file stays, unless "Show the
+ * previewed file again" asked (its `reload` count rose). A file still being written
+ * changes on every write, and a new address each time restarted the player (13A fix
+ * X24).
+ */
+export function nextShown<T extends { kind: string }>(prev: T, next: T): T {
+  const playing = prev as { kind: string; path?: string; reload?: number };
+  const read = next as { kind: string; path?: string; reload?: number };
+  const isSamePlayer =
+    playing.kind === "media" &&
+    read.kind === "media" &&
+    playing.path === read.path &&
+    playing.reload === read.reload;
+  return isSamePlayer ? prev : next;
+}
+
+/**
+ * Whether the preview asks before reading the file: reading an online-only cloud file
+ * downloads it, so resting the cursor on one must not (13A fix X4).
+ */
+export function asksBeforeReading(target: {
+  cloud: CloudBadge | null | undefined;
+  isDir: boolean;
+}): boolean {
+  return target.cloud === "onlineOnly" && !target.isDir;
+}
+
+/** Said in place of an online-only file's preview, above the button that reads it. */
+export function onlineOnlyNote(sizeBytes: number): string {
+  return `This file is online only; previewing downloads it (${formatSize(sizeBytes, 1024)}).`;
 }
 
 /** Said under a text file bigger than what the panel reads. */

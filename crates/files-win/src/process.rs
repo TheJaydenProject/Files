@@ -116,12 +116,17 @@ pub fn terminate_process(pid: u32) -> io::Result<()> {
 
 pub fn image_path(pid: u32) -> io::Result<PathBuf> {
     let process = open_limited(pid)?;
+    image_of(process.0)
+}
+
+/// The program file of an open process (its handle has the limited query right).
+fn image_of(process: HANDLE) -> io::Result<PathBuf> {
     let mut buffer = vec![0u16; 32_768];
     let mut length = buffer.len() as u32;
     // SAFETY: `buffer` holds `length` characters; the handle has the limited query right.
     unsafe {
         QueryFullProcessImageNameW(
-            process.0,
+            process,
             PROCESS_NAME_WIN32,
             PWSTR(buffer.as_mut_ptr()),
             &mut length,
@@ -130,6 +135,51 @@ pub fn image_path(pid: u32) -> io::Result<PathBuf> {
     Ok(PathBuf::from(OsString::from_wide(
         &buffer[..length as usize],
     )))
+}
+
+/// Ends `pid` only when its program file is named one of `names` (lower case), checked
+/// through the same handle that ends it, so a reused process id can't end another
+/// program (13A second round, Y1). True when it was ended.
+pub fn terminate_if_image(pid: u32, names: &[&str]) -> io::Result<bool> {
+    // SAFETY: the handle opened here, with just these rights, is used for the two calls
+    // below and closed by `Owned`.
+    let process = Owned(unsafe {
+        OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE,
+            false,
+            pid,
+        )
+    }?);
+    let image = image_of(process.0)?;
+    let name = image
+        .file_name()
+        .map(|n| n.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    if !names.contains(&name.as_str()) {
+        return Ok(false);
+    }
+    // SAFETY: the handle is open with the terminate right.
+    unsafe { TerminateProcess(process.0, 1) }?;
+    Ok(true)
+}
+
+#[cfg(test)]
+mod terminate_tests {
+    #[test]
+    fn a_process_is_ended_only_when_its_program_is_named() {
+        // Y1: the name is read through the handle that ends it. A ping this test starts
+        // (loopback only) stands in for a surrogate.
+        let mut ping = std::process::Command::new("ping")
+            .args(["-n", "30", "127.0.0.1"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let pid = ping.id();
+        assert!(!super::terminate_if_image(pid, &["prevhost.exe", "dllhost.exe"]).unwrap());
+        assert!(ping.try_wait().unwrap().is_none(), "left running");
+        assert!(super::terminate_if_image(pid, &["ping.exe"]).unwrap());
+        assert!(ping.wait().is_ok(), "ended");
+    }
 }
 
 /// A process's access token, for reading.

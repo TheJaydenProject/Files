@@ -47,6 +47,48 @@ pub enum PickerOutcome {
     Cancelled,
 }
 
+/// The monitor layout `monitors` make (`[x, y, width, height]` each), as state.toml's
+/// `[captures] last_layout` keeps it (B-35): a hash of the rectangles in a fixed order, so
+/// the order Windows lists them in doesn't count. FNV-1a, 64 bits, in hex.
+pub fn layout_key(monitors: &[[i32; 4]]) -> String {
+    let mut sorted = monitors.to_vec();
+    sorted.sort_unstable();
+    let text: Vec<String> = sorted
+        .iter()
+        .map(|[x, y, w, h]| format!("{x},{y},{w},{h}"))
+        .collect();
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in text.join(";").bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+/// The monitors now (`[x, y, width, height]` each), as a capture keeps them with its region
+/// (13A fix X25); none when Windows can't say.
+pub fn screens_now() -> Vec<[i32; 4]> {
+    files_win::monitors()
+        .unwrap_or_default()
+        .iter()
+        .map(|m| [m.rect.left, m.rect.top, m.rect.width(), m.rect.height()])
+        .collect()
+}
+
+/// The monitors among `monitors` that `region` overlaps, in their order. Counted in 64
+/// bits.
+pub fn monitors_under(region: [i32; 4], monitors: &[[i32; 4]]) -> Vec<[i32; 4]> {
+    let [x, y, width, height] = region.map(i64::from);
+    monitors
+        .iter()
+        .filter(|m| {
+            let [mx, my, mw, mh] = m.map(i64::from);
+            x < mx + mw && mx < x + width && y < my + mh && my < y + height
+        })
+        .copied()
+        .collect()
+}
+
 /// A region (`[x, y, width, height]`: `[captures] last`, or one main sends) as the
 /// screens can take it: clipped to the rectangle every monitor fits in, and None when it
 /// has no size or touches no monitor (DESIGN Review Focus 4: a hand-edited value never

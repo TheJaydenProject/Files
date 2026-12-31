@@ -329,6 +329,11 @@
           "minimum": 0,
           "type": "integer"
         },
+        "hdr_tonemap": {
+          "default": true,
+          "description": "A capture of a screen showing HDR is taken in 16-bit colour and tone-mapped to SDR as it looks. Off: Windows' own conversion, as Files 1.0 took it.",
+          "type": "boolean"
+        },
         "keep_awake": {
           "default": 0,
           "description": "Minutes kept awake after a recording; 0: only while recording.",
@@ -748,6 +753,11 @@
           "description": "An orange line on the row of the other pane's folder.",
           "type": "boolean"
         },
+        "preview_handlers": {
+          "default": false,
+          "description": "The preview panel shows kinds it can't read itself through the preview handlers Windows has for them (Office documents, fonts), run in Windows' own preview process.",
+          "type": "boolean"
+        },
         "sizes": {
           "default": 1024,
           "description": "1024 (KB of 1,024 bytes) or 1000 (kB of 1,000).",
@@ -881,6 +891,16 @@
           "default": true,
           "description": "`net.cache`: remote listings are kept, so a pane opens with the last one.",
           "type": "boolean"
+        },
+        "find": {
+          "default": false,
+          "description": "SFTP folders are listed with one `find` command over SSH, falling back to SFTP's own listing where the server won't run it. Off: it runs a program on the server, which is the server's owner's to allow.",
+          "type": "boolean"
+        },
+        "pageant": {
+          "default": false,
+          "description": "SSH sign-ins also try the keys PuTTY's Pageant holds, after the Windows OpenSSH agent's. Off: Pageant offers every key it holds to every server.",
+          "type": "boolean"
         }
       },
       "type": "object"
@@ -991,16 +1011,18 @@
         },
         "max_depth": {
           "default": 16,
-          "description": "A walk reads folders this many levels deep at most.",
+          "description": "A walk reads folders this many levels deep at most (1 to 64).",
           "format": "uint32",
-          "minimum": 0,
+          "maximum": 64,
+          "minimum": 1,
           "type": "integer"
         },
         "max_entries": {
           "default": 100000,
-          "description": "A walk stops after this many entries.",
+          "description": "A walk stops after this many entries (1,000 to 5,000,000: each entry it keeps takes memory, about 1 GB at 5 million).",
           "format": "uint64",
-          "minimum": 0,
+          "maximum": 5000000,
+          "minimum": 1000,
           "type": "integer"
         }
       },
@@ -1020,6 +1042,11 @@
           "description": "The shell's history: `person`, `off`, or a full path.",
           "pattern": "^(?:person|off|[A-Za-z]:[\\\\/].*|\\\\\\\\.*)$",
           "type": "string"
+        },
+        "marks": {
+          "default": false,
+          "description": "The pane follows the folder marks (OSC 7, OSC 9;9) other shells' prompts print, for a shell without Files' script; they only ever move the pane. Off unless asked: any program's output can print a mark.",
+          "type": "boolean"
         },
         "program": {
           "default": "",
@@ -1084,6 +1111,11 @@
         "follow": {
           "default": true,
           "description": "The folder tree opens to the active pane's folder as it changes.",
+          "type": "boolean"
+        },
+        "wsl": {
+          "default": true,
+          "description": "WSL's distros show under This PC; one is read, which starts WSL, only once you open it.",
           "type": "boolean"
         }
       },
@@ -1358,6 +1390,7 @@
         "follow_window": false,
         "gif_fps": 15,
         "gif_offer_mb": 8,
+        "hdr_tonemap": true,
         "keep_awake": 0,
         "keys": true,
         "max_fps": 60,
@@ -1478,6 +1511,7 @@
         "dates": "relative",
         "hidden": false,
         "other_pane": true,
+        "preview_handlers": false,
         "sizes": 1024,
         "system": false,
         "up_on_double_click": false
@@ -1535,7 +1569,9 @@
         }
       ],
       "default": {
-        "cache": true
+        "cache": true,
+        "find": false,
+        "pageant": false
       }
     },
     "new_menu": {
@@ -1602,6 +1638,7 @@
       "default": {
         "close": true,
         "history": "person",
+        "marks": false,
         "program": "",
         "shell": "auto",
         "size": 14
@@ -1624,7 +1661,8 @@
         }
       ],
       "default": {
-        "follow": true
+        "follow": true,
+        "wsl": true
       }
     },
     "undo": {

@@ -222,6 +222,16 @@ export function CapturesSection({
           saveError={saveError}
         />
       )}
+      {isShown(ROW_WORDS.captureHdr) && (
+        <SwitchRow
+          settingKey="captures.hdr_tonemap"
+          label="Tone-map HDR screens"
+          help="A capture of a screen showing HDR keeps its colours as you see them. Off, Windows converts it, as Files 1.0 did, which can look washed out."
+          isOn={config.captures.hdr_tonemap}
+          save={save}
+          saveError={saveError}
+        />
+      )}
       {isShown(ROW_WORDS.captureTracks) && (
         <SwitchRow
           settingKey="captures.audio_two_tracks"

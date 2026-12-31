@@ -27,6 +27,9 @@ pub struct CaptureSettings {
     pub keep_awake: u32,
     /// Where captures go: `captures.folder`, or Captures in the Pictures folder.
     pub folder: PathBuf,
+    /// `captures.hdr_tonemap` (13A fix X32): an HDR screen is tone-mapped; off, Windows'
+    /// own conversion takes it, as 1.0 did.
+    pub hdr_tonemap: bool,
 }
 
 impl Default for CaptureSettings {
@@ -43,6 +46,7 @@ impl Default for CaptureSettings {
             audio_two_tracks: false,
             keep_awake: 0,
             folder: PathBuf::new(),
+            hdr_tonemap: true,
         }
     }
 }
@@ -123,6 +127,10 @@ pub struct CaptureDone {
     /// The region taken, which main keeps as `[captures] last`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub region: Option<[i32; 4]>,
+    /// The monitors when it was taken (`[x, y, width, height]` each), which main keeps
+    /// with the region (13A fix X25); main may hear of the capture much later.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub screens: Vec<[i32; 4]>,
     /// What the note says besides where it went ("scaled down to fit 4096 pixels").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,

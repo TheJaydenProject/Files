@@ -118,6 +118,8 @@ pub fn ops_rename(
     request: RenameRequest,
 ) -> Result<String, IpcError> {
     let from = full_path(&request.path)?;
+    // A preview handler given this path holds the file its own way (13A fix X5).
+    crate::commands::preview::release(std::slice::from_ref(&from));
     let to = files_jobs::rename(&from, &request.name)?;
     let shown = to.display().to_string();
     record_now(
@@ -178,7 +180,7 @@ pub fn ops_undo(
             job: None,
         });
     }
-    let plan = match files_jobs::undo(&step) {
+    let plan = match undo_now(&step) {
         Ok(plan) => plan,
         Err(e) => {
             journal.release_undo(id);
@@ -244,6 +246,38 @@ pub fn ops_undo(
         message: format!("Undoing {what}."),
         job: first,
     })
+}
+
+/// Undoes `step` as far as it can at once: what is left is a job's. Every handler showing
+/// what it changes is unloaded first, the bin's and the move back's jobs included, as
+/// they work on the step's own paths (13A second round, Y5).
+fn undo_now(step: &UndoStep) -> Result<UndoPlan, IpcError> {
+    crate::commands::preview::release(&changed_by_undo(step));
+    files_jobs::undo(step)
+}
+
+/// Every path undoing `step` changes: what it renames or moves back (both ends), what
+/// goes to the bin, and what comes back from it.
+fn changed_by_undo(step: &UndoStep) -> Vec<PathBuf> {
+    let both_ends = |moved: &[files_jobs::Moved]| {
+        moved
+            .iter()
+            .flat_map(|m| [m.to.clone(), m.from.clone()])
+            .collect()
+    };
+    match step {
+        UndoStep::Rename { from, to } => vec![to.clone(), from.clone()],
+        UndoStep::Renames { renamed } => both_ends(renamed),
+        UndoStep::Move { moved } => both_ends(moved),
+        UndoStep::Copy { created } => created.iter().map(|c| c.path.clone()).collect(),
+        UndoStep::MakeFolder { path } => vec![path.clone()],
+        UndoStep::Bin { items } => items.iter().map(|i| i.original.clone()).collect(),
+        UndoStep::Sync { created, replaced } => created
+            .iter()
+            .map(|c| c.path.clone())
+            .chain(replaced.iter().map(|r| r.copy.path.clone()))
+            .collect(),
+    }
 }
 
 /// What a step undoes, in words: "the rename of “a.txt” to “b.txt”".
@@ -845,6 +879,17 @@ fn job_of(
                     format!("There's no folder at “{}”.", target.display()),
                 ));
             }
+            // A preview handler given a path holds the file its own way (13A fix X5): a
+            // copy onto a name taken replaces that file, and a move takes its sources too
+            // (Y5).
+            let mut changed: Vec<PathBuf> = sources
+                .iter()
+                .filter_map(|source| source.file_name().map(|name| target.join(name)))
+                .collect();
+            if mode == CopyMode::Move {
+                changed.extend(sources.iter().cloned());
+            }
+            crate::commands::preview::release(&changed);
             let job = CopyJob::new(sources, target, mode).links(links);
             Ok(Box::new(match journal {
                 Some(journal) => job.journal(journal),
@@ -853,6 +898,7 @@ fn job_of(
         }
         OpSpec::Delete { items, permanently } => {
             let paths = paths_of(items, chosen)?;
+            crate::commands::preview::release(&paths);
             let job = if permanently {
                 DeleteJob::permanently(paths)
             } else {
@@ -1096,6 +1142,84 @@ mod tests {
             },
             permanently: false,
         }
+    }
+
+    #[test]
+    fn a_copy_onto_a_previewed_file_unloads_its_handler_first() {
+        // Y5: a copy onto a name taken replaces that file; a move takes its sources too.
+        let target = tempfile::tempdir().unwrap();
+        let folder = target.path().to_string_lossy().into_owned();
+        let source = PathBuf::from(r"C:\x\a.txt");
+        let _ = crate::commands::preview::take_released();
+        job_of(
+            copy(&[r"C:\x\a.txt"], &folder),
+            &no_tabs,
+            None,
+            LinksMode::Make,
+        )
+        .unwrap();
+        assert_eq!(
+            crate::commands::preview::take_released(),
+            [target.path().join("a.txt")]
+        );
+        let moved = OpSpec::Copy {
+            items: Items::Paths {
+                paths: vec![r"C:\x\a.txt".to_owned()],
+            },
+            target: folder,
+            mode: CopyMode::Move,
+        };
+        job_of(moved, &no_tabs, None, LinksMode::Make).unwrap();
+        assert_eq!(
+            crate::commands::preview::take_released(),
+            [target.path().join("a.txt"), source]
+        );
+    }
+
+    #[test]
+    fn an_undo_unloads_the_handlers_of_what_it_changes_first() {
+        // Y5: undo renames back, moves back or sends to the bin, and its bin and move-back
+        // jobs work on the paths its step names.
+        let d = tempfile::tempdir().unwrap();
+        let (a, b) = (d.path().join("a.txt"), d.path().join("b.txt"));
+        std::fs::write(&b, "x").unwrap();
+        let _ = crate::commands::preview::take_released();
+        let renamed = UndoStep::Rename {
+            from: a.clone(),
+            to: b.clone(),
+        };
+        assert_eq!(undo_now(&renamed).unwrap(), UndoPlan::Done);
+        assert!(a.exists() && !b.exists(), "renamed back");
+        assert_eq!(
+            crate::commands::preview::take_released(),
+            [b.clone(), a.clone()]
+        );
+        // What the other steps hand to undo, or to its jobs.
+        let made = Created::of(&a).unwrap();
+        assert_eq!(
+            changed_by_undo(&UndoStep::Copy {
+                created: vec![made]
+            }),
+            std::slice::from_ref(&a)
+        );
+        let moved = files_jobs::Moved {
+            from: a.clone(),
+            to: b.clone(),
+        };
+        assert_eq!(
+            changed_by_undo(&UndoStep::Move { moved: vec![moved] }),
+            [b.clone(), a.clone()]
+        );
+        let binned = files_jobs::BinItemRecord {
+            original: a.clone(),
+            in_bin: d.path().join("$R1.txt"),
+        };
+        assert_eq!(
+            changed_by_undo(&UndoStep::Bin {
+                items: vec![binned]
+            }),
+            [a]
+        );
     }
 
     #[test]

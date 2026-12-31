@@ -21,9 +21,12 @@ import { Tree } from "../tree/tree";
 import { setFrameControls } from "./active-frame";
 import {
   clampSplit,
+  keepClosedTabs,
   type Layout,
   type LayoutAction,
+  layoutFromDto,
   layoutReducer,
+  layoutToDto,
   SPLIT_MAX,
   SPLIT_MIN,
 } from "./layout-model";
@@ -33,6 +36,23 @@ import { newTab, nextTabKey, type TabAction, tabLayout } from "./tabs-model";
 import "./frame.css";
 
 type Update = (change: (l: Layout) => Layout) => void;
+
+/**
+ * Puts the cursor on `name` in the tab with `key` once its pane has mounted (a tab
+ * `--select` opened a moment ago).
+ * SIMPLIFICATION: waits a frame at a time, for about two seconds; a pane mounting later
+ * than that opens with the cursor on its first row. Upgrade path: a cursor name kept
+ * with the tab's layout, read by the pane's first listing.
+ */
+function showOnceMounted(key: number, folder: string, name: string): void {
+  let frames = 120;
+  const look = () => {
+    const pane = paneOfTab(key);
+    if (pane !== undefined) pane.showFile(folder, name);
+    else if (--frames > 0) requestAnimationFrame(look);
+  };
+  requestAnimationFrame(look);
+}
 
 /**
  * Opens a tab in a new window (DESIGN B-13), under `screen` when it was dragged there,
@@ -311,6 +331,30 @@ export function Frame({
         const shown = other?.tabs[other.active];
         if (shown !== undefined) paneOfTab(shown.key)?.showFile(folder, name);
       },
+      openTabAt: (folder, name) => {
+        const source = layoutRef.current.frame.source;
+        const key = nextTabKey();
+        // Beside the source pane's shown tab, and shown, as Ctrl+T opens a tab.
+        update((l) => {
+          const pane = l.panes[source];
+          if (pane === undefined) return l;
+          return layoutReducer(l, {
+            type: "tabs",
+            pane: source,
+            action: {
+              type: "insert",
+              tab: { ...newTab(folder), key },
+              at: pane.active + 1,
+            },
+          });
+        });
+        if (name !== null) showOnceMounted(key, folder, name);
+      },
+      currentLayout: () => layoutToDto(layoutRef.current),
+      // The tabs that go stop their listings (the effect above); the new ones list. The
+      // tabs replaced join each pane's closed tabs, for Ctrl+Shift+T (X29).
+      restoreLayout: (saved) =>
+        update((l) => keepClosedTabs(l, layoutFromDto(saved, l.home))),
       openPlace: (place, fromTab, where) => {
         const holds = (p: Layout["panes"][number]) =>
           p.tabs.some((t) => t.key === fromTab);

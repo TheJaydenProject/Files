@@ -1,7 +1,8 @@
 //! `files-app://` links in the app (DESIGN §7.5, B-11): what one does in the window in
 //! front, and the Settings › Windows switch that registers them.
 
-use std::sync::PoisonError;
+use std::collections::VecDeque;
+use std::sync::{Mutex, PoisonError};
 
 use files_core::IpcError;
 use files_shell::{AppLink, RegRoot};
@@ -19,12 +20,18 @@ pub const UNKNOWN_LINK: &str = "Files didn't open that link: it isn't one Files 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum LinkAnswer {
-    /// Run this command, as the palette would.
-    Command { id: String },
+    /// Run this command, as the palette would; `--run` (B-37) may pass JSON arguments.
+    Command { id: String, args: Option<String> },
     /// Say this.
     Notice { message: String },
     /// Open Connect… at Link with this PC's id typed (empty: none), to open or not.
     ConnectLink { id: String },
+    /// `--open-tab` and `--select` (B-37): `folder` in a new tab of the active pane, the
+    /// cursor on `name` when given.
+    OpenTab {
+        folder: String,
+        name: Option<String>,
+    },
 }
 
 /// A link is waiting for the window in front, which takes it with `link_pending`. A window
@@ -36,7 +43,10 @@ pub struct LinkWaiting;
 /// another PC in run commands that ask inside Files first (`link.serve-on`, Connect… for
 /// `link-add`); those that stop something act at once.
 pub fn link_answer(uri: &str) -> LinkAnswer {
-    let command = |id: &str| LinkAnswer::Command { id: id.to_owned() };
+    let command = |id: &str| LinkAnswer::Command {
+        id: id.to_owned(),
+        args: None,
+    };
     match files_shell::parse_files_app(uri) {
         Ok(AppLink::Settings) => command("settings.open"),
         Ok(AppLink::LinkServeOn) => command("link.serve-on"),
@@ -55,13 +65,49 @@ pub fn open_link(app: &tauri::AppHandle, uri: &str) {
     hand_to_front(app, link_answer(uri));
 }
 
+/// What waits for the window in front, in the order it came (13A fix X13).
+#[derive(Default)]
+pub struct PendingLinks(Mutex<VecDeque<LinkAnswer>>);
+
+/// How many links may wait for the window in front: a script launching `files --run`
+/// faster than a window takes them is refused past this, its launch exiting with 1 (13A
+/// second round, Y8). The page keeps as many (WAITING_MAX in active-frame.ts).
+pub const PENDING_MAX: usize = 32;
+
+impl PendingLinks {
+    /// Queues `answer`; false, leaving it out, when PENDING_MAX already wait.
+    pub fn push(&self, answer: LinkAnswer) -> bool {
+        let mut waiting = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if waiting.len() >= PENDING_MAX {
+            return false;
+        }
+        waiting.push_back(answer);
+        true
+    }
+
+    /// Whether one more may wait.
+    pub fn has_room(&self) -> bool {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).len() < PENDING_MAX
+    }
+
+    /// Everything waiting, oldest first; taking it leaves none.
+    pub fn take_all(&self) -> Vec<LinkAnswer> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .drain(..)
+            .collect()
+    }
+}
+
 /// Files comes forward, and the window in front does `answer`: a link's, or a tray
 /// choice that needs a window ("Add a remote PC…", "Link settings…").
 pub fn hand_to_front(app: &tauri::AppHandle, answer: LinkAnswer) {
-    *app.state::<AppState>()
-        .pending_link
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some(answer);
+    // A launch is refused before it gets here (instance::admits); anything else past the
+    // limit is let go, and the window still comes forward to take what waits.
+    if !app.state::<AppState>().pending_link.push(answer) {
+        tracing::warn!("a link was left out: {PENDING_MAX} already wait for a window");
+    }
     crate::window::bring_forward(app);
     if let Some(window) = crate::window::front_window(app)
         && let Err(e) = LinkWaiting.emit_to(app, EventTarget::webview_window(window.label()))
@@ -70,14 +116,11 @@ pub fn hand_to_front(app: &tauri::AppHandle, answer: LinkAnswer) {
     }
 }
 
-/// The link waiting for this window, if any; taking it leaves none.
+/// What waits for this window, oldest first: two launches close together each run, in
+/// the order they came (13A fix X13). Taking it leaves none.
 #[tauri::command]
-pub fn link_pending(state: tauri::State<'_, AppState>) -> Option<LinkAnswer> {
-    state
-        .pending_link
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take()
+pub fn link_pending(state: tauri::State<'_, AppState>) -> Vec<LinkAnswer> {
+    state.pending_link.take_all()
 }
 
 /// The links "Register Files links" registers: `files-app://`, `files.viewer:`,
@@ -162,6 +205,43 @@ mod tests {
     }
 
     #[test]
+    fn two_launches_close_together_each_run_in_order() {
+        // 13A fix X13 (review A-I5): `files --run a` then `files --run b` before the
+        // window takes either: both wait, and the window takes a then b.
+        let pending = PendingLinks::default();
+        let run = |id: &str| LinkAnswer::Command {
+            id: id.to_owned(),
+            args: None,
+        };
+        pending.push(run("frame.view.tiles"));
+        pending.push(run("frame.view.details"));
+        pending.push(notice("hi"));
+        assert_eq!(
+            pending.take_all(),
+            [
+                run("frame.view.tiles"),
+                run("frame.view.details"),
+                notice("hi")
+            ]
+        );
+        assert!(pending.take_all().is_empty(), "taken once");
+    }
+
+    #[test]
+    fn no_more_than_pending_max_wait_for_a_window() {
+        // 13A second round, Y8: a script launching `files --run` in a loop while no window
+        // takes them.
+        let pending = PendingLinks::default();
+        for i in 0..PENDING_MAX {
+            assert!(pending.push(notice(&i.to_string())));
+        }
+        assert!(!pending.has_room());
+        assert!(!pending.push(notice("one more")), "left out");
+        assert_eq!(pending.take_all().len(), PENDING_MAX);
+        assert!(pending.has_room(), "room again once a window took them");
+    }
+
+    #[test]
     fn registering_files_links_takes_book_links_too_and_removing_them_takes_all() {
         // A registry sandbox of the test's own: nothing Windows reads changes.
         let root = RegRoot::sandbox("links-book");
@@ -188,7 +268,8 @@ mod tests {
         assert_eq!(
             link_answer("files-app://settings/"),
             LinkAnswer::Command {
-                id: "settings.open".to_owned()
+                id: "settings.open".to_owned(),
+                args: None
             }
         );
         // Stopping changes nothing anyone could abuse: these act at once.
@@ -198,7 +279,10 @@ mod tests {
         ] {
             assert_eq!(
                 link_answer(uri),
-                LinkAnswer::Command { id: id.to_owned() },
+                LinkAnswer::Command {
+                    id: id.to_owned(),
+                    args: None
+                },
                 "{uri}"
             );
         }
@@ -213,7 +297,8 @@ mod tests {
         assert_eq!(
             link_answer("files-app://link-serve-on"),
             LinkAnswer::Command {
-                id: "link.serve-on".to_owned()
+                id: "link.serve-on".to_owned(),
+                args: None
             }
         );
         // Adding a PC asks too: Connect… opens at Link with nothing typed, and only its
