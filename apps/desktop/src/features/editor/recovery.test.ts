@@ -30,8 +30,9 @@ test("the start-up question lists each copy with the file it came from and when 
     kept(`${folder}\\a (2).txt`, String.raw`C:\two\a.txt`, "a.txt"),
     kept(`${folder}\\New text.txt`, null, "New text"),
   ]);
+  // Review W2: a crashed editor's close keeps its text too, so the question names both.
   expect(question.message).toBe(
-    "Windows ended your last session while Files' editor held unsaved text.",
+    "Files kept unsaved text from its editor when Windows ended a session or an editor window closed after a problem.",
   );
   expect(question.detail).toBe(
     `Files kept a copy of each in ${folder}. Open puts them back in the editor as unsaved changes to the files they came from. Not now asks again the next time Files starts.`,

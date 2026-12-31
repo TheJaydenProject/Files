@@ -33,19 +33,20 @@ function copyLine(c: KeptCopy): string {
 }
 
 /**
- * The question Files asks as it starts when Windows ended a session while the editor
- * held unsaved text (DESIGN 10): each copy kept and the file it came from. Open puts
- * them back; Leave them there stops asking; Not now asks again at the next start.
+ * The question Files asks as it starts when it kept the editor's unsaved text, as Windows
+ * ended a session or a crashed editor window closed (DESIGN 10): each copy kept and the
+ * file it came from. Open puts them back; Leave them there stops asking; Not now asks
+ * again at the next start.
  */
 export function recoveryQuestion(copies: readonly KeptCopy[]): Confirmation {
   const folders = [...new Set(copies.map((c) => folderOf(c.copy)))];
-  // Copies from more than one session's end: the recovery folder holding them all.
+  // Copies from more than one round: the recovery folder holding them all.
   const where =
     folders.length === 1 ? (folders[0] ?? "") : folderOf(folders[0] ?? "");
   const one = copies.length === 1;
   return {
     message:
-      "Windows ended your last session while Files' editor held unsaved text.",
+      "Files kept unsaved text from its editor when Windows ended a session or an editor window closed after a problem.",
     detail: one
       ? `Files kept a copy in ${where}. Open puts it back in the editor as unsaved changes to the file it came from. Not now asks again the next time Files starts.`
       : `Files kept a copy of each in ${where}. Open puts them back in the editor as unsaved changes to the files they came from. Not now asks again the next time Files starts.`,

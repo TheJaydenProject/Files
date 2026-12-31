@@ -463,8 +463,9 @@ export const commands = {
 	 */
 	editorKeepUnsaved: (request: KeepUnsavedRequest_Deserialize, options?: InvokeOptions) => __TAURI_INVOKE<void>("editor_keep_unsaved", { request }, options),
 	/**
-	 * What earlier session ends kept of the editor's unsaved text and nobody has answered
-	 * for yet: given to one window only, the one in front when the first window asked.
+	 * What earlier session ends and crashed editor windows' closes kept of the editor's
+	 * unsaved text and nobody has answered for yet: given to one window only, the one in
+	 * front when the first window asked.
 	 */
 	recoveryWaiting: (options?: InvokeOptions) => __TAURI_INVOKE<KeptCopy_Serialize[]>("recovery_waiting", undefined, options),
 	/**

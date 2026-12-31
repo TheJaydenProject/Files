@@ -201,8 +201,9 @@ pub fn editor_keep_unsaved(state: tauri::State<'_, AppState>, request: KeepUnsav
     state.editors.keep_tabs(request);
 }
 
-/// What earlier session ends kept of the editor's unsaved text and nobody has answered
-/// for yet: given to one window only, the one in front when the first window asked.
+/// What earlier session ends and crashed editor windows' closes kept of the editor's
+/// unsaved text and nobody has answered for yet: given to one window only, the one in
+/// front when the first window asked.
 #[tauri::command(async)]
 pub fn recovery_waiting(app: tauri::AppHandle, window: tauri::Window) -> Vec<KeptCopy> {
     let state = app.state::<AppState>();
@@ -479,8 +480,10 @@ pub fn ask_before_closing(app: &tauri::AppHandle) -> bool {
         if let Err(e) = state.recovery.keep_apart(&state.editors.unsaved_texts()) {
             tracing::warn!(error = %e, "the unsaved text of an editor that didn't answer wasn't all kept");
         }
-        if let Some(window) = app.get_webview_window(EDITOR) {
-            let _ = window.close();
+        if let Some(window) = app.get_webview_window(EDITOR)
+            && let Err(e) = window.close()
+        {
+            tracing::warn!(error = %e, "an editor that didn't answer wasn't closed");
         }
     });
     true
