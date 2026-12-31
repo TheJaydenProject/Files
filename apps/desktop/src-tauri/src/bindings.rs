@@ -152,6 +152,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             editor::editor_lines,
             editor::editor_line_at_byte,
             editor::editor_mark_unsaved,
+            editor::editor_close_heard,
             editor::editor_keep_unsaved,
             editor::recovery_waiting,
             editor::recovery_open,

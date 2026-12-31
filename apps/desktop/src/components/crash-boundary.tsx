@@ -6,6 +6,8 @@ interface CrashBoundaryProps {
   /** What takes the page's place after a crash: the window's exit questions, so a close
    * still asks with what Files is busy with. */
   fallback: ReactNode;
+  /** A line of the window's own after the notice: what closing it does. */
+  note?: string;
 }
 
 /**
@@ -35,6 +37,7 @@ export class CrashBoundary extends Component<
           Files hit a problem in this window. Close it and open it again: your
           other windows and their work are untouched.
         </p>
+        {this.props.note !== undefined && <p>{this.props.note}</p>}
         {this.props.fallback}
       </main>
     );

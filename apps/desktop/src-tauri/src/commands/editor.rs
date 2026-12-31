@@ -36,6 +36,8 @@ pub struct Editors {
     /// Windows ends the session anyway (DESIGN 10).
     texts: Mutex<BTreeMap<u32, UnsavedText>>,
     json: Mutex<JsonTrees>,
+    /// The window's closes asked of its page.
+    pub closes: EditorCloses,
 }
 
 /// What the editor window is to open: files, and kept copies to put back as unsaved
@@ -100,6 +102,7 @@ impl Editors {
         self.stop_listening();
         self.unsaved.store(false, Ordering::SeqCst);
         lock(&self.texts).clear();
+        self.closes.reset();
     }
 }
 
@@ -391,19 +394,102 @@ pub fn recovery_leave(state: tauri::State<'_, AppState>, copies: Vec<KeptCopy>) 
     state.recovery.answered(&copies);
 }
 
-/// True when the editor window must not close yet: it holds unsaved changes, and has
-/// been asked to let the person decide.
-pub fn ask_before_closing(app: &tauri::AppHandle) -> bool {
-    if !app.state::<AppState>().editors.holds_window() {
-        return false;
+/// What a close request does to the editor window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditorCloseStep {
+    Close,
+    /// Its page is asked, this ask's number.
+    Ask(u64),
+}
+
+#[derive(Debug, Default)]
+struct CloseState {
+    next: u64,
+    /// The ask the page hasn't said it heard yet.
+    unheard: Option<u64>,
+    /// The page never heard an ask: the next close goes through.
+    is_let_go: bool,
+}
+
+/// The editor window's closes while it holds unsaved changes (review W2): its page is
+/// asked, and a page that never says it heard (crashed, or stuck) lets the window go after
+/// the wait, its unsaved text kept for the next start, as the PDF reader's does.
+#[derive(Default)]
+pub struct EditorCloses(Mutex<CloseState>);
+
+impl EditorCloses {
+    /// A close of the editor window: it closes, or its page is asked.
+    pub fn on_close_requested(&self, holds_unsaved: bool) -> EditorCloseStep {
+        let mut state = lock(&self.0);
+        if !holds_unsaved || state.is_let_go {
+            state.is_let_go = false;
+            state.unheard = None;
+            return EditorCloseStep::Close;
+        }
+        state.next += 1;
+        state.unheard = Some(state.next);
+        EditorCloseStep::Ask(state.next)
     }
+
+    /// The page heard the ask: the person answers it.
+    pub fn heard(&self) {
+        lock(&self.0).unheard = None;
+    }
+
+    /// The wait for `ask` ended: true when the page never heard it, so the window goes.
+    pub fn expired(&self, ask: u64) -> bool {
+        let mut state = lock(&self.0);
+        if state.unheard != Some(ask) {
+            return false;
+        }
+        state.unheard = None;
+        state.is_let_go = true;
+        true
+    }
+
+    /// The window is gone: a new one starts afresh.
+    fn reset(&self) {
+        *lock(&self.0) = CloseState::default();
+    }
+}
+
+/// True when the editor window must not close yet: it holds unsaved changes, and its page
+/// has been asked to let the person decide.
+pub fn ask_before_closing(app: &tauri::AppHandle) -> bool {
+    let state = app.state::<AppState>();
+    let holds_unsaved = state.editors.holds_window();
+    let EditorCloseStep::Ask(ask) = state.editors.closes.on_close_requested(holds_unsaved) else {
+        return false;
+    };
     let asked = EditorCloseAsked { asked: true };
     if let Err(e) = asked.emit_to(app, EventTarget::webview_window(EDITOR)) {
         // Unasked, it closes: a window that can't be closed is worse than lost changes.
         tracing::warn!(error = %e, "the editor wasn't asked about its unsaved changes");
         return false;
     }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(crate::commands::readers::CLOSE_WAIT);
+        let state = app.state::<AppState>();
+        if !state.editors.closes.expired(ask) {
+            return;
+        }
+        // A page that can't answer can't save: its text is kept, and offered at the next
+        // start, before the window goes.
+        if let Err(e) = state.recovery.keep_apart(&state.editors.unsaved_texts()) {
+            tracing::warn!(error = %e, "the unsaved text of an editor that didn't answer wasn't all kept");
+        }
+        if let Some(window) = app.get_webview_window(EDITOR) {
+            let _ = window.close();
+        }
+    });
     true
+}
+
+/// The editor's page heard it was asked to close, and asks the person.
+#[tauri::command]
+pub fn editor_close_heard(state: tauri::State<'_, AppState>) {
+    state.editors.closes.heard();
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -1593,6 +1679,32 @@ mod tests {
             )
         );
         assert_eq!(archive_copy_note(Path::new(r"\\?\C:\work\notes.txt")), None);
+    }
+
+    #[test]
+    fn a_close_the_editors_page_never_hears_lets_the_window_go_keeping_its_text() {
+        // Review W2: a crashed editor page with unsaved changes left every X and Alt+F4
+        // asking nobody, and the window couldn't be closed.
+        let closes = EditorCloses::default();
+        assert_eq!(closes.on_close_requested(false), EditorCloseStep::Close);
+        let EditorCloseStep::Ask(first) = closes.on_close_requested(true) else {
+            panic!("an unsaved editor asks first");
+        };
+        // Nobody heard it: the wait ends, the text is kept, and the close goes through.
+        assert!(closes.expired(first), "an unheard ask lets the window go");
+        assert_eq!(closes.on_close_requested(true), EditorCloseStep::Close);
+        // A page that hears the ask keeps its window until the person answers.
+        let EditorCloseStep::Ask(second) = closes.on_close_requested(true) else {
+            panic!("asked again");
+        };
+        closes.heard();
+        assert!(!closes.expired(second));
+        // An older wait ending never closes a later ask's window.
+        let EditorCloseStep::Ask(third) = closes.on_close_requested(true) else {
+            panic!("asked again");
+        };
+        assert!(!closes.expired(second));
+        assert!(closes.expired(third));
     }
 
     #[test]

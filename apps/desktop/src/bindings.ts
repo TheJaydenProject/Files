@@ -454,6 +454,8 @@ export const commands = {
 	editorLineAtByte: (request: EditorByteRequest, options?: InvokeOptions) => typedError<number, IpcError_Serialize>(__TAURI_INVOKE("editor_line_at_byte", { request }, options)),
 	/** The editor window says whether a tab holds unsaved changes. */
 	editorMarkUnsaved: (request: EditorUnsavedRequest, options?: InvokeOptions) => __TAURI_INVOKE<void>("editor_mark_unsaved", { request }, options),
+	/** The editor's page heard it was asked to close, and asks the person. */
+	editorCloseHeard: (options?: InvokeOptions) => __TAURI_INVOKE<void>("editor_close_heard", undefined, options),
 	/**
 	 * The editor window sends what changed in its unsaved tabs (nothing left once
 	 * everything is saved), so a Windows restart that won't wait still leaves a copy

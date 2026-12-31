@@ -231,7 +231,15 @@ createRoot(root).render(
   <StrictMode>
     {/* A crash leaves the window closable: a pane window's page asked the exit
         questions itself, so its fallback asks them instead (review B-15). */}
-    <CrashBoundary fallback={asksExitQuestions ? null : <ExitQuestions />}>
+    <CrashBoundary
+      fallback={asksExitQuestions ? null : <ExitQuestions />}
+      // The editor's close keeps what its crashed page can't save (review W2).
+      note={
+        windowKind(label) === "editor"
+          ? "Closing it keeps a copy of its unsaved text, which Files offers the next time it starts."
+          : undefined
+      }
+    >
       {windowFor(label)}
     </CrashBoundary>
     {/* Left as the last window, or in front as Files exits, it asks Rust's questions. */}

@@ -780,6 +780,9 @@ export function EditorWindow() {
       void loadVimrc();
     });
     const asked = events.editorCloseAsked.listen(() => {
+      // Heard: the person answers. Unheard (a crashed page), Rust keeps the unsaved
+      // text and lets the window go after a wait (review W2).
+      void commands.editorCloseHeard();
       setStore({ prompt: { kind: "close-window" } });
     });
     return () => {

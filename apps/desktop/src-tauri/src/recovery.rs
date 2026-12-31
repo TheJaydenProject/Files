@@ -646,6 +646,22 @@ mod tests {
     }
 
     #[test]
+    fn a_crashed_editors_text_is_kept_apart_and_offered_at_the_next_start() {
+        // Review W2: the editor window of a crashed page closes keeping its unsaved text.
+        let data = tempfile::tempdir().unwrap();
+        let run = Recovery::new(data.path());
+        run.keep_apart(&[text(Some(r"C:\a.txt"), "a.txt", "unsaved")])
+            .unwrap();
+        // Nothing this run does later takes it away: not a keep of nothing, not a
+        // called-off session end.
+        run.keep(&[]).unwrap();
+        run.drop_round();
+        let offered = Recovery::new(data.path()).waiting();
+        assert_eq!(offered.len(), 1, "{offered:?}");
+        assert_eq!(read(&offered[0]), "unsaved");
+    }
+
+    #[test]
     fn a_tab_named_like_the_list_keeps_its_own_copy() {
         // Review W1: a tab on C:\proj\copies.json was copied to <round>\copies.json, and
         // the list then wrote over it, so the next start offered JSON as the file's text.
