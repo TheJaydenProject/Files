@@ -248,7 +248,10 @@ pub fn capture_start(
             .iter()
             .map(|m| [m.rect.left, m.rect.top, m.rect.width(), m.rect.height()])
             .collect();
-        last_region(&saved.captures, &screens)
+        match last_region(&saved.captures, &screens)? {
+            LastRegion::Capture(region) => Ok(region),
+            LastRegion::OffScreen => Err(off_screen_question()),
+        }
     };
     let (kind, region, size) = match request.kind {
         CaptureStartKind::Screen => (CaptureKind::Screen, None, None),
@@ -290,8 +293,14 @@ pub fn capture_ended(app: &tauri::AppHandle, event: &CaptureEvent) {
     if let CaptureEvent::Done(done) = event
         && let Some(region) = done.region
     {
+        let screens: Vec<[i32; 4]> = files_win::monitors()
+            .unwrap_or_default()
+            .iter()
+            .map(|m| [m.rect.left, m.rect.top, m.rect.width(), m.rect.height()])
+            .collect();
         let kept = files_settings::CapturesState {
             last: region.to_vec(),
+            last_layout: files_capture::layout_key(&screens),
         };
         if let Err(e) = files_settings::save_captures(state.settings.dir(), &kept) {
             tracing::warn!(error = %e, "the last region wasn't kept");
@@ -966,7 +975,7 @@ fn name_and_place(done: &files_capture::CaptureDone, root: &Path) -> (String, St
 pub fn last_region(
     captures: &files_settings::CapturesState,
     screens: &[[i32; 4]],
-) -> Result<[i32; 4], IpcError> {
+) -> Result<LastRegion, IpcError> {
     let region = match captures.last.as_slice() {
         &[x, y, width, height] if width > 0 && height > 0 => [x, y, width, height],
         _ => {
@@ -976,12 +985,38 @@ pub fn last_region(
             ));
         }
     };
-    files_capture::region_on_screen(region, screens).ok_or_else(|| {
-        IpcError::new(
-            ErrorCode::Invalid,
-            "The last region is on no screen now. Capture a region first (Ctrl+PrtSc).",
-        )
-    })
+    // The monitors changed since it was grabbed (one unplugged, one moved): a region not
+    // wholly on a monitor now would capture something else, or nothing (B-35).
+    let is_same_layout = captures.last_layout.is_empty()
+        || captures.last_layout == files_capture::layout_key(screens);
+    if !is_same_layout && !files_capture::wholly_on_a_monitor(region, screens) {
+        return Ok(LastRegion::OffScreen);
+    }
+    files_capture::region_on_screen(region, screens)
+        .map(LastRegion::Capture)
+        .ok_or_else(|| {
+            IpcError::new(
+                ErrorCode::Invalid,
+                "The last region is on no screen now. Capture a region first (Ctrl+PrtSc).",
+            )
+        })
+}
+
+/// What "Capture the last region again" does now (B-35).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LastRegion {
+    /// The region, clipped to the screens there are.
+    Capture([i32; 4]),
+    /// The monitors changed and the region isn't wholly on one: the page asks.
+    OffScreen,
+}
+
+/// The question capture_start answers with for `LastRegion::OffScreen`.
+pub fn off_screen_question() -> IpcError {
+    IpcError::new(
+        ErrorCode::NeedsAnswer,
+        "That region is off-screen now. Pick a new one?",
+    )
 }
 
 /// The note a finished capture shows: where it went, relative to the captures folder
@@ -1022,14 +1057,67 @@ mod tests {
     /// Two screens: the main one, and one to its left a little lower.
     const SCREENS: [[i32; 4]; 2] = [[0, 0, 2560, 1440], [-1920, 200, 1920, 1080]];
 
+    fn kept_on(region: [i32; 4], screens: &[[i32; 4]]) -> files_settings::CapturesState {
+        files_settings::CapturesState {
+            last: region.to_vec(),
+            last_layout: files_capture::layout_key(screens),
+        }
+    }
+
+    #[test]
+    fn same_layout_captures_directly() {
+        let kept = kept_on([-1920, 240, 640, 480], &SCREENS);
+        assert_eq!(
+            last_region(&kept, &SCREENS).unwrap(),
+            LastRegion::Capture([-1920, 240, 640, 480])
+        );
+        // The screens listed in another order are the same layout.
+        let swapped = [SCREENS[1], SCREENS[0]];
+        assert_eq!(
+            last_region(&kept, &swapped).unwrap(),
+            LastRegion::Capture([-1920, 240, 640, 480])
+        );
+    }
+
+    #[test]
+    fn changed_layout_asks() {
+        // The left screen unplugged: its region is off-screen now (B-35).
+        let main_only = [SCREENS[0]];
+        let kept = kept_on([-1920, 240, 640, 480], &SCREENS);
+        assert_eq!(
+            last_region(&kept, &main_only).unwrap(),
+            LastRegion::OffScreen
+        );
+        // Half on the screen that's left isn't fully on a monitor either.
+        let straddling = kept_on([-320, 100, 640, 480], &SCREENS);
+        assert_eq!(
+            last_region(&straddling, &main_only).unwrap(),
+            LastRegion::OffScreen
+        );
+        // Wholly on a screen that's still there: captured, layout changed or not.
+        let on_main = kept_on([100, 100, 640, 480], &SCREENS);
+        assert_eq!(
+            last_region(&on_main, &main_only).unwrap(),
+            LastRegion::Capture([100, 100, 640, 480])
+        );
+        // What capture_start says then, for the page to ask.
+        let asked = off_screen_question();
+        assert_eq!(asked.code, ErrorCode::NeedsAnswer);
+        assert_eq!(
+            asked.message,
+            "That region is off-screen now. Pick a new one?"
+        );
+    }
+
     #[test]
     fn the_last_region_comes_from_state_toml() {
         let kept = files_settings::CapturesState {
             last: vec![-1920, 240, 640, 480],
+            last_layout: String::new(),
         };
         assert_eq!(
             last_region(&kept, &SCREENS).unwrap(),
-            [-1920, 240, 640, 480]
+            LastRegion::Capture([-1920, 240, 640, 480])
         );
         let none = last_region(&files_settings::CapturesState::default(), &SCREENS).unwrap_err();
         assert_eq!(
@@ -1038,7 +1126,10 @@ mod tests {
         );
         // A hand-edited value that isn't four numbers with a size is as good as none.
         for bad in [vec![1, 2, 3], vec![0, 0, 0, 480], vec![0, 0, 640, -1]] {
-            let bad = files_settings::CapturesState { last: bad };
+            let bad = files_settings::CapturesState {
+                last: bad,
+                last_layout: String::new(),
+            };
             assert!(last_region(&bad, &SCREENS).is_err(), "{:?}", bad.last);
         }
     }
@@ -1049,10 +1140,15 @@ mod tests {
         // record nothing behind an off-screen bar (A-M6).
         let huge = files_settings::CapturesState {
             last: vec![0, 0, 192_000, 108_000],
+            last_layout: files_capture::layout_key(&SCREENS),
         };
-        assert_eq!(last_region(&huge, &SCREENS).unwrap(), [0, 0, 2560, 1440]);
+        assert_eq!(
+            last_region(&huge, &SCREENS).unwrap(),
+            LastRegion::Capture([0, 0, 2560, 1440])
+        );
         let gone = files_settings::CapturesState {
             last: vec![5_000, 5_000, 640, 480],
+            last_layout: files_capture::layout_key(&SCREENS),
         };
         assert_eq!(
             last_region(&gone, &SCREENS).unwrap_err().message,

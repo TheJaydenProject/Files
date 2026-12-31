@@ -11,9 +11,11 @@ import { setOverlay } from "../../overlay";
 import { frameControls } from "../frame/active-frame";
 import { tabTitle } from "../frame/tabs-model";
 import { endNote, notify } from "../notifications/notes";
+import { askToConfirm } from "../ops/confirm";
 import { canMakeIn } from "../ops/ops-actions";
 import { activePane } from "../panes/active-pane";
 import { CAPTURES_ADDRESS } from "../panes/crumbs";
+import { startCapture } from "./start-capture";
 import { fileAwayItems, mp4sMadeNote, type TrimRange } from "./trim-model";
 
 /** What the file-away dialog files: the chosen captures, how many, and where to start. */
@@ -245,8 +247,16 @@ export async function makeGifOf(
 
 export const captureControls: CaptureControls = {
   start: (kind) =>
-    void commands.captureStart({ kind }).then((result) => {
-      if (result.status === "error") notify(result.error.message);
+    void startCapture(kind, {
+      start: (k) => commands.captureStart({ kind: k }),
+      ask: (message) =>
+        askToConfirm({
+          message,
+          detail:
+            "The monitors changed since that region was captured, and it isn't wholly on one now.",
+          confirm: "Pick a new region",
+        }),
+      notify,
     }),
   isGifHere: () => fileHere(isGifName) !== null,
   makeMp4: () => void makeMp4(),

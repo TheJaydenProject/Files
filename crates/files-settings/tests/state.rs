@@ -244,11 +244,14 @@ fn the_last_region_is_kept_as_part_two_spells_it() {
     .unwrap();
     let captures = CapturesState {
         last: vec![-1920, 40, 640, 480],
+        last_layout: "b3f1c0de".to_owned(),
     };
     save_captures(&dir, &captures).unwrap();
     let text = std::fs::read_to_string(dir.state()).unwrap();
     assert!(
-        text.contains("[captures]") && text.contains("last = [-1920, 40, 640, 480]"),
+        text.contains("[captures]")
+            && text.contains("last = [-1920, 40, 640, 480]")
+            && text.contains("last_layout = \"b3f1c0de\""),
         "{text}"
     );
     let (state, problem) = State::load(&dir);

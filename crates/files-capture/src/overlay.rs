@@ -52,6 +52,33 @@ pub enum PickerOutcome {
 /// has no size or touches no monitor (DESIGN Review Focus 4: a hand-edited value never
 /// asks for a picture of its size, nor records nothing). Counted in 64 bits, so no
 /// value can overflow.
+/// The monitor layout `monitors` make (`[x, y, width, height]` each), as state.toml's
+/// `[captures] last_layout` keeps it (B-35): a hash of the rectangles in a fixed order, so
+/// the order Windows lists them in doesn't count. FNV-1a, 64 bits, in hex.
+pub fn layout_key(monitors: &[[i32; 4]]) -> String {
+    let mut sorted = monitors.to_vec();
+    sorted.sort_unstable();
+    let text: Vec<String> = sorted
+        .iter()
+        .map(|[x, y, w, h]| format!("{x},{y},{w},{h}"))
+        .collect();
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in text.join(";").bytes() {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{hash:016x}")
+}
+
+/// Whether `region` lies wholly on one of `monitors` (B-35). Counted in 64 bits.
+pub fn wholly_on_a_monitor(region: [i32; 4], monitors: &[[i32; 4]]) -> bool {
+    let [x, y, width, height] = region.map(i64::from);
+    monitors.iter().any(|m| {
+        let [mx, my, mw, mh] = m.map(i64::from);
+        x >= mx && y >= my && x + width <= mx + mw && y + height <= my + mh
+    })
+}
+
 pub fn region_on_screen(region: [i32; 4], monitors: &[[i32; 4]]) -> Option<[i32; 4]> {
     let [x, y, width, height] = region.map(i64::from);
     if width <= 0 || height <= 0 {

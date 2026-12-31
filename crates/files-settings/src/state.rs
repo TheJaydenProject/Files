@@ -127,6 +127,9 @@ pub struct CapturesState {
     /// x, y, width and height in physical pixels of the virtual desktop; empty until a
     /// region is grabbed.
     pub last: Vec<i32>,
+    /// The monitor layout `last` was grabbed on, as files-capture's `layout_key` writes
+    /// it (B-35); empty in a state.toml from before it was kept.
+    pub last_layout: String,
 }
 
 /// `[editor]` in state.toml: whether the folder pane shows, its width, and the tabs that
