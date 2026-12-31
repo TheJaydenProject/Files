@@ -38,6 +38,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             window::window_place_max_button,
             window::window_new_with_tab,
             crate::listening::window_listening,
+            crate::listening::window_stopped_listening,
             tree::drives_list,
             tree::tree_children,
             git::git_badges,

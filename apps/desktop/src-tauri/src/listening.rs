@@ -56,6 +56,14 @@ pub fn window_listening(window: tauri::Window, state: tauri::State<'_, AppState>
     }
 }
 
+/// This window's page stopped hearing the exit questions (it unmounted, or crashed into
+/// its fallback): its closes wait for it to listen again, and a second close closes it
+/// (review B-15).
+#[tauri::command]
+pub fn window_stopped_listening(window: tauri::Window, state: tauri::State<'_, AppState>) {
+    state.listening.page_started(window.label());
+}
+
 /// A question a closing window must ask before Files quits.
 #[derive(Debug, Clone)]
 pub enum Waiting {

@@ -502,6 +502,8 @@ export function App() {
       });
     });
     return () => {
+      // Unmounting (or crashing into the fallback): Rust holds no close for this page.
+      void commands.windowStoppedListening();
       void asked.then((stop) => stop());
       void stale.then((stop) => stop());
       void restarted.then((stop) => stop());

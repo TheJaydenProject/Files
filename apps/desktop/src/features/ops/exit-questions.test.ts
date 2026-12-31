@@ -85,6 +85,7 @@ test("a window shows each exit question it hears, until it stops listening", asy
         return () => stopped.push("staleCopy");
       },
       listening: () => {},
+      stopped: () => {},
     },
     (ask) => shown.push(ask),
   );
@@ -118,6 +119,7 @@ test("a window says it listens once every exit question's listener is in place",
       listening: () => {
         said++;
       },
+      stopped: () => {},
     },
     () => {},
   );
@@ -128,4 +130,26 @@ test("a window says it listens once every exit question's listener is in place",
   placed[2]?.();
   await new Promise((resolve) => setTimeout(resolve, 0));
   expect(said).toBe(1);
+});
+
+test("a window that stops listening says so, so Rust holds no close for it", () => {
+  // Review B-15: a page that unmounted or crashed after saying it listens left Rust
+  // holding each close for a page that couldn't ask.
+  let saidStopped = 0;
+  const now = async () => () => {};
+  const stop = listenToExitAsks(
+    {
+      listenQuit: now,
+      listenRecording: now,
+      listenStaleCopy: now,
+      listening: () => {},
+      stopped: () => {
+        saidStopped++;
+      },
+    },
+    () => {},
+  );
+  expect(saidStopped).toBe(0);
+  stop();
+  expect(saidStopped).toBe(1);
 });

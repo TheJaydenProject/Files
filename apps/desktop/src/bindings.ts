@@ -68,9 +68,16 @@ export const commands = {
 	windowNewWithTab: (request: WindowNewRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("window_new_with_tab", { request }, options)),
 	/**
 	 * This window's page hears the exit questions now (it says so once its listeners are in
-	 * place): a close held before then is asked now.
+	 * place): a close held before then runs again, and asks with what is busy now, or
+	 * closes the window when nothing is any more.
 	 */
 	windowListening: (options?: InvokeOptions) => __TAURI_INVOKE<void>("window_listening", undefined, options),
+	/**
+	 * This window's page stopped hearing the exit questions (it unmounted, or crashed into
+	 * its fallback): its closes wait for it to listen again, and a second close closes it
+	 * (review B-15).
+	 */
+	windowStoppedListening: (options?: InvokeOptions) => __TAURI_INVOKE<void>("window_stopped_listening", undefined, options),
 	drivesList: (options?: InvokeOptions) => typedError<DriveDto[], IpcError_Serialize>(__TAURI_INVOKE("drives_list", undefined, options)),
 	/** The folder's subfolders, hidden and system ones as `[folders]` says, like the panes. */
 	treeChildren: (request: TreeChildrenRequest, options?: InvokeOptions) => typedError<string[], IpcError_Serialize>(__TAURI_INVOKE("tree_children", { request }, options)),

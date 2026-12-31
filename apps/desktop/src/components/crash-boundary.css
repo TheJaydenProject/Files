@@ -1,0 +1,6 @@
+/* What a window shows after its page crashed (review B-15). */
+.crashed {
+  padding: 24px;
+  color: var(--fg);
+  background: var(--bg);
+}
