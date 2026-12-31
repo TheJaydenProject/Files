@@ -443,6 +443,10 @@ export function App() {
     const recordingAsked = events.exitDuringRecording(here).listen(() => {
       setOverlay("exitAsk");
     });
+    // With these in place, Rust asks now a close it held before this page listened.
+    void Promise.all([asked, stale, recordingAsked]).then(
+      () => void commands.windowListening(),
+    );
     // Closing this window would end programs in its terminals: Close anyway or Cancel.
     const closeAsked = events.windowCloseAsked(here).listen((e) => {
       void askToConfirm(closeWindowQuestion(e.payload.programs)).then(

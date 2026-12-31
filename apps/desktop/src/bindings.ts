@@ -66,6 +66,11 @@ export const commands = {
 	 * command could deadlock.
 	 */
 	windowNewWithTab: (request: WindowNewRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("window_new_with_tab", { request }, options)),
+	/**
+	 * This window's page hears the exit questions now (it says so once its listeners are in
+	 * place): a close held before then is asked now.
+	 */
+	windowListening: (options?: InvokeOptions) => __TAURI_INVOKE<void>("window_listening", undefined, options),
 	drivesList: (options?: InvokeOptions) => typedError<DriveDto[], IpcError_Serialize>(__TAURI_INVOKE("drives_list", undefined, options)),
 	/** The folder's subfolders, hidden and system ones as `[folders]` says, like the panes. */
 	treeChildren: (request: TreeChildrenRequest, options?: InvokeOptions) => typedError<string[], IpcError_Serialize>(__TAURI_INVOKE("tree_children", { request }, options)),
