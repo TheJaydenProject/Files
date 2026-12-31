@@ -48,6 +48,7 @@ import {
   saveRefusal,
   saveRequest,
   serialQueue,
+  unsavedTexts,
 } from "./save-model";
 import { buildExtensions, languageSlot, loadLanguage, wrapsFor } from "./setup";
 import { blankLines, languageOf, nextTextSize, recordsAt } from "./status";
@@ -147,6 +148,26 @@ function onUpdate(state: EditorState, docChanged: boolean): void {
   });
   const needsText = getStore().preview !== null || tab.formatOn;
   if (docChanged && needsText) schedulePreview();
+  if (docChanged) keepUnsavedSoon();
+}
+
+let keepTimer: ReturnType<typeof setTimeout> | undefined;
+
+/**
+ * Sends Rust the unsaved tabs' text once typing rests for a second (at once with
+ * `now`), so a Windows restart that won't wait still leaves a copy (DESIGN 10).
+ */
+export function keepUnsavedSoon(now = false): void {
+  clearTimeout(keepTimer);
+  const send = () =>
+    void commands.editorKeepUnsaved(
+      unsavedTexts(getStore().tabs, (t) => {
+        const tab = getStore().tabs.find((x) => x.id === t.id);
+        return tab === undefined ? undefined : stateOf(tab)?.doc;
+      }),
+    );
+  if (now) send();
+  else keepTimer = setTimeout(send, 1000);
 }
 
 /** The JSON tree's edits: changes to the text shown, which undo takes back. */

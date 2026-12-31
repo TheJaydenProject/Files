@@ -1,7 +1,35 @@
 // How a tab's save fits around what is typed while it runs (review A-I3, A-I5).
 
 import { ChangeSet, type ChangeSpec, type Text } from "@codemirror/state";
+import type { UnsavedText } from "../../bindings";
+import type { Tab } from "./editor-store";
 import { textToSave } from "./status";
+
+/** The most text of one tab Rust keeps for a Windows restart, in characters. */
+export const KEEPS_AT_MOST = 16 * 1024 * 1024;
+
+/**
+ * The changed text tabs' text, which Rust keeps in case Windows ends the session before
+ * they're saved (DESIGN 10). A byte view's edits are Rust's already, and a file too big to
+ * edit has no text here. SIMPLIFICATION: a tab over `limit` characters isn't kept; the
+ * whole text crosses IPC each time it rests, so the ceiling is 16 M characters a tab;
+ * the upgrade path is sending a tab's changes against its file instead.
+ */
+export function unsavedTexts(
+  tabs: readonly Pick<
+    Tab,
+    "id" | "path" | "name" | "isChanged" | "isText" | "bytesOn"
+  >[],
+  textOf: (tab: Pick<Tab, "id">) => Text | undefined,
+  limit = KEEPS_AT_MOST,
+): UnsavedText[] {
+  return tabs.flatMap((tab) => {
+    if (!tab.isChanged || !tab.isText || tab.bytesOn) return [];
+    const text = textOf(tab);
+    if (text === undefined || text.length > limit) return [];
+    return [{ path: tab.path, name: tab.name, text: text.toString() }];
+  });
+}
 
 /** textToSave's changes to `doc` as a ChangeSet: trailing spaces and tabs off each line
  * (`trim_on_save`), and a line break at the end (`final_newline`). */

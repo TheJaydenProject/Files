@@ -8,6 +8,7 @@ import {
   saveRefusal,
   saveRequest,
   serialQueue,
+  unsavedTexts,
 } from "./save-model";
 import { textToSave } from "./status";
 
@@ -144,6 +145,36 @@ test("Save with encoding takes the names people write", () => {
     bom: false,
   });
   expect(encodingChoice("  ")).toBeNull();
+});
+
+test("Rust keeps the text of changed text tabs only, for a Windows restart", () => {
+  const base = {
+    path: String.raw`C:\a.txt`,
+    name: "a.txt",
+    isChanged: true,
+    isText: true,
+    bytesOn: false,
+  };
+  const tabs = [
+    { ...base, id: 1 },
+    { ...base, id: 2, isChanged: false, path: String.raw`C:\b.txt` },
+    // The byte view's edits live in Rust; a file too big to edit has no text here.
+    { ...base, id: 3, bytesOn: true },
+    { ...base, id: 4, isText: false },
+    { ...base, id: 5, path: null, name: "New text" },
+    { ...base, id: 6, name: "big.log" },
+  ];
+  const texts = new Map([
+    [1, doc("one")],
+    [2, doc("two")],
+    [3, doc("three")],
+    [5, doc("five")],
+    [6, doc("x".repeat(11))],
+  ]);
+  expect(unsavedTexts(tabs, (t) => texts.get(t.id), 10)).toEqual([
+    { path: String.raw`C:\a.txt`, name: "a.txt", text: "one" },
+    { path: null, name: "New text", text: "five" },
+  ]);
 });
 
 test("saves of one tab run one after another", async () => {

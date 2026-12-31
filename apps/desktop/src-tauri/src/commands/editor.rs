@@ -18,6 +18,7 @@ use tauri_specta::Event;
 
 use crate::AppState;
 use crate::commands::ops::{ItemsRequest, full_path, resolve};
+use crate::recovery::{KeptCopy, UnsavedText};
 
 /// The editor window's label: there is one, holding every file as a tab.
 pub const EDITOR: &str = "editor";
@@ -31,6 +32,9 @@ pub struct Editors {
     listening: AtomicBool,
     indexes: IndexCache<LineIndex>,
     unsaved: AtomicBool,
+    /// The unsaved tabs' text as the window last sent it, kept as copies if Windows ends
+    /// the session anyway (DESIGN 10).
+    texts: Mutex<Vec<UnsavedText>>,
     json: Mutex<JsonTrees>,
 }
 
@@ -38,6 +42,11 @@ impl Editors {
     /// Whether closing the editor window waits for the person's answer.
     pub(crate) fn holds_window(&self) -> bool {
         self.unsaved.load(Ordering::SeqCst)
+    }
+
+    /// The unsaved tabs' text, as the window last sent it.
+    pub(crate) fn unsaved_texts(&self) -> Vec<UnsavedText> {
+        lock(&self.texts).clone()
     }
 
     /// Files to open: back to send to the window when it listens; else kept for it.
@@ -71,6 +80,7 @@ impl Editors {
         lock(&self.json).0.clear();
         self.stop_listening();
         self.unsaved.store(false, Ordering::SeqCst);
+        lock(&self.texts).clear();
     }
 }
 
@@ -144,6 +154,26 @@ pub fn editor_mark_unsaved(state: tauri::State<'_, AppState>, request: EditorUns
         .editors
         .unsaved
         .store(request.unsaved, Ordering::SeqCst);
+}
+
+/// The editor window sends its unsaved tabs' text (none once everything is saved), so a
+/// Windows restart that won't wait still leaves a copy (DESIGN 10).
+#[tauri::command(async)]
+pub fn editor_keep_unsaved(state: tauri::State<'_, AppState>, texts: Vec<UnsavedText>) {
+    *lock(&state.editors.texts) = texts;
+}
+
+/// What the last session's end kept of the editor's unsaved text, given once, to the
+/// first window that asks as Files starts.
+#[tauri::command(async)]
+pub fn recovery_waiting(state: tauri::State<'_, AppState>) -> Vec<KeptCopy> {
+    state.recovery.take_waiting()
+}
+
+/// Opens kept copies in the editor, where they can be saved over their files.
+#[tauri::command(async)]
+pub fn recovery_open(app: tauri::AppHandle, copies: Vec<String>) {
+    open_in_editor(&app, copies);
 }
 
 /// True when the editor window must not close yet: it holds unsaved changes, and has

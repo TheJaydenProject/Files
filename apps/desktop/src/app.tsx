@@ -52,6 +52,7 @@ import { GifDialog } from "./features/capture/gif-dialog";
 import { TrimDialog } from "./features/capture/trim-dialog";
 import { CompareOverlay } from "./features/compare/compare-view";
 import { DiagnosticsPage } from "./features/diagnostics/diagnostics-page";
+import { recoveryQuestion } from "./features/editor/recovery";
 import { Frame } from "./features/frame/frame";
 import { tabTitle } from "./features/frame/tabs-model";
 import { Titlebar } from "./features/frame/titlebar";
@@ -470,6 +471,14 @@ export function App() {
     requestAnimationFrame(() =>
       requestAnimationFrame(() => void commands.diagnosticsWindowPainted()),
     );
+    // DESIGN 10: Windows ended the last session while the editor held unsaved text;
+    // Rust gives the copies it kept to one window, once.
+    void commands.recoveryWaiting().then((copies) => {
+      if (copies.length === 0) return;
+      void askToConfirm(recoveryQuestion(copies)).then((isWanted) => {
+        if (isWanted) void commands.recoveryOpen(copies.map((c) => c.copy));
+      });
+    });
     // B-22: a crash report Files hasn't asked about yet.
     void commands.diagnosticsCrashedLastTime().then((report) => {
       if (report === null) return;

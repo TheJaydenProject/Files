@@ -11,6 +11,8 @@ mod diagnostics;
 mod logging;
 mod open_windows;
 mod protocols;
+mod recovery;
+mod session_end;
 #[cfg(test)]
 mod tests;
 mod updates;
@@ -132,6 +134,10 @@ pub struct AppState {
     pub reader_ink: commands::readers::ReaderInk,
     /// Link: server mode, its consent questions, who views this PC (DESIGN FR-17).
     pub link: commands::link::LinkService,
+    /// Copies of the editor's unsaved text kept as Windows ends the session (DESIGN 10).
+    pub recovery: recovery::Recovery,
+    /// What every window tells about the session ending, made with the first window.
+    pub session_watch: std::sync::OnceLock<Arc<session_end::SessionWatch>>,
 }
 
 impl AppState {
@@ -474,6 +480,14 @@ pub fn run(cli: cli::Cli) {
             reader_closes: commands::readers::ReaderCloses::default(),
             reader_ink: commands::readers::ReaderInk::default(),
             link: commands::link::LinkService::default(),
+            recovery: recovery::Recovery::new(settings.dir().root()),
+            session_watch: std::sync::OnceLock::new(),
+        })
+        // Every window hears Windows ending the session, so none ends it with work lost.
+        .on_page_load(|webview, payload| {
+            if payload.event() == tauri::webview::PageLoadEvent::Started {
+                session_end::watch(&webview.window());
+            }
         })
         .on_window_event(|window, event| match event {
             // Closed by the user; Exit closes windows without asking, and keeps them all.

@@ -27,6 +27,7 @@ import {
   insertTime,
   isTextFocused,
   isWrapped,
+  keepUnsavedSoon,
   nameOf,
   newText,
   openAt,
@@ -840,6 +841,15 @@ export function EditorWindow() {
   useEffect(() => {
     void commands.editorMarkUnsaved({ unsaved: isAnyChanged });
   }, [isAnyChanged]);
+  // Rust keeps the unsaved tabs' text for a Windows restart (DESIGN 10): again whenever
+  // which tabs are unsaved changes, at once when none is any more.
+  const unsavedIds = store.tabs
+    .filter((t) => t.isChanged)
+    .map((t) => t.id)
+    .join(" ");
+  useEffect(() => {
+    keepUnsavedSoon(unsavedIds === "");
+  }, [unsavedIds]);
 
   useEffect(() => {
     if (!store.isFollowing) return;

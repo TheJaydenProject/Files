@@ -442,6 +442,18 @@ export const commands = {
 	editorLineAtByte: (request: EditorByteRequest, options?: InvokeOptions) => typedError<number, IpcError_Serialize>(__TAURI_INVOKE("editor_line_at_byte", { request }, options)),
 	/** The editor window says whether a tab holds unsaved changes. */
 	editorMarkUnsaved: (request: EditorUnsavedRequest, options?: InvokeOptions) => __TAURI_INVOKE<void>("editor_mark_unsaved", { request }, options),
+	/**
+	 * The editor window sends its unsaved tabs' text (none once everything is saved), so a
+	 * Windows restart that won't wait still leaves a copy (DESIGN 10).
+	 */
+	editorKeepUnsaved: (texts: UnsavedText_Deserialize[], options?: InvokeOptions) => __TAURI_INVOKE<void>("editor_keep_unsaved", { texts }, options),
+	/**
+	 * What the last session's end kept of the editor's unsaved text, given once, to the
+	 * first window that asks as Files starts.
+	 */
+	recoveryWaiting: (options?: InvokeOptions) => __TAURI_INVOKE<KeptCopy_Serialize[]>("recovery_waiting", undefined, options),
+	/** Opens kept copies in the editor, where they can be saved over their files. */
+	recoveryOpen: (copies: string[], options?: InvokeOptions) => __TAURI_INVOKE<void>("recovery_open", { copies }, options),
 	/** Reads the vimrc `[editor] vimrc` names; None when it names none. */
 	editorVimrc: (options?: InvokeOptions) => typedError<VimrcText | null, IpcError_Serialize>(__TAURI_INVOKE("editor_vimrc", undefined, options)),
 	/**
@@ -2959,6 +2971,25 @@ export type JsonPicture = {
 	label: string,
 };
 
+/**  A copy kept at a session's end, as the next start offers it. */
+export type KeptCopy = KeptCopy_Serialize | KeptCopy_Deserialize;
+
+/**  A copy kept at a session's end, as the next start offers it. */
+export type KeptCopy_Deserialize = {
+	/**  The copy's own file. */
+	copy: string,
+	/**  The file whose text it is; None for a new text. */
+	original?: string | null,
+};
+
+/**  A copy kept at a session's end, as the next start offers it. */
+export type KeptCopy_Serialize = {
+	/**  The copy's own file. */
+	copy: string,
+	/**  The file whose text it is; None for a new text. */
+	original: string | null,
+};
+
 /**
  *  A `[keys]` line (DESIGN 7.6): a string adds beside the command's default keys,
  *  an array replaces them, and `[]` unbinds the command.
@@ -5234,6 +5265,23 @@ export type UndoOutcome_Serialize = {
 export type UndoRequest = {
 	/**  "Undo rename": the newest rename only; otherwise the newest of anything (Ctrl+Z). */
 	onlyRename: boolean,
+};
+
+/**  A tab's text that isn't saved: its file (None for a new text), its name and its text. */
+export type UnsavedText = UnsavedText_Serialize | UnsavedText_Deserialize;
+
+/**  A tab's text that isn't saved: its file (None for a new text), its name and its text. */
+export type UnsavedText_Deserialize = {
+	path?: string | null,
+	name: string,
+	text: string,
+};
+
+/**  A tab's text that isn't saved: its file (None for a new text), its name and its text. */
+export type UnsavedText_Serialize = {
+	path: string | null,
+	name: string,
+	text: string,
 };
 
 /**  How often Files looks for a new version. */
