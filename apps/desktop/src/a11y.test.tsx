@@ -7,19 +7,56 @@ import axe from "axe-core";
 import { JSDOM } from "jsdom";
 import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { COLUMNS, type Config_Serialize, type Row_Serialize } from "./bindings";
+import {
+  COLUMNS,
+  type Config_Serialize,
+  type EditorConfig_Serialize,
+  type Row_Serialize,
+} from "./bindings";
+import { buildKeymap } from "./commands/keymap";
+import { CompressDialog } from "./features/archive/compress-dialog";
+import { ExtractToDialog } from "./features/archive/extract-to-dialog";
+import { PasswordAsk } from "./features/archive/password-dialog";
+import { BooksFolderDialog } from "./features/books/books-folder-dialog";
+import { CapturesFolderDialog } from "./features/capture/captures-folder-dialog";
 import { ExitAskFace } from "./features/capture/exit-ask-dialog";
+import { FileAwayDialog } from "./features/capture/file-away-dialog";
+import { GifDialog } from "./features/capture/gif-dialog";
 import { TrimDialog } from "./features/capture/trim-dialog";
+import { CompareDialog } from "./features/compare/compare-view";
+import { DiagnosticsPage } from "./features/diagnostics/diagnostics-page";
+import { EditorSettings } from "./features/editor/editor-settings";
+import { FileFinder } from "./features/editor/finder";
+import { DuplicatesDialog } from "./features/index/duplicates-dialog";
 import { ConsentQuestion } from "./features/link/consent-dialog";
+import { NotesList } from "./features/notifications/notes-view";
+import { QuestionDialog } from "./features/ops/clash-dialog";
 import { ConfirmQuestion } from "./features/ops/confirm-dialog";
+import { FinishedJobsDialog } from "./features/ops/finished-jobs";
+import { HeldDialog } from "./features/ops/held-dialog";
+import { LinksDialog, MissingTargetDialog } from "./features/ops/links-dialog";
+import { NameMapDialog } from "./features/ops/name-map-dialog";
 import { NewFileDialog } from "./features/ops/new-file-dialog";
+import { PartialsDialog } from "./features/ops/partials-dialog";
+import { PropertiesDialog } from "./features/ops/properties-dialog";
+import { TargetDialog } from "./features/ops/target-dialog";
 import { Palette } from "./features/palette/palette";
 import { Breadcrumbs } from "./features/panes/breadcrumbs";
 import { VirtualList } from "./features/panes/virtual-list";
 import { GoToDialog } from "./features/places/goto-dialog";
+import { RecentDialog } from "./features/places/recent-dialog";
+import { CacheDialog } from "./features/remote/cache-dialog";
+import { ConnectDialog } from "./features/remote/connect-dialog";
+import { ConnectionsView } from "./features/remote/connections-view";
+import { KeyChangedDialog } from "./features/remote/key-changed-dialog";
+import { QuestionAsk } from "./features/remote/question-dialog";
+import { SmbDialog } from "./features/remote/smb-dialogs";
+import { RenameDialog } from "./features/rename/rename-dialog";
+import { SearchDialog } from "./features/search/search-dialog";
 import { KeySheet } from "./features/settings/key-sheet";
 import { CapturesSection } from "./features/settings/sections/captures-section";
 import { LinkSection } from "./features/settings/sections/link-section";
+import { SettingsWindow } from "./features/settings/settings-window";
 
 /** What WCAG 2.2 A and AA ask, as axe sorts its rules. */
 const WCAG = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
@@ -316,6 +353,408 @@ const SCREENS: [string, () => ReactElement][] = [
         identityProblem={null}
         peers={[]}
         onForget={noop}
+      />
+    ),
+  ],
+  // Review B-7: every dialog that renders from its props.
+  [
+    "the clash question (Narrator checklist 2)",
+    () => (
+      <QuestionDialog
+        job={1}
+        seq={4}
+        question={{
+          kind: "clash",
+          source: {
+            name: "notes.txt",
+            isDir: false,
+            size: 2048,
+            modifiedMs: 1_798_718_400_000,
+          },
+          target: {
+            name: "notes.txt",
+            isDir: false,
+            size: 1024,
+            modifiedMs: 1_798_632_000_000,
+          },
+        }}
+      />
+    ),
+  ],
+  [
+    "a failure during a copy",
+    () => (
+      <QuestionDialog
+        job={1}
+        seq={5}
+        question={{
+          kind: "failed",
+          item: String.raw`C:\Windows\notes.txt`,
+          error: {
+            code: "access_denied",
+            message: "Windows refused access.",
+            retryable: true,
+            adminWouldHelp: true,
+          },
+        }}
+      />
+    ),
+  ],
+  [
+    "an archive too big to extract unasked",
+    () => (
+      <QuestionDialog
+        job={1}
+        seq={6}
+        question={{
+          kind: "bigUnpack",
+          archive: String.raw`C:\Downloads\big.zip`,
+          total: 30_000_000_000,
+          ratio: 150,
+        }}
+      />
+    ),
+  ],
+  [
+    "names Windows can't take",
+    () => (
+      <NameMapDialog
+        job={1}
+        seq={7}
+        question={{
+          kind: "names",
+          renames: [
+            {
+              item: "what?.txt",
+              why: "? isn't allowed",
+              lookAlike: "what？.txt",
+              underscores: "what_.txt",
+            },
+          ],
+          more: 0,
+          moving: false,
+        }}
+      />
+    ),
+  ],
+  [
+    "links in a copy",
+    () => (
+      <LinksDialog
+        job={1}
+        seq={8}
+        question={{ kind: "links", links: [String.raw`C:\work\link`], more: 0 }}
+      />
+    ),
+  ],
+  [
+    "a folder that went away",
+    () => (
+      <MissingTargetDialog
+        job={1}
+        seq={9}
+        question={{
+          kind: "missingTarget",
+          folder: String.raw`D:\Backup`,
+          long: false,
+        }}
+      />
+    ),
+  ],
+  [
+    "Rename by rules",
+    () => (
+      <RenameDialog
+        sources={[
+          {
+            path: String.raw`C:\work\a.txt`,
+            name: "a.txt",
+            isDir: false,
+            modifiedMs: 1_798_718_400_000,
+          },
+        ]}
+        onRun={async () => null}
+        onClose={noop}
+      />
+    ),
+  ],
+  [
+    "Search names",
+    () => (
+      <SearchDialog
+        start={{
+          folder: String.raw`C:\work`,
+          text: "notes",
+          matchCase: false,
+          regex: false,
+          everywhere: false,
+          contents: false,
+        }}
+        onSearch={async () => null}
+        onClose={noop}
+      />
+    ),
+  ],
+  ["Properties", () => <PropertiesDialog onClose={noop} />],
+  [
+    "Find duplicates",
+    () => (
+      <DuplicatesDialog
+        folder={String.raw`C:\work`}
+        onShow={noop}
+        onClose={noop}
+      />
+    ),
+  ],
+  ["Connect", () => <ConnectDialog onClose={noop} />],
+  [
+    "Map a network drive",
+    () => (
+      <SmbDialog
+        ask={{ kind: "map", place: String.raw`\\server\share` }}
+        onClose={noop}
+      />
+    ),
+  ],
+  [
+    "Sign in to a share",
+    () => (
+      <SmbDialog
+        ask={{ kind: "signIn", place: String.raw`\\server\share` }}
+        onClose={noop}
+      />
+    ),
+  ],
+  [
+    "Disconnect a drive",
+    () => (
+      <SmbDialog
+        ask={{
+          kind: "disconnect",
+          letter: "M:",
+          question: "Files on M: are open. Disconnect anyway?",
+        }}
+        onClose={noop}
+      />
+    ),
+  ],
+  ["Connections", () => <ConnectionsView onClose={noop} />],
+  ["Cache", () => <CacheDialog onClose={noop} />],
+  [
+    "a changed host key",
+    () => (
+      <KeyChangedDialog
+        change={{
+          address: "sftp://server",
+          message: "The host key of server changed.",
+          oldKey: "SHA256:old",
+          newKey: "SHA256:new",
+        }}
+        onClose={noop}
+      />
+    ),
+  ],
+  [
+    "Compress",
+    () => (
+      <CompressDialog
+        ask={{
+          items: { kind: "paths", paths: [String.raw`C:\work\a.txt`] },
+          count: 1,
+          name: "a",
+          here: String.raw`C:\work`,
+          other: String.raw`D:\backup`,
+        }}
+        onClose={noop}
+      />
+    ),
+  ],
+  [
+    "Extract to",
+    () => (
+      <ExtractToDialog
+        ask={{
+          items: { kind: "paths", paths: [String.raw`C:\work\a.zip`] },
+          count: 1,
+          folder: String.raw`C:\work\a`,
+        }}
+        onClose={noop}
+      />
+    ),
+  ],
+  ["Copy to folder", () => <TargetDialog mode="copy" onClose={noop} />],
+  ["Recent places", () => <RecentDialog onGo={noop} onClose={noop} />],
+  ["Finished jobs", () => <FinishedJobsDialog onClose={noop} />],
+  ["What is holding this?", () => <HeldDialog onClose={noop} />],
+  [
+    "partial copies left",
+    () => (
+      <PartialsDialog
+        found={[
+          { path: String.raw`C:\work\big.iso.files-partial`, size: 1024 },
+        ]}
+        onClose={noop}
+      />
+    ),
+  ],
+  [
+    "Compare and sync",
+    () => (
+      <CompareDialog
+        start={{
+          left: String.raw`C:\work`,
+          right: String.raw`D:\backup`,
+          mode: "compare",
+        }}
+        onClose={noop}
+      />
+    ),
+  ],
+  [
+    "Captures folder",
+    () => (
+      <CapturesFolderDialog
+        ask={{ current: "", own: String.raw`C:\Users\me\Pictures\Captures` }}
+        save={async () => null}
+        onClose={noop}
+      />
+    ),
+  ],
+  [
+    "Rename and file away",
+    () => (
+      <FileAwayDialog
+        ask={{
+          items: { kind: "paths", paths: [String.raw`C:\Captures\shot.png`] },
+          count: 1,
+          folder: String.raw`C:\work`,
+        }}
+        onClose={noop}
+      />
+    ),
+  ],
+  [
+    "Make a GIF",
+    () => (
+      <GifDialog
+        ask={{
+          path: String.raw`C:\Captures\clip.mp4`,
+          info: {
+            name: "clip.mp4",
+            width: 320,
+            height: 240,
+            fps: 10,
+            durationMs: 4_033,
+            keyframesMs: [0],
+            filmstrip: [],
+          },
+        }}
+        fps={15}
+        onClose={noop}
+      />
+    ),
+  ],
+  [
+    "Books folder",
+    () => (
+      <BooksFolderDialog
+        shown={String.raw`C:\Users\me\Books`}
+        onDone={noop}
+        onClose={noop}
+      />
+    ),
+  ],
+  [
+    "Diagnostics",
+    () => <DiagnosticsPage onClose={noop} onOpenLogFolder={noop} />,
+  ],
+  [
+    "an archive's password",
+    () => <PasswordAsk file={String.raw`C:\work\secret.zip`} wasWrong={true} />,
+  ],
+  [
+    "a new host key",
+    () => (
+      <QuestionAsk
+        ask={{
+          id: 1,
+          question: {
+            kind: "hostKey",
+            host: "server",
+            port: 22,
+            keyType: "ssh-ed25519",
+            fingerprint: "SHA256:abc",
+          },
+        }}
+      />
+    ),
+  ],
+  [
+    "an SSH password",
+    () => (
+      <QuestionAsk
+        ask={{
+          id: 2,
+          question: {
+            kind: "password",
+            user: "me",
+            host: "server",
+            wrong: false,
+          },
+        }}
+      />
+    ),
+  ],
+  [
+    "a server's own prompts",
+    () => (
+      <QuestionAsk
+        ask={{
+          id: 3,
+          question: {
+            kind: "prompts",
+            host: "server",
+            name: "Two-step sign-in",
+            instructions: "Type the code from your phone.",
+            prompts: [{ text: "Code:", echo: true }],
+          },
+        }}
+      />
+    ),
+  ],
+  ["the notifications", () => <NotesList onClose={noop} />],
+  [
+    "the editor's settings",
+    () => (
+      <EditorSettings
+        config={{} as EditorConfig_Serialize}
+        fileActions={null}
+        onClose={noop}
+      />
+    ),
+  ],
+  [
+    "the editor's file finder",
+    () => (
+      <FileFinder
+        root={String.raw`C:\src`}
+        hidden={false}
+        onOpen={noop}
+        onClose={noop}
+      />
+    ),
+  ],
+  [
+    "Settings, as it opens",
+    () => (
+      <SettingsWindow
+        settings={null}
+        keymap={buildKeymap([], {})}
+        conflicts={[]}
+        startAt={null}
+        onSaved={noop}
+        onOpenFolder={noop}
+        onClose={noop}
       />
     ),
   ],

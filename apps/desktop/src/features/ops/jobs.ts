@@ -172,7 +172,8 @@ export function cancelJob(job: JobId): void {
 }
 
 export function useJobs(): ReadonlyMap<JobId, JobProgress> {
-  return useSyncExternalStore(subscribe, snapshot);
+  // The same snapshot when rendered to markup (the accessibility test), with no jobs.
+  return useSyncExternalStore(subscribe, snapshot, snapshot);
 }
 
 /**
