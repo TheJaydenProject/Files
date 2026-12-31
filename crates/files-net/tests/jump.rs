@@ -38,6 +38,35 @@ async fn a_proxy_jump_that_doesnt_read_refuses_and_names_it() {
 }
 
 #[tokio::test]
+async fn a_proxy_command_refuses_and_names_it() {
+    // 13A second round, Y12: Files runs no ProxyCommand, and the config said not to reach
+    // the host straight; the connection refuses, naming the directive and its value,
+    // before anything is sent.
+    let server = TestServer::start(ServerOptions::default()).await;
+    let mut ctx = SshContext::new(TestSecrets::new());
+    ctx.config = parse_ssh_config(&format!(
+        "Host inner\n  HostName 127.0.0.1\n  Port {}\n  ProxyCommand ssh -W %h:%p bastion\n",
+        server.port()
+    ));
+    ctx.host_keys
+        .lock()
+        .unwrap()
+        .pin("127.0.0.1", server.port(), &server.host_key());
+    let ask = Script::new(vec![support::password("secret-pw", false)]);
+    let mut connection = server.connection("tester");
+    connection.host = "inner".into();
+    connection.port = None;
+    let refused = connect(&connection, &ctx, ask.as_ref())
+        .await
+        .err()
+        .expect("refused, not connected straight to the host");
+    for part in ["ProxyCommand", "ssh -W %h:%p bastion"] {
+        assert!(refused.message.contains(part), "{}", refused.message);
+    }
+    assert!(ask.asked().is_empty(), "no password was asked for or sent");
+}
+
+#[tokio::test]
 async fn connects_through_a_jump_host() {
     let bastion = TestServer::start(ServerOptions::default()).await;
     let inner = TestServer::start(ServerOptions {

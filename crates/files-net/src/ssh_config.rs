@@ -16,6 +16,10 @@ pub struct HostSettings {
     /// A `ProxyJump` value that doesn't read, as written: the connection refuses and names
     /// it rather than going straight to the host (13A fix X15).
     pub proxy_jump_unread: Option<String>,
+    /// `ProxyCommand`, as written, unless `none`: Files runs none, so the connection
+    /// refuses and names it rather than going straight to the host (13A second round,
+    /// Y12).
+    pub proxy_command: Option<String>,
 }
 
 /// One host a connection crosses on its way (`[user@]host[:port]`).
@@ -125,7 +129,8 @@ impl SshConfig {
     pub fn resolve(&self, alias: &str) -> HostSettings {
         let mut out = HostSettings::default();
         let mut identities_only = None;
-        let mut proxy_jump = None;
+        // ProxyJump and ProxyCommand: whichever comes first wins, as in OpenSSH.
+        let mut proxy: Option<(&str, &str)> = None;
         for block in self
             .blocks
             .iter()
@@ -140,19 +145,26 @@ impl SshConfig {
                     "identitiesonly" if identities_only.is_none() => {
                         identities_only = Some(value.eq_ignore_ascii_case("yes"));
                     }
-                    "proxyjump" if proxy_jump.is_none() => {
-                        proxy_jump = Some(value.clone());
+                    "proxyjump" | "proxycommand" if proxy.is_none() => {
+                        proxy = Some((key.as_str(), value.as_str()));
                     }
                     _ => {}
                 }
             }
         }
         out.identities_only = identities_only.unwrap_or(false);
-        if let Some(value) = proxy_jump {
-            out.proxy_jump = parse_proxy_jump(&value);
+        if let Some((key, value)) = proxy {
             let is_none = value.trim().is_empty() || value.trim().eq_ignore_ascii_case("none");
-            if out.proxy_jump.is_empty() && !is_none {
-                out.proxy_jump_unread = Some(value);
+            if key == "proxycommand" {
+                // Files runs none (13A second round, Y12): kept, so the connection names it.
+                if !is_none {
+                    out.proxy_command = Some(value.to_owned());
+                }
+            } else {
+                out.proxy_jump = parse_proxy_jump(value);
+                if out.proxy_jump.is_empty() && !is_none {
+                    out.proxy_jump_unread = Some(value.to_owned());
+                }
             }
         }
         out
@@ -329,6 +341,31 @@ Host *
     }
 
     #[test]
+    fn a_proxy_command_is_kept_so_the_connection_can_name_it() {
+        // 13A second round, Y12: whichever of ProxyJump and ProxyCommand comes first wins,
+        // as in OpenSSH; `none` is none.
+        let config = parse_ssh_config(
+            "Host tunnel\n  ProxyCommand ssh -W %h:%p bastion\n  ProxyJump relay\nHost jumped\n  ProxyJump relay\n  ProxyCommand nc %h %p\nHost off\n  ProxyCommand none\n  ProxyJump relay\n",
+        );
+        let tunnel = config.resolve("tunnel");
+        assert_eq!(
+            tunnel.proxy_command.as_deref(),
+            Some("ssh -W %h:%p bastion")
+        );
+        assert!(
+            tunnel.proxy_jump.is_empty(),
+            "the later ProxyJump is passed over"
+        );
+        let jumped = config.resolve("jumped");
+        assert_eq!(jumped.proxy_command, None);
+        assert_eq!(jumped.proxy_jump.len(), 1);
+        let off = config.resolve("off");
+        assert_eq!(off.proxy_command, None);
+        assert!(off.proxy_jump.is_empty(), "ProxyCommand none came first");
+        assert_eq!(config.resolve("plain").proxy_command, None);
+    }
+
+    #[test]
     fn config_first_match_wins_and_wildcards_work() {
         let config = parse_ssh_config(CONFIG);
         // The first block's values win; later matching blocks fill what's left.
@@ -342,6 +379,7 @@ Host *
                 identities_only: false,
                 proxy_jump: Vec::new(),
                 proxy_jump_unread: None,
+                proxy_command: None,
             }
         );
         // `*` matches any run of characters, and identity files add up in order.

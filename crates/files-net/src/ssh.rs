@@ -148,6 +148,8 @@ struct Target {
     jumps: Vec<crate::JumpHop>,
     /// A ProxyJump that doesn't read, as written (13A fix X15).
     jump_unread: Option<String>,
+    /// A ProxyCommand, as written: Files runs none (13A second round, Y12).
+    proxy_command: Option<String>,
 }
 
 /// The user an SSH connection signs in as: its own, else the one `~/.ssh/config` gives,
@@ -190,18 +192,23 @@ impl Target {
             identities_only: settings.identities_only,
             jumps: settings.proxy_jump.clone(),
             jump_unread: settings.proxy_jump_unread.clone(),
+            proxy_command: settings.proxy_command.clone(),
         }
     }
 
-    /// Refuses a ProxyJump that doesn't read, naming it, before anything is sent: the
-    /// config said to reach the host through another, so it isn't reached straight.
-    fn refuse_unread_jump(&self, name: &str) -> Result<(), IpcError> {
+    /// Refuses a ProxyJump that doesn't read, or a ProxyCommand (Y12), naming it, before
+    /// anything is sent: the config said to reach the host through something else, so it
+    /// isn't reached straight.
+    fn refuse_unread_proxy(&self, name: &str) -> Result<(), IpcError> {
+        let refused = |why: String| Err(IpcError::new(ErrorCode::Invalid, why));
+        if let Some(value) = &self.proxy_command {
+            return refused(format!(
+                "~/.ssh/config gives {name} a ProxyCommand, “{value}”, and Files doesn't run one, so Files didn't connect."
+            ));
+        }
         match &self.jump_unread {
-            Some(value) => Err(IpcError::new(
-                ErrorCode::Invalid,
-                format!(
-                    "The ProxyJump that ~/.ssh/config gives {name}, “{value}”, isn't one Files can read, so Files didn't connect."
-                ),
+            Some(value) => refused(format!(
+                "The ProxyJump that ~/.ssh/config gives {name}, “{value}”, isn't one Files can read, so Files didn't connect."
             )),
             None => Ok(()),
         }
@@ -472,14 +479,15 @@ pub async fn connect(
     ask: &dyn Questions,
 ) -> Result<SshSession, IpcError> {
     let target = Target::of(connection, ctx);
-    target.refuse_unread_jump(connection.host.trim())?;
+    target.refuse_unread_proxy(connection.host.trim())?;
     // ProxyJump (B-32): each hop is a server of its own, its key checked and its sign-in
     // asked, and each next one is reached through the one before. A hop's own ProxyJump
-    // isn't followed (one level, ruling R4), but one that doesn't read refuses too.
+    // isn't followed (one level, ruling R4), but one that doesn't read refuses too, as
+    // does a hop's ProxyCommand.
     let mut jumps: Vec<SshSession> = Vec::new();
     for hop in &target.jumps {
         let (hop_target, hop_connection) = Target::of_hop(hop, ctx);
-        hop_target.refuse_unread_jump(&hop.host)?;
+        hop_target.refuse_unread_proxy(&hop.host)?;
         let via = jumps.last().map(|s| &s.handle);
         let session = connect_one(&hop_target, &hop_connection, ctx, ask, via).await?;
         jumps.push(session);
