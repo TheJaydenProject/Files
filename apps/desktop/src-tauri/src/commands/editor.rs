@@ -722,7 +722,7 @@ fn text_to_clip(text: &str) -> Vec<u8> {
 }
 
 /// The clipboard's text, up to its NUL.
-fn clip_to_text(bytes: &[u8]) -> String {
+pub(crate) fn clip_to_text(bytes: &[u8]) -> String {
     let units: Vec<u16> = bytes
         .as_chunks::<2>()
         .0

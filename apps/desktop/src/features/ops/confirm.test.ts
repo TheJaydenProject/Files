@@ -4,6 +4,7 @@ import {
   answerConfirmation,
   askToConfirm,
   firstAnswer,
+  mayConfirm,
   pendingConfirmation,
 } from "./confirm";
 
@@ -31,11 +32,20 @@ test("Esc or Cancel answers no", async () => {
   expect(await answer).toBe(false);
 });
 
+test("a question Files raises itself starts on its yes button and takes a press at once", () => {
+  expect(firstAnswer(question)).toBe("confirm");
+  expect(
+    mayConfirm(question, { isRepeat: false, shownMs: 0, isAnswered: false }),
+  ).toBe(true);
+});
+
 test("a question whose yes loses work starts on Cancel; Delete's starts on yes", () => {
   // Review H9: a stray Enter or a held key mustn't quit and lose unsaved work.
+  const quit = { ...question, confirm: "Quit anyway", losesWork: true };
+  expect(firstAnswer(quit)).toBe("cancel");
   expect(
-    firstAnswer({ ...question, confirm: "Quit anyway", losesWork: true }),
-  ).toBe("cancel");
+    mayConfirm(quit, { isRepeat: true, shownMs: 400, isAnswered: false }),
+  ).toBe(false);
   expect(firstAnswer(question)).toBe("confirm");
   // A notice has only its one button.
   expect(firstAnswer({ ...question, confirm: "OK", isNotice: true })).toBe(

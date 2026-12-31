@@ -27,6 +27,7 @@ files-archive.workspace = true
 files-index.workspace = true
 files-ipc.workspace = true
 files-jobs.workspace = true
+files-link.workspace = true
 files-media.workspace = true
 files-net.workspace = true
 files-settings.workspace = true
@@ -51,6 +52,9 @@ tracing-appender = "0.2.6"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "local-time"] }
 tauri-plugin-updater = "2"
 regex = "1"
+# Link's host: its consent answers and settings travel on tokio channels (select! waits
+# on an answer or the host's giving up).
+tokio = { version = "1.55", features = ["sync", "macros"] }
 
 [dev-dependencies]
 # RegRoot::sandbox for the registry tests (cli.rs, commands/links.rs).

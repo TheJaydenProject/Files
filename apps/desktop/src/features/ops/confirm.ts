@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { getOverlay, setOverlay, subscribeOverlay } from "../../overlay";
+import { mayAnswer } from "./ops-model";
 
 /** A yes-or-no question before an operation (DESIGN Part II `ops.confirm`). */
 export interface Confirmation {
@@ -15,14 +16,36 @@ export interface Confirmation {
    * focus, and yes takes a deliberate press, never a held key or a click begun before the
    * question showed (review H9). */
   losesWork?: boolean;
+  /** Raised by something outside Files (a web page's link): guarded the same way, so a
+   * stray Enter or a click meant for the page never says yes (Link's K4). */
+  guarded?: boolean;
+}
+
+/** Whether yes takes only a deliberate press: when it loses work, or when something
+ * outside Files raised the question. */
+export function isCareful(question: Confirmation): boolean {
+  return question.losesWork === true || question.guarded === true;
 }
 
 /** The button a question starts on: its yes (Enter takes it, as ops.confirm says), or
- * Cancel when yes would lose work. */
+ * Cancel when yes would lose work or the question came from outside Files. */
 export function firstAnswer(question: Confirmation): "confirm" | "cancel" {
-  return question.losesWork === true && question.isNotice !== true
+  return isCareful(question) && question.isNotice !== true
     ? "cancel"
     : "confirm";
+}
+
+/** A press on a question's yes button: a held key's repeat, how long the question had
+ * been up, and whether it was answered already. */
+export interface Press {
+  isRepeat: boolean;
+  shownMs: number;
+  isAnswered: boolean;
+}
+
+/** Whether a press on yes counts: always, unless the question is careful. */
+export function mayConfirm(question: Confirmation, press: Press): boolean {
+  return !isCareful(question) || mayAnswer(press);
 }
 
 let pending: { question: Confirmation; answer(yes: boolean): void } | null =

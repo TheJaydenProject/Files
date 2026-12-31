@@ -14,6 +14,7 @@ import { remoteChild } from "./edit-model";
 import { showKeyChange } from "./key-changed-dialog";
 import {
   type ConnectTarget,
+  type ConnKind,
   connectAddress,
   hostKeyChange,
   isRemoteAddress,
@@ -174,8 +175,25 @@ async function refreshFromServer(deep: boolean): Promise<void> {
   paneControls.refresh();
 }
 
+/** Where the Connect… open now starts: a kind, with its first field typed. */
+let connectStart: { kind: ConnKind; host: string } | null = null;
+
+/** Opens Connect… at `kind` with `host` typed: Link for a files.link: link or the
+ * tray's "Add a remote PC…". */
+export function openConnectAt(kind: ConnKind, host: string): void {
+  connectStart = { kind, host };
+  setOverlay("connect");
+}
+
+export function connectStartNow(): { kind: ConnKind; host: string } | null {
+  return connectStart;
+}
+
 export const remoteControls: RemoteControls = {
-  connect: () => setOverlay("connect"),
+  connect: () => {
+    connectStart = null;
+    setOverlay("connect");
+  },
   connections: () => setOverlay("connections"),
   cache: () => setOverlay("cache"),
   clearFile: () => {

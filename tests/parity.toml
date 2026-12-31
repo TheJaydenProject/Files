@@ -2,7 +2,7 @@
 # script's tables and run it again. CURRENT_SLICE and PENDING_SLICES are the values
 # to edit here; parity.test.ts checks every row whose slice is at most CURRENT_SLICE
 # and not pending (a slice built out of order that hasn't landed yet).
-CURRENT_SLICE = 10
+CURRENT_SLICE = 11
 PENDING_SLICES = []
 
 [[key]]
@@ -1324,6 +1324,18 @@ area = "editor"
 keys = "Ctrl+,"
 title = "Alt+Z wrap lines; Alt+M minimap; Ctrl+, editor settings"
 slice = 8
+
+[[key]]
+area = "link"
+keys = "F11"
+title = "full screen"
+slice = 11
+
+[[key]]
+area = "link"
+keys = "Ctrl+Shift+D"
+title = "delay details"
+slice = 11
 
 [[menu]]
 menu = "main"

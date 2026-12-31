@@ -38,6 +38,16 @@ export function connectButtonText(kind: ConnKind, save: boolean): string {
   return save ? "Save and connect" : "Connect";
 }
 
+/** The Link relay row (Part II net.dialog): what the relay does, and an example. */
+export const LINK_RELAY_HELP =
+  "A relay you run reaches PCs off this network. It connects PCs of one account. End-to-end encrypted.";
+export const LINK_RELAY_PLACEHOLDER = "wss://relay.example.net";
+
+/** Whether the kind asks for a user name: a Link PC doesn't. */
+export function asksUser(kind: ConnKind): boolean {
+  return kind !== "link";
+}
+
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
 const DAY_MS = 24 * HOUR_MS;

@@ -151,6 +151,10 @@ pub enum LaunchAction {
     OpenPdf(String),
     /// `--book <file>` or a `files.book:` link: the book in Files' books reader.
     OpenBook(String),
+    /// A `files.link:<id>` link: Connect… at Link with that PC's id typed, to open or not.
+    OpenLinkPrompt(String),
+    /// `--tray disconnect`, `serve-on`, `serve-off`, `keep-awake-on` or `keep-awake-off`.
+    Tray(TrayAction),
     /// `--update`: the running Files checks now, and installs a newer one once no job runs.
     Update,
     /// Quits, asking first while jobs run.
@@ -362,6 +366,9 @@ pub fn launch_action(cli: &Cli) -> LaunchAction {
         if let Some(path) = link_path(uri, TEXT_SCHEME) {
             return LaunchAction::OpenText(path);
         }
+        if let Some(id) = link_peer_id(uri) {
+            return LaunchAction::OpenLinkPrompt(id);
+        }
         return match link_path(uri, BOOK_SCHEME) {
             Some(path) => LaunchAction::OpenBook(path),
             None => LaunchAction::OpenLink(uri.clone()),
@@ -380,9 +387,9 @@ pub fn launch_action(cli: &Cli) -> LaunchAction {
         return LaunchAction::OpenBook(file.clone());
     }
     match cli.tray {
+        Some(TrayAction::Show) => return LaunchAction::Front,
         Some(TrayAction::NewWindow) => return LaunchAction::NewWindow(None),
-        // The Link actions arrive with Link (Slice 11); until then Files just comes forward.
-        Some(_) => return LaunchAction::Front,
+        Some(action) => return LaunchAction::Tray(action),
         None => {}
     }
     if cli.new_window || cli.folder.is_some() {
@@ -398,6 +405,26 @@ pub const TEXT_SCHEME: &str = "files.text";
 
 /// The scheme of book links (DESIGN §7.5), registered with Files' links on opt-in.
 pub const BOOK_SCHEME: &str = "files.book";
+
+/// The scheme of Link links (DESIGN §7.5), registered with Files' links on opt-in.
+pub const LINK_SCHEME: &str = "files.link";
+
+/// The PC a `files.link:<id>` link names: a Link id (16 of the letters a to z and digits
+/// 2 to 7), lowercased; None for anything else, an address included, since a web page
+/// could point the prompt at any PC.
+fn link_peer_id(uri: &str) -> Option<String> {
+    let scheme = format!("{LINK_SCHEME}:");
+    let head = uri.get(..scheme.len())?;
+    if !head.eq_ignore_ascii_case(&scheme) {
+        return None;
+    }
+    let id = uri[scheme.len()..].trim_matches('/').to_ascii_lowercase();
+    let is_id = id.len() == 16
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || (b'2'..=b'7').contains(&b));
+    is_id.then_some(id)
+}
 
 /// The file a `<scheme>:<path>` link (files.viewer:, files.text:, files.book:) names,
 /// percent-escapes undone; None unless it names a full path on one of this PC's drives.
@@ -877,6 +904,55 @@ mod tests {
         assert!(parse(&["--restore-explorer"]).is_print_only());
         assert!(parse(&["--uninstall"]).is_print_only());
         assert_eq!(launch_action(&parse(&["--update"])), LaunchAction::Update);
+    }
+
+    #[test]
+    fn a_link_link_opens_the_connect_prompt_for_an_id_only() {
+        // DESIGN 7.5: files.link:<peer-id> opens the Link connect prompt for that PC; it
+        // connects nowhere by itself, since any web page can open it.
+        // An id is 16 of base32's letters and digits 2 to 7.
+        assert_eq!(
+            launch_action(&parse(&["--uri", "files.link:abcdefgh234567ab"])),
+            LaunchAction::OpenLinkPrompt("abcdefgh234567ab".to_owned())
+        );
+        assert_eq!(
+            launch_action(&parse(&["--uri", "FILES.LINK:ABCDEFGH234567AB/"])),
+            LaunchAction::OpenLinkPrompt("abcdefgh234567ab".to_owned()),
+            "as a browser may hand it over"
+        );
+        // Anything but an id is a link Files doesn't know: an address could point the
+        // prompt at a stranger's PC.
+        for uri in [
+            "files.link:abcd",
+            "files.link:abcdefgh234567a!",
+            "files.link:abcdefgh234567ab2",
+            "files.link:abcdefgh23456789",
+            "files.link:192.168.1.20",
+            "files.link:",
+        ] {
+            assert_eq!(
+                launch_action(&parse(&["--uri", uri])),
+                LaunchAction::OpenLink(uri.to_owned()),
+                "{uri}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_trays_link_choices_reach_the_running_files() {
+        for (name, action) in [
+            ("disconnect", TrayAction::Disconnect),
+            ("serve-on", TrayAction::ServeOn),
+            ("serve-off", TrayAction::ServeOff),
+            ("keep-awake-on", TrayAction::KeepAwakeOn),
+            ("keep-awake-off", TrayAction::KeepAwakeOff),
+        ] {
+            assert_eq!(
+                launch_action(&parse(&["--tray", name])),
+                LaunchAction::Tray(action),
+                "{name}"
+            );
+        }
     }
 
     #[test]

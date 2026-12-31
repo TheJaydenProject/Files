@@ -130,6 +130,8 @@ pub struct AppState {
     pub reader_closes: commands::readers::ReaderCloses,
     /// The PDF readers holding ink not saved yet, which quitting asks about.
     pub reader_ink: commands::readers::ReaderInk,
+    /// Link: server mode, its consent questions, who views this PC (DESIGN FR-17).
+    pub link: commands::link::LinkService,
 }
 
 impl AppState {
@@ -471,6 +473,7 @@ pub fn run(cli: cli::Cli) {
             reading_problem: Mutex::new(reading_problem),
             reader_closes: commands::readers::ReaderCloses::default(),
             reader_ink: commands::readers::ReaderInk::default(),
+            link: commands::link::LinkService::default(),
         })
         .on_window_event(|window, event| match event {
             // Closed by the user; Exit closes windows without asking, and keeps them all.
@@ -550,6 +553,8 @@ pub fn run(cli: cli::Cli) {
                 state.reader_closes.forget(window.label());
                 state.reader_ink.forget(window.label());
                 commands::viewer::forget(window.app_handle(), window.label());
+                // A Link window's session ends with it.
+                commands::link::forget_window(window.app_handle(), window.label());
                 if window.label() == commands::editor::EDITOR {
                     commands::editor::forget(window.app_handle());
                     state.byte_files.clear();
@@ -618,6 +623,13 @@ pub fn run(cli: cli::Cli) {
                 }
                 cli::LaunchAction::WinE => commands::instance::open_win_e_window(app.handle()),
                 cli::LaunchAction::OpenLink(uri) => commands::links::open_link(app.handle(), uri),
+                cli::LaunchAction::OpenLinkPrompt(id) => commands::links::hand_to_front(
+                    app.handle(),
+                    commands::links::LinkAnswer::ConnectLink { id: id.clone() },
+                ),
+                cli::LaunchAction::Tray(action) => {
+                    commands::tray::tray_launch(app.handle(), *action);
+                }
                 // SIMPLIFICATION: a first launch for a picture opens last time's windows
                 // too, with the viewer over them; a later launch opens just the viewer.
                 cli::LaunchAction::OpenViewer(file) => {
@@ -733,8 +745,10 @@ pub fn run(cli: cli::Cli) {
                 }
                 *state.helper.lock().unwrap_or_else(PoisonError::into_inner) = Some(supervisor);
             }
-            // The snip key, the sign-in start and the helper's settings, as config.toml
-            // says now: an edit made while Files was closed takes effect (B-10).
+            // Link's server mode follows link.serve for as long as Files runs.
+            commands::link::start(app.handle());
+            // The snip key, the sign-in start, the helper's settings and server mode, as
+            // config.toml says now: an edit made while Files was closed takes effect (B-10).
             commands::settings::apply(&state, commands::settings::on_start());
             updates::watch_for_updates(app.handle(), &state.role);
             // Folder opening needs the stub while takeover is on; its folder counts as
@@ -817,6 +831,7 @@ fn broadcast(handle: &tauri::AppHandle, settings: &Settings, event: &SettingsEve
             commands::tray::apply_at_login(&handle.state::<AppState>().role, config);
             commands::capture::sync_snip(&handle.state::<AppState>());
             commands::capture::push_settings(&handle.state::<AppState>());
+            commands::link::apply_settings(&handle.state::<AppState>());
         }
         SettingsEvent::Problem(problem) => {
             tracing::warn!(%problem, "config.toml has a problem; keeping the last good values");

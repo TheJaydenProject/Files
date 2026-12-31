@@ -6,6 +6,8 @@ export type Overlay =
   | "settings"
   /** Settings, opened at the Keyboard shortcuts page. */
   | "shortcuts"
+  /** Settings, opened at Link (the tray's "Link settings…"). */
+  | "linkSettings"
   /** The F1 sheet of the window's keys. */
   | "keys"
   | "goto"
@@ -66,7 +68,11 @@ export type Overlay =
 
 /** Whether the overlay is the Settings window, whose keys are the "settings" area's. */
 export function isSettingsOverlay(overlay: Overlay): boolean {
-  return overlay === "settings" || overlay === "shortcuts";
+  return (
+    overlay === "settings" ||
+    overlay === "shortcuts" ||
+    overlay === "linkSettings"
+  );
 }
 
 let current: Overlay = null;

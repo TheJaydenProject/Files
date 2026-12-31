@@ -603,6 +603,55 @@ export const commands = {
 	 * they're Files' own. Another app's scheme changes nothing.
 	 */
 	linksRegister: (on: boolean, options?: InvokeOptions) => typedError<boolean, IpcError_Serialize>(__TAURI_INVOKE("links_register", { on }, options)),
+	/** This PC's identity; link.key is made the first time it is asked for. */
+	linkIdentity: (options?: InvokeOptions) => typedError<LinkIdentityDto, IpcError_Serialize>(__TAURI_INVOKE("link_identity", undefined, options)),
+	/** The PCs allowed to see and drive this one. */
+	linkPeers: (options?: InvokeOptions) => __TAURI_INVOKE<LinkPeerDto_Serialize[]>("link_peers", undefined, options),
+	/** Forgets a PC: it is asked again next time. The list as it is now comes back. */
+	linkPeerForget: (request: LinkPeerRequest, options?: InvokeOptions) => typedError<LinkPeerDto_Serialize[], IpcError_Serialize>(__TAURI_INVOKE("link_peer_forget", { request }, options)),
+	linkStatus: (options?: InvokeOptions) => __TAURI_INVOKE<LinkStatusDto_Serialize>("link_status", undefined, options),
+	/** The consent questions waiting, for a window that shows them. */
+	linkConsentPending: (options?: InvokeOptions) => __TAURI_INVOKE<ConsentQuestionDto[]>("link_consent_pending", undefined, options),
+	linkConsentAnswer: (request: LinkConsentAnswerRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("link_consent_answer", { request }, options)),
+	/** Ends the sessions running now ("Disconnect"); server mode stays on. */
+	linkDisconnect: (options?: InvokeOptions) => __TAURI_INVOKE<void>("link_disconnect", undefined, options),
+	/** Opens a Link window for the PC the Connect dialog names. */
+	linkOpen: (request: LinkOpenRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("link_open", { request }, options)),
+	/** The PC this Link window opens, as typed. */
+	linkTarget: (options?: InvokeOptions) => __TAURI_INVOKE<string | null>("link_target", undefined, options),
+	/** Connects this Link window to its PC; everything it hears comes on `channel`. */
+	linkConnect: (channel: Channel<LinkEvent>, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("link_connect", { channel }, options)),
+	/**
+	 * The window's keyboard and mouse, in order, for the remote PC. It waits for room in the
+	 * session's queue rather than drop anything, and the window sends the next only once it
+	 * returns, so a key or button let go always gets there (K5).
+	 */
+	linkInput: (request: LinkInputRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("link_input", { request }, options)),
+	/**
+	 * Ctrl+V: this PC's clipboard text, then the window's keys, in that order. The session
+	 * sends the text only to a checked host that lets the viewer drive (K1, K15).
+	 */
+	linkPaste: (request: LinkInputRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("link_paste", { request }, options)),
+	/** The window's decoder numbers, which answer the host's stats, and the video it took. */
+	linkDecoded: (request: LinkDecodedRequest, options?: InvokeOptions) => __TAURI_INVOKE<void>("link_decoded", { request }, options),
+	/**
+	 * Accepts the key this window's PC offered (a first open, or a changed key the person
+	 * here chose to accept after forgetting the old one): kept for its address, a saved PC
+	 * opened that way is saved as id@address, and the window opens it again as that.
+	 */
+	linkTrustHost: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("link_trust_host", undefined, options)),
+	/**
+	 * Forgets the key accepted for this window's address ("Forget the old key"); opening it
+	 * again then shows the key found there, to accept or not.
+	 */
+	linkForgetHost: (options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("link_forget_host", undefined, options)),
+	/**
+	 * Debug builds: a host in this process on 127.0.0.1 (port 0) that streams the demo
+	 * pattern, drives nothing and asks the person here about each viewer, so an in-app check
+	 * can open a PC by address; its address comes back. A second call stops the first. No
+	 * banner shows and nothing blanks. Release builds refuse.
+	 */
+	linkDemoHost: (options?: InvokeOptions) => typedError<string, IpcError_Serialize>(__TAURI_INVOKE("link_demo_host", undefined, options)),
 	/**
 	 * "Restart to update": installs the waiting update once no job or recording runs; Files
 	 * exits and comes back as the new version. True while it waits for them to finish.
@@ -726,6 +775,9 @@ export const events = {
 	gitChanged: makeEvent<GitChanged, GitChanged>("git-changed"),
 	helperRestarted: makeEvent<HelperRestarted, HelperRestarted>("helper-restarted"),
 	jobChanged: makeEvent<JobChanged_Serialize, JobChanged_Deserialize>("job-changed"),
+	linkChanged: makeEvent<LinkChanged, LinkChanged>("link-changed"),
+	linkConsentAsked: makeEvent<LinkConsentAsked, LinkConsentAsked>("link-consent-asked"),
+	linkConsentWithdrawn: makeEvent<LinkConsentWithdrawn, LinkConsentWithdrawn>("link-consent-withdrawn"),
 	linkWaiting: makeEvent<LinkWaiting, LinkWaiting>("link-waiting"),
 	netNote: makeEvent<NetNote, NetNote>("net-note"),
 	netQuestionClosed: makeEvent<NetQuestionClosed, NetQuestionClosed>("net-question-closed"),
@@ -907,6 +959,25 @@ export type AsMp4Done = {
 	message: string,
 };
 
+/**  `[awake]`: keeping this PC awake (DESIGN 8.2). */
+export type AwakeConfig = AwakeConfig_Serialize | AwakeConfig_Deserialize;
+
+/**  `[awake]`: keeping this PC awake (DESIGN 8.2). */
+export type AwakeConfig_Deserialize = {
+	/**  How long the tray's Keep awake lasts, 1 to 168 hours; 0: until turned off. */
+	hours?: number,
+	/**  Kept awake while server mode is on. */
+	with_server?: boolean,
+};
+
+/**  `[awake]`: keeping this PC awake (DESIGN 8.2). */
+export type AwakeConfig_Serialize = {
+	/**  How long the tray's Keep awake lasts, 1 to 168 hours; 0: until turned off. */
+	hours: number,
+	/**  Kept awake while server mode is on. */
+	with_server: boolean,
+};
+
 export type BatchRenameRequest = BatchRenameRequest_Serialize | BatchRenameRequest_Deserialize;
 
 export type BatchRenameRequest_Deserialize = {
@@ -933,6 +1004,31 @@ export type BinRestoreRequest_Serialize = {
 export type BinRestored = {
 	restored: number,
 	problems: string[],
+};
+
+/**  `[blank]`: this PC's screen while someone views it (DESIGN 8.2). */
+export type BlankConfig = BlankConfig_Serialize | BlankConfig_Deserialize;
+
+/**  `[blank]`: this PC's screen while someone views it (DESIGN 8.2). */
+export type BlankConfig_Deserialize = {
+	/**
+	 *  "Blank while someone is viewing": this PC's screens go black; the viewer still
+	 *  sees the desktop.
+	 */
+	while_viewing?: boolean,
+	/**  "Also ignore this PC's keyboard and mouse" while blanked. */
+	ignore_input?: boolean,
+};
+
+/**  `[blank]`: this PC's screen while someone views it (DESIGN 8.2). */
+export type BlankConfig_Serialize = {
+	/**
+	 *  "Blank while someone is viewing": this PC's screens go black; the viewer still
+	 *  sees the desktop.
+	 */
+	while_viewing: boolean,
+	/**  "Also ignore this PC's keyboard and mouse" while blanked. */
+	ignore_input: boolean,
 };
 
 /**  How a book flows: page by page, or one long scroll (`S`). */
@@ -1127,6 +1223,9 @@ export type BooksFolderRequest_Serialize = {
 	/**  None for Files' own. */
 	path: string | null,
 };
+
+/**  A mouse button the window sends. */
+export type ButtonDto = "left" | "middle" | "right" | "back" | "forward";
 
 export type BytesCopyAsRequest = {
 	path: string,
@@ -1586,6 +1685,9 @@ export type Config_Deserialize = {
 	net?: NetConfig_Deserialize,
 	editor?: EditorConfig_Deserialize,
 	terminal?: TerminalConfig_Deserialize,
+	link?: LinkConfig_Deserialize,
+	blank?: BlankConfig_Deserialize,
+	awake?: AwakeConfig_Deserialize,
 	/**  `[[favourite]]` entries, in the order shown. */
 	favourite?: Favourite[],
 	/**  `[[connection]]` entries as written; files-net judges them (DESIGN 8.2). */
@@ -1625,6 +1727,9 @@ export type Config_Serialize = {
 	net: NetConfig_Serialize,
 	editor: EditorConfig_Serialize,
 	terminal: TerminalConfig_Serialize,
+	link: LinkConfig_Serialize,
+	blank: BlankConfig_Serialize,
+	awake: AwakeConfig_Serialize,
 	/**  `[[favourite]]` entries, in the order shown. */
 	favourite: Favourite[],
 	/**  `[[connection]]` entries as written; files-net judges them (DESIGN 8.2). */
@@ -1691,6 +1796,16 @@ export type ConnectionSaveRequest_Serialize = {
 	host: string,
 	user: string,
 	port: number | null,
+};
+
+/**  The consent question's three answers (DESIGN 7.9). */
+export type ConsentChoice = "once" | "always" | "deny";
+
+/**  A consent question as the window shows it. */
+export type ConsentQuestionDto = {
+	id: number,
+	name: string,
+	fingerprint: string,
 };
 
 /**  `[context_menu]`: Windows menu entries pinned into Files' row menu (DESIGN 8.2, B-9). */
@@ -2593,6 +2708,15 @@ export type InkCheckRequest = {
 	token: string,
 };
 
+/**  The window's keyboard and mouse (DESIGN 7.9: scan codes, 0 to 65535 coordinates). */
+export type InputEventDto = InputEventDto_Serialize | InputEventDto_Deserialize;
+
+/**  The window's keyboard and mouse (DESIGN 7.9: scan codes, 0 to 65535 coordinates). */
+export type InputEventDto_Deserialize = { kind: "key"; scan: number; extended: boolean; down: boolean } | { kind: "mouse"; x: number; y: number; button?: ButtonDto | null; down: boolean } | { kind: "wheel"; delta: number; horizontal: boolean };
+
+/**  The window's keyboard and mouse (DESIGN 7.9: scan codes, 0 to 65535 coordinates). */
+export type InputEventDto_Serialize = { kind: "key"; scan: number; extended: boolean; down: boolean } | { kind: "mouse"; x: number; y: number; button: ButtonDto | null; down: boolean } | { kind: "wheel"; delta: number; horizontal: boolean };
+
 /**  What the inspector found in some bytes. */
 export type Inspection = Inspection_Serialize | Inspection_Deserialize;
 
@@ -2885,7 +3009,191 @@ export type LinkAnswer =
 /**  Run this command, as the palette would. */
 { kind: "command"; id: string } | 
 /**  Say this. */
-{ kind: "notice"; message: string };
+{ kind: "notice"; message: string } | 
+/**  Open Connect… at Link with this PC's id typed (empty: none), to open or not. */
+{ kind: "connectLink"; id: string };
+
+/**  Server mode, the relay or who views this PC changed: Settings reads `link_status`. */
+export type LinkChanged = null;
+
+/**  `[link]`: one PC seeing and driving another (DESIGN 8.2, FR-17). */
+export type LinkConfig = LinkConfig_Serialize | LinkConfig_Deserialize;
+
+/**  `[link]`: one PC seeing and driving another (DESIGN 8.2, FR-17). */
+export type LinkConfig_Deserialize = {
+	/**  Server mode: other PCs may ask to see and drive this one. */
+	serve?: boolean,
+	/**
+	 *  The relay that reaches PCs outside the LAN: a `wss://` (or `ws://`) address, empty
+	 *  for none (Q-3).
+	 */
+	relay?: string,
+	/**  The viewer's keyboard and mouse drive this PC; off, the viewer only sees. */
+	take_over?: boolean,
+	/**  The viewer's pointer shows as a second cursor instead of moving this one's. */
+	second?: boolean,
+	/**  The viewer may draw marks on this screen for a moment. */
+	mark?: boolean,
+};
+
+/**  `[link]`: one PC seeing and driving another (DESIGN 8.2, FR-17). */
+export type LinkConfig_Serialize = {
+	/**  Server mode: other PCs may ask to see and drive this one. */
+	serve: boolean,
+	/**
+	 *  The relay that reaches PCs outside the LAN: a `wss://` (or `ws://`) address, empty
+	 *  for none (Q-3).
+	 */
+	relay: string,
+	/**  The viewer's keyboard and mouse drive this PC; off, the viewer only sees. */
+	take_over: boolean,
+	/**  The viewer's pointer shows as a second cursor instead of moving this one's. */
+	second: boolean,
+	/**  The viewer may draw marks on this screen for a moment. */
+	mark: boolean,
+};
+
+export type LinkConsentAnswerRequest = {
+	id: number,
+	answer: ConsentChoice,
+};
+
+/**  A consent question is waiting: the window in front shows it (`link_consent_pending`). */
+export type LinkConsentAsked = null;
+
+/**
+ *  Question `id` is over, answered in some window or withdrawn because the PC asking
+ *  left: every window closes it.
+ */
+export type LinkConsentWithdrawn = {
+	id: number,
+};
+
+export type LinkDecodedRequest = {
+	decodeMs: number | null,
+	fps: number,
+	/**  Video units the window took since its last report. */
+	handled: number,
+};
+
+/**  What a Link window hears on its channel. */
+export type LinkEvent = { kind: "connecting"; target: string } | 
+/**
+ *  The host said hello, its key checked: against the id dialled (`byId`), or against
+ *  the key accepted for its address. Its name is its own words: the window's title
+ *  never shows it.
+ */
+{ kind: "connected"; name: string; fingerprint: string; id: string; width: number; height: number; byId: boolean } | 
+/**
+ *  A first open of this address: the key the PC there holds, for the person here to
+ *  accept (`link_trust_host`) or not. Nothing was said to it.
+ */
+{ kind: "newHost"; fingerprint: string; id: string } | 
+/**
+ *  The PC at this address holds another key than the one accepted before: both
+ *  fingerprints. Nothing was said to it.
+ */
+{ kind: "keyChanged"; pinned: string; fingerprint: string } | 
+/**
+ *  One access unit, in base64, at `ts` microseconds. (Typed as the number it is in
+ *  JavaScript, which holds it whole; f64 would let it be null.)
+ */
+{ kind: "video"; ts: number; keyframe: boolean; au: string } | { kind: "notice"; text: string } | 
+/**  The host's numbers for the delay details. */
+{ kind: "stats"; rttMs: number; fps: number; kbps: number; encodeMs: number | null } | { kind: "blank"; on: boolean } | 
+/**  The session is over, and why. */
+{ kind: "ended"; reason: string };
+
+/**  This PC's Link identity, as Settings, Link shows it. */
+export type LinkIdentityDto = {
+	/**  32 base32 characters (DESIGN 7.9). */
+	fingerprint: string,
+	/**  What another PC types in the Id box. */
+	id: string,
+	/**  Where link.key is. */
+	keyPath: string,
+};
+
+export type LinkInputRequest = LinkInputRequest_Serialize | LinkInputRequest_Deserialize;
+
+export type LinkInputRequest_Deserialize = {
+	events: InputEventDto_Deserialize[],
+};
+
+export type LinkInputRequest_Serialize = {
+	events: InputEventDto_Serialize[],
+};
+
+export type LinkOpenRequest = {
+	target: string,
+};
+
+/**  A PC allowed to see and drive this one, as Settings, Link lists it. */
+export type LinkPeerDto = LinkPeerDto_Serialize | LinkPeerDto_Deserialize;
+
+/**  A PC allowed to see and drive this one, as Settings, Link lists it. */
+export type LinkPeerDto_Deserialize = {
+	id: string,
+	name: string,
+	fingerprint: string,
+	/**  Never asked again; else asked each time. */
+	always: boolean,
+	/**  When it last connected, in ms since 1970. */
+	lastSeenMs?: number | null,
+};
+
+/**  A PC allowed to see and drive this one, as Settings, Link lists it. */
+export type LinkPeerDto_Serialize = {
+	id: string,
+	name: string,
+	fingerprint: string,
+	/**  Never asked again; else asked each time. */
+	always: boolean,
+	/**  When it last connected, in ms since 1970. */
+	lastSeenMs: number | null,
+};
+
+/**  One PC, by its id. */
+export type LinkPeerRequest = {
+	id: string,
+};
+
+/**  Server mode as Settings, Link shows it. */
+export type LinkStatusDto = LinkStatusDto_Serialize | LinkStatusDto_Deserialize;
+
+/**  Server mode as Settings, Link shows it. */
+export type LinkStatusDto_Deserialize = {
+	/**  Listening now. */
+	serving: boolean,
+	/**  Why server mode isn't running although it is on. */
+	problem?: string | null,
+	/**  This PC's name, which another PC on the LAN can open. */
+	name: string,
+	port: number,
+	/**  Where this PC stands with the relay, in words; None without one. */
+	relay?: string | null,
+	/**  The other PCs waiting at the relay. */
+	online: string[],
+	/**  The PC viewing this one now. */
+	viewedBy?: string | null,
+};
+
+/**  Server mode as Settings, Link shows it. */
+export type LinkStatusDto_Serialize = {
+	/**  Listening now. */
+	serving: boolean,
+	/**  Why server mode isn't running although it is on. */
+	problem: string | null,
+	/**  This PC's name, which another PC on the LAN can open. */
+	name: string,
+	port: number,
+	/**  Where this PC stands with the relay, in words; None without one. */
+	relay: string | null,
+	/**  The other PCs waiting at the relay. */
+	online: string[],
+	/**  The PC viewing this one now. */
+	viewedBy: string | null,
+};
 
 /**
  *  A link is waiting for the window in front, which takes it with `link_pending`. A window

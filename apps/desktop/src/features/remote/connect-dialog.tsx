@@ -12,25 +12,32 @@ import {
   saveConnection,
 } from "./net-actions";
 import {
+  asksUser,
   type ConnKind,
   checkConnectForm,
   connectAddress,
   connectButtonText,
   firstFieldLabel,
   firstFieldPlaceholder,
+  LINK_RELAY_HELP,
+  LINK_RELAY_PLACEHOLDER,
 } from "./net-model";
 import { signIn } from "./smb-actions";
 import { serverOf, shareLine } from "./smb-model";
 
-/** The kinds the dialog offers; Link PCs come with Slice 11. */
+/** The kinds the dialog offers. */
 const KINDS: readonly { kind: ConnKind; label: string }[] = [
   { kind: "ssh", label: "SSH" },
   { kind: "webdav", label: "WebDAV" },
   { kind: "smb", label: "SMB" },
+  { kind: "link", label: "Link PC" },
 ];
 
 interface ConnectDialogProps {
   onClose(): void;
+  /** The kind it opens at (Link for "Add a remote PC…"), and the Id typed in. */
+  startKind?: ConnKind;
+  startHost?: string;
 }
 
 /**
@@ -39,11 +46,18 @@ interface ConnectDialogProps {
  * Connect opens it in the pane; "Save and connect" keeps it in config.toml first, under a
  * name no other connection has.
  */
-export function ConnectDialog({ onClose }: ConnectDialogProps) {
+export function ConnectDialog({
+  onClose,
+  startKind,
+  startHost,
+}: ConnectDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const hostRef = useRef<HTMLInputElement>(null);
-  const [kind, setKind] = useState<ConnKind>("ssh");
-  const [host, setHost] = useState("");
+  const [kind, setKind] = useState<ConnKind>(startKind ?? "ssh");
+  const [host, setHost] = useState(startHost ?? "");
+  // Link's relay (link.relay), changed here when it is changed before Open.
+  const [relay, setRelay] = useState<string | null>(null);
+  const [relayWas, setRelayWas] = useState("");
   const [user, setUser] = useState("");
   const [port, setPort] = useState("");
   const [name, setName] = useState("");
@@ -61,10 +75,28 @@ export function ConnectDialog({ onClose }: ConnectDialogProps) {
     void listConnections().then((list) => {
       if (!isDisposed) setSaved(list.connections);
     });
+    void commands.settingsGet().then((result) => {
+      if (isDisposed || result.status !== "ok") return;
+      setRelay(result.data.config.link.relay);
+      setRelayWas(result.data.config.link.relay);
+    });
     return () => {
       isDisposed = true;
     };
   }, []);
+
+  /** A Link PC: the relay as typed is kept, then its window opens. */
+  const openLink = async (target: string) => {
+    if (relay !== null && relay.trim() !== relayWas) {
+      const kept = await commands.settingsSet({
+        key: "link.relay",
+        value: { kind: "str", value: relay.trim() },
+      });
+      if (kept.status === "error") return kept.error.message;
+    }
+    const opened = await commands.linkOpen({ target });
+    return opened.status === "error" ? opened.error.message : null;
+  };
 
   const portNumber = port.trim() === "" ? null : Number(port.trim());
 
@@ -83,13 +115,28 @@ export function ConnectDialog({ onClose }: ConnectDialogProps) {
       return;
     }
     setIsBusy(true);
-    const target = { kind, host, user, port: portNumber };
+    const target = {
+      kind,
+      host,
+      user: asksUser(kind) ? user : "",
+      port: portNumber,
+    };
     const failure = save
       ? await saveConnection({ ...target, name: name.trim() })
       : null;
     if (failure !== null) {
       setIsBusy(false);
       setError(failure);
+      return;
+    }
+    if (kind === "link") {
+      const refused = await openLink(host.trim());
+      setIsBusy(false);
+      if (refused !== null) {
+        setError(refused);
+        return;
+      }
+      onClose();
       return;
     }
     // A server without a share: its shares, to pick from here.
@@ -121,6 +168,15 @@ export function ConnectDialog({ onClose }: ConnectDialogProps) {
   };
 
   const pick = async (connection: SavedConnectionDto) => {
+    if (connection.kind === "link") {
+      const refused = await openLink(connection.host);
+      if (refused !== null) {
+        setError(refused);
+        return;
+      }
+      onClose();
+      return;
+    }
     onClose();
     await connectSaved(connection);
   };
@@ -203,19 +259,38 @@ export function ConnectDialog({ onClose }: ConnectDialogProps) {
             aria-invalid={error !== null}
           />
         </label>
-        <label className="connect-field">
-          <span>User</span>
-          <input
-            className="connect-input"
-            placeholder={
-              kind === "smb" ? "Windows asks if needed" : "your name there"
-            }
-            value={user}
-            onChange={(e) => edit(() => setUser(e.target.value))}
-            spellCheck={false}
-            autoComplete="off"
-          />
-        </label>
+        {asksUser(kind) && (
+          <label className="connect-field">
+            <span>User</span>
+            <input
+              className="connect-input"
+              placeholder={
+                kind === "smb" ? "Windows asks if needed" : "your name there"
+              }
+              value={user}
+              onChange={(e) => edit(() => setUser(e.target.value))}
+              spellCheck={false}
+              autoComplete="off"
+            />
+          </label>
+        )}
+        {kind === "link" && relay !== null && (
+          <label className="connect-field">
+            <span>Relay</span>
+            <input
+              className="connect-input"
+              placeholder={LINK_RELAY_PLACEHOLDER}
+              value={relay}
+              onChange={(e) => edit(() => setRelay(e.target.value))}
+              spellCheck={false}
+              autoComplete="off"
+              aria-describedby="connect-relay-help"
+            />
+            <span id="connect-relay-help" className="connect-help">
+              {LINK_RELAY_HELP}
+            </span>
+          </label>
+        )}
         {kind === "ssh" && (
           <label className="connect-field connect-field-short">
             <span>Port</span>
@@ -282,8 +357,14 @@ export function ConnectDialog({ onClose }: ConnectDialogProps) {
         </button>
       </div>
       <p className="palette-footer">
-        <span id="connect-label">Connect to a remote place</span>
-        <span>Enter connects, Esc closes</span>
+        <span id="connect-label">
+          {kind === "link"
+            ? "Open another PC (Link)"
+            : "Connect to a remote place"}
+        </span>
+        <span>
+          {kind === "link" ? "Enter opens" : "Enter connects"}, Esc closes
+        </span>
       </p>
     </dialog>
   );

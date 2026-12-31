@@ -51,6 +51,8 @@ export const NUMBER_RANGES: Readonly<
   "cache.max_size_gib": { min: 0, max: 100_000 },
   "cache.min_free_gib": { min: 0, max: 100_000 },
   "cache.look_seconds": { min: 5, max: 86_400 },
+  // At most a week; 0: until turned off.
+  "awake.hours": { min: 0, max: 168 },
 };
 
 /** A typed number for `key`, whole and inside its range; anything unreadable is its
@@ -117,6 +119,7 @@ export const ROW_WORDS = {
     "files.viewer",
     "files.text",
     "files.book",
+    "files.link",
     "Windows",
     "URL",
     "deep link",
@@ -325,6 +328,70 @@ export const ROW_WORDS = {
     "Terminal",
   ],
   terminalHistory: ["Shell history", "terminal.history", "Terminal"],
+  linkKey: [
+    "This PC's Link key",
+    "link.key",
+    "Link",
+    "fingerprint",
+    "id",
+    "remote",
+  ],
+  linkServe: [
+    "Server mode",
+    "link.serve",
+    "Link",
+    "remote",
+    "firewall",
+    "see and drive",
+  ],
+  linkRelay: ["Relay", "link.relay", "Link", "wss", "internet"],
+  linkTakeOver: [
+    "Let viewers drive this PC",
+    "link.take_over",
+    "Link",
+    "take over",
+    "keyboard",
+    "mouse",
+  ],
+  linkSecond: [
+    "Show the viewer's pointer as a second cursor",
+    "link.second",
+    "Link",
+    "pointer",
+  ],
+  linkMark: [
+    "Let the viewer draw marks on this screen",
+    "link.mark",
+    "Link",
+    "mark",
+  ],
+  linkPeers: [
+    "Allowed without asking",
+    "link.peer",
+    "Link",
+    "Forget",
+    "paired",
+  ],
+  blankWhileViewing: [
+    "Blank while someone is viewing",
+    "blank.while_viewing",
+    "Link",
+    "screen",
+    "black",
+  ],
+  blankIgnoreInput: [
+    "Also ignore this PC's keyboard and mouse",
+    "blank.ignore_input",
+    "Link",
+    "input",
+  ],
+  awakeHours: ["Keep awake lasts", "awake.hours", "Link", "tray", "sleep"],
+  awakeWithServer: [
+    "Keep this PC awake while server mode is on",
+    "awake.with_server",
+    "Link",
+    "sleep",
+  ],
 } satisfies Record<string, readonly string[]>;
 
 /** `terminal.shell`'s choices (DESIGN Settings catalog). */
@@ -340,7 +407,7 @@ export const SHELLS: readonly {
 
 /** What "Register Files links" says its links open. */
 export const LINKS_HELP =
-  "Lets web pages and other apps open Files with files-app:// links, such as files-app://settings, pictures with files.viewer: links, text files with files.text: links and books with files.book: links. Links that would change something ask you first.";
+  "Lets web pages and other apps open Files with files-app:// links, such as files-app://settings, pictures with files.viewer: links, text files with files.text: links, books with files.book: links and Link PCs with files.link: links. Links that would change something ask you first.";
 
 /** The rows of each section, in the order Part II stacks the sections. */
 export const SECTION_ROWS = {
@@ -372,6 +439,19 @@ export const SECTION_ROWS = {
     ROW_WORDS.restartExplorer,
   ],
   git: [ROW_WORDS.gitShow, ROW_WORDS.gitClean],
+  link: [
+    ROW_WORDS.linkServe,
+    ROW_WORDS.linkRelay,
+    ROW_WORDS.linkTakeOver,
+    ROW_WORDS.linkSecond,
+    ROW_WORDS.linkMark,
+    ROW_WORDS.linkKey,
+    ROW_WORDS.linkPeers,
+    ROW_WORDS.blankWhileViewing,
+    ROW_WORDS.blankIgnoreInput,
+    ROW_WORDS.awakeHours,
+    ROW_WORDS.awakeWithServer,
+  ],
   search: [
     ROW_WORDS.searchEverything,
     ROW_WORDS.searchFollow,

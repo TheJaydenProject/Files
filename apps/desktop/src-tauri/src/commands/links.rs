@@ -14,8 +14,6 @@ use crate::AppState;
 /// The scheme "Register Files links" registers.
 pub const SCHEME: &str = "files-app";
 pub const UNKNOWN_LINK: &str = "Files didn't open that link: it isn't one Files knows.";
-pub const LINK_NOT_BUILT: &str =
-    "That link is for Link, which isn't part of Files yet, so nothing changed.";
 
 /// What a `files-app://` link asks of the window in front.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, specta::Type)]
@@ -25,6 +23,8 @@ pub enum LinkAnswer {
     Command { id: String },
     /// Say this.
     Notice { message: String },
+    /// Open Connect… at Link with this PC's id typed (empty: none), to open or not.
+    ConnectLink { id: String },
 }
 
 /// A link is waiting for the window in front, which takes it with `link_pending`. A window
@@ -32,30 +32,32 @@ pub enum LinkAnswer {
 #[derive(Debug, Clone, Serialize, specta::Type, tauri_specta::Event)]
 pub struct LinkWaiting;
 
-/// What `uri` does. Link's own links (Link comes in Slice 11) change nothing yet, so
-/// there's nothing to ask about; once they do, `requires_confirmation` decides.
+/// What `uri` does. A link can come from any web page (B-11): those that would let
+/// another PC in run commands that ask inside Files first (`link.serve-on`, Connect… for
+/// `link-add`); those that stop something act at once.
 pub fn link_answer(uri: &str) -> LinkAnswer {
-    let notice = |message: &str| LinkAnswer::Notice {
-        message: message.to_owned(),
-    };
+    let command = |id: &str| LinkAnswer::Command { id: id.to_owned() };
     match files_shell::parse_files_app(uri) {
-        Ok(AppLink::Settings) => LinkAnswer::Command {
-            id: "settings.open".to_owned(),
+        Ok(AppLink::Settings) => command("settings.open"),
+        Ok(AppLink::LinkServeOn) => command("link.serve-on"),
+        Ok(AppLink::LinkServeOff) => command("link.serve-off"),
+        Ok(AppLink::LinkDisconnect) => command("link.disconnect"),
+        Ok(AppLink::LinkAdd) => LinkAnswer::ConnectLink { id: String::new() },
+        Err(_) => LinkAnswer::Notice {
+            message: UNKNOWN_LINK.to_owned(),
         },
-        Ok(
-            AppLink::LinkServeOn
-            | AppLink::LinkServeOff
-            | AppLink::LinkDisconnect
-            | AppLink::LinkAdd,
-        ) => notice(LINK_NOT_BUILT),
-        Err(_) => notice(UNKNOWN_LINK),
     }
 }
 
 /// A launch handed Files `--uri <uri>`: Files comes forward and the window in front
 /// does what the link says.
 pub fn open_link(app: &tauri::AppHandle, uri: &str) {
-    let answer = link_answer(uri);
+    hand_to_front(app, link_answer(uri));
+}
+
+/// Files comes forward, and the window in front does `answer`: a link's, or a tray
+/// choice that needs a window ("Add a remote PC…", "Link settings…").
+pub fn hand_to_front(app: &tauri::AppHandle, answer: LinkAnswer) {
     *app.state::<AppState>()
         .pending_link
         .lock()
@@ -79,12 +81,13 @@ pub fn link_pending(state: tauri::State<'_, AppState>) -> Option<LinkAnswer> {
 }
 
 /// The links "Register Files links" registers: `files-app://`, `files.viewer:`,
-/// `files.text:` and `files.book:` (DESIGN §7.5, B-11).
-pub const LINK_SCHEMES: [&str; 4] = [
+/// `files.text:`, `files.book:` and `files.link:` (DESIGN §7.5, B-11).
+pub const LINK_SCHEMES: [&str; 5] = [
     SCHEME,
     crate::cli::VIEWER_SCHEME,
     crate::cli::TEXT_SCHEME,
     crate::cli::BOOK_SCHEME,
+    crate::cli::LINK_SCHEME,
 ];
 
 /// Whether Files' links open Files now: all of them, so the switch shows off when one
@@ -99,7 +102,8 @@ pub fn links_registered() -> bool {
 
 /// The links to register again at start: when `files-app://` opens this very Files (its
 /// switch was turned on with it), each other link of Files' that doesn't, such as
-/// `files.text:` and `files.book:`, which came in later versions (final review A-M10).
+/// `files.text:`, `files.book:` and `files.link:`, which came in later versions (final
+/// review A-M10).
 pub fn links_to_repair(opens_this_files: impl Fn(&str) -> bool) -> Vec<&'static str> {
     if !opens_this_files(SCHEME) {
         return Vec::new();
@@ -174,8 +178,9 @@ mod tests {
             .map(|scheme| files_shell::scheme_is_ours(&root, scheme))
             .collect();
         root.remove_sandbox().unwrap();
-        assert_eq!(ours, [true, true, true, true]);
-        assert_eq!(left, [false, false, false, false]);
+        assert!(LINK_SCHEMES.contains(&crate::cli::LINK_SCHEME));
+        assert_eq!(ours, [true; 5]);
+        assert_eq!(left, [false; 5]);
     }
 
     #[test]
@@ -186,27 +191,56 @@ mod tests {
                 id: "settings.open".to_owned()
             }
         );
-        for uri in [
-            "files-app://link-serve-on",
-            "files-app://link-serve-off",
-            "files-app://link-disconnect",
-            "files-app://link-add",
+        // Stopping changes nothing anyone could abuse: these act at once.
+        for (uri, id) in [
+            ("files-app://link-serve-off", "link.serve-off"),
+            ("files-app://link-disconnect", "link.disconnect"),
         ] {
-            assert_eq!(link_answer(uri), notice(LINK_NOT_BUILT), "{uri}");
+            assert_eq!(
+                link_answer(uri),
+                LinkAnswer::Command { id: id.to_owned() },
+                "{uri}"
+            );
         }
         assert_eq!(link_answer("files-app://format-c"), notice(UNKNOWN_LINK));
     }
 
     #[test]
+    fn serve_on_link_still_asks() {
+        // DESIGN B-11: a web page opening files-app://link-serve-on gets a question inside
+        // Files, never a silent switch. The answer is the command that asks first (its
+        // test in link-actions.test.ts shows it asks); the link itself writes nothing.
+        assert_eq!(
+            link_answer("files-app://link-serve-on"),
+            LinkAnswer::Command {
+                id: "link.serve-on".to_owned()
+            }
+        );
+        // Adding a PC asks too: Connect… opens at Link with nothing typed, and only its
+        // Save and open keeps a PC.
+        assert_eq!(
+            link_answer("files-app://link-add"),
+            LinkAnswer::ConnectLink { id: String::new() }
+        );
+    }
+
+    #[test]
     fn links_switched_on_before_files_text_existed_are_registered_again() {
-        use crate::cli::{BOOK_SCHEME, TEXT_SCHEME, VIEWER_SCHEME};
+        use crate::cli::{BOOK_SCHEME, LINK_SCHEME, TEXT_SCHEME, VIEWER_SCHEME};
         let ours = |set: &'static [&'static str]| move |scheme: &str| set.contains(&scheme);
         assert_eq!(
             links_to_repair(ours(&[SCHEME, VIEWER_SCHEME])),
-            [TEXT_SCHEME, BOOK_SCHEME]
+            [TEXT_SCHEME, BOOK_SCHEME, LINK_SCHEME]
         );
         assert!(
-            links_to_repair(ours(&[SCHEME, VIEWER_SCHEME, TEXT_SCHEME, BOOK_SCHEME])).is_empty()
+            links_to_repair(ours(&[
+                SCHEME,
+                VIEWER_SCHEME,
+                TEXT_SCHEME,
+                BOOK_SCHEME,
+                LINK_SCHEME
+            ]))
+            .is_empty()
         );
         // Switched off, or switched on by another copy of Files: nothing is registered.
         assert!(links_to_repair(ours(&[VIEWER_SCHEME])).is_empty());

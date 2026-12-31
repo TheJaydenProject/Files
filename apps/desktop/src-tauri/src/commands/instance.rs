@@ -157,6 +157,11 @@ pub fn perform(app: &tauri::AppHandle, request: &LaunchRequest) {
                 None,
             );
         }
+        LaunchAction::OpenLinkPrompt(id) => crate::commands::links::hand_to_front(
+            app,
+            crate::commands::links::LinkAnswer::ConnectLink { id },
+        ),
+        LaunchAction::Tray(action) => crate::commands::tray::tray_launch(app, action),
         LaunchAction::Update => crate::updates::update_now(app),
         LaunchAction::Quit => {
             crate::commands::tray::begin_quit(&app.state::<AppState>().tray_exit, false);

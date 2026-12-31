@@ -2,13 +2,16 @@
 export const EDITOR_LABEL = "editor";
 
 /** What a window shows, told by its label; main.tsx builds each window by it. */
-export type WindowKind = "viewer" | "editor" | "pdf" | "book" | "panes";
+export type WindowKind =
+  "viewer" | "editor" | "pdf" | "book" | "link" | "panes";
 
 export function windowKind(label: string): WindowKind {
   if (label.startsWith("viewer-")) return "viewer";
   if (label === EDITOR_LABEL) return "editor";
   if (label.startsWith("pdf-")) return "pdf";
   if (label.startsWith("book-")) return "book";
+  // Link: another PC's screen (Rust labels these "link-<n>").
+  if (label.startsWith("link-")) return "link";
   return "panes";
 }
 

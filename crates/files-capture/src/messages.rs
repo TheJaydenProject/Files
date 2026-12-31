@@ -1,6 +1,6 @@
 //! The bodies of the capture pipe's messages (DESIGN §7.3) that carry more than a word:
-//! the settings main pushes (`settings.push`) and the keys the helper holds
-//! (`capture.keys`).
+//! the settings main pushes (`settings.push {captures, link}`) and the keys the helper
+//! holds (`capture.keys`).
 
 use std::path::PathBuf;
 
@@ -45,6 +45,34 @@ impl Default for CaptureSettings {
             folder: PathBuf::new(),
         }
     }
+}
+
+/// What the tray shows of Link (`settings.push {link}`): main's server mode and session,
+/// the PCs to connect to, and the settings the tray's Link choices go by.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LinkTray {
+    /// `link.serve`.
+    pub serve: bool,
+    /// The PC viewing this one now, if any: Disconnect ends its session.
+    pub viewer: Option<String>,
+    /// The Link PCs saved in Connect… (`[[connection]]` of kind link).
+    pub remotes: Vec<RemotePc>,
+    /// The ids of the other PCs waiting at the relay now.
+    pub online: Vec<String>,
+    /// `blank.while_viewing`.
+    pub blank: bool,
+    /// `awake.hours`: how long the tray's Keep awake lasts; 0 until turned off.
+    pub awake_hours: u32,
+    /// `awake.with_server`: kept awake while server mode runs.
+    pub awake_with_server: bool,
+}
+
+/// A Link PC saved in Connect…: its name, and the id it is reached by.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemotePc {
+    pub name: String,
+    pub id: String,
 }
 
 /// What a capture takes.

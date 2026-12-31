@@ -20,6 +20,7 @@ import { frameControls } from "./features/frame/active-frame";
 import { windowTabControls } from "./features/frame/active-window-tabs";
 import { openNewWindow } from "./features/frame/new-window";
 import { checksumControls } from "./features/index/checksum-actions";
+import { linkActions, linkControls } from "./features/link/active-link";
 import { notesControls, notify } from "./features/notifications/notes";
 import {
   ExitQuestions,
@@ -150,6 +151,8 @@ registerAllCommands({
   jsonTree: jsonTreeControls,
   bytes: byteControls,
   terminal: terminalControls,
+  link: linkControls,
+  linkActions,
 });
 
 // Vite replaces the flag at build time, so normal builds drop this branch and the file.
@@ -175,6 +178,12 @@ const BookWindow = lazy(() =>
     default: m.BookWindow,
   })),
 );
+// Link's window: another PC's screen, decoded as it comes.
+const LinkWindow = lazy(() =>
+  import("./features/link/link-window").then((m) => ({
+    default: m.LinkWindow,
+  })),
+);
 
 /** What a window shows: the viewer, a reader or the editor's tabs of text, else panes. */
 function windowFor(label: string) {
@@ -197,6 +206,12 @@ function windowFor(label: string) {
       return (
         <Suspense fallback={null}>
           <BookWindow />
+        </Suspense>
+      );
+    case "link":
+      return (
+        <Suspense fallback={null}>
+          <LinkWindow />
         </Suspense>
       );
     case "panes":

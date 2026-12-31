@@ -1,8 +1,8 @@
 use files_settings::{
-    CapturesState, DataDir, EditorState, EditorTab, Flags, FrameState, PaletteState, PaneState,
-    RecentFolder, RecentState, SavedWindow, State, WindowGeometry, WindowTabState,
-    datetime_from_unix_ms, save_captures, save_editor, save_flags, save_palette, save_recent,
-    save_windows, unix_ms_of,
+    CapturesState, DataDir, EditorState, EditorTab, Flags, FrameState, LinkPeerState, PaletteState,
+    PaneState, RecentFolder, RecentState, SavedWindow, State, WindowGeometry, WindowTabState,
+    datetime_from_unix_ms, save_captures, save_editor, save_flags, save_link_peers, save_palette,
+    save_recent, save_windows, unix_ms_of,
 };
 
 /// One window tab: its frame and its two panes.
@@ -177,6 +177,33 @@ fn one_host_key_entry_is_kept_without_writing_back_the_others() {
     assert_eq!(
         keys.keys().map(String::as_str).collect::<Vec<_>>(),
         ["b.lan:22", "c.lan:22"]
+    );
+}
+
+#[test]
+fn link_host_keys_are_pinned_by_address_and_keep_the_rest() {
+    // The key a PC opened by address held the first time, which later opens must match.
+    let d = tempfile::tempdir().unwrap();
+    let dir = DataDir::at(d.path());
+    files_settings::update_ssh_key(&dir, "srv:22", Some("ssh-ed25519 AAAA")).unwrap();
+    files_settings::update_link_host(&dir, "office-pc:47770", Some("b2ZmaWNl")).unwrap();
+    files_settings::update_link_host(&dir, "10.0.0.2:47770", Some("bGFwdG9w")).unwrap();
+    let text = std::fs::read_to_string(dir.state()).unwrap();
+    assert!(text.contains("[link_hosts]"), "{text}");
+    assert!(
+        text.contains("\"office-pc:47770\" = \"b2ZmaWNl\""),
+        "{text}"
+    );
+    let (state, problem) = State::load(&dir);
+    assert_eq!(problem, None);
+    assert_eq!(state.link_hosts.len(), 2);
+    assert_eq!(state.ssh_keys.len(), 1, "other sections stay");
+    // Forgetting one ("Forget the old key") takes only that one.
+    files_settings::update_link_host(&dir, "office-pc:47770", None).unwrap();
+    let hosts = State::load(&dir).0.link_hosts;
+    assert_eq!(
+        hosts.keys().map(String::as_str).collect::<Vec<_>>(),
+        ["10.0.0.2:47770"]
     );
 }
 
@@ -412,4 +439,57 @@ fn a_broken_file_keeps_its_text_after_later_saves() {
     save_palette(&dir, &PaletteState::default()).unwrap();
     let kept = std::fs::read_to_string(d.path().join("state.toml.broken")).unwrap();
     assert_eq!(kept, broken);
+}
+
+/// A PC allowed to see and drive this one, as DESIGN 8.3 writes it.
+fn peer(id: &str, name: &str, last_seen_ms: i64) -> LinkPeerState {
+    LinkPeerState {
+        id: id.into(),
+        name: name.into(),
+        pubkey: "c2V2ZW50ZWVuIGJ5dGVzIG9mIGtleQ==".into(),
+        fingerprint: "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".into(),
+        allowed: "always".into(),
+        last_seen: Some(datetime_from_unix_ms(last_seen_ms)),
+    }
+}
+
+#[test]
+fn peers_round_trip() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = DataDir::at(d.path());
+    save_palette(
+        &dir,
+        &PaletteState {
+            commands: vec!["frame.swap-panes".into()],
+        },
+    )
+    .unwrap();
+    let peers = vec![
+        peer("abcdefghijklmnop", "office-pc", 1_766_426_400_000),
+        peer("qrstuvwxyz234567", "laptop", 1_766_430_000_000),
+    ];
+    save_link_peers(&dir, &peers).unwrap();
+    let text = std::fs::read_to_string(dir.state()).unwrap();
+    for k in [
+        "[[link.peer]]",
+        "id = \"abcdefghijklmnop\"",
+        "name = \"office-pc\"",
+        "allowed = \"always\"",
+        "last_seen = 2025-12-22T18:00:00Z",
+    ] {
+        assert!(text.contains(k), "{k} is missing from:\n{text}");
+    }
+    let (state, problem) = State::load(&dir);
+    assert!(problem.is_none(), "{problem:?}");
+    assert_eq!(state.link.peer, peers);
+    assert_eq!(
+        state.palette.commands,
+        ["frame.swap-panes"],
+        "the rest of state.toml stays"
+    );
+    // Removing the last peer leaves no [[link.peer]] behind.
+    save_link_peers(&dir, &[]).unwrap();
+    assert!(State::load(&dir).0.link.peer.is_empty());
+    let text = std::fs::read_to_string(dir.state()).unwrap();
+    assert!(!text.contains("link.peer"), "{text}");
 }

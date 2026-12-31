@@ -10,7 +10,7 @@ import { SaveErrorLine } from "./save-error-line";
 import { SwitchRow } from "./switch-row";
 
 /** A line of text saved as it is left (Enter or moving on), not at each key. */
-function TextRow(props: {
+export function TextRow(props: {
   settingKey: string;
   label: string;
   help: string;

@@ -5,6 +5,7 @@
 
 use std::ffi::c_void;
 use std::io;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use windows::Win32::Foundation::{
     ERROR_CLASS_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, WPARAM,
@@ -20,10 +21,11 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyMenu,
     DestroyWindow, DispatchMessageW, GWLP_USERDATA, GetCursorPos, GetMessageW, GetWindowLongPtrW,
-    HICON, MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW,
-    SetForegroundWindow, SetWindowLongPtrW, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
-    TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY,
-    WM_ENDSESSION, WM_HOTKEY, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSEXW,
+    HICON, HMENU, MENU_ITEM_FLAGS, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, MSG,
+    PostMessageW, PostQuitMessage, RegisterClassExW, RegisterWindowMessageW, SetForegroundWindow,
+    SetWindowLongPtrW, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage,
+    WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_CONTEXTMENU, WM_DESTROY, WM_ENDSESSION,
+    WM_HOTKEY, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSEXW,
 };
 use windows::core::{PCWSTR, w};
 
@@ -38,13 +40,60 @@ const WAKE: u32 = WM_APP + 3;
 const WIN_E_ID: i32 = 1;
 const VK_E: u32 = 0x45;
 
+/// One entry of the tray's menu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TrayEntry {
+    /// A choice: picking it reports `TrayPick::Item` with its key.
+    Item {
+        key: String,
+        text: String,
+        checked: bool,
+        greyed: bool,
+    },
+    /// Entries of their own, under `text`.
+    Sub {
+        text: String,
+        entries: Vec<TrayEntry>,
+    },
+    Separator,
+}
+
+impl TrayEntry {
+    /// A plain choice: neither checked nor greyed.
+    pub fn item(key: &str, text: &str) -> TrayEntry {
+        TrayEntry::Item {
+            key: key.to_owned(),
+            text: text.to_owned(),
+            checked: false,
+            greyed: false,
+        }
+    }
+}
+
+/// The tray's menu, which any thread may change: the next right-click shows it as it is.
+#[derive(Debug, Clone, Default)]
+pub struct TrayMenu(Arc<Mutex<Vec<TrayEntry>>>);
+
+impl TrayMenu {
+    pub fn set(&self, entries: Vec<TrayEntry>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = entries;
+    }
+
+    fn entries(&self) -> Vec<TrayEntry> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+}
+
 /// What was done with the icon.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TrayPick {
     /// A left click: the default action.
     Default,
-    /// The menu's entry at this index.
-    Item(usize),
+    /// The key of the menu entry picked.
+    Item(String),
     /// Win+E was pressed, while the tray holds it.
     WinE,
     /// Whether the tray holds Win+E now, after it was asked to hold it or let it go
@@ -67,7 +116,7 @@ pub struct Tray {
     hwnd: HWND,
     icon: HICON,
     data: NOTIFYICONDATAW,
-    menu: Vec<String>,
+    menu: TrayMenu,
 }
 
 /// Ends a tray's `run` from any thread.
@@ -77,7 +126,7 @@ pub struct TrayQuitter(isize);
 /// What the window procedure reaches while `run` is on the stack.
 struct Live<'a> {
     on_pick: &'a mut dyn FnMut(TrayPick),
-    menu: &'a [String],
+    menu: TrayMenu,
     data: NOTIFYICONDATAW,
     taskbar_created: u32,
 }
@@ -89,7 +138,7 @@ fn wide(text: &str) -> Vec<u16> {
 impl Tray {
     /// Puts Files' icon in the notification area, owned by this thread, with `tip` and
     /// the right-click `menu`.
-    pub fn new(tip: &str, menu: Vec<String>) -> io::Result<Tray> {
+    pub fn new(tip: &str, menu: Vec<TrayEntry>) -> io::Result<Tray> {
         let class = w!("FilesTray");
         // SAFETY (whole block): standard window and notification-area calls on handles
         // made here; every pointer passed is to a live local.
@@ -143,11 +192,13 @@ impl Tray {
                     "the notification area didn't take Files' icon",
                 ));
             }
+            let shown = TrayMenu::default();
+            shown.set(menu);
             Ok(Tray {
                 hwnd,
                 icon,
                 data,
-                menu,
+                menu: shown,
             })
         }
     }
@@ -157,6 +208,11 @@ impl Tray {
         TrayQuitter(self.hwnd.0 as isize)
     }
 
+    /// The right-click menu, to change from any thread.
+    pub fn menu(&self) -> TrayMenu {
+        self.menu.clone()
+    }
+
     /// Runs this thread's messages until the tray is ended, telling `on_pick` of each
     /// click and menu choice. `on_pick` must not run messages itself.
     pub fn run(&self, mut on_pick: impl FnMut(TrayPick)) {
@@ -164,7 +220,7 @@ impl Tray {
         let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
         let mut live = Live {
             on_pick: &mut on_pick,
-            menu: &self.menu,
+            menu: self.menu.clone(),
             data: self.data,
             taskbar_created,
         };
@@ -258,7 +314,7 @@ unsafe extern "system" fn tray_procedure(
                 let pick = match lparam.0 as u32 {
                     WM_LBUTTONUP => Some(TrayPick::Default),
                     WM_RBUTTONUP | WM_CONTEXTMENU => {
-                        let menu = (*live).menu.to_vec();
+                        let menu = (*live).menu.entries();
                         show_menu(hwnd, &menu).map(TrayPick::Item)
                     }
                     _ => None,
@@ -318,18 +374,65 @@ unsafe extern "system" fn tray_procedure(
     }
 }
 
-/// Shows `items` at the pointer; the index picked, if any.
+/// `entries` as a popup menu; each choice's id is its place in `keys` plus one, where its
+/// key goes. The caller destroys the menu, which takes its sub-menus with it.
+///
+/// # Safety
+/// Only Win32 menu calls on a menu made here; safe to call on any thread.
+unsafe fn build_menu(entries: &[TrayEntry], keys: &mut Vec<String>) -> Option<HMENU> {
+    // SAFETY: as the function's contract says; each string outlives the call that copies it.
+    unsafe {
+        let menu = CreatePopupMenu().ok()?;
+        for entry in entries {
+            match entry {
+                TrayEntry::Item {
+                    key,
+                    text,
+                    checked,
+                    greyed,
+                } => {
+                    keys.push(key.clone());
+                    let mut flags: MENU_ITEM_FLAGS = MF_STRING;
+                    if *checked {
+                        flags |= MF_CHECKED;
+                    }
+                    if *greyed {
+                        flags |= MF_GRAYED;
+                    }
+                    let text = wide(text);
+                    let _ = AppendMenuW(menu, flags, keys.len(), PCWSTR(text.as_ptr()));
+                }
+                TrayEntry::Sub { text, entries } => {
+                    let Some(sub) = build_menu(entries, keys) else {
+                        let _ = DestroyMenu(menu);
+                        return None;
+                    };
+                    let text = wide(text);
+                    let _ = AppendMenuW(
+                        menu,
+                        MF_STRING | MF_POPUP,
+                        sub.0 as usize,
+                        PCWSTR(text.as_ptr()),
+                    );
+                }
+                TrayEntry::Separator => {
+                    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+                }
+            }
+        }
+        Some(menu)
+    }
+}
+
+/// Shows `entries` at the pointer; the key of the choice picked, if any.
 ///
 /// # Safety
 /// `hwnd` must be the tray's own window, on this thread.
-unsafe fn show_menu(hwnd: HWND, items: &[String]) -> Option<usize> {
+unsafe fn show_menu(hwnd: HWND, entries: &[TrayEntry]) -> Option<String> {
     // SAFETY: as the function's contract says; the menu made here is destroyed here.
     unsafe {
-        let menu = CreatePopupMenu().ok()?;
-        for (index, item) in items.iter().enumerate() {
-            let text = wide(item);
-            let _ = AppendMenuW(menu, MF_STRING, index + 1, PCWSTR(text.as_ptr()));
-        }
+        let mut keys = Vec::new();
+        let menu = build_menu(entries, &mut keys)?;
         let mut at = POINT::default();
         let _ = GetCursorPos(&raw mut at);
         // The menu closes on a click elsewhere only while its window is in front.
@@ -345,9 +448,87 @@ unsafe fn show_menu(hwnd: HWND, items: &[String]) -> Option<usize> {
         );
         let _ = PostMessageW(Some(hwnd), WM_NULL, WPARAM(0), LPARAM(0));
         let _ = DestroyMenu(menu);
-        usize::try_from(chosen.0)
-            .ok()
-            .filter(|&id| id > 0)
-            .map(|id| id - 1)
+        let picked = usize::try_from(chosen.0).ok()?.checked_sub(1)?;
+        keys.get(picked).filter(|key| !key.is_empty()).cloned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DestroyMenu, GetMenuItemCount, GetMenuState, GetMenuStringW, GetSubMenu, MF_BYPOSITION,
+        MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR,
+    };
+
+    use super::*;
+
+    /// The text and state flags of the entry at `index` in `menu`.
+    ///
+    /// # Safety
+    /// `menu` must be a live menu.
+    unsafe fn entry_at(menu: HMENU, index: u32) -> (String, u32) {
+        // SAFETY: as the function's contract says; the buffer outlives the call.
+        unsafe {
+            let mut text = [0u16; 64];
+            let length = GetMenuStringW(menu, index, Some(&mut text), MF_BYPOSITION);
+            let state = GetMenuState(menu, index, MF_BYPOSITION);
+            (
+                String::from_utf16_lossy(&text[..usize::try_from(length).unwrap_or(0)]),
+                state,
+            )
+        }
+    }
+
+    #[test]
+    fn a_tray_menu_carries_checks_greys_and_sub_menus() {
+        // The menu is made and read back, never shown.
+        let entries = vec![
+            TrayEntry::item("show", "Show Files"),
+            TrayEntry::Separator,
+            TrayEntry::Item {
+                key: String::new(),
+                text: "Server mode: off (Files is not running)".into(),
+                checked: false,
+                greyed: true,
+            },
+            TrayEntry::Sub {
+                text: "Keep awake".into(),
+                entries: vec![
+                    TrayEntry::Item {
+                        key: "keep-awake-off".into(),
+                        text: "Off".into(),
+                        checked: true,
+                        greyed: false,
+                    },
+                    TrayEntry::item("keep-awake-on", "Until turned off"),
+                ],
+            },
+        ];
+        let mut keys = Vec::new();
+        // SAFETY: the menu is made here, read while it lives, and destroyed here (with its
+        // sub-menu).
+        let (count, rows, sub_rows) = unsafe {
+            let menu = build_menu(&entries, &mut keys).unwrap();
+            let count = GetMenuItemCount(Some(menu));
+            let rows: Vec<(String, u32)> = (0..4).map(|i| entry_at(menu, i)).collect();
+            let sub = GetSubMenu(menu, 3);
+            let sub_rows: Vec<(String, u32)> = (0..2).map(|i| entry_at(sub, i)).collect();
+            let _ = DestroyMenu(menu);
+            (count, rows, sub_rows)
+        };
+        assert_eq!(count, 4);
+        assert_eq!(rows[0].0, "Show Files");
+        assert_eq!(rows[0].1 & (MF_CHECKED.0 | MF_GRAYED.0), 0);
+        assert_ne!(rows[1].1 & MF_SEPARATOR.0, 0);
+        assert_eq!(rows[2].0, "Server mode: off (Files is not running)");
+        assert_ne!(rows[2].1 & MF_GRAYED.0, 0, "greyed");
+        assert_eq!(rows[3].0, "Keep awake");
+        assert_ne!(rows[3].1 & MF_POPUP.0, 0, "a sub-menu");
+        assert_eq!(sub_rows[0].0, "Off");
+        assert_ne!(sub_rows[0].1 & MF_CHECKED.0, 0, "checked");
+        assert_eq!(sub_rows[1].0, "Until turned off");
+        assert_eq!(sub_rows[1].1 & MF_CHECKED.0, 0);
+        // A pick comes back as the key of what was picked: the ids index the keys.
+        assert_eq!(keys, ["show", "", "keep-awake-off", "keep-awake-on"]);
     }
 }

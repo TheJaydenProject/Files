@@ -158,6 +158,8 @@ pub fn net_connection_save(
         .save_connection(&entry)
         .map_err(to_ipc_error)?;
     announce(&app, &state);
+    // A Link PC saved shows under the tray's Connect to.
+    crate::commands::link::push_tray(&state);
     let (kept, _) = connections_of(std::slice::from_ref(&entry));
     kept.first()
         .map(SavedConnectionDto::of)
@@ -186,6 +188,7 @@ pub fn net_connection_remove(
         .remove_connection(&request.id)
         .map_err(to_ipc_error)?;
     announce(&app, &state);
+    crate::commands::link::push_tray(&state);
     if let Some(connection) = gone {
         // Under the entry's own user and the one it signed in as (F24).
         for target in files_net::secret_targets_to_forget(&connection, &ssh_config()) {
