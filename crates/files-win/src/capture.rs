@@ -220,6 +220,11 @@ pub fn set_hdr_tonemap(on: bool) {
     HDR_TONEMAP.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// `[captures] hdr_tonemap` as this process takes it now.
+pub fn hdr_tonemap() -> bool {
+    HDR_TONEMAP.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The SDR white of `monitor` in scRGB (1.0 is 80 nits) while it shows HDR (B-36); None
 /// for an SDR monitor, which is captured as before, and for every monitor while
 /// tone-mapping is off.
