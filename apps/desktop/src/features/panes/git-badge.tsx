@@ -32,16 +32,28 @@ export function GitMark({
   isHidden?: boolean;
 }) {
   const { mark, words } = LOOKS[state];
+  const shown = look === "cell" && state === "clean" ? null : mark;
+  if (isHidden) {
+    return (
+      <span
+        className={`git-mark git-mark-${look}`}
+        data-git={state}
+        aria-hidden="true"
+        title={words}
+      >
+        {shown}
+      </span>
+    );
+  }
   return (
     <span
       className={`git-mark git-mark-${look}`}
       data-git={state}
-      role={isHidden ? undefined : "img"}
-      aria-label={isHidden ? undefined : words}
-      aria-hidden={isHidden ? true : undefined}
+      role="img"
+      aria-label={words}
       title={words}
     >
-      {look === "cell" && state === "clean" ? null : mark}
+      {shown}
     </span>
   );
 }
