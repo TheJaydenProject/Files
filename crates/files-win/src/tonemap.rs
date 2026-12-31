@@ -33,17 +33,26 @@ fn srgb_byte(linear: f32) -> u8 {
 
 /// scRGB pixels (RGBA, 16-bit floats, little-endian, 8 bytes each) as BGRA bytes: each
 /// colour divided by `white` (the monitor's SDR white in scRGB: 2.5 for 200 nits), so SDR
-/// white is 255; brighter light is clipped; then sRGB's curve. Alpha is opaque.
+/// white is 255; brighter light is clipped; then sRGB's curve. Alpha is opaque. Each
+/// colour is looked up in a table of every half, built once a capture (13A fix X20: three
+/// powf a pixel took about 0.5 s for a 4K snip in release, past NFR-8's 300 ms).
 pub fn scrgb_to_bgra(pixels: &[u8], white: f32) -> Vec<u8> {
     let white = if white > 0.0 { white } else { 1.0 };
-    let channel = |p: &[u8; 8], i: usize| half_to_f32(u16::from_le_bytes([p[i * 2], p[i * 2 + 1]]));
+    let table = lookup_table(white);
+    let byte =
+        |p: &[u8; 8], i: usize| table[usize::from(u16::from_le_bytes([p[i * 2], p[i * 2 + 1]]))];
     let (whole, _) = pixels.as_chunks::<8>();
-    whole
-        .iter()
-        .flat_map(|p| {
-            let [r, g, b] = [0, 1, 2].map(|i| srgb_byte(channel(p, i) / white));
-            [b, g, r, 255]
-        })
+    let mut out = Vec::with_capacity(whole.len() * 4);
+    for p in whole {
+        out.extend_from_slice(&[byte(p, 2), byte(p, 1), byte(p, 0), 255]);
+    }
+    out
+}
+
+/// The byte each of the 65,536 halves becomes for `white`.
+fn lookup_table(white: f32) -> Vec<u8> {
+    (0..=u16::MAX)
+        .map(|half| srgb_byte(half_to_f32(half) / white))
         .collect()
 }
 
@@ -117,6 +126,34 @@ mod tests {
         assert!((i32::from(out[12]) - 128).abs() <= 1, "{:?}", &out[12..16]);
         assert_eq!(&out[16..20], &[0, 0, 255, 255]);
         assert_eq!(&out[20..24], &[255, 255, 0, 255]);
+    }
+
+    #[test]
+    fn the_table_maps_every_half_as_the_curve_does() {
+        // 13A fix X20: the table gives exactly what the curve gives, for every half.
+        for white in [1.0, 2.5, 3.75] {
+            let table = lookup_table(white);
+            assert_eq!(table.len(), 65_536);
+            for half in 0..=u16::MAX {
+                let curve = srgb_byte(half_to_f32(half) / white);
+                assert_eq!(table[usize::from(half)], curve, "{half:#06x} at {white}");
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "a timing: run by hand in a release build"]
+    fn a_4k_snip_tone_maps_within_nfr_8() {
+        // 13A fix X20 (review A-M7): NFR-8 gives a snip 300 ms; three powf a pixel were
+        // estimated at about a second for 3840 x 2160.
+        let pixel = pixel(1.0, 0.5, 0.25);
+        let pixels = pixel.repeat(3840 * 2160);
+        let started = std::time::Instant::now();
+        let out = scrgb_to_bgra(&pixels, 2.5);
+        let took = started.elapsed();
+        eprintln!("3840x2160 tone-mapped in {took:?}");
+        assert_eq!(out.len(), 3840 * 2160 * 4);
+        assert!(took < std::time::Duration::from_millis(300), "{took:?}");
     }
 
     #[test]
