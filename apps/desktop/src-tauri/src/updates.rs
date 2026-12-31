@@ -559,12 +559,17 @@ mod tests {
         let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
         let port = server.server_addr().to_ip().unwrap().port();
         let base = format!("http://127.0.0.1:{port}");
+        // Both platforms, as a release's latest.json lists them: the updater asks for the
+        // one it was built for, and the tests also run on Arm (the nightly ARM64 job).
+        let entry =
+            serde_json::json!({ "url": format!("{base}/files-setup.exe"), "signature": signature });
         let latest = serde_json::json!({
             "version": version,
             "notes": "A test release.",
             "pub_date": "2026-12-28T00:00:00Z",
             "platforms": {
-                "windows-x86_64": { "url": format!("{base}/files-setup.exe"), "signature": signature }
+                "windows-x86_64": entry.clone(),
+                "windows-aarch64": entry
             }
         })
         .to_string();
