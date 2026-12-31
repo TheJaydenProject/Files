@@ -818,7 +818,10 @@ mod tests {
             }),
         );
         assert_eq!(captures.ask(still(), Asker::Main), Asked::Taken);
-        let wait = Duration::from_secs(5);
+        // Generous: the panic hook prints a backtrace before main is told, and where
+        // RUST_BACKTRACE is set (GitHub's runners) the first one in a process loads the
+        // test's symbols, which took over 5 s there. A passing run never waits this long.
+        let wait = Duration::from_secs(30);
         assert_eq!(
             hear_state.recv_timeout(wait).unwrap(),
             RecordingState::default(),
