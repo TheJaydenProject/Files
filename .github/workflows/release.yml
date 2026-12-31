@@ -1,14 +1,18 @@
 name: Release
 
-# A tag such as v1.2.0 builds the installer, signs the update with the update key, and
-# publishes a GitHub Release holding the installer and latest.json, which installed
-# copies read once a day (DESIGN D-32), once the release's checks pass.
+# A tag such as v1.2.0 builds Files, signs its programs with the certificate the SIGNING
+# variable chooses (DESIGN B-1), signs the update with the update key, and publishes a
+# GitHub Release holding the installer and latest.json, which installed copies read once a
+# day (DESIGN D-32), once the release's checks pass. .github/RELEASING.md says how to set
+# up signing and cut a release.
 on:
   push:
     tags: ["v*"]
 
 permissions:
   contents: write
+  # SignPath reads the run's artifacts and job details.
+  actions: read
 
 concurrency: release
 
@@ -17,6 +21,16 @@ jobs:
     runs-on: windows-latest
     # Lets the owner require an approval before a release is signed (repository settings).
     environment: release
+    # Signing settings that aren't secret; the secrets go only to the steps that sign.
+    env:
+      SIGNING: ${{ vars.SIGNING }}
+      AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+      AZURE_SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+      AZURE_SIGNING_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
+      SIGNPATH_ORGANIZATION_ID: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+      SIGNPATH_PROJECT_SLUG: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+      SIGNPATH_POLICY_SLUG: ${{ vars.SIGNPATH_POLICY_SLUG }}
+      SIGNPATH_CONFIGURATION_SLUG: ${{ vars.SIGNPATH_CONFIGURATION_SLUG }}
     # Pinned by commit, not tag: these run while the update's private key is in reach.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -24,8 +38,9 @@ jobs:
           persist-credentials: false
       # A tag that doesn't match the app's version would publish an installer that calls
       # itself something else, and without the update key's public half in the app no
-      # installed copy could check this release's signature.
-      - name: Check the tag, the version and the update key
+      # installed copy could check this release's signature. Signing is chosen, never
+      # left out by accident.
+      - name: Check the tag, the version, the update key and the signing
         shell: pwsh
         run: |
           $config = Get-Content apps/desktop/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
@@ -35,30 +50,53 @@ jobs:
           if ([string]::IsNullOrWhiteSpace($config.plugins.updater.pubkey)) {
             throw "plugins.updater.pubkey in tauri.conf.json is empty: put the update key's public half there."
           }
+          if ($env:SIGNING -notin 'azure', 'signpath', 'none') {
+            throw "Set the repository variable SIGNING to azure or signpath, or to none for a release left unsigned on purpose: .github/RELEASING.md says how."
+          }
+          if ($env:SIGNING -eq 'none') {
+            "::warning::SIGNING is none: this release is unsigned, and Windows warns everyone who downloads it."
+          }
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.3.9
       # Reads rust-toolchain.toml and caches the cargo build (Swatinem/rust-cache).
       - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2
       - run: bun install --frozen-lockfile
-      - run: bun run build
-      - uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb # v1.0.1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+      # files.exe carries the handoff stub, so the stub is signed before files.exe is built
+      # around it, files.exe before the installer packs it, and the installer before the
+      # update key signs it.
+      - name: Build the handoff stub
+        shell: pwsh
+        run: |
+          cargo build --release --locked -p files-open
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\stub" | Out-Null
+          Copy-Item target/release/files-open.exe "$env:RUNNER_TEMP\stub\files-open.exe"
+      - name: Sign the handoff stub
+        if: env.SIGNING != 'none'
+        uses: ./.github/actions/sign
         with:
-          projectPath: apps/desktop
-          tauriScript: bunx tauri
-          # Signs the update; only release builds need the private key.
-          args: --config src-tauri/tauri.release.conf.json
-          tagName: ${{ github.ref_name }}
-          releaseName: Files ${{ github.ref_name }}
-          generateReleaseNotes: true
-          # A draft until the checks below pass; installed copies only see published ones.
-          releaseDraft: true
-          prerelease: false
-          uploadUpdaterJson: true
+          name: files-open
+          files: ${{ runner.temp }}\stub\files-open.exe
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          signpath-api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+      - name: Build files.exe
+        working-directory: apps/desktop
+        env:
+          FILES_OPEN_PREBUILT: ${{ runner.temp }}\stub\files-open.exe
+        run: bunx tauri build --no-bundle
+      - name: Sign files.exe
+        if: env.SIGNING != 'none'
+        uses: ./.github/actions/sign
+        with:
+          name: files
+          files: target\release\files.exe
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          signpath-api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
       # NFR-6: the exe stays within 45 MB.
       - name: Check the exe's size
         shell: pwsh
@@ -66,15 +104,68 @@ jobs:
           $mb = (Get-Item target/release/files.exe).Length / 1MB
           "files.exe: {0:N1} MB (45 at most)" -f $mb
           if ($mb -gt 45) { throw "files.exe is over NFR-6's 45 MB." }
-      # config.toml's schema (DESIGN B-5): a new config.toml names this release asset on
-      # its first line, so editors complete and check setting names.
-      - name: Attach config.schema.json
+      - name: Make the installer
+        working-directory: apps/desktop
+        run: bunx tauri bundle --bundles nsis
+      - name: Sign the installer
+        if: env.SIGNING != 'none'
+        uses: ./.github/actions/sign
+        with:
+          name: installer
+          files: target\release\bundle\nsis\*-setup.exe
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          signpath-api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+      - name: Check the signatures
+        if: env.SIGNING != 'none'
+        shell: pwsh
+        run: |
+          $installer = (Get-Item target/release/bundle/nsis/*-setup.exe).FullName
+          ./scripts/check-signatures.ps1 "$env:RUNNER_TEMP\stub\files-open.exe" target/release/files.exe $installer
+      # The update key signs the installer as published, version included (the updater's
+      # requireSignedVersion), and latest.json points installed copies at it.
+      - name: Sign the update and write latest.json
         shell: pwsh
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload $env:GITHUB_REF_NAME crates/files-settings/config.schema.json --clobber
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          $version = $env:GITHUB_REF_NAME.TrimStart('v')
+          $installer = Get-Item target/release/bundle/nsis/*-setup.exe
+          Push-Location apps/desktop
+          bunx tauri signer sign --app-version $version $installer.FullName
+          $signed = $LASTEXITCODE
+          Pop-Location
+          if ($signed -ne 0) { throw "The update key didn't sign the installer." }
+          $platform = [ordered]@{
+            signature = (Get-Content "$($installer.FullName).sig" -Raw).Trim()
+            url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:GITHUB_REF_NAME/$($installer.Name)"
+          }
+          [ordered]@{
+            version = $version
+            notes = "https://github.com/$env:GITHUB_REPOSITORY/releases/tag/$env:GITHUB_REF_NAME"
+            pub_date = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+            platforms = [ordered]@{ 'windows-x86_64' = $platform; 'windows-x86_64-nsis' = $platform }
+          } | ConvertTo-Json -Depth 4 | Set-Content target/release/bundle/nsis/latest.json -Encoding utf8NoBOM
+      # A draft until every file is up, so no installed copy reads a half-made release.
+      # config.toml's schema (DESIGN B-5) goes with it: a new config.toml names it.
       - name: Publish the release
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release edit $env:GITHUB_REF_NAME --draft=false
+        run: |
+          $installer = Get-Item target/release/bundle/nsis/*-setup.exe
+          $files = @(
+            $installer.FullName
+            "$($installer.FullName).sig"
+            'target/release/bundle/nsis/latest.json'
+            'crates/files-settings/config.schema.json'
+          )
+          $notes = ".github/release-notes/$env:GITHUB_REF_NAME.md"
+          $about = @('--generate-notes')
+          if (Test-Path $notes) { $about = @('--notes-file', $notes) }
+          gh release create $env:GITHUB_REF_NAME --verify-tag --draft --title "Files $env:GITHUB_REF_NAME" @about @files
+          if ($LASTEXITCODE -ne 0) { throw "The release wasn't made." }
+          gh release edit $env:GITHUB_REF_NAME --draft=false
+          if ($LASTEXITCODE -ne 0) { throw "The release stayed a draft." }

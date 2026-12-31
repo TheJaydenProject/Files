@@ -13,8 +13,21 @@ fn main() {
 
 /// Builds the handoff stub (DESIGN §7.11) for files.exe to carry: it's written out only
 /// while takeover is on. It's a package of its own, so it builds here, in release, with a
-/// target folder of its own (the outer build holds the usual one).
+/// target folder of its own (the outer build holds the usual one). A release signs the stub
+/// before files.exe is built around it, and names the signed copy in FILES_OPEN_PREBUILT.
 fn build_stub() {
+    println!("cargo:rerun-if-env-changed=FILES_OPEN_PREBUILT");
+    if let Some(prebuilt) = env::var_os("FILES_OPEN_PREBUILT").filter(|path| !path.is_empty()) {
+        let exe = PathBuf::from(prebuilt);
+        assert!(
+            exe.is_file(),
+            "FILES_OPEN_PREBUILT names no file: {}",
+            exe.display()
+        );
+        println!("cargo:rerun-if-changed={}", exe.display());
+        println!("cargo:rustc-env=FILES_OPEN_EXE={}", exe.display());
+        return;
+    }
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("cargo sets it"));
     let workspace = manifest.join("..").join("..").join("..");
     let target = PathBuf::from(env::var("OUT_DIR").expect("cargo sets it")).join("handoff");
