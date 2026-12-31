@@ -63,6 +63,8 @@ test("every row a section shows is one its search keeps the section for", () => 
   // A search that finds only "WSL" or "OSC 7" must still show the section with the row.
   expect(SECTION_ROWS.window).toContain(ROW_WORDS.treeWsl);
   expect(SECTION_ROWS.terminal).toContain(ROW_WORDS.terminalMarks);
+  expect(SECTION_ROWS.remote).toContain(ROW_WORDS.netFind);
+  expect(ROW_WORDS.netFind).toContain("net.find");
 });
 
 test("the viewer switch is named for pictures, PDFs and books, and found by its key", () => {

@@ -68,6 +68,19 @@ pub struct ServerOptions {
     pub posix_rename: bool,
     /// Entries per READDIR reply, as OpenSSH's sftp-server sends about 100.
     pub readdir_batch: usize,
+    /// What an exec request for find gets (B-31).
+    pub find: FindMode,
+}
+
+/// How the server answers `find ... -printf` on an exec channel.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum FindMode {
+    /// No commands for this sign-in: the exec request fails.
+    Refused,
+    /// GNU find: the records -printf writes.
+    Gnu,
+    /// BusyBox find: no -printf, exit 1.
+    BusyBox,
 }
 
 impl Default for ServerOptions {
@@ -79,6 +92,7 @@ impl Default for ServerOptions {
             delay: None,
             posix_rename: true,
             readdir_batch: 100,
+            find: FindMode::Refused,
         }
     }
 }
@@ -95,6 +109,8 @@ struct State {
     sent_up: AtomicU64,
     /// SFTP requests answered, of each kind.
     requests: Mutex<HashMap<&'static str, u64>>,
+    /// Exec requests answered.
+    execs: AtomicU64,
 }
 
 /// A running server; dropped, it stops taking connections.
@@ -138,6 +154,7 @@ impl TestServer {
             cut_after: Mutex::new(None),
             sent_up: AtomicU64::new(0),
             requests: Mutex::new(HashMap::new()),
+            execs: AtomicU64::new(0),
         });
         let inner = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let inner_addr = inner.local_addr().unwrap();
@@ -180,6 +197,11 @@ impl TestServer {
 
     pub fn port(&self) -> u16 {
         self.addr.port()
+    }
+
+    /// How many exec requests the server answered.
+    pub fn exec_count(&self) -> u64 {
+        self.state.execs.load(Ordering::SeqCst)
     }
 
     pub fn host_key(&self) -> PublicKey {
@@ -407,6 +429,38 @@ impl server::Handler for Conn {
     ) -> Result<(), Self::Error> {
         self.channels.insert(channel.id(), channel);
         reply.accept().await;
+        Ok(())
+    }
+
+    async fn exec_request(
+        &mut self,
+        channel_id: ChannelId,
+        data: &[u8],
+        session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        self.channels.remove(&channel_id);
+        self.state.execs.fetch_add(1, Ordering::SeqCst);
+        let mode = self.state.options.find;
+        if mode == FindMode::Refused {
+            session.channel_failure(channel_id)?;
+            return Ok(());
+        }
+        session.channel_success(channel_id)?;
+        let command = String::from_utf8_lossy(data).into_owned();
+        let (output, code) = match (mode, find_dir(&command)) {
+            (FindMode::Gnu, Some(dir)) => (gnu_find(&self.state.root, &dir), 0),
+            _ => {
+                session.extended_data(channel_id, 1, b"find: unrecognized: -printf\n".to_vec())?;
+                (Vec::new(), 1)
+            }
+        };
+        // In parts, as a server's channel window sends them.
+        for part in output.chunks(32 * 1024) {
+            session.data(channel_id, part.to_vec())?;
+        }
+        session.exit_status_request(channel_id, code)?;
+        session.eof(channel_id)?;
+        session.close(channel_id)?;
         Ok(())
     }
 
@@ -902,4 +956,51 @@ pub fn home_with_key(key: &PrivateKey, passphrase: Option<&str>) -> tempfile::Te
 
 pub fn exists(path: &Path) -> bool {
     path.exists()
+}
+
+/// The folder a `find '<dir>' -mindepth 1 -maxdepth 1 -printf ...` command names, its
+/// shell quoting undone; None for any other command.
+fn find_dir(command: &str) -> Option<String> {
+    let rest = command.strip_prefix("find '")?;
+    let mut dir = String::new();
+    let mut chars = rest.chars().peekable();
+    loop {
+        match chars.next()? {
+            // `'\''` is a quote inside the quoted folder.
+            '\'' if chars.peek() == Some(&'\\') => {
+                chars.next();
+                chars.next();
+                chars.next();
+                dir.push('\'');
+            }
+            '\'' => break,
+            c => dir.push(c),
+        }
+    }
+    let tail: String = chars.collect();
+    tail.starts_with(" -mindepth 1 -maxdepth 1 -printf ")
+        .then_some(dir)
+}
+
+/// What GNU find's -printf '%y\t%s\t%T@\t%P\0' writes for one level of `dir` under `root`.
+fn gnu_find(root: &Path, dir: &str) -> Vec<u8> {
+    let folder = root.join(dir.trim_start_matches('/'));
+    let mut out = Vec::new();
+    for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        let kind = if meta.is_dir() { 'd' } else { 'f' };
+        let modified = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0.0, |d| d.as_secs_f64());
+        let name = entry.file_name().to_string_lossy().into_owned();
+        out.extend_from_slice(
+            format!("{kind}\t{kind}\t{}\t{modified:.10}\t{name}", meta.len()).as_bytes(),
+        );
+        out.push(0);
+    }
+    out
 }

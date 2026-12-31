@@ -72,6 +72,15 @@ export function RemoteSection({
           {...rows}
         />
       )}
+      {isShown(ROW_WORDS.netFind) && (
+        <SwitchRow
+          settingKey="net.find"
+          label="List big SSH folders with find on the server"
+          help="One find command instead of SFTP's many round trips: a folder of 100,000 files lists in seconds. It runs a program on the server, so it's off until you allow it; a server that won't run it lists as before."
+          isOn={config.net.find}
+          {...rows}
+        />
+      )}
       {isShown(ROW_WORDS.cacheTrust) && (
         <NumberRow
           settingKey="cache.trust_listing_seconds"

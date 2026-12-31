@@ -274,6 +274,48 @@ fn a_connection_is_kept_by_its_server_and_lists_from_a_plain_thread() {
 }
 
 #[test]
+fn big_folders_list_with_find_when_it_is_on_and_fall_back_when_it_cant() {
+    // B-31: [net] find on, a folder is one exec; off, or a server that won't run it, SFTP.
+    let names = |remotes: &Remotes, live: &Arc<files_net::LiveServer>| {
+        let mut names = Vec::new();
+        remotes
+            .list(live, "/", &AtomicBool::new(false), &mut |batch| {
+                names.extend(batch.iter().map(|e| String::from_utf16_lossy(&e.name)));
+            })
+            .unwrap();
+        names.sort();
+        names
+    };
+    let (_rt, gnu) = server(ServerOptions {
+        find: support::FindMode::Gnu,
+        ..ServerOptions::default()
+    });
+    for name in ["a.txt", "b.txt"] {
+        std::fs::write(gnu.path(name), "x").unwrap();
+    }
+    let remotes = Remotes::new().unwrap();
+    let ask = Script::new(vec![support::password("secret-pw", false)]);
+    let live = remotes
+        .connect_ssh(gnu.connection("tester"), trusting(&gnu), ask)
+        .unwrap();
+    assert_eq!(names(&remotes, &live), ["a.txt", "b.txt"]);
+    assert_eq!(gnu.exec_count(), 0, "off by default: SFTP");
+    remotes.set_find(true);
+    assert_eq!(names(&remotes, &live), ["a.txt", "b.txt"]);
+    assert_eq!(gnu.exec_count(), 1, "on: one command for the folder");
+    // A server that runs no commands: SFTP, and it isn't asked again.
+    let (_rt2, refused) = server(ServerOptions::default());
+    std::fs::write(refused.path("c.txt"), "x").unwrap();
+    let ask = Script::new(vec![support::password("secret-pw", false)]);
+    let live = remotes
+        .connect_ssh(refused.connection("tester"), trusting(&refused), ask)
+        .unwrap();
+    assert_eq!(names(&remotes, &live), ["c.txt"]);
+    assert_eq!(names(&remotes, &live), ["c.txt"]);
+    assert_eq!(refused.exec_count(), 1, "asked once, then SFTP");
+}
+
+#[test]
 fn server_keys_ignore_the_hosts_case() {
     assert_eq!(server_key("me", "Box.LAN", 22), "me@box.lan:22");
     assert_ne!(

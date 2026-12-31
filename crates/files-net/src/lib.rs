@@ -14,6 +14,7 @@ mod link_ops;
 mod questions;
 mod remote;
 mod remote_edit;
+mod remote_find;
 mod sftp;
 mod smb;
 mod ssh;
@@ -39,6 +40,9 @@ pub use remote_edit::{
     Associations, EditState, EditStore, RemoteEdit, RemoteFiles, WindowsAssociations, copy_stamp,
     discard_edit, edit_copy_path, has_program_to_open, has_unsent_change, host_url, is_program,
     is_program_with, mark_of_the_web, start_edit, upload_edit,
+};
+pub use remote_find::{
+    EntryRecord, Fallback, find_command, parse_printf_records, raw_entry, remote_find,
 };
 pub use sftp::{RemoteCaps, RemoteStat, SFTP_CAPS, SftpClient, is_one_name};
 pub use smb::{

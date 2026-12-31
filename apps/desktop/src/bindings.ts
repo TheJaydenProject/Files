@@ -3796,12 +3796,24 @@ export type NetConfig = NetConfig_Serialize | NetConfig_Deserialize;
 export type NetConfig_Deserialize = {
 	/**  `net.cache`: remote listings are kept, so a pane opens with the last one. */
 	cache?: boolean,
+	/**
+	 *  SFTP folders are listed with one `find` command over SSH, falling back to SFTP's
+	 *  own listing where the server won't run it (B-31). Off: it runs a program on the
+	 *  server, which is the server's owner's to allow.
+	 */
+	find?: boolean,
 };
 
 /**  `[net]`: remote places (DESIGN 8.2). */
 export type NetConfig_Serialize = {
 	/**  `net.cache`: remote listings are kept, so a pane opens with the last one. */
 	cache: boolean,
+	/**
+	 *  SFTP folders are listed with one `find` command over SSH, falling back to SFTP's
+	 *  own listing where the server won't run it (B-31). Off: it runs a program on the
+	 *  server, which is the server's owner's to allow.
+	 */
+	find: boolean,
 };
 
 export type NetConnectRequest = {

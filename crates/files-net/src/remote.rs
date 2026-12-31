@@ -21,6 +21,8 @@ pub struct LiveServer {
     pub home: String,
     /// When it connected, in milliseconds since 1970.
     pub since_ms: i64,
+    /// find over SSH was refused here, or isn't GNU find (B-31): folders go to SFTP.
+    no_find: std::sync::atomic::AtomicBool,
 }
 
 impl LiveServer {
@@ -79,6 +81,8 @@ pub struct Remotes {
     runtime: tokio::runtime::Runtime,
     servers: Mutex<HashMap<String, Arc<LiveServer>>>,
     davs: Mutex<HashMap<String, Arc<LiveDav>>>,
+    /// `[net] find` (B-31): SFTP folders are listed with find over SSH first.
+    find: std::sync::atomic::AtomicBool,
 }
 
 fn stopped() -> IpcError {
@@ -105,6 +109,7 @@ impl Remotes {
             runtime,
             servers: Mutex::new(HashMap::new()),
             davs: Mutex::new(HashMap::new()),
+            find: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -232,6 +237,11 @@ impl Remotes {
     }
 
     /// Connects to `connection`'s server, or hands back the live one already there.
+    /// `[net] find` changed: SFTP folders are listed with find over SSH first, or not.
+    pub fn set_find(&self, on: bool) {
+        self.find.store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
     pub fn connect_ssh(
         &self,
         connection: Connection,
@@ -257,6 +267,7 @@ impl Remotes {
                 sftp: Mutex::new(Arc::new(sftp)),
                 home,
                 since_ms: now_ms(),
+                no_find: std::sync::atomic::AtomicBool::new(false),
             })
         })??;
         let live = Arc::new(live);
@@ -336,13 +347,21 @@ impl Remotes {
         type Message = Result<Option<Vec<RawEntry>>, IpcError>;
         let (tx, rx) = std::sync::mpsc::channel::<Message>();
         let path = path.to_owned();
+        let use_find = self.find.load(std::sync::atomic::Ordering::Relaxed);
         let task = self.runtime.spawn(async move {
             let batches = tx.clone();
             let mut hand_over = |batch| {
                 let _ = batches.send(Ok(Some(batch)));
             };
             let result = match &server {
-                RemoteLink::Sftp(live) => live.sftp().list(&path, &mut hand_over).await,
+                RemoteLink::Sftp(live) => {
+                    if use_find && let Some(entries) = list_with_find(live, &path).await {
+                        hand_over(entries);
+                        Ok(())
+                    } else {
+                        live.sftp().list(&path, &mut hand_over).await
+                    }
+                }
                 RemoteLink::Dav(live) => live.client.list(&path, &mut hand_over).await,
             };
             let _ = tx.send(result.map(|()| None));
@@ -359,6 +378,37 @@ impl Remotes {
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Err(stopped()),
             }
+        }
+    }
+}
+
+/// `path` listed with find over SSH (B-31), its entries as SFTP's listing gives them;
+/// None to list it with SFTP instead: the server refused, or its find isn't GNU find
+/// (then it isn't asked again on this connection), or this one try failed.
+async fn list_with_find(live: &LiveServer, path: &str) -> Option<Vec<RawEntry>> {
+    use std::sync::atomic::Ordering;
+    if live.no_find.load(Ordering::Relaxed) {
+        return None;
+    }
+    let dir = live.sftp().real_path(path).await.ok()?;
+    match crate::remote_find(&live.session, &dir, 1).await {
+        Ok(records) => Some(
+            records
+                .iter()
+                .filter(|r| crate::is_one_name(&r.path))
+                .map(crate::raw_entry)
+                .collect(),
+        ),
+        Err(crate::Fallback::ExecRefused | crate::Fallback::NotGnuFind) => {
+            live.no_find.store(true, Ordering::Relaxed);
+            None
+        }
+        Err(crate::Fallback::Failed(why)) => {
+            tracing::info!(
+                why,
+                "find over SSH didn't list the folder; listing with SFTP"
+            );
+            None
         }
     }
 }

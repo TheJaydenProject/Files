@@ -805,6 +805,8 @@ impl files_vfs::Place for RemotePlace {
             return;
         };
         let config = source.settings.config();
+        // `[net] find` as it is now (B-31): read at each listing, so a change applies next.
+        remotes.set_find(config.net.find);
         let rules = files_net::ListingRules {
             use_cache: config.net.cache,
             trust_seconds: config.cache.trust_listing_seconds.min(86_400),

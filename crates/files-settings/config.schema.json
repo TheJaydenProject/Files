@@ -881,6 +881,11 @@
           "default": true,
           "description": "`net.cache`: remote listings are kept, so a pane opens with the last one.",
           "type": "boolean"
+        },
+        "find": {
+          "default": false,
+          "description": "SFTP folders are listed with one `find` command over SSH, falling back to SFTP's own listing where the server won't run it. Off: it runs a program on the server, which is the server's owner's to allow.",
+          "type": "boolean"
         }
       },
       "type": "object"
@@ -1545,7 +1550,8 @@
         }
       ],
       "default": {
-        "cache": true
+        "cache": true,
+        "find": false
       }
     },
     "new_menu": {

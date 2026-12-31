@@ -788,11 +788,18 @@ impl Default for EditorConfig {
 pub struct NetConfig {
     /// `net.cache`: remote listings are kept, so a pane opens with the last one.
     pub cache: bool,
+    /// SFTP folders are listed with one `find` command over SSH, falling back to SFTP's
+    /// own listing where the server won't run it (B-31). Off: it runs a program on the
+    /// server, which is the server's owner's to allow.
+    pub find: bool,
 }
 
 impl Default for NetConfig {
     fn default() -> Self {
-        Self { cache: true }
+        Self {
+            cache: true,
+            find: false,
+        }
     }
 }
 
@@ -1161,6 +1168,15 @@ pub enum KeyBinding {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_folders_are_listed_with_find_only_when_asked() {
+        // B-31: running a command on someone's server is theirs to allow.
+        assert!(!Config::default().net.find);
+        let config: Config = toml::from_str("[net]\nfind = true\n").unwrap();
+        assert!(config.net.find);
+        assert!(config.net.cache, "the rest of [net] keeps its defaults");
+    }
 
     #[test]
     fn terminals_follow_other_shells_folder_marks_unless_told() {

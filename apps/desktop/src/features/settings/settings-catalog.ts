@@ -287,6 +287,13 @@ export const ROW_WORDS = {
     "cache",
     "offline",
   ],
+  netFind: [
+    "List big SSH folders with find on the server",
+    "net.find",
+    "Remote files",
+    "SFTP",
+    "speed",
+  ],
   cacheTrust: [
     "Trust a listing for",
     "cache.trust_listing_seconds",
@@ -489,6 +496,7 @@ export const SECTION_ROWS = {
   copying: [ROW_WORDS.copyingLinks],
   remote: [
     ROW_WORDS.netCache,
+    ROW_WORDS.netFind,
     ROW_WORDS.cacheTrust,
     ROW_WORDS.cacheMaxAge,
     ROW_WORDS.cacheMaxSize,
