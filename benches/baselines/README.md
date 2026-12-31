@@ -10,12 +10,12 @@ GitHub's shared runners don't use these numbers: they vary too much from machine
 
 - Rust through rustup, Bun, uv, and `cargo install tauri-driver --locked`.
 - The `msedgedriver.exe` matching your WebView2 version, at `%LOCALAPPDATA%\files-perf\msedgedriver.exe` (or pass `-EdgeDriver <path>`). The version is in the registry under `HKLM\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}` (`pv`); download the same version from Microsoft's Edge WebDriver page.
-- A folder for its work, given with `-Work`, with about 30 GB free. The script works in a new folder there, its builds included (it never touches a `CARGO_TARGET_DIR` you share), and deletes that folder when it ends. A run writes about 70 GB (the 10 GiB file and six copies of it), so give it a drive whose wear you don't mind, not necessarily C:.
+- A folder for its work, given with `-Work`, with about 30 GB free, on an NVMe SSD. v1's numbers were measured with the work folder on the reference PC's NVMe SSD (C:), and the copy speed and folder timings only compare on the same kind of drive: the script says which kind `-Work` is on, and warns when it isn't an NVMe SSD. It works in a new folder there, its builds included (it never touches a `CARGO_TARGET_DIR` you share), deletes that folder when it ends, and puts back the variables it set (`CARGO_TARGET_DIR`, `FILES_PERF`, `FILES_HOME` and the rest). A run writes about 70 GB (the 10 GiB file and six copies of it) to that drive.
 
 Run it on a quiet PC: a game, a build or a video call running alongside makes it fail. Files' windows open on the screen for a few minutes while it runs.
 
 ```powershell
-.\scripts\measure-reference-pc.ps1 -Work D:\perf
+.\scripts\measure-reference-pc.ps1 -Work C:\perf
 ```
 
 ### Budgets v1.0 missed

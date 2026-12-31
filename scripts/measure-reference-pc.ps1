@@ -9,7 +9,10 @@
 # folder, never a CARGO_TARGET_DIR you share), and that folder is deleted at the end:
 # about 30 GB at its peak, and about 70 GB written in a run (a 10 GiB file, copied six
 # times). Budgets v1.0 missed are held to their v1 numbers plus 10 % and shown beside
-# DESIGN's targets. Needs cargo, bun, uv and tauri-driver on the PATH.
+# DESIGN's targets. v1's copy speed was measured with -Work on an NVMe SSD: the script
+# says which kind of drive -Work is on, and warns when it isn't one. The variables it
+# sets are put back as they were when it ends. Needs cargo, bun, uv and tauri-driver on
+# the PATH.
 param(
   [Parameter(Mandatory = $true)][string]$Work,
   [string]$EdgeDriver = (Join-Path $env:LOCALAPPDATA 'files-perf\msedgedriver.exe')
@@ -19,10 +22,35 @@ $ErrorActionPreference = 'Stop'
 if (-not (Test-Path $Work -PathType Container)) { throw "-Work names no folder: $Work" }
 $root = Join-Path (Resolve-Path $Work).Path ('files-perf-' + $PID)
 $targetDir = Join-Path $root 'target'
-$env:CARGO_TARGET_DIR = $targetDir
 $exe = Join-Path $targetDir 'release\files.exe'
-$env:FILES_PERF = '1'
 $script:failed = @()
+
+# The kind of drive v1's copy floors were measured on (benches/baselines/README.md).
+$v1Drive = 'NVMe SSD'
+
+# The bus and media of the drive holding `Folder` ("NVMe SSD", "SATA HDD"), or unknown.
+function Get-DriveKind([string]$Folder) {
+  try {
+    $letter = (Resolve-Path $Folder).Path.Substring(0, 1)
+    $number = (Get-Partition -DriveLetter $letter -ErrorAction Stop | Get-Disk).Number
+    $disk = Get-PhysicalDisk | Where-Object { $_.DeviceId -eq "$number" } | Select-Object -First 1
+    if ($null -eq $disk) { return 'unknown' }
+    return ('{0} {1}' -f $disk.BusType, $disk.MediaType)
+  } catch {
+    return 'unknown'
+  }
+}
+
+$drive = Get-DriveKind $Work
+"Measuring on {0}, which is {1} (v1's budgets were measured on {2})." -f (Resolve-Path $Work).Path.Substring(0, 2), $drive, $v1Drive
+if ($drive -ne $v1Drive) {
+  Write-Warning "-Work is on $drive, not $v1Drive as v1's was: the copy speed (NFR-7) and folder timings won't compare with v1's numbers."
+}
+
+# The caller's variables, put back when the run ends (review W8).
+$set = 'CARGO_TARGET_DIR', 'FILES_PERF', 'FILES_HOME', 'FILES_APP', 'FILES_FOLDER_1K', 'FILES_BIG_FOLDER', 'FILES_FOLDER_1M', 'VITE_E2E'
+$before = @{}
+foreach ($name in $set) { $before[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
 
 function Invoke-Step([string]$Name, [scriptblock]$Step) {
   Write-Host "== $Name"
@@ -31,8 +59,10 @@ function Invoke-Step([string]$Name, [scriptblock]$Step) {
   if ($LASTEXITCODE -ne 0) { $script:failed += $Name }
 }
 
-New-Item -ItemType Directory -Force $root | Out-Null
 try {
+  $env:CARGO_TARGET_DIR = $targetDir
+  $env:FILES_PERF = '1'
+  New-Item -ItemType Directory -Force $root | Out-Null
   Invoke-Step 'benchmarks against the stored numbers' {
     cargo bench -p files-vfs --bench listing
     if ($LASTEXITCODE -ne 0) { return }
@@ -73,6 +103,7 @@ try {
 } finally {
   # Only what this run made: its own folder, builds included.
   Remove-Item -Recurse -Force $root -ErrorAction SilentlyContinue
+  foreach ($name in $set) { [Environment]::SetEnvironmentVariable($name, $before[$name], 'Process') }
 }
 if ($script:failed.Count -gt 0) {
   Write-Host ('Over budget or failed: ' + ($script:failed -join '; '))
