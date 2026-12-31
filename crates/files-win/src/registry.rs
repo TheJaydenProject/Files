@@ -286,6 +286,56 @@ pub fn hkcu_key_exists(key: &str) -> bool {
     true
 }
 
+/// The names of the keys directly under HKCU\`key`; none when it isn't there (WSL's
+/// distros under Lxss, B-29; tests' sandboxes).
+pub fn hkcu_subkeys(key: &str) -> io::Result<Vec<String>> {
+    use windows::Win32::Foundation::ERROR_NO_MORE_ITEMS;
+    use windows::Win32::System::Registry::RegEnumKeyExW;
+    use windows_core::PWSTR;
+    let key = wide(key);
+    let mut opened = HKEY::default();
+    // SAFETY: `key` is NUL-terminated; a key opened is closed by `Key`.
+    let found = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(key.as_ptr()),
+            None,
+            KEY_READ,
+            &mut opened,
+        )
+    };
+    if found == ERROR_FILE_NOT_FOUND {
+        return Ok(Vec::new());
+    }
+    checked(found)?;
+    let opened = Key(opened);
+    let mut names = Vec::new();
+    // Key names are at most 255 characters.
+    let mut name = [0u16; 256];
+    for index in 0u32.. {
+        let mut len = name.len() as u32;
+        // SAFETY: the key is open for reading; `name` is a live buffer of `len` characters.
+        let status = unsafe {
+            RegEnumKeyExW(
+                opened.0,
+                index,
+                Some(PWSTR(name.as_mut_ptr())),
+                &raw mut len,
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+        if status == ERROR_NO_MORE_ITEMS {
+            break;
+        }
+        checked(status)?;
+        names.push(String::from_utf16_lossy(&name[..len as usize]));
+    }
+    Ok(names)
+}
+
 /// Registry sandboxes for tests, Files' own and other crates': built for tests and the
 /// `test-support` feature only, never into Files itself, as the first one made sweeps
 /// keys (review H7).
@@ -295,14 +345,9 @@ mod sandbox {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Once, OnceLock};
 
-    use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_NO_MORE_ITEMS};
-    use windows::Win32::System::Registry::{
-        HKEY, HKEY_CURRENT_USER, KEY_READ, RegEnumKeyExW, RegOpenKeyExW,
-    };
     use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
-    use windows_core::{PCWSTR, PWSTR};
 
-    use super::{Key, checked, hkcu_delete_tree, hkcu_key_written, wide};
+    use super::{hkcu_delete_tree, hkcu_key_written, hkcu_subkeys};
 
     /// The key tests' sandboxes share. Tests never remove it: removing it while it looked
     /// empty raced with another test making its sandbox there (error 1018, a key marked
@@ -312,57 +357,10 @@ mod sandbox {
     /// A day in FILETIME's 100 ns units.
     pub(super) const DAY: u64 = 24 * 60 * 60 * 10_000_000;
 
-    /// The names of the keys directly under HKCU\`key`; none when it isn't there.
-    fn subkeys(key: &str) -> io::Result<Vec<String>> {
-        let key = wide(key);
-        let mut opened = HKEY::default();
-        // SAFETY: `key` is NUL-terminated; a key opened is closed by `Key`.
-        let found = unsafe {
-            RegOpenKeyExW(
-                HKEY_CURRENT_USER,
-                PCWSTR(key.as_ptr()),
-                None,
-                KEY_READ,
-                &mut opened,
-            )
-        };
-        if found == ERROR_FILE_NOT_FOUND {
-            return Ok(Vec::new());
-        }
-        checked(found)?;
-        let opened = Key(opened);
-        let mut names = Vec::new();
-        // Key names are at most 255 characters.
-        let mut name = [0u16; 256];
-        for index in 0u32.. {
-            let mut len = name.len() as u32;
-            // SAFETY: the key is open for reading; `name` is a live buffer of `len`
-            // characters.
-            let status = unsafe {
-                RegEnumKeyExW(
-                    opened.0,
-                    index,
-                    Some(PWSTR(name.as_mut_ptr())),
-                    &raw mut len,
-                    None,
-                    None,
-                    None,
-                    None,
-                )
-            };
-            if status == ERROR_NO_MORE_ITEMS {
-                break;
-            }
-            checked(status)?;
-            names.push(String::from_utf16_lossy(&name[..len as usize]));
-        }
-        Ok(names)
-    }
-
     /// Removes the keys directly under HKCU\`parent` last written more than a day before
     /// `now` (a FILETIME), with everything in them.
     pub(super) fn remove_keys_older_than_a_day(parent: &str, now: u64) -> io::Result<()> {
-        for name in subkeys(parent)? {
+        for name in hkcu_subkeys(parent)? {
             let key = format!(r"{parent}\{name}");
             if hkcu_key_written(&key).is_some_and(|written| now.saturating_sub(written) > DAY) {
                 hkcu_delete_tree(&key)?;

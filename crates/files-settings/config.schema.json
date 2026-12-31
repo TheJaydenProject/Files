@@ -1085,6 +1085,11 @@
           "default": true,
           "description": "The folder tree opens to the active pane's folder as it changes.",
           "type": "boolean"
+        },
+        "wsl": {
+          "default": true,
+          "description": "WSL's distros show under This PC; one is read, which starts WSL, only once you open it.",
+          "type": "boolean"
         }
       },
       "type": "object"
@@ -1624,7 +1629,8 @@
         }
       ],
       "default": {
-        "follow": true
+        "follow": true,
+        "wsl": true
       }
     },
     "undo": {

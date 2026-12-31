@@ -34,6 +34,11 @@ export const commands = {
 	workspaceOpen: (name: string, options?: InvokeOptions) => typedError<LayoutDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("workspace_open", { name }, options)),
 	/** Delete workspace…: takes `name` out; the others stay. */
 	workspaceDelete: (name: string, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("workspace_delete", { name }, options)),
+	/**
+	 * WSL's distros for the tree (B-29), from the registry alone; none while `[tree] wsl` is
+	 * off.
+	 */
+	wslDistrosList: (options?: InvokeOptions) => __TAURI_INVOKE<string[]>("wsl_distros_list", undefined, options),
 	listingOpen: (request: ListingOpenRequest_Deserialize, channel: Channel<ListingDelta_Serialize>, options?: InvokeOptions) => typedError<PaneView_Serialize, IpcError_Serialize>(__TAURI_INVOKE("listing_open", { request, channel }, options)),
 	/** The tab closed: its read and its quiet size count stop, and its listing is dropped. */
 	listingClose: (request: TabRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("listing_close", { request }, options)),
@@ -5496,12 +5501,22 @@ export type TreeConfig = TreeConfig_Serialize | TreeConfig_Deserialize;
 export type TreeConfig_Deserialize = {
 	/**  The folder tree opens to the active pane's folder as it changes. */
 	follow?: boolean,
+	/**
+	 *  WSL's distros show under This PC (B-29); one is read, which starts WSL, only once
+	 *  you open it.
+	 */
+	wsl?: boolean,
 };
 
 /**  `[tree]`: the folder tree beside the panes. */
 export type TreeConfig_Serialize = {
 	/**  The folder tree opens to the active pane's folder as it changes. */
 	follow: boolean,
+	/**
+	 *  WSL's distros show under This PC (B-29); one is read, which starts WSL, only once
+	 *  you open it.
+	 */
+	wsl: boolean,
 };
 
 /**  A trim, as the window hears of it. */

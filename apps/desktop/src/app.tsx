@@ -586,7 +586,7 @@ export function App() {
               home={home}
               favourites={favourites}
               treeFollows={settings?.config.tree.follow ?? true}
-              treeFilter={`${settings?.config.folders.hidden ?? false}:${settings?.config.folders.system ?? false}:${settings?.config.git.show ?? true}:${settings?.config.git.clean ?? false}`}
+              treeFilter={`${settings?.config.folders.hidden ?? false}:${settings?.config.folders.system ?? false}:${settings?.config.git.show ?? true}:${settings?.config.git.clean ?? false}:${settings?.config.tree.wsl ?? true}`}
             />
           ))}
         {terminal.start.count > 0 && (

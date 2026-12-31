@@ -105,6 +105,18 @@ pub fn tree_children(
     children_of(&request.path, folders.hidden, folders.system)
 }
 
+/// WSL's distros for the tree (B-29), from the registry alone; none while `[tree] wsl` is
+/// off.
+#[tauri::command(async)]
+pub fn wsl_distros_list(state: tauri::State<'_, AppState>) -> Vec<String> {
+    wsl_rows(state.settings.config().tree.wsl, files_vfs::wsl_distros)
+}
+
+/// `read`'s distros when the tree shows them; nothing is read when it doesn't.
+fn wsl_rows(is_shown: bool, read: impl FnOnce() -> Vec<String>) -> Vec<String> {
+    if is_shown { read() } else { Vec::new() }
+}
+
 pub(crate) fn children_of(
     path: &str,
     show_hidden: bool,
@@ -143,6 +155,22 @@ mod tests {
         for bad in ["", "CD", "1"] {
             assert_eq!(drive_of(bad).unwrap_err().code, ErrorCode::Invalid, "{bad}");
         }
+    }
+
+    #[test]
+    fn wsl_distros_show_only_while_the_setting_is_on() {
+        let distros = || vec!["Debian".to_owned()];
+        assert_eq!(wsl_rows(true, distros), ["Debian"]);
+        let mut was_read = false;
+        let none = wsl_rows(false, || {
+            was_read = true;
+            distros()
+        });
+        assert!(none.is_empty());
+        assert!(
+            !was_read,
+            "the registry isn't read while the tree shows no distros"
+        );
     }
 
     #[test]

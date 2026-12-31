@@ -86,6 +86,7 @@ export function Tree({
   onClose,
 }: TreeProps) {
   const [drives, setDrives] = useState<readonly DriveDto[]>([]);
+  const [wsl, setWsl] = useState<readonly string[]>([]);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(
     () => new Set(["pc"]),
   );
@@ -138,6 +139,12 @@ export function Tree({
     });
   }, []);
 
+  // WSL's distros (B-29), from the registry; `[tree] wsl` is part of the filter key.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the filter key names what to read again
+  useEffect(() => {
+    void commands.wslDistrosList().then(setWsl);
+  }, [filterKey]);
+
   // Hidden or system folders now show or hide: every folder is read again.
   useEffect(() => {
     if (filterRef.current === filterKey) return;
@@ -164,6 +171,7 @@ export function Tree({
     home,
     favourites,
     drives,
+    wsl,
     activePath,
     follow,
     expanded,

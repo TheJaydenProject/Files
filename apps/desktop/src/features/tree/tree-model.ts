@@ -14,7 +14,9 @@ export type TreeNodeKind =
   | "folder"
   | "bin"
   | "captures"
-  | "books";
+  | "books"
+  /** A WSL distro (B-29): `\\wsl.localhost\<name>`, read only once opened. */
+  | "wsl";
 
 /** One visible row of the folder tree. */
 export interface TreeNode {
@@ -43,6 +45,8 @@ export interface TreeInput {
   home: string;
   favourites: readonly Favourite[];
   drives: readonly DriveDto[];
+  /** WSL's distros (B-29), as `[tree] wsl` shows them; none without WSL. */
+  wsl?: readonly string[];
   activePath: string | null;
   /** `[tree] follow`: open the tree to the active folder. */
   follow: boolean;
@@ -237,6 +241,23 @@ export function treeModel(input: TreeInput): TreeNode[] {
         isSelected: id === selected,
         canExpand: canExpand(place),
         drive: d,
+      });
+      if (isExpanded) folders(id, place, 2);
+    }
+    // WSL's distros, after the drives (B-29): read only once opened, which starts WSL.
+    for (const name of input.wsl ?? []) {
+      const id = `wsl:${lower(name)}`;
+      const place = `\\\\wsl.localhost\\${name}`;
+      const isExpanded = canExpand(place) && isOpen(id);
+      rows.push({
+        id,
+        kind: "wsl",
+        label: name,
+        place,
+        depth: 1,
+        isExpanded,
+        isSelected: false,
+        canExpand: canExpand(place),
       });
       if (isExpanded) folders(id, place, 2);
     }

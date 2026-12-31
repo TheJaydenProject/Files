@@ -1064,11 +1064,17 @@ pub enum DateStyle {
 pub struct TreeConfig {
     /// The folder tree opens to the active pane's folder as it changes.
     pub follow: bool,
+    /// WSL's distros show under This PC (B-29); one is read, which starts WSL, only once
+    /// you open it.
+    pub wsl: bool,
 }
 
 impl Default for TreeConfig {
     fn default() -> Self {
-        Self { follow: true }
+        Self {
+            follow: true,
+            wsl: true,
+        }
     }
 }
 
@@ -1151,6 +1157,14 @@ pub enum KeyBinding {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_tree_lists_wsl_distros_unless_told() {
+        assert!(Config::default().tree.wsl);
+        let config: Config = toml::from_str("[tree]\nwsl = false\n").unwrap();
+        assert!(!config.tree.wsl);
+        assert!(config.tree.follow, "the rest of [tree] keeps its defaults");
+    }
 
     #[test]
     fn the_remote_cache_keeps_design_defaults_unless_told() {

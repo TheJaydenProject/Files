@@ -128,7 +128,7 @@ pub use region_overlay::{
 pub use registry::test_sandbox;
 pub use registry::{
     RegValue, hkcu_delete_key_if_empty, hkcu_delete_tree, hkcu_delete_value, hkcu_get,
-    hkcu_key_exists, hkcu_key_written, hkcu_set,
+    hkcu_key_exists, hkcu_key_written, hkcu_set, hkcu_subkeys,
 };
 pub use seek::{disk_of, seek_penalty};
 pub use session_end::{SessionEnd, watch_session_end};

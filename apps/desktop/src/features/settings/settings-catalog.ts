@@ -92,6 +92,7 @@ export const ROW_WORDS = {
     "tree.follow",
     "Window",
   ],
+  treeWsl: ["WSL distros in the folder tree", "tree.wsl", "Window", "Linux"],
   keys: ["Keyboard shortcuts", "keys", "shortcut", "keyboard", "hotkey"],
   file: ["Settings file", "config.toml", "Open the settings folder"],
   explorerFolders: [

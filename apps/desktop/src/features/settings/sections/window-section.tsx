@@ -31,6 +31,16 @@ export function WindowSection({
           saveError={saveError}
         />
       )}
+      {isShown(ROW_WORDS.treeWsl) && (
+        <SwitchRow
+          settingKey="tree.wsl"
+          label="WSL distros in the folder tree"
+          help="Your WSL distros show under This PC. WSL starts only when you open one."
+          isOn={config.tree.wsl}
+          save={save}
+          saveError={saveError}
+        />
+      )}
     </section>
   );
 }

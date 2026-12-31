@@ -20,6 +20,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             layout::workspace_save,
             layout::workspace_open,
             layout::workspace_delete,
+            tree::wsl_distros_list,
             listing::listing_open,
             listing::listing_close,
             listing::listing_window,
