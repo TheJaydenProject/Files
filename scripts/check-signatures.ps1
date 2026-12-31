@@ -1,6 +1,7 @@
 # Checks each file carries a valid Authenticode signature with a timestamp (DESIGN B-1),
 # the policy `signtool verify /pa` applies. The release workflow runs it on the handoff
-# stub, files.exe and the installer before it publishes them.
+# stub, files.exe, the copy of files.exe inside the installer, and the installer before it
+# publishes them.
 #
 #   ./scripts/check-signatures.ps1 <file> [<file> ...]
 #

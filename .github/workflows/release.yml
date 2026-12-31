@@ -4,7 +4,7 @@ name: Release
 # variable chooses (DESIGN B-1), signs the update with the update key, and publishes a
 # GitHub Release holding the installer and latest.json, which installed copies read once a
 # day (DESIGN D-32), once the release's checks pass. .github/RELEASING.md says how to set
-# up signing and cut a release.
+# up signing and cut a release; release-dry-run.yml tries the signing order first.
 on:
   push:
     tags: ["v*"]
@@ -19,7 +19,8 @@ concurrency: release
 jobs:
   release:
     runs-on: windows-latest
-    # Lets the owner require an approval before a release is signed (repository settings).
+    # Lets the owner require an approval before a release is signed, and holds the signing
+    # secrets as this environment's own, limited to v* tags (.github/RELEASING.md).
     environment: release
     # Signing settings that aren't secret; the secrets go only to the steps that sign.
     env:
@@ -39,8 +40,8 @@ jobs:
       # A tag that doesn't match the app's version would publish an installer that calls
       # itself something else, and without the update key's public half in the app no
       # installed copy could check this release's signature. Signing is chosen, never
-      # left out by accident.
-      - name: Check the tag, the version, the update key and the signing
+      # left out by accident, and the release notes are finished.
+      - name: Check the tag, the version, the update key, the signing and the notes
         shell: pwsh
         run: |
           $config = Get-Content apps/desktop/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
@@ -56,12 +57,29 @@ jobs:
           if ($env:SIGNING -eq 'none') {
             "::warning::SIGNING is none: this release is unsigned, and Windows warns everyone who downloads it."
           }
+          $notes = ".github/release-notes/$env:GITHUB_REF_NAME.md"
+          if ((Test-Path $notes) -and (Select-String -Path $notes -Pattern 'To fill in' -SimpleMatch -Quiet)) {
+            throw "$notes still says ""To fill in"": finish the notes, then tag again."
+          }
+      # No caches in this job (review A-I1): an entry saved by any workflow on main could
+      # plant a program or build output here, where the signing secrets are.
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.3.9
-      # Reads rust-toolchain.toml and caches the cargo build (Swatinem/rust-cache).
+          no-cache: true
+      # Reads rust-toolchain.toml; cache: false skips its rust-cache step entirely.
       - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2
+        with:
+          cache: false
       - run: bun install --frozen-lockfile
+      # Built in a step that holds no secret, into a folder of its own, and run by that
+      # path later, never whatever is on PATH.
+      - name: Install the Azure signer
+        if: env.SIGNING == 'azure'
+        shell: pwsh
+        run: |
+          cargo install artifact-signing-cli --version 0.12.0 --locked --root "$env:RUNNER_TEMP\signer"
+          if ($LASTEXITCODE -ne 0) { throw "artifact-signing-cli didn't install." }
       # files.exe carries the handoff stub, so the stub is signed before files.exe is built
       # around it, files.exe before the installer packs it, and the installer before the
       # update key signs it.
@@ -86,7 +104,12 @@ jobs:
         working-directory: apps/desktop
         env:
           FILES_OPEN_PREBUILT: ${{ runner.temp }}\stub\files-open.exe
-        run: bunx tauri build --no-bundle
+        run: bunx tauri build --no-bundle -- --locked
+      # The bundler writes the bundle type into files.exe; written now, before signing, it
+      # leaves the signed bytes alone (review A-I4; release-dry-run.yml proves the order).
+      - name: Mark files.exe as the NSIS installer's
+        shell: pwsh
+        run: ./scripts/mark-bundle-type.ps1 -Exe target/release/files.exe
       - name: Sign files.exe
         if: env.SIGNING != 'none'
         uses: ./.github/actions/sign
@@ -117,12 +140,16 @@ jobs:
           azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
           azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           signpath-api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+      # The installer's own files.exe too: the bundler packs a copy, which is what a PC
+      # gets, and target\release\files.exe can check out while that copy doesn't.
       - name: Check the signatures
         if: env.SIGNING != 'none'
         shell: pwsh
         run: |
           $installer = (Get-Item target/release/bundle/nsis/*-setup.exe).FullName
-          ./scripts/check-signatures.ps1 "$env:RUNNER_TEMP\stub\files-open.exe" target/release/files.exe $installer
+          & "$env:ProgramFiles\7-Zip\7z.exe" e $installer "-o$env:RUNNER_TEMP\installed" files.exe -r -y | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "7-Zip couldn't open the installer." }
+          ./scripts/check-signatures.ps1 "$env:RUNNER_TEMP\stub\files-open.exe" target/release/files.exe "$env:RUNNER_TEMP\installed\files.exe" $installer
       # The update key signs the installer as published, version included (the updater's
       # requireSignedVersion), and latest.json points installed copies at it.
       - name: Sign the update and write latest.json
@@ -149,7 +176,9 @@ jobs:
             platforms = [ordered]@{ 'windows-x86_64' = $platform; 'windows-x86_64-nsis' = $platform }
           } | ConvertTo-Json -Depth 4 | Set-Content target/release/bundle/nsis/latest.json -Encoding utf8NoBOM
       # A draft until every file is up, so no installed copy reads a half-made release.
-      # config.toml's schema (DESIGN B-5) goes with it: a new config.toml names it.
+      # config.toml's schema (DESIGN B-5) goes with it: a new config.toml names it. A
+      # version with a pre-release part (v1.1.0-rc.1) is published as a pre-release, which
+      # releases/latest, and so the updater's feed, never points at.
       - name: Publish the release
         shell: pwsh
         env:
@@ -165,7 +194,9 @@ jobs:
           $notes = ".github/release-notes/$env:GITHUB_REF_NAME.md"
           $about = @('--generate-notes')
           if (Test-Path $notes) { $about = @('--notes-file', $notes) }
-          gh release create $env:GITHUB_REF_NAME --verify-tag --draft --title "Files $env:GITHUB_REF_NAME" @about @files
+          $kind = @()
+          if ($env:GITHUB_REF_NAME.Contains('-')) { $kind = @('--prerelease') }
+          gh release create $env:GITHUB_REF_NAME --verify-tag --draft --title "Files $env:GITHUB_REF_NAME" @kind @about @files
           if ($LASTEXITCODE -ne 0) { throw "The release wasn't made." }
           gh release edit $env:GITHUB_REF_NAME --draft=false
           if ($LASTEXITCODE -ne 0) { throw "The release stayed a draft." }
