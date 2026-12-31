@@ -2096,6 +2096,8 @@ export type DuplicatesFound = {
 	sets: DuplicateSet[],
 	/**  Never read, since reading them would download them. */
 	cloudOnly: number,
+	/**  Folders only in the cloud, never looked in. */
+	cloudFolders: number,
 };
 
 export type DuplicatesRequest = {

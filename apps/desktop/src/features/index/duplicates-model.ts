@@ -20,13 +20,21 @@ export function shownPath(path: string, folder: string): string {
 export function foundText(
   sets: readonly DuplicateSet[],
   cloudOnly = 0,
+  cloudFolders = 0,
 ): string {
+  const counted = (n: number, what: string) =>
+    n === 0
+      ? []
+      : [`${n.toLocaleString("en-US")} ${what}${n === 1 ? "" : "s"}`];
+  const parts = [
+    ...counted(cloudOnly, "file"),
+    ...counted(cloudFolders, "folder"),
+  ];
+  if (parts.length === 0) return setsText(sets);
   const cloud =
-    cloudOnly === 0
-      ? ""
-      : cloudOnly === 1
-        ? " 1 file only in the cloud wasn't compared: reading it would download it."
-        : ` ${cloudOnly.toLocaleString("en-US")} files only in the cloud weren't compared: reading them would download them.`;
+    cloudOnly + cloudFolders === 1
+      ? ` ${parts.join(" and ")} only in the cloud wasn't compared: reading it would download it.`
+      : ` ${parts.join(" and ")} only in the cloud weren't compared: reading them would download them.`;
   return `${setsText(sets)}${cloud}`;
 }
 

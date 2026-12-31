@@ -10,7 +10,12 @@ import "./duplicates.css";
 type Shown =
   | { kind: "starting" }
   | { kind: "looking"; job: JobId }
-  | { kind: "found"; sets: DuplicateSet[]; cloudOnly: number }
+  | {
+      kind: "found";
+      sets: DuplicateSet[];
+      cloudOnly: number;
+      cloudFolders: number;
+    }
   | { kind: "failed"; message: string };
 
 /**
@@ -63,6 +68,7 @@ export function DuplicatesDialog({
           kind: "found",
           sets: found?.sets ?? [],
           cloudOnly: found?.cloudOnly ?? 0,
+          cloudFolders: found?.cloudFolders ?? 0,
         }),
       );
     } else if (progress.state === "failed") {
@@ -105,7 +111,7 @@ export function DuplicatesDialog({
         )}
         {shown.kind === "found" && (
           <p className="job-question-message">
-            {foundText(shown.sets, shown.cloudOnly)}
+            {foundText(shown.sets, shown.cloudOnly, shown.cloudFolders)}
           </p>
         )}
       </div>

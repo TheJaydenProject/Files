@@ -28,6 +28,17 @@ pub struct DupeProgress {
     /// Files whose data is only in the cloud: never read, since reading would download
     /// them, so never compared.
     pub cloud_only: u64,
+    /// Folders only in the cloud, whose listing would download them: never looked in.
+    pub cloud_folders: u64,
+}
+
+/// Counts an entry only in the cloud: a file, or a folder never looked in.
+fn count_cloud(progress: &mut DupeProgress, kind: Kind) {
+    if kind == Kind::CloudFolder {
+        progress.cloud_folders += 1;
+    } else {
+        progress.cloud_only += 1;
+    }
 }
 
 /// How much of each end of a file the second pass reads.
@@ -129,8 +140,8 @@ fn files_by_size(
                     folders.push(path);
                     continue;
                 }
-                Kind::CloudFolder | Kind::CloudFile => {
-                    progress.cloud_only += 1;
+                kind @ (Kind::CloudFolder | Kind::CloudFile) => {
+                    count_cloud(progress, kind);
                     continue;
                 }
                 Kind::File => {}
@@ -250,6 +261,17 @@ mod tests {
             .collect();
         assert_eq!(names, ["a.bin", "b.bin"]);
         assert_eq!(last.cloud_only, 1);
+    }
+
+    #[test]
+    fn folders_only_in_the_cloud_are_counted_apart_from_files() {
+        // Review A-M7. A test can't make a folder only in the cloud (that attribute is the
+        // cloud provider's to set), so the count is checked by kind.
+        let mut progress = DupeProgress::default();
+        count_cloud(&mut progress, Kind::CloudFolder);
+        count_cloud(&mut progress, Kind::CloudFile);
+        count_cloud(&mut progress, Kind::CloudFile);
+        assert_eq!((progress.cloud_only, progress.cloud_folders), (2, 1));
     }
 
     #[test]

@@ -436,6 +436,9 @@ pub struct DuplicatesFound {
     /// Never read, since reading them would download them.
     #[specta(type = u32)]
     pub cloud_only: u64,
+    /// Folders only in the cloud, never looked in.
+    #[specta(type = u32)]
+    pub cloud_folders: u64,
 }
 
 /// Find duplicates' answers, by job, until the window that asked takes them.
@@ -472,6 +475,7 @@ impl JobWork for DuplicatesJob {
         let found = DuplicatesFound {
             sets,
             cloud_only: last.cloud_only,
+            cloud_folders: last.cloud_folders,
         };
         self.found
             .lock()
