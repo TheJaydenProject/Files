@@ -490,6 +490,8 @@ enum Span {
     Whole,
     /// First and last byte, inclusive.
     Part(u64, u64),
+    /// From this byte on, open-ended (`a-`): a player's first ask.
+    From(u64),
     Unsatisfiable,
 }
 
@@ -506,6 +508,7 @@ fn parse_range(header: Option<&str>, len: u64) -> Span {
         return Span::Whole;
     }
     let (first, last) = (first.trim(), last.trim());
+    let mut is_open = false;
     let (start, end) = match (first.parse::<u64>(), last.parse::<u64>()) {
         // The last n bytes.
         _ if first.is_empty() => match last.parse::<u64>() {
@@ -513,20 +516,29 @@ fn parse_range(header: Option<&str>, len: u64) -> Span {
             Ok(n) => (len.saturating_sub(n), len.saturating_sub(1)),
         },
         (Ok(start), Ok(end)) if end >= start => (start, end.min(len.saturating_sub(1))),
-        (Ok(start), Err(_)) if last.is_empty() => (start, len.saturating_sub(1)),
+        (Ok(start), Err(_)) if last.is_empty() => {
+            is_open = true;
+            (start, len.saturating_sub(1))
+        }
         _ => return Span::Whole,
     };
     if len == 0 || start >= len {
         return Span::Unsatisfiable;
     }
-    Span::Part(start, end)
+    if is_open {
+        Span::From(start)
+    } else {
+        Span::Part(start, end)
+    }
 }
 
 /// The most a whole-file answer holds; a page reads a bigger file in parts.
 const WHOLE_MAX: u64 = 256 << 20;
-/// The most one part holds: an open-ended `bytes=0-` of a film gets its first 16 MB,
-/// and the page asks for the rest as it plays.
+/// The most one part with an end holds (the PDF reader's parts).
 const PART_MAX: u64 = 16 << 20;
+/// The most an open-ended part holds: a player's first `bytes=0-` gets 1 MB and asks for
+/// the rest as it plays, so resting on a big online-only file reads little (13A fix X4).
+const OPEN_PART_MAX: u64 = 1 << 20;
 
 /// A document's bytes for a `files-file` request: whole, a part (206) or 416.
 fn file_response(path: &Path, range: Option<&str>) -> Response<Vec<u8>> {
@@ -542,6 +554,7 @@ fn file_response(path: &Path, range: Option<&str>) -> Response<Vec<u8>> {
         Span::Whole if len > WHOLE_MAX => return status(413),
         Span::Whole => (200, 0, len.saturating_sub(1)),
         Span::Part(start, end) => (206, start, end.min(start + PART_MAX - 1)),
+        Span::From(start) => (206, start, (len - 1).min(start + OPEN_PART_MAX - 1)),
     };
     let wanted = if len == 0 { 0 } else { end - start + 1 };
     let mut body = Vec::with_capacity(usize::try_from(wanted).unwrap_or(0));
@@ -550,6 +563,10 @@ fn file_response(path: &Path, range: Option<&str>) -> Response<Vec<u8>> {
         .and_then(|_| file.take(wanted).read_to_end(&mut body));
     if read.is_err() {
         return status(500);
+    }
+    // A file that shrank to nothing under the part asked for: no part (X24, an underflow).
+    if code == 206 && body.is_empty() {
+        return unsatisfiable(len);
     }
     let content_range = (code == 206).then(|| {
         let last = start + body.len() as u64 - 1;
@@ -585,12 +602,17 @@ fn bytes_response(bytes: Vec<u8>, mime: &str, range: Option<&str>) -> Response<V
     match parse_range(range, len) {
         Span::Unsatisfiable => unsatisfiable(len),
         Span::Whole => document(200, mime, None, bytes),
-        Span::Part(start, end) => {
-            // Within the bytes: parse_range keeps both ends below `len`.
-            let part = bytes[start as usize..=end as usize].to_vec();
-            document(206, mime, Some(format!("bytes {start}-{end}/{len}")), part)
-        }
+        Span::Part(start, end) => part_of(&bytes, mime, start, end),
+        // Already in memory: an open-ended part is the rest of them.
+        Span::From(start) => part_of(&bytes, mime, start, len - 1),
     }
+}
+
+/// Bytes `start` to `end` of `bytes`, as a 206; parse_range keeps both ends below the length.
+fn part_of(bytes: &[u8], mime: &str, start: u64, end: u64) -> Response<Vec<u8>> {
+    let len = bytes.len() as u64;
+    let part = bytes[start as usize..=end as usize].to_vec();
+    document(206, mime, Some(format!("bytes {start}-{end}/{len}")), part)
 }
 
 /// 416, saying how long the document is.
@@ -749,6 +771,24 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_open_ended_first_ask_gets_a_small_first_part() {
+        // 13A fix X4: a player's first `bytes=0-` gets about 1 MB, not 16 MB, so resting on
+        // a big online-only file reads little; a range with an end keeps the bigger part.
+        let dir = tempfile::tempdir().unwrap();
+        let film = dir.path().join("film.mp4");
+        std::fs::write(&film, vec![7u8; 3 << 20]).unwrap();
+        let first = file_response(&film, Some("bytes=0-"));
+        assert_eq!(first.status(), 206);
+        assert_eq!(first.body().len(), 1 << 20);
+        assert_eq!(
+            first.headers()["content-range"],
+            format!("bytes 0-{}/{}", (1 << 20) - 1, 3 << 20)
+        );
+        let asked = file_response(&film, Some("bytes=0-2097151"));
+        assert_eq!(asked.body().len(), 2 << 20);
+    }
+
+    #[test]
     fn an_icon_url_answers_with_a_png_that_may_be_kept() {
         let response = StaPool::new(1).run(|| icon_response("/ext/.txt", Some("size=16")));
         assert_eq!(response.status(), 200);
@@ -834,7 +874,7 @@ pub(crate) mod tests {
     fn ranges_are_read_as_http_says() {
         assert_eq!(parse_range(None, 100), Span::Whole);
         assert_eq!(parse_range(Some("bytes=0-9"), 100), Span::Part(0, 9));
-        assert_eq!(parse_range(Some("bytes=90-"), 100), Span::Part(90, 99));
+        assert_eq!(parse_range(Some("bytes=90-"), 100), Span::From(90));
         assert_eq!(parse_range(Some("bytes=-10"), 100), Span::Part(90, 99));
         assert_eq!(parse_range(Some("bytes=50-500"), 100), Span::Part(50, 99));
         assert_eq!(parse_range(Some("bytes=100-"), 100), Span::Unsatisfiable);

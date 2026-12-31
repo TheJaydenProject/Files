@@ -6,12 +6,14 @@ import {
   useRef,
   useState,
 } from "react";
-import { commands } from "../../bindings";
+import { type CloudBadge, commands } from "../../bindings";
 import { activePane } from "../panes/active-pane";
 import { HandlerPreview } from "./handler-preview";
 import { MediaPreview } from "./media-preview";
 import {
+  asksBeforeReading,
   decodeText,
+  onlineOnlyNote,
   previewKind,
   TEXT_LIMIT,
   textNote,
@@ -35,10 +37,14 @@ export interface PreviewTarget {
   isDir: boolean;
   /** Changes when the file does, so a changed file is read again. */
   modifiedMs: number;
+  /** Its cloud state: an online-only file is read only when asked (13A fix X4). */
+  cloud?: CloudBadge | null;
 }
 
 type Shown =
   | { kind: "message"; text: string }
+  /** An online-only file: reading it downloads it, so the person asks (X4). */
+  | { kind: "online"; text: string }
   | { kind: "text"; text: string; note: string | null }
   | { kind: "picture"; url: string; isPdf: boolean }
   | { kind: "media"; media: "video" | "audio"; url: string; name: string }
@@ -116,6 +122,9 @@ export function PreviewPanel({
   const size = target?.size ?? 0;
   const isDir = target?.isDir ?? false;
   const modifiedMs = target?.modifiedMs ?? 0;
+  const cloud = target?.cloud ?? null;
+  // The online-only file the person asked to preview, which may download it (X4).
+  const [askedPath, setAskedPath] = useState<string | null>(null);
   useEffect(() => {
     // `reload` and `modifiedMs` only say when to read the file again.
     void reload;
@@ -127,6 +136,11 @@ export function PreviewPanel({
     }
     if (isDir) {
       setShown({ kind: "message", text: "Folders have no preview." });
+      return;
+    }
+    // Reading an online-only file downloads it: nothing is read until asked (13A fix X4).
+    if (asksBeforeReading({ cloud, isDir }) && askedPath !== path) {
+      setShown({ kind: "online", text: onlineOnlyNote(size) });
       return;
     }
     const kind = previewKind(name, size);
@@ -149,7 +163,7 @@ export function PreviewPanel({
       isCurrent = false;
       clearTimeout(timer);
     };
-  }, [path, name, size, isDir, modifiedMs, reload]);
+  }, [path, name, size, isDir, modifiedMs, reload, cloud, askedPath]);
 
   /** Its own width, and the fraction of it the picture shows at while it fits. */
   const onPictureLoad = (e: SyntheticEvent<HTMLImageElement>) => {
@@ -234,6 +248,18 @@ export function PreviewPanel({
                 {shown.text}
               </pre>
             </>
+          )}
+          {shown.kind === "online" && (
+            <div className="preview-message">
+              <p role="status">{shown.text}</p>
+              <button
+                type="button"
+                className="button"
+                onClick={() => setAskedPath(path)}
+              >
+                Preview it
+              </button>
+            </div>
           )}
           {shown.kind === "handler" && (
             <HandlerPreview

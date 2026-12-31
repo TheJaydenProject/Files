@@ -1,5 +1,6 @@
 // What the preview panel shows (DESIGN Part II: text or picture; other kinds say why
 // not), how much of a text file it reads, and how its zoom steps.
+import type { CloudBadge } from "../../bindings";
 import { formatSize } from "../../lib/format-size";
 
 /** The most of a text file the panel reads (DESIGN: text up to 1 MB shown). */
@@ -111,6 +112,22 @@ export function mediaProblem(
   const mime = MEDIA_TYPES[extension];
   if (mime !== undefined && canPlayType(mime) !== "") return null;
   return `WebView2 can't play .${extension} files.`;
+}
+
+/**
+ * Whether the preview asks before reading the file: reading an online-only cloud file
+ * downloads it, so resting the cursor on one must not (13A fix X4).
+ */
+export function asksBeforeReading(target: {
+  cloud: CloudBadge | null | undefined;
+  isDir: boolean;
+}): boolean {
+  return target.cloud === "onlineOnly" && !target.isDir;
+}
+
+/** Said in place of an online-only file's preview, above the button that reads it. */
+export function onlineOnlyNote(sizeBytes: number): string {
+  return `This file is online only; previewing downloads it (${formatSize(sizeBytes, 1024)}).`;
 }
 
 /** Said under a text file bigger than what the panel reads. */

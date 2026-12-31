@@ -312,6 +312,8 @@ export function Pane({
           size: cursorRow.size ?? 0,
           isDir: cursorRow.isDir,
           modifiedMs: cursorRow.modifiedMs,
+          // An online-only file's preview waits to be asked (13A fix X4).
+          cloud: cursorRow.cloud ?? null,
         };
 
   const sectionRef = useRef<HTMLElement>(null);

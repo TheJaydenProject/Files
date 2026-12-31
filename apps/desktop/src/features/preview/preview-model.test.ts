@@ -1,4 +1,18 @@
 import { expect, test } from "bun:test";
+import { asksBeforeReading, onlineOnlyNote } from "./preview-model";
+
+test("an online-only file asks before its preview reads it (13A fix X4)", () => {
+  // Reading an online-only OneDrive file downloads it: the person asks first.
+  expect(asksBeforeReading({ cloud: "onlineOnly", isDir: false })).toBe(true);
+  expect(asksBeforeReading({ cloud: "onThisPc", isDir: false })).toBe(false);
+  expect(asksBeforeReading({ cloud: "alwaysKept", isDir: false })).toBe(false);
+  expect(asksBeforeReading({ cloud: null, isDir: false })).toBe(false);
+  expect(asksBeforeReading({ cloud: "onlineOnly", isDir: true })).toBe(false);
+  expect(onlineOnlyNote(3 * 1024 * 1024)).toBe(
+    "This file is online only; previewing downloads it (3.00 MB).",
+  );
+});
+
 import {
   decodeText,
   mediaProblem,
