@@ -64,6 +64,8 @@ export function Palette({ items, recent, onRun, onGo, onClose }: PaletteProps) {
       ref={dialogRef}
       className="palette"
       aria-labelledby="palette-label"
+      // Modal: every key is the palette's, in the editor's window too (dialog-keys).
+      data-keeps-keys
       onCancel={(e) => {
         e.preventDefault();
         onClose();

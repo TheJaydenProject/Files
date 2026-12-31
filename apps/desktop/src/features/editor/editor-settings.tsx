@@ -114,6 +114,8 @@ export function EditorSettings(props: {
       ref={dialogRef}
       className="editor-settings"
       aria-labelledby="editor-settings-title"
+      // Modal: no chord reaches the text behind it while it's open (dialog-keys).
+      data-keeps-keys
       onCancel={(e) => {
         e.preventDefault();
         onClose();
