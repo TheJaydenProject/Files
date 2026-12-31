@@ -1,15 +1,22 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   commands,
   type JobId,
   type JobProgress_Serialize as JobProgress,
 } from "../../bindings";
-import { cancelJob, useJobs, wordOf } from "./jobs";
 import {
+  cancelJob,
+  knownWordOf,
+  useJobs,
+  wasRunningAtOpen,
+  wordOf,
+} from "./jobs";
+import {
+  heardStarts,
   jobCard,
   jobCardButtons,
   jobEndText,
-  jobsStartedText,
+  type StartNews,
 } from "./ops-model";
 import "./ops.css";
 
@@ -34,19 +41,27 @@ function press(button: keyof typeof BUTTON_LABELS, job: JobId): void {
 export function JobCards() {
   const jobs = useJobs();
   const active = [...jobs.values()].filter((p) => jobEndText(p, "") === null);
-  const heard = useRef<ReadonlySet<JobId>>(new Set());
-  const [started, setStarted] = useState("");
-  const ids = active.map((p) => p.job).join(" ");
+  const [news, setNews] = useState<StartNews>({
+    heard: new Set(),
+    text: "",
+    count: 0,
+  });
+  // Each active job and whether its word is known yet: a word arriving is a change too.
+  const known = active
+    .map((p) => `${p.job}:${knownWordOf(p.job) === undefined ? 0 : 1}`)
+    .join(" ");
   useEffect(() => {
-    const now = ids === "" ? [] : ids.split(" ").map(Number);
-    const said = jobsStartedText(heard.current, now, wordOf);
-    heard.current = new Set(now);
-    if (said !== null) setStarted(said);
-  }, [ids]);
+    const now =
+      known === "" ? [] : known.split(" ").map((j) => Number(j.split(":")[0]));
+    setNews((before) =>
+      heardStarts(before, now, knownWordOf, wasRunningAtOpen),
+    );
+  }, [known]);
   return (
     <>
       <p className="name-map-hidden" role="status">
-        {started}
+        {/* A new node for each start, so the same words again are read again. */}
+        {news.text !== "" && <span key={news.count}>{news.text}</span>}
       </p>
       {active.length > 0 && (
         <section className="job-cards" aria-label="Jobs">
