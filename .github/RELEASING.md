@@ -21,20 +21,20 @@ The repository variable `SIGNING` chooses how the programs are signed, and a rel
 - `azure`: Azure Artifact Signing, a certificate in your own name for a monthly fee.
 - `none`: unsigned on purpose. Windows SmartScreen warns everyone who downloads it, and Smart App Control blocks it outright.
 
-| | SignPath Foundation | Azure Artifact Signing |
-|---|---|---|
-| Cost | Free for open-source projects it accepts | A monthly fee |
-| Publisher Windows shows | SignPath Foundation | Your verified name |
-| Who can get it | Open-source projects that meet its conditions (GPL-3.0-or-later is an accepted licence) | Individuals in the United States or Canada; organizations in more countries (Microsoft's list) |
-| Each release | Someone approves each of the three signing requests in SignPath | Nothing to approve |
-| Getting started | An application the Foundation reviews | Identity validation, 1 to 30 business days |
+|                         | SignPath Foundation                                                                     | Azure Artifact Signing                                                                         |
+| ----------------------- | --------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| Cost                    | Free for open-source projects it accepts                                                | A monthly fee                                                                                  |
+| Publisher Windows shows | SignPath Foundation                                                                     | Your verified name                                                                             |
+| Who can get it          | Open-source projects that meet its conditions (GPL-3.0-or-later is an accepted licence) | Individuals in the United States or Canada; organizations in more countries (Microsoft's list) |
+| Each release            | Someone approves each of the three signing requests in SignPath                         | Nothing to approve                                                                             |
+| Getting started         | An application the Foundation reviews                                                   | Identity validation, 1 to 30 business days                                                     |
 
 Either way, set **Settings › Environments › release › Required reviewers** if every release should wait for your approval before anything is signed.
 
 #### SignPath
 
 1. Apply for the open-source plan at signpath.org.
-2. In SignPath, add the predefined trusted build system *GitHub.com* to the organization and link it to the project. Install the SignPath GitHub App on the repository.
+2. In SignPath, add the predefined trusted build system _GitHub.com_ to the organization and link it to the project. Install the SignPath GitHub App on the repository.
 3. Create the project and note its slug. Give it this artifact configuration, which signs every program in the zip GitHub makes of each round's files (the stub, then `files.exe`, then the installer):
 
    ```xml
@@ -57,8 +57,8 @@ Either way, set **Settings › Environments › release › Required reviewers**
 1. In an Azure subscription, register the resource provider `Microsoft.CodeSigning`.
 2. Create an Artifact Signing account. Note its name and its region's endpoint, such as `https://eus.codesigning.azure.net`.
 3. Complete a public identity validation in the Azure portal, as an individual or an organization.
-4. Create a certificate profile of the type *Public Trust* and note its name.
-5. In Microsoft Entra ID, register an app, give it a client secret, and assign it the *Artifact Signing Certificate Profile Signer* role on the account.
+4. Create a certificate profile of the type _Public Trust_ and note its name.
+5. In Microsoft Entra ID, register an app, give it a client secret, and assign it the _Artifact Signing Certificate Profile Signer_ role on the account.
 6. Add the repository secrets `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET` and `AZURE_TENANT_ID`, and the variables `AZURE_SIGNING_ENDPOINT`, `AZURE_SIGNING_ACCOUNT` and `AZURE_SIGNING_PROFILE`. Then set `SIGNING` to `azure`.
 
 ## Cutting a release

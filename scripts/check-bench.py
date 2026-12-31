@@ -85,7 +85,8 @@ def save(root: Path, file: Path) -> None:
     means = {bench: mean_ns(folder, "new") for bench, folder in benches(root).items()}
     file.parent.mkdir(parents=True, exist_ok=True)
     text = json.dumps({"mean_ns": {k: round(v) for k, v in means.items() if v is not None}}, indent=2)
-    file.write_text(text + "\n", encoding="utf-8")
+    # LF on Windows too, as Biome and git keep it.
+    file.write_text(text + "\n", encoding="utf-8", newline="\n")
     print(f"saved {len(means)} means to {file}")
 
 
