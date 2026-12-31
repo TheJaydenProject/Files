@@ -69,7 +69,7 @@ export function MediaPreview({
   if (problem !== null) {
     return (
       <div className="preview-message">
-        <p>{problem}</p>
+        <p role="status">{problem}</p>
         <button type="button" className="button" onClick={onOpenInApp}>
           Open in its app
         </button>

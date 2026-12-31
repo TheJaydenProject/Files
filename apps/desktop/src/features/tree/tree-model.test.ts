@@ -5,10 +5,22 @@ import {
   gitBadgesByPlace,
   isInside,
   isTreeKey,
+  spokenName,
   type TreeInput,
   type TreeNode,
   treeModel,
 } from "./tree-model";
+
+test("a WSL row tells Narrator it is a WSL distro (13A fix X31)", () => {
+  expect(spokenName({ kind: "wsl", label: "Ubuntu" })).toBe(
+    "Ubuntu, WSL distro",
+  );
+  // Other rows are read by their label as they are.
+  expect(spokenName({ kind: "folder", label: "Ubuntu" })).toBeUndefined();
+  expect(
+    spokenName({ kind: "drive", label: "Local Disk (C:)" }),
+  ).toBeUndefined();
+});
 
 const drive = (letter: string, label = ""): DriveDto => ({
   letter,

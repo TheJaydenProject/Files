@@ -51,4 +51,8 @@ test("a kind WebView2 can't play says so, and offers its own app", () => {
   expect(html).not.toContain("<video");
   expect(html).toContain("WebView2 can&#x27;t play .mkv files.");
   expect(html).toContain("Open in its app");
+  // 13A fix X24 (review B-M2): Narrator hears it as the panel changes to it.
+  expect(html).toContain(
+    '<p role="status">WebView2 can&#x27;t play .mkv files.</p>',
+  );
 });

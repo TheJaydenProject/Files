@@ -56,8 +56,42 @@ export const NUMBER_RANGES: Readonly<
   // A walk's caps (B-34): deeper than 64 levels or past 50 million entries isn't a
   // folder anyone sizes, and a walk needs at least one level and some entries.
   "sizes.max_depth": { min: 1, max: 64 },
-  "sizes.max_entries": { min: 1000, max: 50_000_000 },
+  // Each entry a walk keeps takes memory: 5 million is about 1 GB (13A fix X19).
+  "sizes.max_entries": { min: 1000, max: 5_000_000 },
 };
+
+export type TypedNumber =
+  { kind: "ok"; value: number } | { kind: "refused"; message: string };
+
+const count = (n: number) => n.toLocaleString("en-US");
+
+/** "From 1,000 to 5,000,000.": a ranged setting's help says its range (13A fix X27). */
+export function rangeWords(key: string): string {
+  const range = NUMBER_RANGES[key];
+  return range === undefined
+    ? ""
+    : `From ${count(range.min)} to ${count(range.max)}.`;
+}
+
+/**
+ * What a number box holds for `key`: a whole number inside the range, or refused when
+ * it is empty or not a number, saying the range (13A fix X27): an empty box was saved
+ * as the least the setting takes.
+ */
+export function readTyped(key: string, typed: string): TypedNumber {
+  const number = Number(typed);
+  if (typed.trim() === "" || !Number.isFinite(number)) {
+    const range = NUMBER_RANGES[key];
+    return {
+      kind: "refused",
+      message:
+        range === undefined
+          ? "Type a number."
+          : `Type a number from ${count(range.min)} to ${count(range.max)}.`,
+    };
+  }
+  return { kind: "ok", value: clampNumber(key, number) };
+}
 
 /** A typed number for `key`, whole and inside its range; anything unreadable is its
  * lowest value. */

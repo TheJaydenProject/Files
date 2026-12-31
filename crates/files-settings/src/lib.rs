@@ -16,9 +16,10 @@ pub use config::{
     BytesWidth, CacheConfig, CapturesConfig, Config, ConnectionConfig, ContextMenuConfig,
     CopyingConfig, DateStyle, DeletingConfig, EditorConfig, ExplorerConfig, Favourite,
     FoldersConfig, GitConfig, KeyBinding, LinkConfig, LookConfig, MAX_FPS, Material, NetConfig,
-    NewMenuConfig, PastedPicturesConfig, PictureType, PicturesConfig, PinnedEntry, SearchConfig,
-    SizesConfig, TerminalConfig, TerminalShell, Theme, ThumbsConfig, TreeConfig, UndoConfig,
-    UpdateCheck, UpdatesConfig, ViewerConfig, WinEOpens, WindowConfig,
+    NewMenuConfig, PastedPicturesConfig, PictureType, PicturesConfig, PinnedEntry,
+    SIZES_MAX_ENTRIES, SearchConfig, SizesConfig, TerminalConfig, TerminalShell, Theme,
+    ThumbsConfig, TreeConfig, UndoConfig, UpdateCheck, UpdatesConfig, ViewerConfig, WinEOpens,
+    WindowConfig,
 };
 pub use paths::{APP_ID, DataDir};
 pub use reading::{BookPos, PdfPos, PdfZoom, READING_KEPT, ReadingStore, ZoomWord, save_reading};

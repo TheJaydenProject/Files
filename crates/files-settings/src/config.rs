@@ -576,12 +576,19 @@ pub enum BookFlow {
 pub struct SizesConfig {
     /// `sizes.always-on`: folders on this PC's own disks show their sizes as they list.
     pub always_on: bool,
-    /// A walk reads folders this many levels deep at most.
+    /// A walk reads folders this many levels deep at most (1 to 64).
+    #[schemars(range(min = 1, max = 64))]
     pub max_depth: u32,
-    /// A walk stops after this many entries.
+    /// A walk stops after this many entries (1,000 to 5,000,000: each entry it keeps
+    /// takes memory, about 1 GB at 5 million).
     #[specta(type = u32)]
+    #[schemars(range(min = 1000, max = 5_000_000))]
     pub max_entries: u64,
 }
+
+/// The most entries a walk may count (13A fix X19): each one kept in a folder's tree takes
+/// about 130 to 220 bytes, so 5 million stay near 1 GB.
+pub const SIZES_MAX_ENTRIES: u64 = 5_000_000;
 
 impl Default for SizesConfig {
     fn default() -> Self {

@@ -58,7 +58,7 @@ export function FoldersSection({
           settingKey="sizes.max_entries"
           label="Folder sizes stop after this many entries"
           unit="entries"
-          help="A bigger folder shows the size counted so far, and says it stopped."
+          help="A bigger folder shows the size counted so far, and says it stopped. Each entry counted takes memory: 5,000,000 is about 1 GB."
           value={config.sizes.max_entries}
           save={save}
           saveError={saveError}

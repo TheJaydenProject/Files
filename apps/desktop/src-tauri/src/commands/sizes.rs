@@ -847,10 +847,12 @@ pub fn usage_close(
 /// The walk caps `[sizes]` sets (B-34), kept where a walk can use them.
 fn caps_of(sizes: &files_settings::SizesConfig) -> Caps {
     // As Settings keeps them: at least a level and some entries, and never a walk that
-    // couldn't end (64 levels, 50 million entries).
+    // couldn't end or whose tree wouldn't fit in memory (64 levels, 5 million entries).
     Caps {
         depth: sizes.max_depth.clamp(1, 64),
-        entries: sizes.max_entries.clamp(1_000, 50_000_000),
+        entries: sizes
+            .max_entries
+            .clamp(1_000, files_settings::SIZES_MAX_ENTRIES),
     }
 }
 
@@ -889,13 +891,15 @@ mod tests {
                 entries: 1_000
             }
         );
+        // 13A fix X19 (review A-M6): at most 5 million entries, about 1 GB of tree.
         assert_eq!(
             caps_of(&sizes(9_999, u64::MAX)),
             Caps {
                 depth: 64,
-                entries: 50_000_000
+                entries: files_settings::SIZES_MAX_ENTRIES,
             }
         );
+        assert_eq!(files_settings::SIZES_MAX_ENTRIES, 5_000_000);
     }
 
     fn tab(n: u32) -> TabKey {

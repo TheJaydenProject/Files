@@ -15,7 +15,8 @@ export type TreeNodeKind =
   | "bin"
   | "captures"
   | "books"
-  /** A WSL distro (B-29): `\\wsl.localhost\<name>`, read only once opened. */
+  /** A WSL distro (B-29): `\\wsl.localhost\<name>`, read only once opened. Narrator hears
+   * what it is (spokenName). */
   | "wsl";
 
 /** One visible row of the folder tree. */
@@ -81,6 +82,17 @@ const lower = (s: string) => s.toLowerCase();
 /** A subfolder's place, lower-cased as row ids have it. */
 export function childKey(parent: string, name: string): string {
   return lower(join(parent, name));
+}
+
+/**
+ * What Narrator reads for a row whose label alone doesn't say what it is: a WSL distro's
+ * is only its name, "Ubuntu" (13A fix X31). Undefined: the label as it is.
+ */
+export function spokenName(row: {
+  kind: TreeNodeKind;
+  label: string;
+}): string | undefined {
+  return row.kind === "wsl" ? `${row.label}, WSL distro` : undefined;
 }
 
 /** `place` is `folder` or a folder under it, as Windows compares names (any case). */

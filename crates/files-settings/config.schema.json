@@ -1006,16 +1006,18 @@
         },
         "max_depth": {
           "default": 16,
-          "description": "A walk reads folders this many levels deep at most.",
+          "description": "A walk reads folders this many levels deep at most (1 to 64).",
           "format": "uint32",
-          "minimum": 0,
+          "maximum": 64,
+          "minimum": 1,
           "type": "integer"
         },
         "max_entries": {
           "default": 100000,
-          "description": "A walk stops after this many entries.",
+          "description": "A walk stops after this many entries (1,000 to 5,000,000: each entry it keeps takes memory, about 1 GB at 5 million).",
           "format": "uint64",
-          "minimum": 0,
+          "maximum": 5000000,
+          "minimum": 1000,
           "type": "integer"
         }
       },

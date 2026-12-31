@@ -9,6 +9,7 @@ import {
   gitBadgesByPlace,
   isInside,
   isTreeKey,
+  spokenName,
   type TreeNode,
   treeModel,
 } from "./tree-model";
@@ -354,6 +355,7 @@ export function Tree({
                 key={row.id}
                 id={`tree-row-${index}`}
                 role="treeitem"
+                aria-label={spokenName(row)}
                 aria-level={row.depth + 1}
                 aria-expanded={row.canExpand ? row.isExpanded : undefined}
                 aria-selected={row.isSelected}

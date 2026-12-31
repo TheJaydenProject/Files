@@ -5,6 +5,8 @@ import {
   LINKS_HELP,
   NUMBER_RANGES,
   ROW_WORDS,
+  rangeWords,
+  readTyped,
   SECTION_ROWS,
 } from "./settings-catalog";
 
@@ -61,7 +63,30 @@ test("the walk caps are settings in Folders, kept in a range a walk can use (B-3
   expect(clampNumber("sizes.max_depth", 0)).toBe(1);
   expect(clampNumber("sizes.max_depth", 500)).toBe(64);
   expect(clampNumber("sizes.max_entries", 10)).toBe(1000);
-  expect(clampNumber("sizes.max_entries", 1e12)).toBe(50_000_000);
+  // 13A fix X19: at most 5 million, about 1 GB of tree.
+  expect(clampNumber("sizes.max_entries", 1e12)).toBe(5_000_000);
+});
+
+test("an empty or unreadable box is refused, saying the range (13A fix X27)", () => {
+  expect(readTyped("sizes.max_depth", "")).toEqual({
+    kind: "refused",
+    message: "Type a number from 1 to 64.",
+  });
+  expect(readTyped("sizes.max_entries", "  ")).toEqual({
+    kind: "refused",
+    message: "Type a number from 1,000 to 5,000,000.",
+  });
+  expect(readTyped("sizes.max_entries", "lots")).toEqual({
+    kind: "refused",
+    message: "Type a number from 1,000 to 5,000,000.",
+  });
+  expect(readTyped("sizes.max_depth", "100")).toEqual({
+    kind: "ok",
+    value: 64,
+  });
+  expect(readTyped("sizes.max_depth", "8")).toEqual({ kind: "ok", value: 8 });
+  expect(rangeWords("sizes.max_entries")).toBe("From 1,000 to 5,000,000.");
+  expect(rangeWords("no.such")).toBe("");
 });
 
 test("every row a section shows is one its search keeps the section for", () => {

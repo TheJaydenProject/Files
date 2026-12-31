@@ -1,15 +1,17 @@
 import { useState } from "react";
 import type { SettingValue } from "../../../bindings";
 import {
-  clampNumber,
   NUMBER_RANGES,
+  rangeWords,
+  readTyped,
   type SaveError,
 } from "../settings-catalog";
 import { SaveErrorLine } from "./save-error-line";
 
-/** One whole-number setting: a labelled box with its unit, what it does, and a failed
- * save. The typed number is kept inside its range and saved when the box is left or
- * Enter is pressed. */
+/** One whole-number setting: a labelled box with its unit, what it does and its range,
+ * and a failed save. The typed number is kept inside its range and saved when the box is
+ * left or Enter is pressed; an empty box, or one that isn't a number, is refused with a
+ * message and goes back to the value kept (13A fix X27). */
 export function NumberRow({
   settingKey,
   label,
@@ -28,13 +30,22 @@ export function NumberRow({
   saveError: SaveError | null;
 }) {
   const [typed, setTyped] = useState(String(value));
+  const [refused, setRefused] = useState<string | null>(null);
   const range = NUMBER_RANGES[settingKey];
   const id = `settings-${settingKey.replace(".", "-")}`;
   const commit = () => {
-    const kept = clampNumber(settingKey, Number(typed));
-    setTyped(String(kept));
-    if (kept !== value) save(settingKey, { kind: "int", value: kept });
+    const read = readTyped(settingKey, typed);
+    if (read.kind === "refused") {
+      setRefused(read.message);
+      setTyped(String(value));
+      return;
+    }
+    setRefused(null);
+    setTyped(String(read.value));
+    if (read.value !== value)
+      save(settingKey, { kind: "int", value: read.value });
   };
+  const ranged = rangeWords(settingKey);
   return (
     <div className="settings-row">
       <label className="settings-choice" htmlFor={id}>
@@ -58,8 +69,13 @@ export function NumberRow({
         {unit}
       </span>
       <p id={`${id}-help`} className="settings-help settings-help-tight">
-        {help}
+        {ranged === "" ? help : `${help} ${ranged}`}
       </p>
+      {refused !== null && (
+        <p className="settings-help settings-help-tight" role="alert">
+          {refused}
+        </p>
+      )}
       <SaveErrorLine
         error={saveError}
         settingKey={settingKey}
