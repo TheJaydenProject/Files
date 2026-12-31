@@ -107,6 +107,18 @@ impl D3d {
         width: u32,
         height: u32,
     ) -> io::Result<(u32, u32, Vec<u8>)> {
+        self.read_pixels(texture, width, height, 4)
+    }
+
+    /// The texture's pixels, `bytes_per_pixel` each (4 for BGRA, 8 for the 16-bit floats
+    /// of an HDR capture), top row first, the rows packed.
+    pub fn read_pixels(
+        &self,
+        texture: &ID3D11Texture2D,
+        width: u32,
+        height: u32,
+        bytes_per_pixel: usize,
+    ) -> io::Result<(u32, u32, Vec<u8>)> {
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         // SAFETY: fills a local description of a live texture.
         unsafe { texture.GetDesc(&raw mut desc) };
@@ -128,7 +140,7 @@ impl D3d {
         }?;
         let staging = staging.ok_or_else(|| io::Error::other("Direct3D made no texture"))?;
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-        let row = width as usize * 4;
+        let row = width as usize * bytes_per_pixel;
         let mut pixels = Vec::with_capacity(row * height as usize);
         // SAFETY: both textures belong to this device and share size and format; the
         // mapped memory is read only while mapped, row by row within RowPitch, which is

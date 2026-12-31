@@ -57,6 +57,7 @@ mod test_window;
 mod theme;
 mod time;
 mod toast;
+mod tonemap;
 mod tray;
 mod viewed_bar;
 mod volume;

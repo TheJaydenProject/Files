@@ -201,10 +201,128 @@ fn current_mode_hz(device: &[u16]) -> Option<f64> {
 pub fn grab_monitor(handle: isize, cursor: bool) -> io::Result<CapturedFrame> {
     let _apartment = Mta::enter();
     let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
+    let monitor = HMONITOR(handle as *mut c_void);
     // SAFETY: asks for a capture item of a monitor handle; a stale handle fails.
-    let item: GraphicsCaptureItem =
-        unsafe { interop.CreateForMonitor(HMONITOR(handle as *mut c_void)) }?;
-    grab(&item, cursor)
+    let item: GraphicsCaptureItem = unsafe { interop.CreateForMonitor(monitor) }?;
+    grab(&item, cursor, hdr_white(monitor))
+}
+
+/// What a monitor's HDR is taken as when Windows doesn't say its SDR white: 200 nits,
+/// 2.5 in scRGB.
+const DEFAULT_SDR_WHITE: f32 = 2.5;
+
+/// The SDR white of `monitor` in scRGB (1.0 is 80 nits) while it shows HDR (B-36); None
+/// for an SDR monitor, which is captured as before.
+fn hdr_white(monitor: HMONITOR) -> Option<f32> {
+    if !shows_hdr(monitor) {
+        return None;
+    }
+    let mut info = MONITORINFOEXW::default();
+    info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+    // SAFETY: `info` is a MONITORINFOEXW whose cbSize says so.
+    let known =
+        unsafe { GetMonitorInfoW(monitor, (&raw mut info).cast::<MONITORINFO>()) }.as_bool();
+    let white = known
+        .then(|| sdr_white_levels().get(&wide_text(&info.szDevice)).copied())
+        .flatten();
+    Some(white.unwrap_or(DEFAULT_SDR_WHITE))
+}
+
+/// Whether `monitor` shows HDR now: its DXGI output's colour space is HDR10's (ST 2084,
+/// BT.2020).
+fn shows_hdr(monitor: HMONITOR) -> bool {
+    use windows::Win32::Graphics::Dxgi::Common::DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1, IDXGIOutput6};
+    // SAFETY: makes a DXGI factory; it and what it lists are released when dropped.
+    let Ok(factory) = (unsafe { CreateDXGIFactory1::<IDXGIFactory1>() }) else {
+        return false;
+    };
+    for a in 0.. {
+        // SAFETY: lists the adapters until DXGI says there are no more.
+        let Ok(adapter) = (unsafe { factory.EnumAdapters1(a) }) else {
+            return false;
+        };
+        for o in 0.. {
+            // SAFETY: lists the adapter's outputs until DXGI says there are no more.
+            let Ok(output) = (unsafe { adapter.EnumOutputs(o) }) else {
+                break;
+            };
+            let Ok(output6) = output.cast::<IDXGIOutput6>() else {
+                continue;
+            };
+            // SAFETY: describes a live output.
+            let Ok(desc) = (unsafe { output6.GetDesc1() }) else {
+                continue;
+            };
+            if desc.Monitor == monitor {
+                return desc.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+            }
+        }
+    }
+    false
+}
+
+/// Each active display's SDR white in scRGB (1000 in Windows' units is 80 nits, 1.0), by
+/// its GDI device name, from Windows' display configuration.
+fn sdr_white_levels() -> HashMap<String, f32> {
+    use windows::Win32::Devices::Display::{
+        DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL, DISPLAYCONFIG_SDR_WHITE_LEVEL,
+    };
+    let mut levels = HashMap::new();
+    let (mut path_count, mut mode_count) = (0u32, 0u32);
+    // SAFETY: as in refresh_rates: locals for the counts, arrays sized by them, and each
+    // request packet a local whose header gives its own size.
+    unsafe {
+        if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut path_count, &mut mode_count)
+            != ERROR_SUCCESS
+        {
+            return levels;
+        }
+        let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); path_count as usize];
+        let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); mode_count as usize];
+        if QueryDisplayConfig(
+            QDC_ONLY_ACTIVE_PATHS,
+            &mut path_count,
+            paths.as_mut_ptr(),
+            &mut mode_count,
+            modes.as_mut_ptr(),
+            None,
+        ) != ERROR_SUCCESS
+        {
+            return levels;
+        }
+        paths.truncate(path_count as usize);
+        for path in &paths {
+            let mut name = DISPLAYCONFIG_SOURCE_DEVICE_NAME {
+                header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                    r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+                    size: size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32,
+                    adapterId: path.sourceInfo.adapterId,
+                    id: path.sourceInfo.id,
+                },
+                ..Default::default()
+            };
+            let mut white = DISPLAYCONFIG_SDR_WHITE_LEVEL {
+                header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                    r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL,
+                    size: size_of::<DISPLAYCONFIG_SDR_WHITE_LEVEL>() as u32,
+                    adapterId: path.targetInfo.adapterId,
+                    id: path.targetInfo.id,
+                },
+                SDRWhiteLevel: 0,
+            };
+            if DisplayConfigGetDeviceInfo(&mut name.header) == 0
+                && DisplayConfigGetDeviceInfo(&mut white.header) == 0
+                && white.SDRWhiteLevel > 0
+            {
+                levels.insert(
+                    wide_text(&name.viewGdiDeviceName),
+                    white.SDRWhiteLevel as f32 / 1000.0,
+                );
+            }
+        }
+    }
+    levels
 }
 
 /// One frame of the window `hwnd`, as Windows draws it, without its shadow and whatever
@@ -212,9 +330,17 @@ pub fn grab_monitor(handle: isize, cursor: bool) -> io::Result<CapturedFrame> {
 pub fn grab_window(hwnd: isize, cursor: bool) -> io::Result<CapturedFrame> {
     let _apartment = Mta::enter();
     let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
+    let window = HWND(hwnd as *mut c_void);
     // SAFETY: asks for a capture item of a window handle; a closed window fails.
-    let item: GraphicsCaptureItem = unsafe { interop.CreateForWindow(HWND(hwnd as *mut c_void)) }?;
-    grab(&item, cursor)
+    let item: GraphicsCaptureItem = unsafe { interop.CreateForWindow(window) }?;
+    // SAFETY: names the monitor most of the window is on; any handle gets one.
+    let monitor = unsafe {
+        windows::Win32::Graphics::Gdi::MonitorFromWindow(
+            window,
+            windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST,
+        )
+    };
+    grab(&item, cursor, hdr_white(monitor))
 }
 
 /// Has this process work in physical pixels on every monitor (per-monitor DPI awareness,
@@ -348,18 +474,23 @@ pub fn virtual_desktop() -> Rect {
 /// How long the first frame may take to come.
 const FIRST_FRAME_WITHIN: Duration = Duration::from_secs(2);
 
-/// One frame of `item`, read back to memory.
-fn grab(item: &GraphicsCaptureItem, cursor: bool) -> io::Result<CapturedFrame> {
+/// One frame of `item`, read back to memory as BGRA. On a monitor in HDR (`hdr_white`,
+/// its SDR white in scRGB), it's captured in 16-bit floats and tone-mapped (B-36).
+fn grab(
+    item: &GraphicsCaptureItem,
+    cursor: bool,
+    hdr_white: Option<f32>,
+) -> io::Result<CapturedFrame> {
     pin_capture_dll();
     let d3d = D3d::new()?;
     let device = d3d.winrt_device()?;
     let size = item.Size()?;
-    let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
-        &device,
-        DirectXPixelFormat::B8G8R8A8UIntNormalized,
-        1,
-        size,
-    )?;
+    let (format, bytes_per_pixel) = if hdr_white.is_some() {
+        (DirectXPixelFormat::R16G16B16A16Float, 8)
+    } else {
+        (DirectXPixelFormat::B8G8R8A8UIntNormalized, 4)
+    };
+    let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&device, format, 1, size)?;
     let session = pool.CreateCaptureSession(item)?;
     let _ = session.SetIsCursorCaptureEnabled(cursor);
     // Windows 11 draws no yellow border when asked not to; older builds refuse, harmlessly.
@@ -390,15 +521,15 @@ fn grab(item: &GraphicsCaptureItem, cursor: bool) -> io::Result<CapturedFrame> {
         u32::try_from(content.Width).unwrap_or(0),
         u32::try_from(content.Height).unwrap_or(0),
     );
-    let read = d3d.read_bgra(&texture, width, height);
+    let read = d3d.read_pixels(&texture, width, height, bytes_per_pixel);
     let _ = frame.Close();
     let _ = session.Close();
     let _ = pool.Close();
-    let (width, height, pixels) = read?;
+    let (width, height, raw) = read?;
     Ok(CapturedFrame {
         width,
         height,
-        pixels,
+        pixels: crate::tonemap::frame_pixels(raw, hdr_white),
     })
 }
 
