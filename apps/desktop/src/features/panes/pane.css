@@ -543,12 +543,9 @@
   justify-content: flex-start;
 }
 
-.pane-tile-line > .pane-tile-name {
-  min-width: 0;
-}
-
-/* Up to two lines under a picture, then an ellipsis. */
+/* Up to two lines under a picture, then an ellipsis; in its line it may shrink to fit. */
 .pane-tile-name {
+  min-width: 0;
   display: -webkit-box;
   overflow: hidden;
   overflow-wrap: anywhere;
