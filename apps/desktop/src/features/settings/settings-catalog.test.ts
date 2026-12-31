@@ -48,6 +48,23 @@ test("number settings stay in Part II's ranges", () => {
   expect(clampNumber("cache.min_free_gib", Number.NaN)).toBe(0);
 });
 
+test("the walk caps are settings in Folders, kept in a range a walk can use (B-34)", () => {
+  expect(ROW_WORDS.sizesDepth).toContain("sizes.max_depth");
+  expect(ROW_WORDS.sizesEntries).toContain("sizes.max_entries");
+  expect(SECTION_ROWS.folders).toContain(ROW_WORDS.sizesDepth);
+  expect(SECTION_ROWS.folders).toContain(ROW_WORDS.sizesEntries);
+  expect(clampNumber("sizes.max_depth", 0)).toBe(1);
+  expect(clampNumber("sizes.max_depth", 500)).toBe(64);
+  expect(clampNumber("sizes.max_entries", 10)).toBe(1000);
+  expect(clampNumber("sizes.max_entries", 1e12)).toBe(50_000_000);
+});
+
+test("every row a section shows is one its search keeps the section for", () => {
+  // A search that finds only "WSL" or "OSC 7" must still show the section with the row.
+  expect(SECTION_ROWS.window).toContain(ROW_WORDS.treeWsl);
+  expect(SECTION_ROWS.terminal).toContain(ROW_WORDS.terminalMarks);
+});
+
 test("the viewer switch is named for pictures, PDFs and books, and found by its key", () => {
   expect(ROW_WORDS.viewerSwitch[0]).toBe(
     "Open pictures, PDFs and books in Files' viewer",

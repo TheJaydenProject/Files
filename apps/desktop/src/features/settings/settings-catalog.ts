@@ -53,6 +53,10 @@ export const NUMBER_RANGES: Readonly<
   "cache.look_seconds": { min: 5, max: 86_400 },
   // At most a week; 0: until turned off.
   "awake.hours": { min: 0, max: 168 },
+  // A walk's caps (B-34): deeper than 64 levels or past 50 million entries isn't a
+  // folder anyone sizes, and a walk needs at least one level and some entries.
+  "sizes.max_depth": { min: 1, max: 64 },
+  "sizes.max_entries": { min: 1000, max: 50_000_000 },
 };
 
 /** A typed number for `key`, whole and inside its range; anything unreadable is its
@@ -86,6 +90,18 @@ export const ROW_WORDS = {
   scale: ["Interface scale", "look.scale", "Look", "zoom", "size"],
   hidden: ["Show hidden files", "folders.hidden", "Folders", "dot"],
   system: ["Show system files", "folders.system", "Folders", "desktop.ini"],
+  sizesDepth: [
+    "Folder sizes read this many levels deep",
+    "sizes.max_depth",
+    "Folders",
+    "depth",
+  ],
+  sizesEntries: [
+    "Folder sizes stop after this many entries",
+    "sizes.max_entries",
+    "Folders",
+    "limit",
+  ],
   favourites: ["Favourites bar", "window.favourites", "Window", "favorites"],
   treeFollow: [
     "The folder tree follows the active pane",
@@ -420,8 +436,13 @@ export const LINKS_HELP =
 /** The rows of each section, in the order Part II stacks the sections. */
 export const SECTION_ROWS = {
   look: [ROW_WORDS.theme, ROW_WORDS.material, ROW_WORDS.scale],
-  folders: [ROW_WORDS.hidden, ROW_WORDS.system],
-  window: [ROW_WORDS.favourites, ROW_WORDS.treeFollow],
+  folders: [
+    ROW_WORDS.hidden,
+    ROW_WORDS.system,
+    ROW_WORDS.sizesDepth,
+    ROW_WORDS.sizesEntries,
+  ],
+  window: [ROW_WORDS.favourites, ROW_WORDS.treeFollow, ROW_WORDS.treeWsl],
   captures: [
     ROW_WORDS.captureKeys,
     ROW_WORDS.captureAtLogin,
@@ -481,5 +502,6 @@ export const SECTION_ROWS = {
     ROW_WORDS.terminalSize,
     ROW_WORDS.terminalClose,
     ROW_WORDS.terminalHistory,
+    ROW_WORDS.terminalMarks,
   ],
 } satisfies Record<string, readonly (readonly string[])[]>;
