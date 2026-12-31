@@ -122,7 +122,7 @@ pub use pipe::{
     pipe_wake,
 };
 pub use power::KeepAwake;
-pub use preview_host::{HostError, PreviewHosting};
+pub use preview_host::{HostError, PreviewHosting, Spot};
 pub use process::{
     Elevated, StartWindow, enforce_redirection_trust, enforces_redirection_trust, image_path,
     is_elevated, process_cpu_time, process_names, process_user_sid, run_elevated, set_attributes,

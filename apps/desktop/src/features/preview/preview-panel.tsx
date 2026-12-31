@@ -8,7 +8,7 @@ import {
 } from "react";
 import { type CloudBadge, commands } from "../../bindings";
 import { activePane } from "../panes/active-pane";
-import { HandlerPreview } from "./handler-preview";
+import { HandlerPreview, takePanel } from "./handler-preview";
 import { MediaPreview } from "./media-preview";
 import {
   asksBeforeReading,
@@ -114,6 +114,8 @@ export function PreviewPanel({
   });
   // The picture's own width, once it has loaded: a zoom is a fraction of it.
   const [natural, setNatural] = useState(0);
+  // This panel's own handler window, whichever file it shows (13A fix X7).
+  const [hostPanel] = useState(takePanel);
   const bodyRef = useRef<HTMLDivElement>(null);
   const drag = useRef<{ x: number; width: number; most: number } | null>(null);
 
@@ -265,6 +267,7 @@ export function PreviewPanel({
             <HandlerPreview
               key={shown.path}
               path={shown.path}
+              panel={hostPanel}
               fallback={shown.fallback}
             />
           )}

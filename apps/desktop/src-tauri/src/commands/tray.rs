@@ -155,6 +155,8 @@ pub fn hide_to_tray(window: &tauri::Window, state: &AppState) {
     if let Err(e) = HidToTray.emit(window) {
         tracing::warn!(error = %e, "the window wasn't told it hid to the tray");
     }
+    // No preview handler holds a file while nothing shows it (13A fix X5).
+    crate::commands::preview::release_all();
     let _ = window.hide();
     if state.tray_told.swap(true, Ordering::SeqCst) {
         return;

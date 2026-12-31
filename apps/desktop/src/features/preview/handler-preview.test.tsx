@@ -5,6 +5,7 @@ import {
   hostRectOf,
   isSameRect,
   takeOwner,
+  takePanel,
 } from "./handler-preview";
 
 test("each showing takes a number of its own", () => {
@@ -31,10 +32,21 @@ test("the handler's area is measured in the window's own pixels (B-26)", () => {
   ).toBe(false);
 });
 
-test("while it asks, the area stays empty for Windows' window to cover", () => {
+test("while it asks, the area says so and stays clear for Windows' window", () => {
   const html = renderToStaticMarkup(
-    <HandlerPreview path="C:\\a\\report.docx" fallback="No preview." />,
+    <HandlerPreview
+      path="C:\\a\\report.docx"
+      panel={takePanel()}
+      fallback="No preview."
+    />,
   );
   expect(html).toContain('class="preview-host"');
+  // B-M1: words while the handler starts, under where its window will be.
+  expect(html).toContain("Loading the preview…");
   expect(html).not.toContain("No preview.");
+});
+
+test("each preview panel takes a number of its own (13A fix X7)", () => {
+  const first = takePanel();
+  expect(takePanel()).toBe(first + 1);
 });

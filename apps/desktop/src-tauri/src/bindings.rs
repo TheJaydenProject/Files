@@ -100,6 +100,7 @@ pub fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             preview::preview_pdf,
             preview::preview_host_show,
             preview::preview_host_hide,
+            preview::preview_host_conceal,
             preview::preview_host_check,
             viewer::viewer_open,
             viewer::viewer_first,

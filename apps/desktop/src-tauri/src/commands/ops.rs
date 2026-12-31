@@ -118,6 +118,8 @@ pub fn ops_rename(
     request: RenameRequest,
 ) -> Result<String, IpcError> {
     let from = full_path(&request.path)?;
+    // A preview handler given this path holds the file its own way (13A fix X5).
+    crate::commands::preview::release(std::slice::from_ref(&from));
     let to = files_jobs::rename(&from, &request.name)?;
     let shown = to.display().to_string();
     record_now(
@@ -845,6 +847,11 @@ fn job_of(
                     format!("There's no folder at “{}”.", target.display()),
                 ));
             }
+            // A preview handler given a path holds the file its own way (13A fix X5); a
+            // copy only reads.
+            if mode == CopyMode::Move {
+                crate::commands::preview::release(&sources);
+            }
             let job = CopyJob::new(sources, target, mode).links(links);
             Ok(Box::new(match journal {
                 Some(journal) => job.journal(journal),
@@ -853,6 +860,7 @@ fn job_of(
         }
         OpSpec::Delete { items, permanently } => {
             let paths = paths_of(items, chosen)?;
+            crate::commands::preview::release(&paths);
             let job = if permanently {
                 DeleteJob::permanently(paths)
             } else {

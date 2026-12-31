@@ -276,6 +276,11 @@ export const commands = {
 	/** Unloads the handler shown in this window for `owner`, if any. */
 	previewHostHide: (request: PreviewHostHideRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("preview_host_hide", { request }, options)),
 	/**
+	 * Hides or shows again the panel's handler window, keeping it loaded: one of Files'
+	 * dialogs, menus, job cards or notes is over the panel (13A fix X6).
+	 */
+	previewHostConceal: (request: PreviewHostConcealRequest, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("preview_host_conceal", { request }, options)),
+	/**
 	 * Whether the handler shown in this window for `owner` is still there: false when none
 	 * of theirs shows; an error saying so when it stopped.
 	 */
@@ -4409,17 +4414,26 @@ export type PreviewFile = {
 export type PreviewHostCheckRequest = {
 	path: string,
 	owner: number,
+	panel: number,
+};
+
+export type PreviewHostConcealRequest = {
+	panel: number,
+	hidden: boolean,
 };
 
 export type PreviewHostHideRequest = {
 	owner: number,
+	panel: number,
 };
 
 export type PreviewHostRequest = {
 	path: string,
 	rect: HostRect,
-	/**  The panel asking, as it numbers itself: its late hide leaves a newer one's handler. */
+	/**  The showing asking, as it numbers itself: its late hide leaves a newer one's handler. */
 	owner: number,
+	/**  The panel, as it numbers itself: each panel has its own handler (13A fix X7). */
+	panel: number,
 };
 
 export type PreviewOpenRequest = {

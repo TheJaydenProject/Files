@@ -32,6 +32,10 @@ pub fn cloud_keep(
     request: CloudKeepRequest,
 ) -> Result<CloudKeepOutcome, IpcError> {
     let paths = crate::commands::ops::resolve(request.items, &window, &state)?;
+    // Freeing a file a preview handler holds would be refused as open elsewhere (13A fix X5).
+    if !request.keep {
+        crate::commands::preview::release(&paths);
+    }
     Ok(keep_all(&paths, request.keep, files_win::set_cloud_keep))
 }
 

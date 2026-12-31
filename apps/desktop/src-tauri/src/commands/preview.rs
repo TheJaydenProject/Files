@@ -92,19 +92,29 @@ pub struct HostRect {
 pub struct PreviewHostRequest {
     pub path: String,
     pub rect: HostRect,
-    /// The panel asking, as it numbers itself: its late hide leaves a newer one's handler.
+    /// The showing asking, as it numbers itself: its late hide leaves a newer one's handler.
     pub owner: u32,
+    /// The panel, as it numbers itself: each panel has its own handler (13A fix X7).
+    pub panel: u32,
 }
 
 #[derive(Debug, Deserialize, specta::Type)]
 pub struct PreviewHostHideRequest {
     pub owner: u32,
+    pub panel: u32,
+}
+
+#[derive(Debug, Deserialize, specta::Type)]
+pub struct PreviewHostConcealRequest {
+    pub panel: u32,
+    pub hidden: bool,
 }
 
 #[derive(Debug, Deserialize, specta::Type)]
 pub struct PreviewHostCheckRequest {
     pub path: String,
     pub owner: u32,
+    pub panel: u32,
 }
 
 /// The preview thread, started the first time a handler shows.
@@ -134,7 +144,10 @@ pub fn preview_host_show(
     if !state.settings.config().folders.preview_handlers {
         return Ok(false);
     }
-    let path = full_path(&request.path)?;
+    // A file on a server (SFTP, WebDAV) has no handler here: the kind's usual words (X23).
+    let Ok(path) = full_path(&request.path) else {
+        return Ok(false);
+    };
     let Some(extension) = extension_of(&path) else {
         return Ok(false);
     };
@@ -146,7 +159,13 @@ pub fn preview_host_show(
     };
     let parent = parent_of(&window)?;
     hosting()?
-        .show(parent, request.owner, &clsid, &path, rect_of(request.rect))
+        .show(
+            (parent, request.panel),
+            request.owner,
+            &clsid,
+            &path,
+            rect_of(request.rect),
+        )
         .map_err(|e| host_error(&extension, e))?;
     Ok(true)
 }
@@ -158,9 +177,38 @@ pub fn preview_host_hide(
     request: PreviewHostHideRequest,
 ) -> Result<(), IpcError> {
     if let Some(hosting) = HOSTING.get() {
-        hosting.hide(parent_of(&window)?, request.owner);
+        hosting.hide((parent_of(&window)?, request.panel), request.owner);
     }
     Ok(())
+}
+
+/// Hides or shows again the panel's handler window, keeping it loaded: one of Files'
+/// dialogs, menus, job cards or notes is over the panel (13A fix X6).
+#[tauri::command(async)]
+pub fn preview_host_conceal(
+    window: tauri::Window,
+    request: PreviewHostConcealRequest,
+) -> Result<(), IpcError> {
+    if let Some(hosting) = HOSTING.get() {
+        hosting.conceal((parent_of(&window)?, request.panel), request.hidden);
+    }
+    Ok(())
+}
+
+/// Unloads every handler showing one of `paths`, or something inside one, before Files
+/// renames, moves, deletes or frees it: a handler given the path holds the file its own
+/// way (13A fix X5).
+pub fn release(paths: &[std::path::PathBuf]) {
+    if let Some(hosting) = HOSTING.get() {
+        hosting.release(paths);
+    }
+}
+
+/// Unloads every handler: the window hid to the tray (13A fix X5).
+pub fn release_all() {
+    if let Some(hosting) = HOSTING.get() {
+        hosting.release_all();
+    }
 }
 
 /// Whether the handler shown in this window for `owner` is still there: false when none
@@ -175,7 +223,7 @@ pub fn preview_host_check(
     };
     let extension = extension_of(Path::new(&request.path)).unwrap_or_default();
     hosting
-        .check(parent_of(&window)?, request.owner)
+        .check((parent_of(&window)?, request.panel), request.owner)
         .map_err(|e| host_error(&extension, e))
 }
 
