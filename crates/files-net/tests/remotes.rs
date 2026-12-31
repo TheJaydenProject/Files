@@ -302,7 +302,17 @@ fn big_folders_list_with_find_when_it_is_on_and_fall_back_when_it_cant() {
     assert_eq!(gnu.exec_count(), 0, "off by default: SFTP");
     remotes.set_find(true);
     assert_eq!(names(&remotes, &live), ["a.txt", "b.txt"]);
-    assert_eq!(gnu.exec_count(), 1, "on: one command for the folder");
+    assert_eq!(
+        gnu.exec_count(),
+        2,
+        "on: the connection's probe (13A fix X1), then one command for the folder"
+    );
+    assert_eq!(names(&remotes, &live), ["a.txt", "b.txt"]);
+    assert_eq!(
+        gnu.exec_count(),
+        3,
+        "probed once: one command a folder after that"
+    );
     // A server that runs no commands: SFTP, and it isn't asked again.
     let (_rt2, refused) = server(ServerOptions::default());
     std::fs::write(refused.path("c.txt"), "x").unwrap();

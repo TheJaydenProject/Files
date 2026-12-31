@@ -21,7 +21,7 @@ use files_net::{
 use russh::keys::ssh_key::private::{Ed25519Keypair, KeypairData};
 use russh::keys::ssh_key::{PrivateKey, PublicKey};
 use russh::server::{self, Auth, Msg, Session};
-use russh::{Channel, ChannelId, MethodKind, MethodSet};
+use russh::{Channel, ChannelId, ChannelMsg, MethodKind, MethodSet};
 use russh_sftp::protocol::{
     Attrs, Data, File, FileAttributes, FileMode, Handle, Name, OpenFlags, Packet, Status,
     StatusCode, Version,
@@ -77,11 +77,24 @@ pub struct ServerOptions {
 pub enum FindMode {
     /// No commands for this sign-in: the exec request fails.
     Refused,
-    /// GNU find: the records -printf writes.
+    /// A POSIX sh and GNU find: the records -printf writes.
     Gnu,
     /// BusyBox find: no -printf, exit 1.
     BusyBox,
+    /// A login shell that isn't sh (fish): sh's quoting is a syntax error to it.
+    Fish,
+    /// A key forced to sftp-server: the command is taken and nothing ever comes back.
+    Silent,
+    /// GNU find that leaves out the folder's own record, as a broken or lying one might.
+    NoFolderRecord,
 }
+
+/// The probe Files sends before any folder (13A fix X1); only a POSIX sh with GNU find
+/// answers PROBE_ANSWER.
+const PROBE: &str = r"printf '%s\0' 'a'\''b\' && find / -maxdepth 0 -printf '%y\0'";
+const PROBE_ANSWER: &[u8] = b"a'b\\\0d\0";
+/// The listing Files sends: the folder comes on stdin, NUL-terminated.
+const LIST: &str = r#"xargs -0 sh -c 'exec find -H "$1" -mindepth 0 -maxdepth 1 -printf "%y\t%Y\t%s\t%T@\t%P\0"' sh"#;
 
 impl Default for ServerOptions {
     fn default() -> Self {
@@ -113,6 +126,11 @@ struct State {
     execs: AtomicU64,
     /// Where direct-tcpip channels were asked to reach (`host:port`), in order.
     forwards: Mutex<Vec<String>>,
+    /// Every exec request's text, in order, and what each listing command read on stdin.
+    exec_texts: Mutex<Vec<String>>,
+    stdins: Mutex<Vec<Vec<u8>>>,
+    /// Channels taken and never answered (FindMode::Silent), kept open.
+    silent: Mutex<Vec<Channel<Msg>>>,
 }
 
 /// A running server; dropped, it stops taking connections.
@@ -158,6 +176,9 @@ impl TestServer {
             requests: Mutex::new(HashMap::new()),
             execs: AtomicU64::new(0),
             forwards: Mutex::new(Vec::new()),
+            exec_texts: Mutex::new(Vec::new()),
+            stdins: Mutex::new(Vec::new()),
+            silent: Mutex::new(Vec::new()),
         });
         let inner = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let inner_addr = inner.local_addr().unwrap();
@@ -205,6 +226,16 @@ impl TestServer {
     /// How many exec requests the server answered.
     pub fn exec_count(&self) -> u64 {
         self.state.execs.load(Ordering::SeqCst)
+    }
+
+    /// Every exec request's text, in order.
+    pub fn exec_texts(&self) -> Vec<String> {
+        lock(&self.state.exec_texts).clone()
+    }
+
+    /// What each listing command read on stdin, in order.
+    pub fn stdins(&self) -> Vec<Vec<u8>> {
+        lock(&self.state.stdins).clone()
     }
 
     /// Where clients asked this server to forward (`host:port`), as a jump host.
@@ -274,6 +305,21 @@ impl TestServer {
     pub fn path(&self, name: &str) -> PathBuf {
         self.root.join(name.trim_start_matches('/'))
     }
+}
+
+/// A link on the test server: a junction, which it reports as a link (as a real server
+/// reports a symbolic link).
+#[allow(dead_code)]
+pub fn junction(at: &Path, to: &Path) {
+    // cmd reads a "/" inside a path as a switch.
+    let windows_path = |p: &Path| p.to_string_lossy().replace('/', "\\");
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(windows_path(at))
+        .arg(windows_path(to))
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
 }
 
 fn config_of(state: &State) -> server::Config {
@@ -472,17 +518,77 @@ impl server::Handler for Conn {
         data: &[u8],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
-        self.channels.remove(&channel_id);
+        let channel = self.channels.remove(&channel_id);
         self.state.execs.fetch_add(1, Ordering::SeqCst);
+        let command = String::from_utf8_lossy(data).into_owned();
+        lock(&self.state.exec_texts).push(command.clone());
         let mode = self.state.options.find;
         if mode == FindMode::Refused {
             session.channel_failure(channel_id)?;
             return Ok(());
         }
         session.channel_success(channel_id)?;
-        let command = String::from_utf8_lossy(data).into_owned();
-        let (output, code) = match (mode, find_dir(&command)) {
-            (FindMode::Gnu, Some(dir)) => (gnu_find(&self.state.root, &dir), 0),
+        if mode == FindMode::Silent {
+            // Taken, never answered: the channel stays open.
+            if let Some(channel) = channel {
+                lock(&self.state.silent).push(channel);
+            }
+            return Ok(());
+        }
+        if command == LIST
+            && let Some(mut channel) = channel
+        {
+            // The folder comes on stdin, NUL-terminated; answered once it has.
+            let state = self.state.clone();
+            tokio::spawn(async move {
+                let mut stdin = Vec::new();
+                while let Some(message) = channel.wait().await {
+                    match message {
+                        ChannelMsg::Data { data } => {
+                            stdin.extend_from_slice(&data);
+                            if stdin.contains(&0) {
+                                break;
+                            }
+                        }
+                        ChannelMsg::Eof | ChannelMsg::Close => break,
+                        _ => {}
+                    }
+                }
+                lock(&state.stdins).push(stdin.clone());
+                let dir = String::from_utf8_lossy(stdin.split(|&b| b == 0).next().unwrap_or(&[]))
+                    .into_owned();
+                // A broken find that answers nothing at all, exit 0.
+                let output = if state.options.find == FindMode::NoFolderRecord {
+                    Vec::new()
+                } else {
+                    gnu_find_h(&state.root, &dir, true)
+                };
+                for part in output.chunks(32 * 1024) {
+                    let _ = channel.data(part).await;
+                }
+                let _ = channel.exit_status(0).await;
+                let _ = channel.eof().await;
+                let _ = channel.close().await;
+            });
+            return Ok(());
+        }
+        let (output, code) = match (mode, command.as_str()) {
+            (FindMode::Gnu | FindMode::NoFolderRecord, PROBE) => (PROBE_ANSWER.to_vec(), 0),
+            (FindMode::BusyBox, PROBE) => {
+                session.extended_data(channel_id, 1, b"find: unrecognized: -printf\n".to_vec())?;
+                (b"a'b\\\0".to_vec(), 1)
+            }
+            (FindMode::Fish, _) => {
+                let said = b"fish: Unexpected end of string, quotes are not balanced\n";
+                session.extended_data(channel_id, 1, said.to_vec())?;
+                (Vec::new(), 127)
+            }
+            // The command Files sent before the probe (13A as first built), run as GNU find
+            // runs it: a folder that is a link prints nothing without -H.
+            (FindMode::Gnu, _) if find_dir(&command).is_some() => {
+                let dir = find_dir(&command).unwrap_or_default();
+                (gnu_find(&self.state.root, &dir), 0)
+            }
             _ => {
                 session.extended_data(channel_id, 1, b"find: unrecognized: -printf\n".to_vec())?;
                 (Vec::new(), 1)
@@ -1016,9 +1122,59 @@ fn find_dir(command: &str) -> Option<String> {
         .then_some(dir)
 }
 
-/// What GNU find's -printf '%y\t%s\t%T@\t%P\0' writes for one level of `dir` under `root`.
+/// One -printf record: type, the type a link leads to, size, modified seconds, path.
+fn record(kind: char, target: char, meta: &fs::Metadata, path: &str) -> Vec<u8> {
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0.0, |d| d.as_secs_f64());
+    let mut out = format!("{kind}\t{target}\t{}\t{modified:.10}\t{path}", meta.len()).into_bytes();
+    out.push(0);
+    out
+}
+
+/// What `find -H <dir> -mindepth 0 -maxdepth 1 -printf '%y\t%Y\t%s\t%T@\t%P\0'` writes:
+/// the folder itself first (an empty %P; followed when it is a link, as -H does), then
+/// each entry as itself (a link as `l`, with what it leads to). `with_own` false leaves
+/// the folder's own record out.
+fn gnu_find_h(root: &Path, dir: &str, with_own: bool) -> Vec<u8> {
+    let folder = root.join(dir.trim_start_matches('/'));
+    let mut out = Vec::new();
+    let Ok(own) = fs::metadata(&folder) else {
+        return out;
+    };
+    if with_own {
+        let kind = if own.is_dir() { 'd' } else { 'f' };
+        out.extend(record(kind, kind, &own, ""));
+    }
+    if !own.is_dir() {
+        return out;
+    }
+    for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Ok(itself) = fs::symlink_metadata(entry.path()) else {
+            continue;
+        };
+        let leads_to = fs::metadata(entry.path()).ok();
+        let type_of = |m: &fs::Metadata| if m.is_dir() { 'd' } else { 'f' };
+        let (kind, target) = if itself.file_type().is_symlink() {
+            ('l', leads_to.as_ref().map_or('N', type_of))
+        } else {
+            (type_of(&itself), type_of(&itself))
+        };
+        out.extend(record(kind, target, &itself, &name));
+    }
+    out
+}
+
+/// What GNU find's -printf '%y\t%s\t%T@\t%P\0' writes for one level of `dir` under `root`,
+/// run without -H as 13A first ran it: a folder that is a link prints nothing.
 fn gnu_find(root: &Path, dir: &str) -> Vec<u8> {
     let folder = root.join(dir.trim_start_matches('/'));
+    if fs::symlink_metadata(&folder).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Vec::new();
+    }
     let mut out = Vec::new();
     for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
         let Ok(meta) = entry.metadata() else {

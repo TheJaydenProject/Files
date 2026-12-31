@@ -42,7 +42,8 @@ pub use remote_edit::{
     is_program_with, mark_of_the_web, start_edit, upload_edit,
 };
 pub use remote_find::{
-    EntryRecord, Fallback, find_command, parse_printf_records, raw_entry, remote_find,
+    EntryRecord, Fallback, LIST_COMMAND, PROBE_ANSWER, PROBE_COMMAND, parse_listing, probe_find,
+    probe_passes, raw_entry, remote_find,
 };
 pub use sftp::{RemoteCaps, RemoteStat, SFTP_CAPS, SftpClient, is_one_name};
 pub use smb::{
