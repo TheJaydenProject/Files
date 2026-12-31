@@ -78,6 +78,8 @@ pub struct SshContext {
     pub secrets: Arc<dyn SecretStore>,
     /// The agent's named pipe (`\\.\pipe\openssh-ssh-agent`); None asks no agent.
     pub agent: Option<String>,
+    /// Pageant (PuTTY's agent) is asked after the OpenSSH agent, when it runs (B-32).
+    pub pageant: bool,
     pub connect_timeout: Duration,
 }
 
@@ -91,6 +93,7 @@ impl SshContext {
             on_pin: None,
             secrets,
             agent: None,
+            pageant: false,
             connect_timeout: CONNECT_TIMEOUT,
         }
     }
@@ -103,6 +106,9 @@ pub struct SshSession {
     port: u16,
     user: String,
     notes: Vec<String>,
+    /// The jump hosts crossed on the way (ProxyJump, B-32), first to last: their
+    /// connections carry this one, so they live as long as it does.
+    jumps: Vec<SshSession>,
 }
 
 impl SshSession {
@@ -138,6 +144,8 @@ struct Target {
     user: String,
     identity_files: Vec<PathBuf>,
     identities_only: bool,
+    /// ProxyJump's hosts to cross first (B-32).
+    jumps: Vec<crate::JumpHop>,
 }
 
 /// The user an SSH connection signs in as: its own, else the one `~/.ssh/config` gives,
@@ -178,7 +186,26 @@ impl Target {
             user,
             identity_files,
             identities_only: settings.identities_only,
+            jumps: settings.proxy_jump.clone(),
         }
+    }
+
+    /// A jump host as a server of its own: its name resolved through `~/.ssh/config` as
+    /// any host's is (HostName, User, Port, IdentityFile), with no jumps of its own.
+    fn of_hop(hop: &crate::JumpHop, ctx: &SshContext) -> (Target, Connection) {
+        let connection = Connection {
+            id: format!("jump:{}", hop.host),
+            kind: crate::ConnKind::Ssh,
+            name: hop.host.clone(),
+            host: hop.host.clone(),
+            user: hop.user.clone().unwrap_or_default(),
+            port: hop.port,
+            path: None,
+            options: std::collections::BTreeMap::new(),
+        };
+        let mut target = Target::of(&connection, ctx);
+        target.jumps.clear();
+        (target, connection)
     }
 
     /// `host` or `host:port`, as messages name the server.
@@ -288,7 +315,13 @@ fn client_config(recorded: &[russh::keys::Algorithm]) -> client::Config {
 
 /// Connects and exchanges keys within the connect timeout, stopping at a key that isn't
 /// known; the person is asked about a new key afterwards, never while the clock runs.
-async fn handshake(target: &Target, ctx: &SshContext) -> Result<client::Handle<Client>, Refused> {
+/// `via` is the jump host the connection goes through (a direct-tcpip channel), or None
+/// for a TCP connection of its own.
+async fn handshake(
+    target: &Target,
+    ctx: &SshContext,
+    via: Option<&client::Handle<Client>>,
+) -> Result<client::Handle<Client>, Refused> {
     let seen = Arc::new(Mutex::new(None));
     let handler = Client {
         host: target.host.clone(),
@@ -298,12 +331,31 @@ async fn handshake(target: &Target, ctx: &SshContext) -> Result<client::Handle<C
     };
     let recorded = lock(&ctx.host_keys).recorded_algorithms(&target.host, target.port);
     let attempt = async {
-        let stream = tokio::net::TcpStream::connect((target.host.as_str(), target.port))
-            .await
-            .map_err(|e| unreachable(target, &e))?;
-        client::connect_stream(Arc::new(client_config(&recorded)), stream, handler)
-            .await
-            .map_err(|e| lost(target, &e))
+        let config = Arc::new(client_config(&recorded));
+        match via {
+            Some(jump) => {
+                let channel = jump
+                    .channel_open_direct_tcpip(
+                        target.host.as_str(),
+                        u32::from(target.port),
+                        "127.0.0.1",
+                        0,
+                    )
+                    .await
+                    .map_err(|e| through_jump_refused(target, &e))?;
+                client::connect_stream(config, channel.into_stream(), handler)
+                    .await
+                    .map_err(|e| lost(target, &e))
+            }
+            None => {
+                let stream = tokio::net::TcpStream::connect((target.host.as_str(), target.port))
+                    .await
+                    .map_err(|e| unreachable(target, &e))?;
+                client::connect_stream(config, stream, handler)
+                    .await
+                    .map_err(|e| lost(target, &e))
+            }
+        }
     };
     let result = match tokio::time::timeout(ctx.connect_timeout, attempt).await {
         Ok(result) => result,
@@ -342,6 +394,17 @@ fn unreachable(target: &Target, e: &std::io::Error) -> IpcError {
     IpcError::new(ErrorCode::RemoteDown, message)
         .with_detail(e.to_string())
         .retryable()
+}
+
+/// The jump host wouldn't open a way to the next server (its own rules, or the next
+/// server isn't reachable from it).
+fn through_jump_refused(target: &Target, e: &russh::Error) -> IpcError {
+    IpcError::new(
+        ErrorCode::RemoteDown,
+        format!("The jump host couldn't reach {}.", target.label()),
+    )
+    .with_detail(e.to_string())
+    .retryable()
 }
 
 fn lost(target: &Target, e: &russh::Error) -> IpcError {
@@ -392,7 +455,30 @@ pub async fn connect(
     ask: &dyn Questions,
 ) -> Result<SshSession, IpcError> {
     let target = Target::of(connection, ctx);
-    let handle = match handshake(&target, ctx).await {
+    // ProxyJump (B-32): each hop is a server of its own, its key checked and its sign-in
+    // asked, and each next one is reached through the one before.
+    let mut jumps: Vec<SshSession> = Vec::new();
+    for hop in &target.jumps {
+        let (hop_target, hop_connection) = Target::of_hop(hop, ctx);
+        let via = jumps.last().map(|s| &s.handle);
+        let session = connect_one(&hop_target, &hop_connection, ctx, ask, via).await?;
+        jumps.push(session);
+    }
+    let via = jumps.last().map(|s| &s.handle);
+    let mut session = connect_one(&target, connection, ctx, ask, via).await?;
+    session.jumps = jumps;
+    Ok(session)
+}
+
+/// One server's handshake and sign-in, over its own TCP connection or through `via`.
+async fn connect_one(
+    target: &Target,
+    connection: &Connection,
+    ctx: &SshContext,
+    ask: &dyn Questions,
+    via: Option<&client::Handle<Client>>,
+) -> Result<SshSession, IpcError> {
+    let handle = match handshake(target, ctx, via).await {
         Ok(handle) => handle,
         Err(Refused::NewKey(key, print)) => {
             let question = Question::HostKey {
@@ -402,24 +488,24 @@ pub async fn connect(
                 fingerprint: print.0,
             };
             if ask.ask(question).await != Answer::Yes {
-                return Err(cancelled(&target));
+                return Err(cancelled(target));
             }
             let (name, value) = lock(&ctx.host_keys).pin(&target.host, target.port, &key);
             if let Some(keep) = &ctx.on_pin {
                 keep(&name, &value);
             }
             // Again with the key now known; any other key this time is refused.
-            match handshake(&target, ctx).await {
+            match handshake(target, ctx, via).await {
                 Ok(handle) => handle,
                 Err(Refused::NewKey(_, print)) => {
-                    return Err(changed(&target, &crate::fingerprint(&key), &print));
+                    return Err(changed(target, &crate::fingerprint(&key), &print));
                 }
-                Err(Refused::Changed(old, new)) => return Err(changed(&target, &old, &new)),
+                Err(Refused::Changed(old, new)) => return Err(changed(target, &old, &new)),
                 Err(Refused::Revoked(key)) => return Err(revoked(&target.label(), &key)),
                 Err(Refused::Failed(e)) => return Err(e),
             }
         }
-        Err(Refused::Changed(old, new)) => return Err(changed(&target, &old, &new)),
+        Err(Refused::Changed(old, new)) => return Err(changed(target, &old, &new)),
         Err(Refused::Revoked(key)) => return Err(revoked(&target.label(), &key)),
         Err(Refused::Failed(e)) => return Err(e),
     };
@@ -435,8 +521,9 @@ pub async fn connect(
         port: target.port,
         user: target.user.clone(),
         notes: Vec::new(),
+        jumps: Vec::new(),
     };
-    if sign_in(&mut session, &target, &for_secret, ctx, ask).await? {
+    if sign_in(&mut session, target, &for_secret, ctx, ask).await? {
         Ok(session)
     } else {
         Err(IpcError::new(
@@ -469,10 +556,7 @@ async fn sign_in(
     };
     let offers = |method: MethodKind| offered.contains(&method);
     if offers(MethodKind::PublicKey) {
-        if !target.identities_only
-            && let Some(pipe) = &ctx.agent
-            && by_agent(session, target, pipe).await?
-        {
+        if !target.identities_only && by_agents(session, target, ctx).await? {
             return Ok(true);
         }
         for file in &target.identity_files {
@@ -490,12 +574,63 @@ async fn sign_in(
     Ok(false)
 }
 
-/// The Windows OpenSSH agent's keys; an agent that isn't running is no failure.
-async fn by_agent(session: &mut SshSession, target: &Target, pipe: &str) -> Result<bool, IpcError> {
-    let Ok(mut agent) = russh::keys::agent::client::AgentClient::connect_named_pipe(pipe).await
-    else {
-        return Ok(false);
-    };
+/// An SSH agent sign-in asks, in `agent_order`'s order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgentSource {
+    /// The Windows OpenSSH agent, at this named pipe.
+    OpenSsh(String),
+    /// PuTTY's Pageant (B-32).
+    Pageant,
+}
+
+/// The agents a sign-in asks, in order: the Windows OpenSSH agent, then Pageant.
+pub fn agent_order(ctx: &SshContext) -> Vec<AgentSource> {
+    let mut order: Vec<AgentSource> = ctx
+        .agent
+        .iter()
+        .cloned()
+        .map(AgentSource::OpenSsh)
+        .collect();
+    if ctx.pageant {
+        order.push(AgentSource::Pageant);
+    }
+    order
+}
+
+/// Signs in with each agent's keys in turn; an agent that isn't running is no failure.
+async fn by_agents(
+    session: &mut SshSession,
+    target: &Target,
+    ctx: &SshContext,
+) -> Result<bool, IpcError> {
+    use russh::keys::agent::client::AgentClient;
+    for source in agent_order(ctx) {
+        let signed_in = match source {
+            AgentSource::OpenSsh(pipe) => match AgentClient::connect_named_pipe(&pipe).await {
+                Ok(agent) => by_agent(session, target, agent).await?,
+                Err(_) => false,
+            },
+            AgentSource::Pageant => match AgentClient::connect_pageant().await {
+                Ok(agent) => by_agent(session, target, agent).await?,
+                Err(_) => false,
+            },
+        };
+        if signed_in {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// One agent's keys, each offered until the server takes one.
+async fn by_agent<S>(
+    session: &mut SshSession,
+    target: &Target,
+    mut agent: russh::keys::agent::client::AgentClient<S>,
+) -> Result<bool, IpcError>
+where
+    S: russh::keys::agent::client::AgentStream + Send + Unpin + 'static,
+{
     let Ok(identities) = agent.request_identities().await else {
         return Ok(false);
     };

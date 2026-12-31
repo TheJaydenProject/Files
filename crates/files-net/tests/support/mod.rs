@@ -111,6 +111,8 @@ struct State {
     requests: Mutex<HashMap<&'static str, u64>>,
     /// Exec requests answered.
     execs: AtomicU64,
+    /// Where direct-tcpip channels were asked to reach (`host:port`), in order.
+    forwards: Mutex<Vec<String>>,
 }
 
 /// A running server; dropped, it stops taking connections.
@@ -155,6 +157,7 @@ impl TestServer {
             sent_up: AtomicU64::new(0),
             requests: Mutex::new(HashMap::new()),
             execs: AtomicU64::new(0),
+            forwards: Mutex::new(Vec::new()),
         });
         let inner = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let inner_addr = inner.local_addr().unwrap();
@@ -202,6 +205,11 @@ impl TestServer {
     /// How many exec requests the server answered.
     pub fn exec_count(&self) -> u64 {
         self.state.execs.load(Ordering::SeqCst)
+    }
+
+    /// Where clients asked this server to forward (`host:port`), as a jump host.
+    pub fn forwards(&self) -> Vec<String> {
+        lock(&self.state.forwards).clone()
     }
 
     pub fn host_key(&self) -> PublicKey {
@@ -429,6 +437,32 @@ impl server::Handler for Conn {
     ) -> Result<(), Self::Error> {
         self.channels.insert(channel.id(), channel);
         reply.accept().await;
+        Ok(())
+    }
+
+    /// A jump host (B-32): the channel carries a TCP connection to the next hop.
+    async fn channel_open_direct_tcpip(
+        &mut self,
+        channel: Channel<Msg>,
+        host_to_connect: &str,
+        port_to_connect: u32,
+        _originator_address: &str,
+        _originator_port: u32,
+        reply: server::ChannelOpenHandle,
+        _session: &mut Session,
+    ) -> Result<(), Self::Error> {
+        lock(&self.state.forwards).push(format!("{host_to_connect}:{port_to_connect}"));
+        let Ok(port) = u16::try_from(port_to_connect) else {
+            return Ok(());
+        };
+        let Ok(mut next) = TcpStream::connect((host_to_connect, port)).await else {
+            return Ok(());
+        };
+        reply.accept().await;
+        tokio::spawn(async move {
+            let mut stream = channel.into_stream();
+            let _ = tokio::io::copy_bidirectional(&mut stream, &mut next).await;
+        });
         Ok(())
     }
 

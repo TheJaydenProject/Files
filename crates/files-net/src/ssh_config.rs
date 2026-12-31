@@ -11,6 +11,61 @@ pub struct HostSettings {
     /// In the order written; `~` and `%` tokens as written (the caller expands them).
     pub identity_files: Vec<String>,
     pub identities_only: bool,
+    /// `ProxyJump` (B-32): the hosts to cross first, in order; empty for none.
+    pub proxy_jump: Vec<JumpHop>,
+}
+
+/// One host a connection crosses on its way (`[user@]host[:port]`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JumpHop {
+    pub user: Option<String>,
+    pub host: String,
+    pub port: Option<u16>,
+}
+
+/// A `ProxyJump` value: comma-separated hops, each `[user@]host[:port]`, an
+/// `ssh://[user@]host[:port]` form, or a `[v6]:port` address; `none` is none. A value with
+/// a hop that doesn't read is no jump at all.
+pub fn parse_proxy_jump(value: &str) -> Vec<JumpHop> {
+    let value = value.trim();
+    if value.is_empty() || value.eq_ignore_ascii_case("none") {
+        return Vec::new();
+    }
+    value
+        .split(',')
+        .map(|hop| jump_hop(hop.trim()))
+        .collect::<Option<Vec<_>>>()
+        .unwrap_or_default()
+}
+
+/// One hop: `[user@]host[:port]`, `ssh://...` or `[user@][v6]:port`.
+fn jump_hop(text: &str) -> Option<JumpHop> {
+    let text = text.strip_prefix("ssh://").unwrap_or(text);
+    let (user, place) = match text.rsplit_once('@') {
+        Some((user, place)) if !user.is_empty() => (Some(user.to_owned()), place),
+        Some(_) => return None,
+        None => (None, text),
+    };
+    let (host, port) = if let Some(rest) = place.strip_prefix('[') {
+        let (host, after) = rest.split_once(']')?;
+        let port = match after.strip_prefix(':') {
+            Some(port) => Some(port.parse().ok()?),
+            None if after.is_empty() => None,
+            None => return None,
+        };
+        (host, port)
+    } else {
+        match place.rsplit_once(':') {
+            Some((host, port)) => (host, Some(port.parse().ok()?)),
+            None => (place, None),
+        }
+    };
+    let is_plain = !host.is_empty() && !host.chars().any(|c| c.is_whitespace() || c == '/');
+    is_plain.then(|| JumpHop {
+        user,
+        host: host.to_owned(),
+        port,
+    })
 }
 
 /// A parsed config file.
@@ -67,6 +122,7 @@ impl SshConfig {
     pub fn resolve(&self, alias: &str) -> HostSettings {
         let mut out = HostSettings::default();
         let mut identities_only = None;
+        let mut proxy_jump = None;
         for block in self
             .blocks
             .iter()
@@ -81,11 +137,15 @@ impl SshConfig {
                     "identitiesonly" if identities_only.is_none() => {
                         identities_only = Some(value.eq_ignore_ascii_case("yes"));
                     }
+                    "proxyjump" if proxy_jump.is_none() => {
+                        proxy_jump = Some(parse_proxy_jump(value));
+                    }
                     _ => {}
                 }
             }
         }
         out.identities_only = identities_only.unwrap_or(false);
+        out.proxy_jump = proxy_jump.unwrap_or_default();
         out
     }
 }
@@ -203,6 +263,51 @@ Host *
 "#;
 
     #[test]
+    fn proxyjump_parses_chain() {
+        let config = parse_ssh_config(
+            "Host inner\n  ProxyJump admin@bastion:2222,relay\nHost direct\n  ProxyJump none\nHost *\n  ProxyJump everyone-jump\n",
+        );
+        // The first value wins, as for every setting; hops in the order they're crossed.
+        assert_eq!(
+            config.resolve("inner").proxy_jump,
+            vec![
+                JumpHop {
+                    user: Some("admin".into()),
+                    host: "bastion".into(),
+                    port: Some(2222)
+                },
+                JumpHop {
+                    user: None,
+                    host: "relay".into(),
+                    port: None
+                },
+            ]
+        );
+        // `none` turns a jump from a later block off.
+        assert!(config.resolve("direct").proxy_jump.is_empty());
+        assert_eq!(config.resolve("other").proxy_jump.len(), 1);
+        // A bracketed IPv6 address with a port, and an ssh:// form.
+        assert_eq!(
+            parse_proxy_jump("[fe80::1]:2200,ssh://u@h:22"),
+            vec![
+                JumpHop {
+                    user: None,
+                    host: "fe80::1".into(),
+                    port: Some(2200)
+                },
+                JumpHop {
+                    user: Some("u".into()),
+                    host: "h".into(),
+                    port: Some(22)
+                },
+            ]
+        );
+        // Nothing usable is no jump.
+        assert!(parse_proxy_jump("").is_empty());
+        assert!(parse_proxy_jump("host:notaport").is_empty());
+    }
+
+    #[test]
     fn config_first_match_wins_and_wildcards_work() {
         let config = parse_ssh_config(CONFIG);
         // The first block's values win; later matching blocks fill what's left.
@@ -214,6 +319,7 @@ Host *
                 port: Some(2201),
                 identity_files: vec!["~/.ssh/id_ed25519".to_owned()],
                 identities_only: false,
+                proxy_jump: Vec::new(),
             }
         );
         // `*` matches any run of characters, and identity files add up in order.
