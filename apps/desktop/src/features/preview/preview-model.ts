@@ -33,7 +33,9 @@ const MEDIA_TYPES: Readonly<Record<string, string>> = {
   m4v: "video/mp4",
   webm: "video/webm",
   ogv: "video/ogg",
-  mov: "video/quicktime",
+  // WebView2 says "" for video/quicktime, yet plays the H.264 a .mov usually holds; one
+  // it can't decode fails as it loads and says so then (13A fix X24).
+  mov: "video/mp4",
   mkv: "video/x-matroska",
   mp3: "audio/mpeg",
   m4a: "audio/mp4",
@@ -112,6 +114,23 @@ export function mediaProblem(
   const mime = MEDIA_TYPES[extension];
   if (mime !== undefined && canPlayType(mime) !== "") return null;
   return `WebView2 can't play .${extension} files.`;
+}
+
+/**
+ * What the panel shows next: a player already playing the file stays, unless "Show the
+ * previewed file again" asked (its `reload` count rose). A file still being written
+ * changes on every write, and a new address each time restarted the player (13A fix
+ * X24).
+ */
+export function nextShown<T extends { kind: string }>(prev: T, next: T): T {
+  const playing = prev as { kind: string; path?: string; reload?: number };
+  const read = next as { kind: string; path?: string; reload?: number };
+  const isSamePlayer =
+    playing.kind === "media" &&
+    read.kind === "media" &&
+    playing.path === read.path &&
+    playing.reload === read.reload;
+  return isSamePlayer ? prev : next;
 }
 
 /**

@@ -159,8 +159,8 @@ fn thumb_response(answer: Result<Thumb, ThumbError>) -> Response<Vec<u8>> {
     }
 }
 
-/// How many documents a window keeps open at once; the oldest token goes first. A
-/// viewer's strip holds a few dozen thumbnails besides its picture.
+/// How many documents a window keeps open at once; the token used least lately goes
+/// first. A viewer's strip holds a few dozen thumbnails besides its picture.
 const TOKENS_PER_WINDOW: usize = 64;
 
 /// Documents opened for a window's pages (`files-file`, DESIGN 7.2): each token is
@@ -205,13 +205,18 @@ impl FileTokens {
         self.mint_as(window, path, Serve::PdfPage(px))
     }
 
-    /// The file `token` names, and how it's served, when it was made for `window`.
+    /// The file `token` names, and how it's served, when it was made for `window`. Asked
+    /// for, it becomes the newest, so the one used least lately goes first: a long
+    /// playback keeps asking for parts and outlives later previews (13A fix X24).
     pub fn source(&self, window: &str, token: &str) -> Option<(PathBuf, Serve)> {
-        let tokens = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        tokens
+        let mut tokens = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let at = tokens
             .iter()
-            .find(|t| t.token == token && t.window == window)
-            .map(|t| (t.path.clone(), t.serve))
+            .position(|t| t.token == token && t.window == window)?;
+        let used = tokens.remove(at);
+        let found = (used.path.clone(), used.serve);
+        tokens.push(used);
+        Some(found)
     }
 
     fn mint_as(&self, window: &str, path: PathBuf, serve: Serve) -> String {
@@ -659,10 +664,11 @@ fn mime_of(path: &Path) -> &'static str {
         "svg" => "image/svg+xml",
         "avif" => "image/avif",
         // Video and sound the preview plays (B-27): the media pipeline goes by the type.
-        "mp4" | "m4v" => "video/mp4",
+        // A .mov usually holds the H.264 WebView2 plays as MP4, and it refuses QuickTime's
+        // own type (13A fix X24); one it can't decode fails as it loads.
+        "mp4" | "m4v" | "mov" => "video/mp4",
         "webm" => "video/webm",
         "ogv" => "video/ogg",
-        "mov" => "video/quicktime",
         "mkv" => "video/x-matroska",
         "mp3" => "audio/mpeg",
         "m4a" => "audio/mp4",
@@ -765,6 +771,8 @@ pub(crate) mod tests {
             ("a.flac", "audio/flac"),
             ("a.webm", "video/webm"),
             ("a.MP4", "video/mp4"),
+            // 13A fix X24: the H.264 a .mov usually holds plays as MP4.
+            ("a.mov", "video/mp4"),
         ] {
             assert_eq!(mime_of(Path::new(name)), mime, "{name}");
         }
@@ -867,6 +875,29 @@ pub(crate) mod tests {
         assert!(
             tokens.path("files-2", &other).is_some(),
             "another window's stays"
+        );
+    }
+
+    #[test]
+    fn a_token_in_use_outlives_newer_ones_left_unused() {
+        // 13A fix X24 (review B-M2): a long playback keeps asking for parts with its
+        // token, so 64 later previews don't end it; the one used least lately goes.
+        let tokens = FileTokens::default();
+        let playing = tokens.mint("main", PathBuf::from(r"C:\film.mp4"));
+        let idle = tokens.mint("main", PathBuf::from(r"C:\idle.png"));
+        for n in 2..TOKENS_PER_WINDOW {
+            tokens.mint("main", PathBuf::from(format!(r"C:\{n}")));
+        }
+        assert!(
+            tokens.source("main", &playing).is_some(),
+            "a part asked for"
+        );
+        tokens.mint("main", PathBuf::from(r"C:\one-more.png"));
+        assert!(tokens.source("main", &playing).is_some(), "still playing");
+        assert_eq!(
+            tokens.path("main", &idle),
+            None,
+            "the least used lately went"
         );
     }
 

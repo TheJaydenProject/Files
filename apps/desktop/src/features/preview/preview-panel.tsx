@@ -13,6 +13,7 @@ import { MediaPreview } from "./media-preview";
 import {
   asksBeforeReading,
   decodeText,
+  nextShown,
   onlineOnlyNote,
   previewKind,
   TEXT_LIMIT,
@@ -47,7 +48,16 @@ type Shown =
   | { kind: "online"; text: string }
   | { kind: "text"; text: string; note: string | null }
   | { kind: "picture"; url: string; isPdf: boolean }
-  | { kind: "media"; media: "video" | "audio"; url: string; name: string }
+  | {
+      kind: "media";
+      media: "video" | "audio";
+      url: string;
+      name: string;
+      /** The file and the "Show again" count it was read for: a growing file keeps
+       * playing (X24). */
+      path: string;
+      reload: number;
+    }
   /** A kind Files can't read, offered to Windows' preview handler for it (B-26). */
   | { kind: "handler"; path: string; fallback: string };
 
@@ -59,6 +69,7 @@ async function load(
   path: string,
   name: string,
   kind: "text" | "picture" | "pdf" | "video" | "audio",
+  reload: number,
 ): Promise<Shown> {
   const opened =
     kind === "pdf"
@@ -69,7 +80,7 @@ async function load(
   }
   const { url, size } = opened.data;
   if (kind === "video" || kind === "audio") {
-    return { kind: "media", media: kind, url, name };
+    return { kind: "media", media: kind, url, name, path, reload };
   }
   if (kind !== "text") return { kind: "picture", url, isPdf: kind === "pdf" };
   try {
@@ -157,8 +168,8 @@ export function PreviewPanel({
     }
     let isCurrent = true;
     const timer = setTimeout(() => {
-      void load(path, name, kind).then((next) => {
-        if (isCurrent) setShown(next);
+      void load(path, name, kind, reload).then((next) => {
+        if (isCurrent) setShown((prev) => nextShown(prev, next));
       });
     }, SETTLE_MS);
     return () => {

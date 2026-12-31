@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { asksBeforeReading, onlineOnlyNote } from "./preview-model";
+import { asksBeforeReading, nextShown, onlineOnlyNote } from "./preview-model";
 
 test("an online-only file asks before its preview reads it (13A fix X4)", () => {
   // Reading an online-only OneDrive file downloads it: the person asks first.
@@ -72,6 +72,27 @@ const chromium = (mime: string) =>
   )
     ? "maybe"
     : "";
+
+test("a file still being written keeps playing as it grows (13A fix X24)", () => {
+  const playing = { kind: "media", path: "C:\\rec.mp4", reload: 0, url: "a" };
+  // Read again because it changed: the same file, not asked again, keeps its player.
+  const grown = { ...playing, url: "b" };
+  expect(nextShown(playing, grown)).toBe(playing);
+  // "Show the previewed file again", another file, or another kind: the new one.
+  const asked = { ...grown, reload: 1 };
+  expect(nextShown(playing, asked)).toBe(asked);
+  const other = { ...grown, path: "C:\\other.mp4" };
+  expect(nextShown(playing, other)).toBe(other);
+  const text = { kind: "text" };
+  expect(nextShown<{ kind: string }>(playing, text)).toBe(text);
+});
+
+test("a .mov is tried as the MP4 it usually holds (13A fix X24)", () => {
+  // WebView2 says "" for video/quicktime yet plays the H.264 a .mov usually holds; one
+  // it can't decode fails as it loads and says so then.
+  expect(chromium("video/quicktime")).toBe("");
+  expect(mediaProblem("clip.mov", chromium)).toBeNull();
+});
 
 test("mp4 and mp3 play (B-27)", () => {
   expect(previewKind("recording.mp4", 900 * MB)).toBe("video");
