@@ -53,8 +53,8 @@ export const NUMBER_RANGES: Readonly<
   "cache.look_seconds": { min: 5, max: 86_400 },
   // At most a week; 0: until turned off.
   "awake.hours": { min: 0, max: 168 },
-  // A walk's caps (B-34): deeper than 64 levels or past 50 million entries isn't a
-  // folder anyone sizes, and a walk needs at least one level and some entries.
+  // A walk's caps (B-34): deeper than 64 levels isn't a folder anyone sizes, and a walk
+  // needs at least one level and some entries.
   "sizes.max_depth": { min: 1, max: 64 },
   // Each entry a walk keeps takes memory: 5 million is about 1 GB (13A fix X19).
   "sizes.max_entries": { min: 1000, max: 5_000_000 },
