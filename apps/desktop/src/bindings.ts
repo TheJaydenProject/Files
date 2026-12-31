@@ -26,8 +26,7 @@ export const commands = {
 	layoutGet: (options?: InvokeOptions) => typedError<WindowLayoutDto_Serialize, IpcError_Serialize>(__TAURI_INVOKE("layout_get", undefined, options)),
 	/** Keeps the window's tabs; state.toml gets every window's at most twice a second. */
 	layoutSave: (request: LayoutSaveRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("layout_save", { request }, options)),
-	/** The saved workspaces' names, in the order they were first saved (B-38). */
-	workspaceList: (options?: InvokeOptions) => __TAURI_INVOKE<string[]>("workspace_list", undefined, options),
+	workspaceList: (options?: InvokeOptions) => __TAURI_INVOKE<WorkspaceList>("workspace_list", undefined, options),
 	/** Save workspace…: keeps the window tab as `name`, replacing a workspace of that name. */
 	workspaceSave: (request: WorkspaceSaveRequest_Deserialize, options?: InvokeOptions) => typedError<null, IpcError_Serialize>(__TAURI_INVOKE("workspace_save", { request }, options)),
 	/** Open workspace…: the layout kept as `name`, for the window tab shown to take. */
@@ -6107,6 +6106,15 @@ export type WindowNewRequest_Serialize = {
  */
 export type WindowStateChanged = {
 	maximized: boolean,
+};
+
+/**
+ *  The saved workspaces' names, in the order they were first saved (B-38), and how many
+ *  entries in state.toml didn't read: they stay there as they are (13A fix X28).
+ */
+export type WorkspaceList = {
+	names: string[],
+	unread: number,
 };
 
 export type WorkspaceSaveRequest = WorkspaceSaveRequest_Serialize | WorkspaceSaveRequest_Deserialize;

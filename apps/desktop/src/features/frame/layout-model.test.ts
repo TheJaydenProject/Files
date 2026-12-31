@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import {
   defaultLayout,
+  keepClosedTabs,
   type Layout,
   layoutFromDto,
   layoutReducer,
@@ -10,6 +11,8 @@ import {
 } from "./layout-model";
 
 const HOME = "C:\\Users\\u";
+/** A saved tab at `place`, as a workspace keeps one. */
+const tabAt = (place: string) => newTab(place);
 const two: Layout = defaultLayout(HOME);
 
 const shown = (p: PaneLayout | undefined) => p?.tabs[p.active]?.place;
@@ -25,6 +28,41 @@ test("split clamps to 0.15–0.85", () => {
   expect(layoutReducer(two, { type: "split", value: 0.01 }).frame.split).toBe(
     0.15,
   );
+});
+
+test("opening a workspace keeps each pane's closed tabs and adds the ones it replaced", () => {
+  // 13A fix X29 (review B-M8): Ctrl+Shift+T brings back the tabs a workspace replaced.
+  const before = layoutFromDto(
+    {
+      frame: { source: 0, split: 0.5, tree: true },
+      panes: [
+        { tab: [{ ...tabAt("C:\\a") }, { ...tabAt("C:\\b") }], active: 1 },
+        { tab: [{ ...tabAt("D:\\c") }], active: 0 },
+      ],
+    },
+    HOME,
+  );
+  const withClosed: Layout = {
+    ...before,
+    panes: before.panes.map((p, i) =>
+      i === 0 ? { ...p, closed: [{ tab: tabAt("C:\\old"), index: 0 }] } : p,
+    ),
+  };
+  const next = layoutFromDto(
+    {
+      frame: { source: 1, split: 0.3, tree: false },
+      panes: [{ tab: [tabAt("E:\\w")], active: 0 }],
+    },
+    HOME,
+  );
+  const opened = keepClosedTabs(withClosed, next);
+  expect(opened.panes.map(shown)).toEqual(["E:\\w", HOME]);
+  expect(opened.panes[0]?.closed.map((c) => [c.tab.place, c.index])).toEqual([
+    ["C:\\old", 0],
+    ["C:\\a", 0],
+    ["C:\\b", 1],
+  ]);
+  expect(opened.panes[1]?.closed.map((c) => c.tab.place)).toEqual(["D:\\c"]);
 });
 
 test("a new layout opens two panes at home, split in the middle", () => {

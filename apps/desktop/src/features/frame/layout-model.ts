@@ -4,6 +4,7 @@ import type {
   SortSpec,
 } from "../../bindings";
 import {
+  CLOSED_LIMIT,
   newTab,
   nextTabKey,
   type PaneTabs,
@@ -112,6 +113,28 @@ export function layoutFromDto(
       tree,
     },
     panes,
+  };
+}
+
+/**
+ * `next` with each pane's closed tabs kept from `before`, and the tabs `next` replaced
+ * added to them, so Ctrl+Shift+T brings those back (13A fix X29).
+ */
+export function keepClosedTabs(before: Layout, next: Layout): Layout {
+  return {
+    ...next,
+    panes: next.panes.map((pane, i) => {
+      const old = before.panes[i];
+      if (old === undefined) return pane;
+      const replaced = old.tabs.map((tab, index) => ({
+        tab: tabLayout(tab),
+        index,
+      }));
+      return {
+        ...pane,
+        closed: [...old.closed, ...replaced].slice(-CLOSED_LIMIT),
+      };
+    }),
   };
 }
 

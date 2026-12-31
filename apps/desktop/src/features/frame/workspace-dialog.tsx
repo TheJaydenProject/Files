@@ -29,14 +29,28 @@ const TITLES = {
  * workspaces kept. Saving under a name that's taken replaces that workspace, and the
  * button says so.
  */
+/** What's said of entries state.toml holds that didn't read (13A fix X28). */
+function unreadNote(unread: number): string | null {
+  if (unread <= 0) return null;
+  return unread === 1
+    ? "1 saved workspace in state.toml couldn't be read. Files keeps it there as it is."
+    : `${unread} saved workspaces in state.toml couldn't be read. Files keeps them there as they are.`;
+}
+
 export function WorkspaceDialog({ ask, deps, onClose }: WorkspaceDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null);
-  const firstRef = useRef<HTMLInputElement & HTMLButtonElement>(null);
+  // Save starts in its name box. Open and Delete start on the list, or on Cancel when
+  // none is kept: never on a name, which acts at once, so a held Enter from the palette
+  // does nothing (X29).
+  const firstRef = useRef<
+    HTMLInputElement & HTMLButtonElement & HTMLUListElement
+  >(null);
   const [name, setName] = useState("");
   const [error, setError] = useState<string | null>(null);
   useModalDialog(dialogRef, firstRef);
   const isSave = ask.mode === "save";
   const replaces = isSave ? replacesWorkspace(name, ask.names) : null;
+  const note = unreadNote(ask.unread);
 
   const save = async () => {
     const problem = await saveWorkspaceAs(name, deps);
@@ -91,19 +105,29 @@ export function WorkspaceDialog({ ask, deps, onClose }: WorkspaceDialogProps) {
           </label>
         </div>
       )}
+      {note !== null && <p className="palette-empty">{note}</p>}
       {ask.names.length === 0 && !isSave ? (
-        <p className="palette-empty">
-          No workspaces are kept yet. Save workspace… keeps the window tab
-          shown.
-        </p>
+        note === null && (
+          <p className="palette-empty">
+            No workspaces are kept yet. Save workspace… keeps the window tab
+            shown.
+          </p>
+        )
       ) : (
-        <ul className="workspace-names" aria-label="Workspaces kept">
-          {ask.names.map((kept, i) => (
+        <ul
+          ref={isSave ? undefined : firstRef}
+          tabIndex={isSave ? undefined : -1}
+          className="workspace-names"
+          aria-label="Workspaces kept"
+        >
+          {ask.names.map((kept) => (
             <li key={kept}>
               <button
-                ref={!isSave && i === 0 ? firstRef : undefined}
                 type="button"
                 className="button"
+                aria-label={
+                  ask.mode === "delete" ? `Delete ${kept}` : undefined
+                }
                 onClick={() => {
                   if (isSave) setName(kept);
                   else void choose(kept);
@@ -133,6 +157,7 @@ export function WorkspaceDialog({ ask, deps, onClose }: WorkspaceDialogProps) {
           </button>
         )}
         <button
+          ref={!isSave && ask.names.length === 0 ? firstRef : undefined}
           type="button"
           className="button"
           aria-keyshortcuts="Escape"

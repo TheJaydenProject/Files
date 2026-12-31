@@ -7,10 +7,12 @@ import { setOverlay } from "../../overlay";
 import { frameControls } from "./active-frame";
 import type { WorkspaceDeps } from "./workspaces";
 
-/** What the workspace dialog shows: its mode and the names kept. */
+/** What the workspace dialog shows: its mode, the names kept, and how many entries in
+ * state.toml didn't read (13A fix X28). */
 export interface WorkspaceAsk {
   mode: WorkspaceMode;
   names: string[];
+  unread: number;
 }
 
 let ask: WorkspaceAsk | null = null;
@@ -22,8 +24,8 @@ export function workspaceAskNow(): WorkspaceAsk | null {
 /** Opens the workspace dialog in `mode`, with the names kept now. */
 export const workspaceControls: WorkspaceControls = {
   ask: (mode) => {
-    void commands.workspaceList().then((names) => {
-      ask = { mode, names };
+    void commands.workspaceList().then(({ names, unread }) => {
+      ask = { mode, names, unread };
       setOverlay("workspace");
     });
   },

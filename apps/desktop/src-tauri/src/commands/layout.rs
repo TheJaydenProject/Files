@@ -103,11 +103,22 @@ pub struct WorkspaceSaveRequest {
     pub layout: LayoutDto,
 }
 
-/// The saved workspaces' names, in the order they were first saved (B-38).
+/// The saved workspaces' names, in the order they were first saved (B-38), and how many
+/// entries in state.toml didn't read: they stay there as they are (13A fix X28).
+#[derive(Debug, Serialize, specta::Type)]
+pub struct WorkspaceList {
+    pub names: Vec<String>,
+    pub unread: u32,
+}
+
 #[tauri::command(async)]
-pub fn workspace_list(state: tauri::State<'_, AppState>) -> Vec<String> {
+pub fn workspace_list(state: tauri::State<'_, AppState>) -> WorkspaceList {
     let (saved, _) = files_settings::State::load(state.settings.dir());
-    saved.workspaces.into_iter().map(|w| w.name).collect()
+    WorkspaceList {
+        names: saved.workspaces.into_iter().map(|w| w.name).collect(),
+        unread: u32::try_from(files_settings::unreadable_workspaces(state.settings.dir()))
+            .unwrap_or(u32::MAX),
+    }
 }
 
 /// Save workspace…: keeps the window tab as `name`, replacing a workspace of that name.

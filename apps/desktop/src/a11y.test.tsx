@@ -639,7 +639,7 @@ const SCREENS: [string, () => ReactElement][] = [
       `Workspace (${mode})`,
       () => (
         <WorkspaceDialog
-          ask={{ mode, names: ["work", "photos"] }}
+          ask={{ mode, names: ["work", "photos"], unread: 0 }}
           deps={workspaceDeps}
           onClose={noop}
         />
@@ -650,7 +650,17 @@ const SCREENS: [string, () => ReactElement][] = [
     "Workspace (none kept)",
     () => (
       <WorkspaceDialog
-        ask={{ mode: "open", names: [] }}
+        ask={{ mode: "open", names: [], unread: 0 }}
+        deps={workspaceDeps}
+        onClose={noop}
+      />
+    ),
+  ],
+  [
+    "Workspace (one unreadable)",
+    () => (
+      <WorkspaceDialog
+        ask={{ mode: "delete", names: ["work"], unread: 1 }}
         deps={workspaceDeps}
         onClose={noop}
       />

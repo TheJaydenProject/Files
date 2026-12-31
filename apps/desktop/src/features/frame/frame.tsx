@@ -21,6 +21,7 @@ import { Tree } from "../tree/tree";
 import { setFrameControls } from "./active-frame";
 import {
   clampSplit,
+  keepClosedTabs,
   type Layout,
   type LayoutAction,
   layoutFromDto,
@@ -350,8 +351,10 @@ export function Frame({
         if (name !== null) showOnceMounted(key, folder, name);
       },
       currentLayout: () => layoutToDto(layoutRef.current),
-      // The tabs that go stop their listings (the effect above); the new ones list.
-      restoreLayout: (saved) => update((l) => layoutFromDto(saved, l.home)),
+      // The tabs that go stop their listings (the effect above); the new ones list. The
+      // tabs replaced join each pane's closed tabs, for Ctrl+Shift+T (X29).
+      restoreLayout: (saved) =>
+        update((l) => keepClosedTabs(l, layoutFromDto(saved, l.home))),
       openPlace: (place, fromTab, where) => {
         const holds = (p: Layout["panes"][number]) =>
           p.tabs.some((t) => t.key === fromTab);

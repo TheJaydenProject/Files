@@ -29,7 +29,7 @@ pub use state::{
     PaletteState, PaneState, RecentFolder, RecentState, STATE_VERSION, SavedWindow, State,
     TabState, WindowGeometry, WindowTabState, WorkspaceState, delete_workspace, save_captures,
     save_editor, save_flags, save_link_peers, save_palette, save_recent, save_ssh_keys,
-    save_windows, save_workspace, update_link_host, update_ssh_key,
+    save_windows, save_workspace, unreadable_workspaces, update_link_host, update_ssh_key,
 };
 pub use store::{EditError, SettingsProblem, TomlStore};
 pub use time::{datetime_from_unix_ms, unix_ms_of};

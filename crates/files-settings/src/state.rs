@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use files_core::SortField;
 use serde::{Deserialize, Serialize};
 use toml::value::Datetime;
@@ -56,44 +58,135 @@ pub struct WorkspaceState {
 }
 
 /// Saves `layout` as workspace `name`, replacing one of that name in any case, and keeps
-/// the rest of `state.toml`. The list is read as it is now, so a hand edit is kept.
+/// the rest of `state.toml`, unreadable entries included.
 pub fn save_workspace(dir: &DataDir, name: &str, layout: &WindowTabState) -> Result<(), EditError> {
-    let (state, _) = State::load(dir);
-    let mut workspaces = state.workspaces;
-    let saved = WorkspaceState {
-        name: name.to_owned(),
-        layout: layout.clone(),
-    };
-    match workspaces
-        .iter_mut()
-        .find(|w| w.name.to_lowercase() == name.to_lowercase())
-    {
-        Some(kept) => *kept = saved,
-        None => workspaces.push(saved),
-    }
-    save_workspaces(dir, &workspaces)
+    let saved = workspace_table(
+        &dir.state(),
+        &WorkspaceState {
+            name: name.to_owned(),
+            layout: layout.clone(),
+        },
+    )?;
+    edit_workspaces(dir, |list| {
+        match (0..list.len()).find(|&at| list.get(at).is_some_and(|t| is_named(t, name))) {
+            Some(at) => {
+                if let Some(kept) = list.get_mut(at) {
+                    *kept = saved;
+                }
+            }
+            None => list.push(saved),
+        }
+    })
 }
 
 /// Takes workspace `name` (in any case) out of `state.toml`; nothing else changes.
 pub fn delete_workspace(dir: &DataDir, name: &str) -> Result<(), EditError> {
     let (state, _) = State::load(dir);
-    let mut workspaces = state.workspaces;
-    let before = workspaces.len();
-    workspaces.retain(|w| w.name.to_lowercase() != name.to_lowercase());
-    if workspaces.len() == before {
+    if !state.workspaces.iter().any(|w| is_same_name(&w.name, name)) {
         return Ok(());
     }
-    save_workspaces(dir, &workspaces)
+    edit_workspaces(dir, |list| {
+        while let Some(at) =
+            (0..list.len()).find(|&at| list.get(at).is_some_and(|t| is_named(t, name)))
+        {
+            list.remove(at);
+        }
+    })
 }
 
-/// Writes `[[workspace]]`; none leaves no key behind.
-fn save_workspaces(dir: &DataDir, workspaces: &[WorkspaceState]) -> Result<(), EditError> {
+/// How many `[[workspace]]` entries in `state.toml` don't read as workspaces: they stay
+/// in the file as they are, and the list of workspaces says so.
+pub fn unreadable_workspaces(dir: &DataDir) -> usize {
+    let Ok(table) = TomlStore::open(&dir.state()).and_then(|store| {
+        store
+            .text()
+            .parse::<toml::Table>()
+            .map_err(|e| SettingsProblem::whole_file(&dir.state(), e.to_string()))
+    }) else {
+        return 0;
+    };
+    let mut bad = Vec::new();
+    let _: Vec<WorkspaceState> = entries(&table, "workspace", &mut bad);
+    bad.len()
+}
+
+fn is_same_name(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
+}
+
+fn is_named(table: &toml_edit::Table, name: &str) -> bool {
+    table
+        .get("name")
+        .and_then(toml_edit::Item::as_str)
+        .is_some_and(|kept| is_same_name(kept, name))
+}
+
+/// `saved` as one `[[workspace]]` table.
+fn workspace_table(path: &Path, saved: &WorkspaceState) -> Result<toml_edit::Table, EditError> {
     #[derive(Serialize)]
     struct Doc<'a> {
-        #[serde(rename = "workspace", skip_serializing_if = "<[_]>::is_empty")]
-        workspaces: &'a [WorkspaceState],
+        workspace: [&'a WorkspaceState; 1],
     }
-    save_keys(dir, &Doc { workspaces }, &["workspace"])
+    let own = |message: String| EditError::from(SettingsProblem::whole_file(path, message));
+    let text = toml::to_string(&Doc { workspace: [saved] }).map_err(|e| own(e.to_string()))?;
+    let mut doc = text
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|e| own(e.to_string()))?;
+    match doc.remove("workspace") {
+        Some(toml_edit::Item::ArrayOfTables(mut list)) if !list.is_empty() => Ok(list.remove(0)),
+        _ => Err(own("the workspace didn't write as a table".to_owned())),
+    }
+}
+
+/// Edits `[[workspace]]` as it is on disk now, under the state file's lock, as raw
+/// tables: an entry that doesn't read as a workspace is kept as it is, so one bad entry
+/// never costs the others (13A fix X28). An empty list leaves no key behind.
+fn edit_workspaces(
+    dir: &DataDir,
+    change: impl FnOnce(&mut toml_edit::ArrayOfTables),
+) -> Result<(), EditError> {
+    TomlStore::edit_or_reset(&dir.state(), |store| {
+        let is_list = matches!(
+            store.doc_mut().get("workspace"),
+            None | Some(toml_edit::Item::ArrayOfTables(_))
+        );
+        if !is_list {
+            return Err(store.problem_here(
+                "workspace isn't a list of [[workspace]] tables, so Files leaves it as it is"
+                    .to_owned(),
+            ));
+        }
+        // A later version migrates by this number (DESIGN 8.7).
+        if !store.contains("version") {
+            store.set("version", toml_edit::value(1))?;
+        }
+        let doc = store.doc_mut();
+        let mut list = match doc.remove("workspace") {
+            Some(toml_edit::Item::ArrayOfTables(list)) => list,
+            _ => toml_edit::ArrayOfTables::new(),
+        };
+        change(&mut list);
+        list.iter_mut().for_each(forget_positions);
+        if !list.is_empty() {
+            doc.insert("workspace", toml_edit::Item::ArrayOfTables(list));
+        }
+        Ok(())
+    })
+    .map(|_| ())
+}
+
+/// Lets `table`, and the tables inside it, be written where they stand in the document,
+/// after the table before them: a position kept from the file, or from the document a new
+/// entry was made in, would interleave one entry's `[[workspace.pane]]` with another's.
+fn forget_positions(table: &mut toml_edit::Table) {
+    table.set_position(None);
+    for (_, item) in table.iter_mut() {
+        match item {
+            toml_edit::Item::Table(inner) => forget_positions(inner),
+            toml_edit::Item::ArrayOfTables(list) => list.iter_mut().for_each(forget_positions),
+            _ => {}
+        }
+    }
 }
 
 /// `[link]` in state.toml: `[[link.peer]]` (DESIGN 8.3).
@@ -259,7 +352,7 @@ impl State {
             editor: section(&table, "editor", &mut bad),
             link: section(&table, "link", &mut bad),
             link_hosts: section(&table, "link_hosts", &mut bad),
-            workspaces: section(&table, "workspace", &mut bad),
+            workspaces: entries(&table, "workspace", &mut bad),
         };
         let problem = (!bad.is_empty()).then(|| {
             SettingsProblem::whole_file(
@@ -318,6 +411,34 @@ fn section<T: serde::de::DeserializeOwned + Default>(
             bad.push(format!("[{key}] {}", e.message().trim()));
             T::default()
         })
+}
+
+/// The entries of list `key` that read, each on its own: one that doesn't is named in
+/// `bad` by its place and costs only itself (13A fix X28).
+fn entries<T: serde::de::DeserializeOwned>(
+    table: &toml::Table,
+    key: &str,
+    bad: &mut Vec<String>,
+) -> Vec<T> {
+    let Some(value) = table.get(key) else {
+        return Vec::new();
+    };
+    let Some(items) = value.as_array() else {
+        bad.push(format!("[{key}] isn't a list"));
+        return Vec::new();
+    };
+    items
+        .iter()
+        .enumerate()
+        .filter_map(|(at, item)| {
+            item.clone()
+                .try_into()
+                .map_err(|e: toml::de::Error| {
+                    bad.push(format!("[{key} {}] {}", at + 1, e.message().trim()));
+                })
+                .ok()
+        })
+        .collect()
 }
 
 /// Where a window was: its outer edges in physical pixels, the monitor it was on (its
@@ -694,5 +815,38 @@ mod tests {
         delete_workspace(&data, "photos").unwrap();
         let text = std::fs::read_to_string(data.state()).unwrap();
         assert!(!text.contains("workspace"), "{text}");
+    }
+
+    #[test]
+    fn one_unreadable_workspace_costs_only_itself() {
+        // 13A fix X28 (review B-M7): a hand edit left one entry that doesn't read. The
+        // others still show, the problem names that one, and saving or deleting another
+        // keeps it in the file as it was.
+        let dir = tempfile::tempdir().unwrap();
+        let data = DataDir::at(dir.path().to_path_buf());
+        save_workspace(&data, "work", &layout_at(r"C:\", "work")).unwrap();
+        let mut text = std::fs::read_to_string(data.state()).unwrap();
+        text.push_str("\n[[workspace]]\nname = 5\n");
+        std::fs::write(data.state(), &text).unwrap();
+
+        let (state, problem) = State::load(&data);
+        let names: Vec<&str> = state.workspaces.iter().map(|w| w.name.as_str()).collect();
+        assert_eq!(names, ["work"]);
+        let problem = problem.expect("the unreadable entry is named").to_string();
+        assert!(problem.contains("[workspace 2]"), "{problem}");
+        assert_eq!(unreadable_workspaces(&data), 1);
+
+        save_workspace(&data, "home", &layout_at(r"D:\", "home")).unwrap();
+        delete_workspace(&data, "work").unwrap();
+        let text = std::fs::read_to_string(data.state()).unwrap();
+        assert!(
+            text.contains("name = 5"),
+            "the unreadable entry is kept: {text}"
+        );
+        assert!(text.contains("name = \"home\""), "{text}");
+        assert!(!text.contains("name = \"work\""), "{text}");
+        let (state, _) = State::load(&data);
+        let names: Vec<&str> = state.workspaces.iter().map(|w| w.name.as_str()).collect();
+        assert_eq!(names, ["home"]);
     }
 }
