@@ -1116,15 +1116,15 @@ export type BookToken_Serialize = {
 };
 
 /**
- *  `[books]`: the books folder and server, and Part II's reading settings (DESIGN 8.2,
- *  FR-13). The reader keeps each number in its range and step and each choice among its
+ *  `[books]`: the books folder and server, and the reading settings (DESIGN 8.2, FR-13,
+ *  Part II "Books reading settings"). The reader keeps each number in its range and step and each choice among its
  *  own (the catalog in apps/desktop's books settings-model.ts); unknown keys are kept.
  */
 export type BooksConfig = BooksConfig_Serialize | BooksConfig_Deserialize;
 
 /**
- *  `[books]`: the books folder and server, and Part II's reading settings (DESIGN 8.2,
- *  FR-13). The reader keeps each number in its range and step and each choice among its
+ *  `[books]`: the books folder and server, and the reading settings (DESIGN 8.2, FR-13,
+ *  Part II "Books reading settings"). The reader keeps each number in its range and step and each choice among its
  *  own (the catalog in apps/desktop's books settings-model.ts); unknown keys are kept.
  */
 export type BooksConfig_Deserialize = {
@@ -1138,15 +1138,19 @@ export type BooksConfig_Deserialize = {
 	mono?: string,
 	/**  Text size, 50 to 300 %. */
 	size?: number,
+	/**  Text weight, 100 to 900; 400 is regular. */
 	weight?: number,
 	/**  The smallest text, in pixels; 0 is none. */
 	min_size?: number,
+	/**  Line height, as a multiple of the text size. */
 	line_height?: number | null,
 	/**  Space between paragraphs, in em. */
 	paragraph?: number | null,
 	/**  First-line indent, in em. */
 	indent?: number | null,
+	/**  Word spacing, in em. */
 	word_spacing?: number | null,
+	/**  Letter spacing, in em. */
 	letter_spacing?: number | null,
 	/**  Top and bottom margins, in pixels. */
 	margin?: number,
@@ -1156,24 +1160,31 @@ export type BooksConfig_Deserialize = {
 	measure?: number,
 	/**  `book`, `justify` or `left`. */
 	align?: string,
+	/**  Hyphenate words at the ends of lines. */
 	hyphenate?: boolean,
+	/**  The chapter's title above the page. */
 	chapter_title?: boolean,
+	/**  Where you are in the chapter, below the page. */
 	page_progress?: boolean,
+	/**  A line along the bottom showing how far through the book you are. */
 	progress_line?: boolean,
 	/**  `files`, `light`, `sepia`, `dark` or `custom` ("Your own"). */
 	theme?: string,
+	/**  Your own theme's text colour, as `#rrggbb`. */
 	text_color?: string,
+	/**  Your own theme's page colour, as `#rrggbb`. */
 	page_color?: string,
 	/**  `keep`, `fit` or `replace`. */
 	book_colors?: string,
+	/**  Pictures shown inverted, for a dark theme. */
 	invert_pictures?: boolean,
 	/**  `keep` or `override`. */
 	styles?: string,
 };
 
 /**
- *  `[books]`: the books folder and server, and Part II's reading settings (DESIGN 8.2,
- *  FR-13). The reader keeps each number in its range and step and each choice among its
+ *  `[books]`: the books folder and server, and the reading settings (DESIGN 8.2, FR-13,
+ *  Part II "Books reading settings"). The reader keeps each number in its range and step and each choice among its
  *  own (the catalog in apps/desktop's books settings-model.ts); unknown keys are kept.
  */
 export type BooksConfig_Serialize = {
@@ -1187,15 +1198,19 @@ export type BooksConfig_Serialize = {
 	mono: string,
 	/**  Text size, 50 to 300 %. */
 	size: number,
+	/**  Text weight, 100 to 900; 400 is regular. */
 	weight: number,
 	/**  The smallest text, in pixels; 0 is none. */
 	min_size: number,
+	/**  Line height, as a multiple of the text size. */
 	line_height: number | null,
 	/**  Space between paragraphs, in em. */
 	paragraph: number | null,
 	/**  First-line indent, in em. */
 	indent: number | null,
+	/**  Word spacing, in em. */
 	word_spacing: number | null,
+	/**  Letter spacing, in em. */
 	letter_spacing: number | null,
 	/**  Top and bottom margins, in pixels. */
 	margin: number,
@@ -1205,16 +1220,23 @@ export type BooksConfig_Serialize = {
 	measure: number,
 	/**  `book`, `justify` or `left`. */
 	align: string,
+	/**  Hyphenate words at the ends of lines. */
 	hyphenate: boolean,
+	/**  The chapter's title above the page. */
 	chapter_title: boolean,
+	/**  Where you are in the chapter, below the page. */
 	page_progress: boolean,
+	/**  A line along the bottom showing how far through the book you are. */
 	progress_line: boolean,
 	/**  `files`, `light`, `sepia`, `dark` or `custom` ("Your own"). */
 	theme: string,
+	/**  Your own theme's text colour, as `#rrggbb`. */
 	text_color: string,
+	/**  Your own theme's page colour, as `#rrggbb`. */
 	page_color: string,
 	/**  `keep`, `fit` or `replace`. */
 	book_colors: string,
+	/**  Pictures shown inverted, for a dark theme. */
 	invert_pictures: boolean,
 	/**  `keep` or `override`. */
 	styles: string,
@@ -1757,13 +1779,15 @@ export type Config_Serialize = {
 
 /**
  *  A `[[connection]]` entry as written (DESIGN 8.2): a remote place kept by name. Nothing
- *  is judged here; files-net's rules leave out an entry or option that breaks them.
+ *  is judged as it's read; an entry or option that breaks the rules is left out when
+ *  Files connects.
  */
 export type ConnectionConfig = ConnectionConfig_Serialize | ConnectionConfig_Deserialize;
 
 /**
  *  A `[[connection]]` entry as written (DESIGN 8.2): a remote place kept by name. Nothing
- *  is judged here; files-net's rules leave out an entry or option that breaks them.
+ *  is judged as it's read; an entry or option that breaks the rules is left out when
+ *  Files connects.
  */
 export type ConnectionConfig_Deserialize = {
 	id?: string,
@@ -1779,7 +1803,8 @@ export type ConnectionConfig_Deserialize = {
 
 /**
  *  A `[[connection]]` entry as written (DESIGN 8.2): a remote place kept by name. Nothing
- *  is judged here; files-net's rules leave out an entry or option that breaks them.
+ *  is judged as it's read; an entry or option that breaks the rules is left out when
+ *  Files connects.
  */
 export type ConnectionConfig_Serialize = {
 	id: string,
@@ -1832,6 +1857,10 @@ export type ContextMenuConfig = ContextMenuConfig_Serialize | ContextMenuConfig_
 export type ContextMenuConfig_Deserialize = {
 	/**  A pinned entry slower than this is reported, not silently dropped. */
 	timeout_ms?: number,
+	/**
+	 *  Windows menu entries pinned into Files' row menu, each by its verb and the title it
+	 *  shows; "Add from the system's menu..." adds them.
+	 */
 	pinned?: PinnedEntry[],
 };
 
@@ -1839,6 +1868,10 @@ export type ContextMenuConfig_Deserialize = {
 export type ContextMenuConfig_Serialize = {
 	/**  A pinned entry slower than this is reported, not silently dropped. */
 	timeout_ms: number,
+	/**
+	 *  Windows menu entries pinned into Files' row menu, each by its verb and the title it
+	 *  shows; "Add from the system's menu..." adds them.
+	 */
 	pinned: PinnedEntry[],
 };
 
@@ -1865,6 +1898,10 @@ export type CopyingConfig = CopyingConfig_Serialize | CopyingConfig_Deserialize;
  *  targets"), `make` ("Make links") or `skip`; another value reads as `ask` where used.
  */
 export type CopyingConfig_Deserialize = {
+	/**
+	 *  Links when copying between places: `ask`, `copy` (copy what they lead to), `make`
+	 *  (make links) or `skip`.
+	 */
 	links?: string,
 };
 
@@ -1873,6 +1910,10 @@ export type CopyingConfig_Deserialize = {
  *  targets"), `make` ("Make links") or `skip`; another value reads as `ask` where used.
  */
 export type CopyingConfig_Serialize = {
+	/**
+	 *  Links when copying between places: `ask`, `copy` (copy what they lead to), `make`
+	 *  (make links) or `skip`.
+	 */
 	links: string,
 };
 
@@ -2085,11 +2126,15 @@ export type EditorConfig_Deserialize = {
 	shiftwidth?: number,
 	/**  A tab's width (`tabstop`/`ts`), 1 to 16. */
 	tabstop?: number,
+	/**  Spaces a Tab inserts in vim (`softtabstop`); 0 uses `tabstop`. */
 	softtabstop?: number,
 	/**  Find a file's indent when it opens. */
 	detect_indent?: boolean,
+	/**  Line numbers. */
 	number?: boolean,
+	/**  Line numbers counted from the cursor's line. */
 	relativenumber?: boolean,
+	/**  The cursor's line is marked. */
 	cursorline?: boolean,
 	/**  Wrap lines (`Alt+Z`). */
 	wrap?: boolean,
@@ -2097,8 +2142,11 @@ export type EditorConfig_Deserialize = {
 	wrap_prose?: boolean,
 	/**  Show tabs and trailing spaces, drawn as `listchars` says. */
 	list?: boolean,
+	/**  How tabs and trailing spaces show (`listchars`). */
 	listchars?: string,
+	/**  Search ignores upper and lower case. */
 	ignorecase?: boolean,
+	/**  Search heeds case when what you search for has capitals. */
 	smartcase?: boolean,
 	/**  The minimap (`Alt+M`). */
 	minimap?: boolean,
@@ -2106,6 +2154,7 @@ export type EditorConfig_Deserialize = {
 	pictures?: boolean,
 	/**  Text size in px, 8 to 32 (`Ctrl+=`, `Ctrl+-`, `Ctrl+0`). */
 	text_size?: number,
+	/**  The editor's font: `system`, or a font's name. */
 	font?: string,
 	/**  Vim keys. */
 	vim?: boolean,
@@ -2117,7 +2166,9 @@ export type EditorConfig_Deserialize = {
 	enter?: boolean,
 	/**  Files up to this many MB (8 to 1024) are edited; bigger ones open read-only. */
 	bound?: number,
+	/**  Spaces and tabs at the ends of lines go as a file is saved. */
 	trim_on_save?: boolean,
+	/**  A saved file ends with a line break. */
 	final_newline?: boolean,
 	/**  A new file's line ends: `LF` or `CRLF`. */
 	new_eol?: string,
@@ -2131,7 +2182,9 @@ export type EditorConfig_Deserialize = {
 	bytesoffset?: string,
 	/**  The side column: `ascii`, `latin1`, `utf8`, `utf16le` or `utf16be`. */
 	bytestext?: string,
+	/**  The byte view writes hex in capitals. */
 	bytesupper?: boolean,
+	/**  The byte view colours bytes by kind. */
 	bytescolours?: boolean,
 	/**  `;`-separated `.desc` files the inspector decodes protobuf with. */
 	protobuf_descriptors?: string,
@@ -2148,11 +2201,15 @@ export type EditorConfig_Serialize = {
 	shiftwidth: number,
 	/**  A tab's width (`tabstop`/`ts`), 1 to 16. */
 	tabstop: number,
+	/**  Spaces a Tab inserts in vim (`softtabstop`); 0 uses `tabstop`. */
 	softtabstop: number,
 	/**  Find a file's indent when it opens. */
 	detect_indent: boolean,
+	/**  Line numbers. */
 	number: boolean,
+	/**  Line numbers counted from the cursor's line. */
 	relativenumber: boolean,
+	/**  The cursor's line is marked. */
 	cursorline: boolean,
 	/**  Wrap lines (`Alt+Z`). */
 	wrap: boolean,
@@ -2160,8 +2217,11 @@ export type EditorConfig_Serialize = {
 	wrap_prose: boolean,
 	/**  Show tabs and trailing spaces, drawn as `listchars` says. */
 	list: boolean,
+	/**  How tabs and trailing spaces show (`listchars`). */
 	listchars: string,
+	/**  Search ignores upper and lower case. */
 	ignorecase: boolean,
+	/**  Search heeds case when what you search for has capitals. */
 	smartcase: boolean,
 	/**  The minimap (`Alt+M`). */
 	minimap: boolean,
@@ -2169,6 +2229,7 @@ export type EditorConfig_Serialize = {
 	pictures: boolean,
 	/**  Text size in px, 8 to 32 (`Ctrl+=`, `Ctrl+-`, `Ctrl+0`). */
 	text_size: number,
+	/**  The editor's font: `system`, or a font's name. */
 	font: string,
 	/**  Vim keys. */
 	vim: boolean,
@@ -2180,7 +2241,9 @@ export type EditorConfig_Serialize = {
 	enter: boolean,
 	/**  Files up to this many MB (8 to 1024) are edited; bigger ones open read-only. */
 	bound: number,
+	/**  Spaces and tabs at the ends of lines go as a file is saved. */
 	trim_on_save: boolean,
+	/**  A saved file ends with a line break. */
 	final_newline: boolean,
 	/**  A new file's line ends: `LF` or `CRLF`. */
 	new_eol: string,
@@ -2194,7 +2257,9 @@ export type EditorConfig_Serialize = {
 	bytesoffset: string,
 	/**  The side column: `ascii`, `latin1`, `utf8`, `utf16le` or `utf16be`. */
 	bytestext: string,
+	/**  The byte view writes hex in capitals. */
 	bytesupper: boolean,
+	/**  The byte view colours bytes by kind. */
 	bytescolours: boolean,
 	/**  `;`-separated `.desc` files the inspector decodes protobuf with. */
 	protobuf_descriptors: string,
@@ -2371,6 +2436,7 @@ export type ExplorerConfig = ExplorerConfig_Serialize | ExplorerConfig_Deseriali
 export type ExplorerConfig_Deserialize = {
 	/**  Folders open in Files. */
 	folders?: boolean,
+	/**  What Win+E opens: `explorer` or `files`. */
 	win_e_opens?: WinEOpens,
 	/**  The folder Win+E opens in Files: `home`, or a full path. */
 	win_e_folder?: string,
@@ -2382,6 +2448,7 @@ export type ExplorerConfig_Deserialize = {
 export type ExplorerConfig_Serialize = {
 	/**  Folders open in Files. */
 	folders: boolean,
+	/**  What Win+E opens: `explorer` or `files`. */
 	win_e_opens: WinEOpens,
 	/**  The folder Win+E opens in Files: `home`, or a full path. */
 	win_e_folder: string,
@@ -2544,6 +2611,7 @@ export type FoldersConfig_Deserialize = {
 	other_pane?: boolean,
 	/**  1024 (KB of 1,024 bytes) or 1000 (kB of 1,000). */
 	sizes?: number,
+	/**  Dates: `relative` (Today, Yesterday, a weekday, then the date) or `date`. */
 	dates?: DateStyle,
 	/**  A double click on empty space goes up a folder. */
 	up_on_double_click?: boolean,
@@ -2562,6 +2630,7 @@ export type FoldersConfig_Serialize = {
 	other_pane: boolean,
 	/**  1024 (KB of 1,024 bytes) or 1000 (kB of 1,000). */
 	sizes: number,
+	/**  Dates: `relative` (Today, Yesterday, a weekday, then the date) or `date`. */
 	dates: DateStyle,
 	/**  A double click on empty space goes up a folder. */
 	up_on_double_click: boolean,
@@ -3446,17 +3515,32 @@ export type LiveConnectionDto = {
 	sinceMs: number,
 };
 
+/**  `[look]`: how Files looks. */
 export type LookConfig = LookConfig_Serialize | LookConfig_Deserialize;
 
+/**  `[look]`: how Files looks. */
 export type LookConfig_Deserialize = {
+	/**  `dark`, `light`, or `system` to follow Windows' own apps. */
 	theme?: Theme,
+	/**
+	 *  How big everything shows; 1.0 is as Windows scales it (`Ctrl+Shift+=`,
+	 *  `Ctrl+Shift+-`, `Ctrl+Shift+0`).
+	 */
 	scale?: number | null,
+	/**  The window's material: `mica`, `mica-alt`, `acrylic`, `blur` or `none`. */
 	material?: Material,
 };
 
+/**  `[look]`: how Files looks. */
 export type LookConfig_Serialize = {
+	/**  `dark`, `light`, or `system` to follow Windows' own apps. */
 	theme: Theme,
+	/**
+	 *  How big everything shows; 1.0 is as Windows scales it (`Ctrl+Shift+=`,
+	 *  `Ctrl+Shift+-`, `Ctrl+Shift+0`).
+	 */
 	scale: number | null,
+	/**  The window's material: `mica`, `mica-alt`, `acrylic`, `blur` or `none`. */
 	material: Material,
 };
 
@@ -3994,6 +4078,7 @@ export type PastedPicturesConfig = PastedPicturesConfig_Serialize | PastedPictur
 
 /**  `[pasted_pictures]`: a picture pasted into a folder becomes a file (DESIGN 8.2). */
 export type PastedPicturesConfig_Deserialize = {
+	/**  What a pasted picture is written as: `png` or `jpg`. */
 	format?: PictureType,
 	/**  Its name before the extension; %Y %y %m %d %H %M %S are the date and time. */
 	name?: string,
@@ -4001,6 +4086,7 @@ export type PastedPicturesConfig_Deserialize = {
 
 /**  `[pasted_pictures]`: a picture pasted into a folder becomes a file (DESIGN 8.2). */
 export type PastedPicturesConfig_Serialize = {
+	/**  What a pasted picture is written as: `png` or `jpg`. */
 	format: PictureType,
 	/**  Its name before the extension; %Y %y %m %d %H %M %S are the date and time. */
 	name: string,
@@ -5078,6 +5164,10 @@ export type TerminalConfig = TerminalConfig_Serialize | TerminalConfig_Deseriali
 
 /**  `[terminal]`: the embedded terminal (DESIGN 8.2, 7.8). */
 export type TerminalConfig_Deserialize = {
+	/**
+	 *  The shell a new terminal runs: `auto` (the first found of pwsh, powershell and
+	 *  cmd), `pwsh`, `powershell` or `cmd`.
+	 */
 	shell?: TerminalShell,
 	/**  The shell's full path when it isn't on PATH; empty means "From PATH". */
 	program?: string,
@@ -5091,6 +5181,10 @@ export type TerminalConfig_Deserialize = {
 
 /**  `[terminal]`: the embedded terminal (DESIGN 8.2, 7.8). */
 export type TerminalConfig_Serialize = {
+	/**
+	 *  The shell a new terminal runs: `auto` (the first found of pwsh, powershell and
+	 *  cmd), `pwsh`, `powershell` or `cmd`.
+	 */
 	shell: TerminalShell,
 	/**  The shell's full path when it isn't on PATH; empty means "From PATH". */
 	program: string,
@@ -5221,13 +5315,16 @@ export type TreeChildrenRequest = {
 	path: string,
 };
 
+/**  `[tree]`: the folder tree beside the panes. */
 export type TreeConfig = TreeConfig_Serialize | TreeConfig_Deserialize;
 
+/**  `[tree]`: the folder tree beside the panes. */
 export type TreeConfig_Deserialize = {
 	/**  The folder tree opens to the active pane's folder as it changes. */
 	follow?: boolean,
 };
 
+/**  `[tree]`: the folder tree beside the panes. */
 export type TreeConfig_Serialize = {
 	/**  The folder tree opens to the active pane's folder as it changes. */
 	follow: boolean,
@@ -5315,6 +5412,7 @@ export type UpdatesConfig = UpdatesConfig_Serialize | UpdatesConfig_Deserialize;
  *  into the app, never set here.
  */
 export type UpdatesConfig_Deserialize = {
+	/**  How often Files looks for a new version: `daily`, `weekly` or `off`. */
 	check?: UpdateCheck,
 	/**  Empty: the official latest.json on GitHub Releases. Set only for testing. */
 	feed?: string,
@@ -5325,6 +5423,7 @@ export type UpdatesConfig_Deserialize = {
  *  into the app, never set here.
  */
 export type UpdatesConfig_Serialize = {
+	/**  How often Files looks for a new version: `daily`, `weekly` or `off`. */
 	check: UpdateCheck,
 	/**  Empty: the official latest.json on GitHub Releases. Set only for testing. */
 	feed: string,
@@ -5447,6 +5546,7 @@ export type ViewerConfig = ViewerConfig_Serialize | ViewerConfig_Deserialize;
 export type ViewerConfig_Deserialize = {
 	/**  The thumbnail strip's pictures, in pixels. */
 	strip_size?: number,
+	/**  Rows of pictures in the thumbnail strip. */
 	strip_rows?: number,
 	/**  A new picture keeps the zoom and position (`K`), until toggled. */
 	keep_zoom?: boolean,
@@ -5464,6 +5564,7 @@ export type ViewerConfig_Deserialize = {
 	ink_color?: string,
 	/**  Ink's line width, in points. */
 	ink_width?: number | null,
+	/**  How a book flows: `paginated`, or `scrolled` as one long page (`S`). */
 	book_flow?: BookFlow,
 	/**  Columns of a paginated book: 1 or 2. */
 	book_columns?: number,
@@ -5473,6 +5574,7 @@ export type ViewerConfig_Deserialize = {
 export type ViewerConfig_Serialize = {
 	/**  The thumbnail strip's pictures, in pixels. */
 	strip_size: number,
+	/**  Rows of pictures in the thumbnail strip. */
 	strip_rows: number,
 	/**  A new picture keeps the zoom and position (`K`), until toggled. */
 	keep_zoom: boolean,
@@ -5490,6 +5592,7 @@ export type ViewerConfig_Serialize = {
 	ink_color: string,
 	/**  Ink's line width, in points. */
 	ink_width: number | null,
+	/**  How a book flows: `paginated`, or `scrolled` as one long page (`S`). */
 	book_flow: BookFlow,
 	/**  Columns of a paginated book: 1 or 2. */
 	book_columns: number,
@@ -5571,6 +5674,7 @@ export type WindowConfig_Deserialize = {
 	favourites?: boolean,
 	/**  The File buttons: Copy, Move, Rename, New Folder, Delete, Properties. */
 	buttons?: boolean,
+	/**  Closing the last window leaves Files running in the tray. */
 	close_to_tray?: boolean,
 	/**  How long a notice stays, 0.5 to 30 seconds. */
 	notice_seconds?: number | null,
@@ -5582,6 +5686,7 @@ export type WindowConfig_Serialize = {
 	favourites: boolean,
 	/**  The File buttons: Copy, Move, Rename, New Folder, Delete, Properties. */
 	buttons: boolean,
+	/**  Closing the last window leaves Files running in the tray. */
 	close_to_tray: boolean,
 	/**  How long a notice stays, 0.5 to 30 seconds. */
 	notice_seconds: number | null,

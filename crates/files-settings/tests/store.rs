@@ -46,6 +46,35 @@ fn folders_defaults_match_design_and_load_back() {
 }
 
 #[test]
+fn a_new_config_file_names_its_schema_on_its_first_line() {
+    let d = tempfile::tempdir().unwrap();
+    let settings = Settings::load(DataDir::at(d.path()));
+    settings
+        .set_config("look.theme", toml_edit::value("light"))
+        .unwrap();
+    let text = std::fs::read_to_string(d.path().join("config.toml")).unwrap();
+    let first = text.lines().next().unwrap_or_default();
+    assert_eq!(first, format!("#:schema {}", files_settings::SCHEMA_URL));
+    assert_eq!(settings.config().look.theme, Theme::Light);
+    // The next save keeps it, once.
+    settings
+        .set_config("look.scale", toml_edit::value(1.25))
+        .unwrap();
+    let text = std::fs::read_to_string(d.path().join("config.toml")).unwrap();
+    assert_eq!(text.matches("#:schema").count(), 1, "{text}");
+    // A file the person wrote is left as written: no line is added to it.
+    let mine = tempfile::tempdir().unwrap();
+    file(&mine, "# mine\n[look]\ntheme = \"dark\"\n");
+    let settings = Settings::load(DataDir::at(mine.path()));
+    settings
+        .set_config("look.theme", toml_edit::value("light"))
+        .unwrap();
+    let text = std::fs::read_to_string(mine.path().join("config.toml")).unwrap();
+    assert!(!text.contains("#:schema"), "{text}");
+    assert!(text.starts_with("# mine\n"), "{text}");
+}
+
+#[test]
 fn favourites_are_written_as_design_shows_and_load_back() {
     let d = tempfile::tempdir().unwrap();
     let settings = Settings::load(DataDir::at(d.path()));
