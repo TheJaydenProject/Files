@@ -93,8 +93,17 @@ pub struct GpuTexture {
 
 impl Gpu {
     pub fn new() -> io::Result<Gpu> {
+        Gpu::over(D3d::new()?)
+    }
+
+    /// On WARP alone, as a PC without a graphics card gets it: for tests on any PC.
+    #[cfg(test)]
+    pub(crate) fn software() -> io::Result<Gpu> {
+        Gpu::over(D3d::software()?)
+    }
+
+    fn over(d3d: D3d) -> io::Result<Gpu> {
         let started = Started::new()?;
-        let d3d = D3d::new()?;
         // The encoder uses the device from threads of its own.
         let guarded: ID3D11Multithread = d3d.device.cast()?;
         let mut token = 0u32;

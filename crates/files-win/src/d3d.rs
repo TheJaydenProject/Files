@@ -22,7 +22,7 @@ use windows::core::Interface;
 /// processor scales and fits frames, and the encoder takes its textures), then WARP, the
 /// software renderer a PC without a graphics card gets. WARP has no video support, and
 /// asking it for some fails the whole device, so it is asked for none: capture and
-/// recordings that need no scaling still work there.
+/// recordings still work there, and frames that need scaling are scaled on the CPU.
 fn drivers() -> [(D3D_DRIVER_TYPE, D3D11_CREATE_DEVICE_FLAG); 2] {
     let video = D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
     [
@@ -51,6 +51,12 @@ impl D3d {
             return D3d::first_of(&drivers()[1..]);
         }
         D3d::first_of(&drivers())
+    }
+
+    /// WARP alone, as a PC without a graphics card gets it: for tests on any PC.
+    #[cfg(test)]
+    pub fn software() -> io::Result<D3d> {
+        D3d::first_of(&drivers()[1..])
     }
 
     /// The first of `drivers` that gives a device.
