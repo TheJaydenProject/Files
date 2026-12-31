@@ -617,52 +617,50 @@ pub fn agent_order(ctx: &SshContext) -> Vec<AgentSource> {
     order
 }
 
-/// Signs in with each agent's keys in turn; an agent that isn't running is no failure.
+/// An agent of either kind, so the keys of all of them can be offered in one order.
+type AnyAgent = russh::keys::agent::client::AgentClient<
+    Box<dyn russh::keys::agent::client::AgentStream + Send + Unpin + 'static>,
+>;
+
+/// Signs in with the agents' keys. Every running agent is asked for its keys first, so
+/// those the host's IdentityFile names go before any other whichever agent holds them
+/// (13A second round, Y10); an agent that isn't running is no failure.
 async fn by_agents(
     session: &mut SshSession,
     target: &Target,
     ctx: &SshContext,
 ) -> Result<bool, IpcError> {
     use russh::keys::agent::client::AgentClient;
+    let mut agents: Vec<AnyAgent> = Vec::new();
+    let mut held = Vec::new();
     for source in agent_order(ctx) {
-        let signed_in = match source {
-            AgentSource::OpenSsh(pipe) => match AgentClient::connect_named_pipe(&pipe).await {
-                Ok(agent) => by_agent(session, target, agent).await?,
-                Err(_) => false,
-            },
-            AgentSource::Pageant => match AgentClient::connect_pageant().await {
-                Ok(agent) => by_agent(session, target, agent).await?,
-                Err(_) => false,
-            },
+        let connected = match source {
+            AgentSource::OpenSsh(pipe) => AgentClient::connect_named_pipe(&pipe)
+                .await
+                .map(AgentClient::dynamic),
+            AgentSource::Pageant => AgentClient::connect_pageant()
+                .await
+                .map(AgentClient::dynamic),
         };
-        if signed_in {
-            return Ok(true);
-        }
+        let Ok(mut agent) = connected else {
+            continue;
+        };
+        let Ok(identities) = agent.request_identities().await else {
+            continue;
+        };
+        held.push(
+            identities
+                .iter()
+                .map(|identity| identity.public_key().into_owned())
+                .collect(),
+        );
+        agents.push(agent);
     }
-    Ok(false)
-}
-
-/// One agent's keys, each offered until the server takes one.
-async fn by_agent<S>(
-    session: &mut SshSession,
-    target: &Target,
-    mut agent: russh::keys::agent::client::AgentClient<S>,
-) -> Result<bool, IpcError>
-where
-    S: russh::keys::agent::client::AgentStream + Send + Unpin + 'static,
-{
-    let Ok(identities) = agent.request_identities().await else {
-        return Ok(false);
-    };
-    let keys = identities
-        .iter()
-        .map(|identity| identity.public_key().into_owned())
-        .collect();
-    for key in listed_first(keys, &listed_keys(target)) {
+    for (key, at) in offer_order(held, &listed_keys(target)) {
         let hash = rsa_hash(session, &key).await;
         match session
             .handle
-            .authenticate_publickey_with(&target.user, key, hash, &mut agent)
+            .authenticate_publickey_with(&target.user, key, hash, &mut agents[at])
             .await
         {
             Ok(result) if result.success() => return Ok(true),
@@ -674,12 +672,18 @@ where
     Ok(false)
 }
 
-/// The agent's keys in the order they are offered: those the host's IdentityFile names
-/// first (13A fix X11), so the right key goes before the server's limit on tries; the
-/// rest in the agent's order. Keys match by their data, not their comments.
-fn listed_first(mut keys: Vec<PublicKey>, listed: &[PublicKey]) -> Vec<PublicKey> {
-    // A stable sort: false (listed) before true.
-    keys.sort_by_key(|key| !listed.iter().any(|l| l.key_data() == key.key_data()));
+/// The keys each agent holds (in `agent_order`'s order), in the order they are offered,
+/// each with the agent that signs for it: those the host's IdentityFile names first (13A
+/// fix X11), so the right key goes before the server's limit on tries; the rest in the
+/// agents' order. Keys match by their data, not their comments.
+fn offer_order(held: Vec<Vec<PublicKey>>, listed: &[PublicKey]) -> Vec<(PublicKey, usize)> {
+    let mut keys: Vec<(PublicKey, usize)> = held
+        .into_iter()
+        .enumerate()
+        .flat_map(|(at, keys)| keys.into_iter().map(move |key| (key, at)))
+        .collect();
+    // A stable sort across every agent: false (listed) before true.
+    keys.sort_by_key(|(key, _)| !listed.iter().any(|l| l.key_data() == key.key_data()));
     keys
 }
 
@@ -905,16 +909,30 @@ mod tests {
         let (work, home, named) = (a_key("work"), a_key("home"), a_key("in the agent"));
         let mut listed = named.clone();
         listed.set_comment("in the .pub file");
-        let offered = listed_first(vec![work.clone(), home.clone(), named.clone()], &[listed]);
-        assert_eq!(offered, [named, work.clone(), home.clone()]);
+        let keys = |offered: Vec<(PublicKey, usize)>| -> Vec<PublicKey> {
+            offered.into_iter().map(|(key, _)| key).collect()
+        };
+        let one_agent = vec![vec![work.clone(), home.clone(), named.clone()]];
+        let offered = offer_order(one_agent, std::slice::from_ref(&listed));
+        assert_eq!(keys(offered), [named.clone(), work.clone(), home.clone()]);
         // Nothing named, or none of the agent's: the agent's order.
         assert_eq!(
-            listed_first(vec![work.clone(), home.clone()], &[]),
+            keys(offer_order(vec![vec![work.clone(), home.clone()]], &[])),
             [work.clone(), home.clone()]
         );
         assert_eq!(
-            listed_first(vec![work.clone(), home.clone()], &[a_key("elsewhere")]),
-            [work, home]
+            keys(offer_order(
+                vec![vec![work.clone(), home.clone()]],
+                &[a_key("elsewhere")]
+            )),
+            [work.clone(), home.clone()]
+        );
+        // 13A second round, Y10: across agents too. Pageant holds the named key, the
+        // OpenSSH agent the others: it goes first, and is signed for by Pageant.
+        let two_agents = vec![vec![work.clone(), home.clone()], vec![named.clone()]];
+        assert_eq!(
+            offer_order(two_agents, &[listed]),
+            [(named, 1), (work, 0), (home, 0)]
         );
     }
 }
