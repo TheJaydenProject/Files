@@ -50,6 +50,29 @@ fn record_reopen_undo(dir: &Path, step: UndoStep) -> Result<UndoPlan, files_core
 }
 
 #[test]
+fn the_journals_write_ahead_log_stays_near_a_megabyte() {
+    // NFR-16: the data folder stays under 5 MB. A checkpoint resets the WAL but leaves its
+    // file at its high-water mark, while Files runs and after it's killed, unless limited.
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("journal.db");
+    let journal = Journal::open(&db).unwrap();
+    let mut biggest = 0;
+    for at in 0..1_500 {
+        let op = OpRecord {
+            summary: "x".repeat(4_000),
+            ..op("copy", at)
+        };
+        journal.record(&op, &[]).unwrap();
+        let wal = fs::metadata(dir.path().join("journal.db-wal")).map_or(0, |m| m.len());
+        biggest = biggest.max(wal);
+    }
+    assert!(
+        biggest <= 1_600_000,
+        "the WAL grew to {biggest} bytes while the journal was open"
+    );
+}
+
+#[test]
 fn a_rename_undoes_after_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let (from, to) = (dir.path().join("a.txt"), dir.path().join("b.txt"));

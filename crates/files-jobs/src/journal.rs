@@ -82,6 +82,12 @@ impl Journal {
         // WAL lets the Finished jobs dialog read while a job writes (DESIGN 8.5).
         db.query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))
             .map_err(db_error)?;
+        // The data folder stays under 5 MB (NFR-16): the WAL is checkpointed at about a
+        // megabyte and cut back to one, instead of keeping its high-water mark.
+        db.query_row("PRAGMA journal_size_limit = 1048576", [], |_| Ok(()))
+            .map_err(db_error)?;
+        db.query_row("PRAGMA wal_autocheckpoint = 256", [], |_| Ok(()))
+            .map_err(db_error)?;
         Self::with(db)
     }
 
