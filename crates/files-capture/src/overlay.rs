@@ -47,11 +47,6 @@ pub enum PickerOutcome {
     Cancelled,
 }
 
-/// A region (`[x, y, width, height]`: `[captures] last`, or one main sends) as the
-/// screens can take it: clipped to the rectangle every monitor fits in, and None when it
-/// has no size or touches no monitor (DESIGN Review Focus 4: a hand-edited value never
-/// asks for a picture of its size, nor records nothing). Counted in 64 bits, so no
-/// value can overflow.
 /// The monitor layout `monitors` make (`[x, y, width, height]` each), as state.toml's
 /// `[captures] last_layout` keeps it (B-35): a hash of the rectangles in a fixed order, so
 /// the order Windows lists them in doesn't count. FNV-1a, 64 bits, in hex.
@@ -79,6 +74,11 @@ pub fn wholly_on_a_monitor(region: [i32; 4], monitors: &[[i32; 4]]) -> bool {
     })
 }
 
+/// A region (`[x, y, width, height]`: `[captures] last`, or one main sends) as the
+/// screens can take it: clipped to the rectangle every monitor fits in, and None when it
+/// has no size or touches no monitor (DESIGN Review Focus 4: a hand-edited value never
+/// asks for a picture of its size, nor records nothing). Counted in 64 bits, so no
+/// value can overflow.
 pub fn region_on_screen(region: [i32; 4], monitors: &[[i32; 4]]) -> Option<[i32; 4]> {
     let [x, y, width, height] = region.map(i64::from);
     if width <= 0 || height <= 0 {

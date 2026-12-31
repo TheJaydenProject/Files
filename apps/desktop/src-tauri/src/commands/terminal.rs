@@ -302,6 +302,12 @@ fn forward(
     let parser = std::cell::RefCell::new(files_terminal::MarkParser::default());
     // This PC's name, which OSC 7's file:// address may give.
     let host = std::env::var("COMPUTERNAME").unwrap_or_default();
+    // The WSL distros a mark may name (X16), read once: none are read unless marks are on.
+    let distros = if standard {
+        files_vfs::wsl_distros()
+    } else {
+        Vec::new()
+    };
     let encode = |bytes: &[u8]| TerminalEvent::Output {
         data: base64::engine::general_purpose::STANDARD.encode(bytes),
     };
@@ -317,7 +323,10 @@ fn forward(
             // `shell`, whose state decides when Files types into it.
             let marks =
                 files_terminal::parse_standard_marks(bytes, &host, &mut parser.borrow_mut());
-            return marks.into_iter().all(|mark| send(mark.into()));
+            return marks
+                .into_iter()
+                .filter(|mark| files_terminal::names_a_known_place(mark, &distros))
+                .all(|mark| send(mark.into()));
         };
         let marks = files_terminal::parse_marks(bytes, token, &mut parser.borrow_mut());
         marks.into_iter().all(|mark| {

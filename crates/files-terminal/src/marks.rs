@@ -238,6 +238,26 @@ fn local_folder(path: &str) -> Option<String> {
     (!distro.is_empty() && !distro.starts_with('\\')).then(|| path.to_owned())
 }
 
+/// Whether `mark` may move the pane: a folder under `\\wsl.localhost\` or `\\wsl$\` only
+/// when its distro is one of `distros` (wsl_distros()), since a made-up name sends
+/// Windows asking the network for it (13A fix X16). Drives, and other marks, always may.
+pub fn names_a_known_place(mark: &Mark, distros: &[String]) -> bool {
+    let Mark::WhereFs(path) = mark else {
+        return true;
+    };
+    let lower = path.to_ascii_lowercase();
+    let Some(rest) = lower
+        .strip_prefix(r"\\wsl.localhost\")
+        .or_else(|| lower.strip_prefix(r"\\wsl$\"))
+    else {
+        return true;
+    };
+    let distro = rest.split('\\').next().unwrap_or_default();
+    distros
+        .iter()
+        .any(|known| known.eq_ignore_ascii_case(distro))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -342,6 +362,31 @@ mod tests {
 
     fn standard(text: &str) -> Vec<Mark> {
         parse_standard_marks(text.as_bytes(), "OFFICE-PC", &mut MarkParser::default())
+    }
+
+    #[test]
+    fn a_wsl_mark_counts_only_for_a_distro_this_pc_has() {
+        // 13A fix X16 (review A-M3): a made-up distro would send Windows asking the
+        // network for it; only those wsl_distros() lists move the pane. Drives always do.
+        let distros = ["Ubuntu".to_owned(), "Debian".to_owned()];
+        let at = |path: &str| Mark::WhereFs(path.to_owned());
+        assert!(names_a_known_place(
+            &at(r"\\wsl.localhost\Ubuntu\home"),
+            &distros
+        ));
+        assert!(names_a_known_place(&at(r"\\wsl$\debian"), &distros));
+        assert!(names_a_known_place(
+            &at(r"\\WSL.LOCALHOST\ubuntu\"),
+            &distros
+        ));
+        assert!(!names_a_known_place(
+            &at(r"\\wsl.localhost\Madeup\x"),
+            &distros
+        ));
+        assert!(!names_a_known_place(&at(r"\\wsl$\Ubuntu-evil\x"), &distros));
+        assert!(!names_a_known_place(&at(r"\\wsl.localhost\Ubuntu"), &[]));
+        assert!(names_a_known_place(&at(r"C:\work"), &[]));
+        assert!(names_a_known_place(&Mark::Prompt, &[]));
     }
 
     #[test]

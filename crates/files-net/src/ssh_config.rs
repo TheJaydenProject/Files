@@ -13,6 +13,9 @@ pub struct HostSettings {
     pub identities_only: bool,
     /// `ProxyJump` (B-32): the hosts to cross first, in order; empty for none.
     pub proxy_jump: Vec<JumpHop>,
+    /// A `ProxyJump` value that doesn't read, as written: the connection refuses and names
+    /// it rather than going straight to the host (13A fix X15).
+    pub proxy_jump_unread: Option<String>,
 }
 
 /// One host a connection crosses on its way (`[user@]host[:port]`).
@@ -138,14 +141,20 @@ impl SshConfig {
                         identities_only = Some(value.eq_ignore_ascii_case("yes"));
                     }
                     "proxyjump" if proxy_jump.is_none() => {
-                        proxy_jump = Some(parse_proxy_jump(value));
+                        proxy_jump = Some(value.clone());
                     }
                     _ => {}
                 }
             }
         }
         out.identities_only = identities_only.unwrap_or(false);
-        out.proxy_jump = proxy_jump.unwrap_or_default();
+        if let Some(value) = proxy_jump {
+            out.proxy_jump = parse_proxy_jump(&value);
+            let is_none = value.trim().is_empty() || value.trim().eq_ignore_ascii_case("none");
+            if out.proxy_jump.is_empty() && !is_none {
+                out.proxy_jump_unread = Some(value);
+            }
+        }
         out
     }
 }
@@ -305,6 +314,18 @@ Host *
         // Nothing usable is no jump.
         assert!(parse_proxy_jump("").is_empty());
         assert!(parse_proxy_jump("host:notaport").is_empty());
+        // 13A fix X15: a value that doesn't read is kept, so the connection can refuse
+        // and name it; none, or no ProxyJump, is no such value.
+        let config = parse_ssh_config(
+            "Host bad\n  ProxyJump host:notaport\nHost off\n  ProxyJump none\nHost *\n  User u\n",
+        );
+        assert_eq!(
+            config.resolve("bad").proxy_jump_unread.as_deref(),
+            Some("host:notaport")
+        );
+        assert!(config.resolve("bad").proxy_jump.is_empty());
+        assert_eq!(config.resolve("off").proxy_jump_unread, None);
+        assert_eq!(config.resolve("plain").proxy_jump_unread, None);
     }
 
     #[test]
@@ -320,6 +341,7 @@ Host *
                 identity_files: vec!["~/.ssh/id_ed25519".to_owned()],
                 identities_only: false,
                 proxy_jump: Vec::new(),
+                proxy_jump_unread: None,
             }
         );
         // `*` matches any run of characters, and identity files add up in order.
